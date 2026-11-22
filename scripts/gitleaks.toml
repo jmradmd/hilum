@@ -1,0 +1,13 @@
+title = "OpenPACS gitleaks config"
+
+[extend]
+useDefault = true
+
+# Exclude local-only git-ignored files and git internals.
+[allowlist]
+description = "local-only files and git internals"
+paths = [
+  '''(^|/)\.env$''',
+  '''(^|/)\.git/''',
+  '''(^|/)\.venv/''',
+]
