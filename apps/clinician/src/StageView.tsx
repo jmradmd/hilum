@@ -19,16 +19,19 @@ function resolvePatientOrigin() {
   return resolveOrigin(config.PUBLIC_PATIENT_BASE_URL, fallback);
 }
 
+const HERO_CASE_A_STUDY_UID = "2.25.106828933299230927860245623211830043018";
+
 export function StageView() {
   const viewerOrigin = resolveViewerOrigin();
   const patientOrigin = resolvePatientOrigin();
   const clinicianOrigin = location.origin;
+  const heroViewerUrl = `${viewerOrigin}/openpacs?StudyInstanceUIDs=${HERO_CASE_A_STUDY_UID}`;
 
   const [token, setToken] = useState("");
   const [chaosOffline, setChaosOffline] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
-  const [viewerSrc, setViewerSrc] = useState(`${viewerOrigin}/openpacs`);
+  const [viewerSrc, setViewerSrc] = useState(heroViewerUrl);
   const [clinicianSrc, setClinicianSrc] = useState(`${clinicianOrigin}/?embed=1`);
   const [patientSrc, setPatientSrc] = useState(`${patientOrigin}/?embed=1`);
   const [reloadKey, setReloadKey] = useState(0);
@@ -101,13 +104,13 @@ export function StageView() {
         "threads",
       ).find((t) => t.accession === heroAccession);
       const thread = existing ?? (await createHero(auth, personas[0]));
-      setViewerSrc(`${viewerOrigin}/openpacs`);
+      setViewerSrc(heroViewerUrl);
       setClinicianSrc(`${clinicianOrigin}/?thread_id=${part(thread.thread_id)}&embed=1`);
       setPatientSrc(`${patientOrigin}/?embed=1`);
       setReloadKey((k) => k + 1);
       setStatus("Case A ready");
     } catch (e) {
-      setViewerSrc(`${viewerOrigin}/openpacs`);
+      setViewerSrc(heroViewerUrl);
       setClinicianSrc(`${clinicianOrigin}/?accession=${part(heroAccession)}&embed=1`);
       setPatientSrc(`${patientOrigin}/?embed=1`);
       setReloadKey((k) => k + 1);
@@ -144,7 +147,7 @@ export function StageView() {
             {chaosOffline ? "Chaos Offline" : "Live AI"}
           </button>
           <div className="stage-links" aria-label="Standalone app links">
-            <a href={`${viewerOrigin}/openpacs`} target="_blank" rel="noreferrer">
+            <a href={heroViewerUrl} target="_blank" rel="noreferrer">
               :3000
             </a>
             <a href={`${clinicianOrigin}/`} target="_blank" rel="noreferrer">

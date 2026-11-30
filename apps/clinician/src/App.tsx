@@ -283,7 +283,7 @@ function Session({
   };
   const nav: [string, string, string, string][] = [
     ["Inbox", withEmbed("/"), "inbox", "Clinical Inbox"],
-    ["Level 0 Lookup", withEmbed("/?accession=" + heroAccession), "lookup", "Accession Lookup"],
+    ["Lookup", withEmbed("/?accession=" + heroAccession), "lookup", "Accession Lookup"],
     ["Navigator", withEmbed("/?view=navigator"), "navigator", "Navigator"],
     ["Agents", withEmbed("/?view=directory"), "agents", "Agent Directory"],
   ];
