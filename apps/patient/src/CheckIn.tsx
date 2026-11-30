@@ -157,13 +157,21 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
       if (controller.signal.aborted) return;
       const errCode = record(body.error).code;
       if (body.emergency === true || body.emergency_now === true) { openEmergency(); setServerPaused(true); setQuestion(""); return; }
-      if (body.circuit_breaker_open === true || body.possible_red_flag === true) {
+      const redFlagPause = body.possible_red_flag === true || Boolean(body.confirm_item)
+        || body.companion_banner === COMPANION_BANNERS.paused_emergency;
+      const chaosOff = body.chaos_offline === true || body.llm_chaos_offline === true
+        || res.status === 503 || errCode === "LLM_CHAOS_OFFLINE";
+      if (redFlagPause) {
         setServerPaused(true); setCompanionHistory([]); setQuestion("");
         if (body.confirm_item) setConfirm("server:companion");
         return;
       }
-      if (body.chaos_offline === true || body.llm_chaos_offline === true || res.status === 503 || errCode === "LLM_CHAOS_OFFLINE") {
+      if (chaosOff) {
         setServerOffline(true); setCompanionHistory([]); return;
+      }
+      if (body.circuit_breaker_open === true) {
+        setServerPaused(true); setCompanionHistory([]); setQuestion("");
+        return;
       }
       if (res.status === 403) return onAccess(403);
       const answerText = typeof body.answer === "string" ? body.answer : typeof body.reply === "string" ? body.reply : "";

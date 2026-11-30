@@ -249,6 +249,17 @@ test("companion drawer mutes on server circuit_breaker_open or chaos_offline", a
   await until(() => serverOfflineWithBreaker.text().includes(COMPANION_BANNERS.offline));
   assert.ok(!serverOfflineWithBreaker.text().includes(COMPANION_BANNERS.paused_emergency));
   assert.equal(serverOfflineWithBreaker.$("#question"), null);
+
+  const midSessionChaosWithBreaker = handset(t, { initial: { verified: true }, handler: path =>
+    path.endsWith("/companion") ? {
+      json: { circuit_breaker_open: true, chaos_offline: true, companion_banner: COMPANION_BANNERS.offline, discloses_result: false },
+    } : undefined });
+  await until(() => midSessionChaosWithBreaker.$("#question"));
+  await midSessionChaosWithBreaker.input("#question", "Where is the clinic entrance?");
+  midSessionChaosWithBreaker.button("Ask a question").click();
+  await until(() => midSessionChaosWithBreaker.text().includes(COMPANION_BANNERS.offline));
+  assert.ok(!midSessionChaosWithBreaker.text().includes(COMPANION_BANNERS.paused_emergency));
+  assert.equal(midSessionChaosWithBreaker.$("#question"), null);
 });
 
 test("bare home route renders Patient Care Portal 2x3 tiles, updates feed and Cures-aligned results notice", async t => {

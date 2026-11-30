@@ -10,7 +10,7 @@
  * and :8888/fhir (WintEHR HAPI) under a strict 4:15 (255s) stage budget.
  */
 import { randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
 import { dirname, resolve } from 'node:path';
@@ -20,6 +20,23 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
 const require = createRequire(resolve(ROOT, 'tests/e2e/package.json'));
 const { chromium } = require('@playwright/test');
+
+function readDotenvValue(key) {
+  const envPath = resolve(ROOT, '.env');
+  if (!existsSync(envPath)) return '';
+  for (const raw of readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#') || !line.includes('=')) continue;
+    const idx = line.indexOf('=');
+    if (line.slice(0, idx).trim() !== key) continue;
+    return line.slice(idx + 1).trim().replace(/^['"]|['"]$/g, '');
+  }
+  return '';
+}
+
+const PUBLIC_PATIENT_BASE_URL = (
+  process.env.PUBLIC_PATIENT_BASE_URL || readDotenvValue('PUBLIC_PATIENT_BASE_URL') || 'http://localhost:3200'
+).replace(/\/$/, '');
 
 const URLS = {
   viewer: (process.env.VIEWER_URL || 'http://127.0.0.1:3000').replace(/\/$/, ''),
@@ -190,7 +207,14 @@ async function main() {
 
       const qr = viewerPage.getByRole('link', { name: /check.in|patient link/i });
       await qr.waitFor({ state: 'visible', timeout: 10_000 });
-      patientPath = new URL(await qr.getAttribute('href'), URLS.patient).pathname;
+      const qrHref = await qr.getAttribute('href');
+      if (!qrHref) throw new Error('OHIF patient QR link missing href');
+      const qrUrl = new URL(qrHref);
+      const expectedQrOrigin = new URL(PUBLIC_PATIENT_BASE_URL).origin;
+      if (qrUrl.origin !== expectedQrOrigin) {
+        throw new Error(`OHIF patient QR href origin "${qrUrl.origin}" != PUBLIC_PATIENT_BASE_URL origin "${expectedQrOrigin}"`);
+      }
+      patientPath = qrUrl.pathname;
 
       await clinicianPage.goto(`${URLS.clinician}/?thread_id=${encodeURIComponent(threadId)}`);
       if (opts.mode === 'chaos') {
