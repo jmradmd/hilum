@@ -356,9 +356,9 @@ function caseD() {
       sync: { scroll: true, voi: false },
       layout: { rows: 2, columns: 2 },
       viewports: ['current', 'prior'].flatMap((study) =>
-        ['arterial', 'portal'].map((phase) => ({
+        [['arterial'], ['portal', 'venous']].map((tokens) => ({
           study,
-          match: { modality: 'MR', plane: 'axial', description_tokens: [phase] },
+          match: { modality: 'MR', plane: 'axial', description_tokens: tokens },
           voi: 'series_default',
         })),
       ),
@@ -381,8 +381,19 @@ test('Case D hangs and captures current and prior arterial and portal series', a
   assert.deepEqual(state.sync, { scroll: true, voi: false });
   assert.deepEqual(state.viewports.map((pane) => [pane.image.study_instance_uid, pane.series_instance_uid]),
     expected.map((series) => [series.StudyInstanceUID, series.SeriesInstanceUID]));
-  assert.deepEqual(await succeeds(viewer, request('openpacs.captureHangingProtocol')), {
-    protocol: { ...protocol, name: 'Current layout' },
+  const captured = await succeeds(viewer, request('openpacs.captureHangingProtocol'));
+  assert.deepEqual(captured, {
+    protocol: {
+      ...protocol,
+      name: 'Current layout',
+      viewports: ['current', 'prior'].flatMap((study) =>
+        ['arterial', 'portal'].map((phase) => ({
+          study,
+          match: { modality: 'MR', plane: 'axial', description_tokens: [phase] },
+          voi: 'series_default',
+        })),
+      ),
+    },
     slots,
   });
   assert.equal(viewer.undoDepth(), 1);

@@ -57,14 +57,12 @@ export function presetProtocol(name: string, linked = false): Protocol {
   };
 }
 function matchesSlot(d, slot: Slot) {
+  const tokens = slot.match.description_tokens ?? [];
+  const description = String(field(d, 'SeriesDescription') ?? '').toLowerCase();
   return (
     field(d, 'Modality') === slot.match.modality &&
     plane(d) === slot.match.plane &&
-    (slot.match.description_tokens ?? []).every((token) =>
-      String(field(d, 'SeriesDescription') ?? '')
-        .toLowerCase()
-        .includes(token.toLowerCase())
-    )
+    (!tokens.length || tokens.some((token) => description.includes(token.toLowerCase())))
   );
 }
 function samePatient(sets: any[], patient: string) {
