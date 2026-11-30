@@ -4,7 +4,7 @@ Copy-paste source for the hackathon.rsna.org project portal.
 
 **How to use:** copy only the text inside each fenced block. Budgets are team targets sized for typical portal fields; the measured count sits next to each budget. If the portal enforces a smaller limit, use the shorter variant where one is given.
 
-**Source of truth:** `v0.2.0`, https://github.com/jmradmd/hilum. No figure below is estimated.
+**Source of truth:** the current staging build on the `v0.2.0` tagged baseline, https://github.com/jmradmd/hilum. `main` is held at `v0.2.0` until the final tag; no newer tag exists yet. No figure below is estimated; the Section 9 receipts are the `v0.2.0` baseline figures.
 
 ---
 
@@ -46,12 +46,12 @@ Hilum is an open-source protocol for role-specific clinical AI assistants that s
 
 ### 3b. Elevator Pitch
 
-Budget: 150 words or fewer (measured: 134 words).
+Budget: 150 words or fewer (measured: 137 words).
 
 ```text
 DICOM made medical imaging scanner-agnostic. FHIR made medical records EMR-agnostic. Hilum makes clinical AI app-agnostic, LLM-agnostic, and institution-agnostic — an open-source, infinite-role protocol for generating role-specific agentic personal assistants for healthcare, and OpenPACS is the live end-to-end proof running across Orthanc/OHIF, WintEHR, SIIM, and a real patient phone.
 
-In our demo, a synthetic patient five days after knee replacement has an outpatient DVT. The radiologist's agent and the ordering provider's agent exchange signed, evidence-checked answers. With AI switched off, the patient reports chest pain, her phone shows "Call 911 now" instantly, and a named MD acknowledges the escalated Category 1 finding. The Joint Commission documentation sentence writes itself from the verified acknowledgment. Nobody typed it, and no AI wrote it.
+In our demo, a synthetic patient five days after knee replacement has an outpatient DVT. The radiologist's agent and the ordering provider's agent exchange signed, evidence-checked answers in both directions. With AI switched off, the patient reports chest pain, her phone shows "Call 911 now" instantly, and a named MD acknowledges the escalated Category 1 finding. The Joint Commission documentation sentence writes itself from the verified acknowledgment. Nobody typed it, and no AI wrote it.
 
 Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them.
 ```
@@ -81,37 +81,25 @@ We map the loop to four failure points. This is our design framing; we cite only
 
 ## 5. Solution: DICOM -> FHIR -> Hilum + OpenPACS + 7-Family Role Hierarchy
 
-Budget: 300 words or fewer (measured: 290 words).
+Budget: 300 words or fewer (measured: 295 words).
 
 ```markdown
-DICOM standardized the image. FHIR standardized the record. Hilum standardizes the clinical AI agent: a signed, role-aware message protocol (contract version 1.1.0, closed JSON schemas) that any app, any model and any institution can speak.
+DICOM standardized the image. FHIR standardized the record. Hilum standardizes the clinical AI agent: a signed, role-aware message protocol (contract 1.1.0, closed JSON schemas) that any app, any model and any institution can speak.
 
-OpenPACS is the live proof. A radiologist sends a Category 2 finding from inside OHIF. The ordering provider's agent, holding FHIR tools only, answers medication questions directly from the chart. For imaging questions it makes one signed peer hop to the radiologist's agent, which alone holds DICOMweb and viewer tools. Models only draft. A deterministic grounding gate re-fetches every cited record before anything is signed.
+OpenPACS is the live proof across four synthetic cases (A to D). A radiologist sends a Category 2 finding from inside OHIF. Signed A2A runs both ways. Provider to radiologist: the ordering provider's agent holds FHIR tools only, so it makes one signed peer hop to the radiologist's agent, which alone holds DICOMweb, to verify key images. Radiologist to provider: before finalizing a finding, the radiologist asks chart questions in plain English from the OpenPACS Assistant, and the provider's agent answers over one signed hop. Models only draft. A deterministic grounding gate re-fetches every cited record before signing.
 
-On the patient's phone, a symptom check and a 34-term free-text screen run before any model. Chest pain shows "Call 911 now" on the device, a non-diagnostic dispatcher card, and pauses the assistant. The finding escalates to Category 1 atomically. A named MD acknowledges; separate human approvals then release a nearest-ER instruction and sign a CTA PE draft that carries the patient's contrast allergy, read back live from WintEHR.
+On the patient's phone, a symptom check and a 34-term free-text screen run before any model. Tapping chest pain shows "Call 911 now" in under 10 ms with a non-diagnostic dispatcher card, and the companion circuit breaker opens. Typed red flags first ask the patient to confirm. The finding escalates to Category 1 atomically. A named MD acknowledges; separate human approvals release a nearest-ER instruction and sign a CTA PE draft carrying her contrast allergy, read back live from WintEHR.
 
-Hilum is not a DVT tool. It is a role protocol with seven families:
+Beyond DVT, Hilum ships 20 subspecialty harnesses across 7 role families (28 registry YAML files): Radiologist (Abdominal, Chest, Neuro, MSK, IR, Breast, protocoling built in); MD/DO and NP/PA (ED, Hospitalist, Ortho, Oncology, PCP); Radiology Technologist (CT, US, MRI, X-Ray/Fluoro); Scheduler; Care Coordinator/Navigator; Patient/Proxy. Roles are registry data.
 
-| Family | Harnesses |
-| :--- | :--- |
-| Radiologist | Abdominal, Chest, Neuro, MSK, IR, Breast (protocoling built into every radiologist harness) |
-| MD / DO | ED, Hospitalist, Ortho, Oncology, PCP |
-| NP / PA | By specialty |
-| Radiology Technologist | CT, US, MRI, X-Ray/Fluoro |
-| Scheduler | Scheduling |
-| Patient Care Coordinator / Navigator | Care coordination and navigation |
-| Patient / Patient Proxy | Patient, proxy |
-
-Roles are registry data (roles.json); new agents plug in through one AgentRuntime method.
-
-Built for community, rural, and low-resource global health systems (LMICs): unlike multi-million-dollar proprietary AI suites, Hilum is Apache-2.0 vendor-neutral on free Orthanc/OHIF and FHIR/HL7v2, runs small local models when cloud APIs are costly or restricted, holds <10 ms safety offline, and needs no patient app.
+Built for community, rural and low-resource global health systems (LMICs): Hilum is Apache-2.0 and vendor-neutral on free Orthanc/OHIF and FHIR/HL7v2, runs small local models, keeps its deterministic safety path working offline, and needs no patient app.
 ```
 
 ---
 
 ## 6. Technical Architecture & Interoperability
 
-Budget: 400 words or fewer (measured: 354 words).
+Budget: 400 words or fewer (measured: 362 words).
 
 ```markdown
 Services (OpenPACS and Hilum host ports bind to 127.0.0.1 by default, except the patient app):
@@ -122,8 +110,8 @@ Services (OpenPACS and Hilum host ports bind to 127.0.0.1 by default, except the
 | 3100 | Clinician Inbox | Daylight PWA; Inbox, Level 0 accession lookup, Navigator and 7-family Agent Directory |
 | 3200 | Patient Care Portal | Mobile check-in; DOB verification; offline outbox |
 | 8100 | Hilum relay | Signed thread store, policy, append-only audit; zero LLM imports |
-| 8110 | Radiologist agent | DICOMweb, 3 trimmed guidelines, viewer tools and unsigned DICOM SR TID-1500 |
-| 8120 | Ordering provider agent | FHIR/EHR tools only |
+| 8110 | Radiologist agent | DICOMweb, 3 trimmed guidelines, viewer tools and unsigned DICOM SR TID-1500; asks the chart via signed A2A from the OpenPACS Assistant |
+| 8120 | Ordering provider agent | FHIR/EHR tools only; answers the radiologist's signed chart questions |
 | 8130 | Viewer bridge WS | Schema-validated openpacs.viewer/1 WebSocket bridge (Wave 2 profile) |
 | 8140 | Patient gateway | Deterministic red-flag screen; zero LLM imports (fenced Wave 2 companion) |
 | 8150 | ASR sidecar | Offline faster-whisper-base.en int8 dictation (RAM-only, WAV/WebM/MP4) |
@@ -149,7 +137,7 @@ Wire: Ed25519-signed JSON envelopes over RFC 8785 JCS canonicalization; distinct
 
 ## 7. Clinical Safety Invariants & Regulatory Posture
 
-Budget: 350 words or fewer (measured: 334 words).
+Budget: 350 words or fewer (measured: 333 words).
 
 ```markdown
 Regulatory status: Not FDA-cleared — research and evaluation use. Every surface carries this notice. All demo data is synthetic.
@@ -172,10 +160,10 @@ Cures Act scope: discloses_result: false scopes our emergency check-in/911 triag
 
 ## 8. Zero-Real-PHI & Open-Data Attestation
 
-Budget: 200 words or fewer (measured: 128 words).
+Budget: 200 words or fewer (measured: 147 words).
 
 ```markdown
-- No real patient data. All charts are synthetic (for example, Maribel SYNTHETIC-CASEA, MRN SYN-MRN-000001). Every clinician and patient surface shows a SYNTHETIC DATA badge.
+- No real patient data. All four enriched charts are synthetic: Case A Maribel (outpatient DVT to PE), Case B Desmond (critical PE), Case C Corinne (adrenal incidentaloma), Case D Leonard (multiphasic liver MRI). Every clinician and patient surface shows a SYNTHETIC DATA badge.
 - Imaging is synthetic or public de-identified datasets only (ThrombUS+, FUMPE, Adrenal-ACC-Ki67-Seg, TCGA-LIHC via TCIA). Orthanc holds 1,046 DICOM instances across 8 studies. All 1,155 prepared instances were audited for burned-in pixel PHI, with 0 found.
 - SIIM compliance: the SIIM hackathon FHIR and DICOMweb endpoints are accessed at 10 requests per second or less. We never scan, crawl, fuzz or load-test SIIM.
 - Secrets: generated .env files and signing keys stay local and git-ignored. gitleaks reports 0 findings.
@@ -186,7 +174,7 @@ Budget: 200 words or fewer (measured: 128 words).
 
 ## 9. Verification & Reproducibility
 
-Budget: 300 words or fewer (measured: 211 words).
+Budget: 300 words or fewer (measured: 208 words).
 
 ````markdown
 Three-command quickstart (local Docker Compose v2 host):
@@ -201,7 +189,7 @@ Explicit Compose equivalent: docker compose -f docker-compose.yml -f docker-comp
 
 Model modes: DEMO_MODE=live (configured provider), replay (primary offline fallback, zero inference), or local (optional on-premises Ollama/vLLM/MLX); switchable in under 15 s. LLM_CHAOS_OFFLINE=1 turns every model call off to prove the deterministic safety path.
 
-v0.2.0 verification:
+v0.2.0 baseline verification (staging additions since v0.2.0 are re-measured at the next tag):
 
 | Check | Result |
 | :--- | :--- |
@@ -239,5 +227,6 @@ Regulatory: Not FDA-cleared — research and evaluation use.
 
 - [ ] `v0.2.0` is tagged and pushed, and `https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0` resolves cleanly.
 - [ ] Every Wave 2 capability named above (Whisper ASR `:8150`, bridge `:8130`, navigator `:8160`, adapters `:8170`/`:2575`, CDS Hooks, SMART, SIIM, MIRA, FHIRcast, IID, DICOM SR TID-1500) is verified on staging before submission.
-- [ ] Verification metrics re-confirmed against the integration owner's final `v0.2.0` staging receipts.
+- [ ] Verification metrics re-confirmed against the integration owner's final staging receipts. Do not cite a newer tag until it is created and pushed; `main` is held at `v0.2.0`.
+- [ ] Cases A to D and bidirectional signed A2A (key-image verification and pre-finding chart Q&A) verified on staging.
 - [ ] No field pasted with a placeholder or an unmeasured number.

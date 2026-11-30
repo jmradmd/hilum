@@ -4,7 +4,7 @@ Synthetic, research and evaluation use only.
 
 Companion to [`JUDGE_QA_ARSENAL.md`](JUDGE_QA_ARSENAL.md). That file covers the product and the build. This file covers the questions a radiology chair, a CMIO or a risk officer asks in the 2-minute Q&A.
 
-How to use it: say the **20-second answer** out loud. Reach for the **backup** bullets only if the judge pushes. Every patient and clinician named here is synthetic: Maribel Rivera (patient, 68, five days after a right knee replacement), Dr. Marcus Chen (radiologist), Dr. Patel (ordering clinician).
+How to use it: say the **20-second answer** out loud. Reach for the **backup** bullets only if the judge pushes. Every patient and clinician named here is synthetic: Maribel Rivera (patient, 68, five days after a right knee replacement), Dr. Marcus Chen (radiologist), Dr. Elena Rostova, MD (ordering clinician).
 
 Citation rule: every source below was checked to exist and say what we say. Repo facts point to files in this repo. Nothing here is legal advice.
 
@@ -20,7 +20,7 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 **Backup**
 
-- Since January 1, 2026, hospital accreditation uses National Performance Goals. Critical results now sit under **NPG.01.02.01** (formerly **NPSG.02.03.01**). The elements are the same: written procedures defining critical results, by whom and to whom they are reported, the acceptable time, and evaluation of timeliness.
+- The Joint Commission requirement for critical results is **NPSG.02.03.01** (report critical results of tests and diagnostic procedures on a timely basis). Its elements: written procedures defining critical results, by whom and to whom they are reported, the acceptable time, and evaluation of timeliness.
 - Category definitions, recipients and timers live in hospital-owned config (`config/guidelines/acr-actionable-findings-2014.yaml`, `config/institution.yaml`), not in vendor code.
 - Each acknowledgment is an Ed25519-signed envelope in a hash-chained audit log, so the timeliness evidence is tamper-evident.
 
@@ -28,7 +28,7 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 **20-second answer**
 
-> "Only a named, licensed ordering or covering clinician: an MD, DO, NP or PA. When Dr. Chen phones Dr. Patel, that call is logged as result communicated, which does not close anything. Closure happens when Dr. Patel acknowledges under his own credential. A navigator, a scheduler or the AI can never close a critical result, and a new Category 1 always needs its own acknowledgment."
+> "Only a named, licensed ordering or covering clinician: an MD, DO, NP or PA. When Dr. Chen phones Dr. Rostova, that call is logged as result communicated, which does not close anything. Closure happens when Dr. Rostova acknowledges under her own credential. A navigator, a scheduler or the AI can never close a critical result, and a new Category 1 always needs its own acknowledgment."
 
 **Backup**
 
@@ -40,7 +40,7 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 **20-second answer**
 
-> "The clock does not care whether anyone is awake. If Dr. Patel does not acknowledge in time, the system steps to the covering clinician, then to the department on-call, on server-side timers. Every step is logged. Nobody has to remember to call again, and the radiologist can see exactly where the result is sitting."
+> "The clock does not care whether anyone is awake. If Dr. Rostova does not acknowledge in time, the system steps to the covering clinician, then to the department on-call, on server-side timers. Every step is logged. Nobody has to remember to call again, and the radiologist can see exactly where the result is sitting."
 
 **Backup**
 
@@ -80,7 +80,7 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 **20-second answer**
 
-> "That is exactly where the loop breaks, so we made ownership explicit. Dr. Patel acknowledges and orders the follow-up. The navigator then tracks it to completion, books it, and clears barriers like transport. The item stays open until the follow-up exam is done, and if the patient no-shows, it comes back to a human."
+> "That is exactly where the loop breaks, so we made ownership explicit. Dr. Rostova acknowledges and orders the follow-up. The navigator then tracks it to completion, books it, and clears barriers like transport. The item stays open until the follow-up exam is done, and if the patient no-shows, it comes back to a human."
 
 **Backup**
 
@@ -108,7 +108,7 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 **20-second answer**
 
-> "It tells her the truth about the process, not the diagnosis. Something like: your care team has your results and will go over them with you; would you like me to message them now? If she mentions chest pain or trouble breathing in the same sentence, the 911 screen fires first, before any AI reply."
+> "It tells her the truth about the process, not the diagnosis. Something like: your care team has your results and will go over them with you; would you like me to message them now? If she types chest pain or trouble breathing in the same sentence, the assistant pauses before any AI reply and asks her to confirm the emergency symptoms; one tap on "Yes, get emergency help" brings up "Call 911 now"."
 
 **Backup**
 
@@ -136,13 +136,13 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 **20-second answer**
 
-> "Because there is nothing clever in it. It is a fixed list of red-flag terms, checked on the phone in under 10 milliseconds, before any AI sees the message. If it matches, the screen says call 911 and the AI stays off. No model, no network, no guessing. It is the same idea as a hard-wired interlock on a scanner."
+> "Because there is nothing clever in it. Tap a red-flag symptom and "Call 911 now" is on screen in under 10 milliseconds, decided on the phone. Typed words are checked against a fixed list of red-flag terms before any AI sees them. A match pauses the assistant and asks her to confirm; "Yes, get emergency help" brings up "Call 911 now". No model, no network, no guessing. It is the same idea as a hard-wired interlock on a scanner."
 
 **Backup**
 
 - 34-term normalized red-flag screen with negation suppression off (so "no chest pain" still trips it; we accept false alarms over misses).
 - The patient gateway code is kept free of LLM and outbound HTTP imports by rule (`AGENTS.md`).
-- A match opens the companion circuit breaker immediately.
+- A free-text match opens the companion circuit breaker immediately and shows the confirmation question (`pe.symptom_confirm`: "You mentioned symptoms that could be urgent..."). "Yes, get emergency help" mounts "Call 911 now"; "No" keeps the clinician review timer running. The same list is screened again at the patient gateway before any companion call.
 
 ### Q11. What if the AI or the network dies in the middle of a critical result?
 
@@ -176,7 +176,7 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 **20-second answer**
 
-> "Because it does the paperwork they hate. Dr. Patel gets the finding, the key images, and a drafted order and patient instructions, already filled in. He reviews and signs. One tap acknowledges, and the documentation sentence is written for him. We are taking work off his plate, not adding a new portal."
+> "Because it does the paperwork they hate. Dr. Rostova gets the finding, the key images, and a drafted order and patient instructions, already filled in. She reviews and signs. One tap acknowledges, and the documentation sentence is written for her. We are taking work off her plate, not adding a new portal."
 
 **Backup**
 
@@ -216,7 +216,7 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 ## Sources
 
-- The Joint Commission. National Performance Goals, Hospital Program, effective January 1, 2026: NPG.01.02.01, report critical results of tests and diagnostic procedures on a timely basis (formerly NPSG.02.03.01).
+- The Joint Commission. National Patient Safety Goals, Hospital Program: NPSG.02.03.01, report critical results of tests and diagnostic procedures on a timely basis.
 - Larson PA, Berland LL, Griffith B, Kahn CE Jr, Liebscher LA. Actionable findings and the role of IT support: report of the ACR Actionable Reporting Work Group. *J Am Coll Radiol* 2014;11(6):552-558.
 - American College of Radiology. ACR Practice Parameter for Communication of Diagnostic Imaging Findings (revised 2020).
 - Mashar M, et al. Radiology communication errors, single-center analysis of 285 incident reports. *J Am Coll Radiol* 2025.
