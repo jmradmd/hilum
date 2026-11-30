@@ -1076,7 +1076,7 @@ p code {
   display: flex;
   align-items: stretch;
   gap: 12px;
-  padding: 10px 12px;
+  padding: 8px 12px 4px;
   overflow: hidden;
 }
 
@@ -1258,21 +1258,19 @@ p code {
   border-color: #BFDBFE;
 }
 
-/* Floating pane dock, bottom right. */
+/* Bottom-right pane dock row (never overlaps embedded phone bottom nav). */
 .stage-dock {
-  position: fixed;
-  right: 14px;
-  bottom: 14px;
-  z-index: 50;
+  align-self: flex-end;
+  flex: 0 0 auto;
+  margin: 0 12px 6px auto;
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 4px;
+  padding: 3px 5px;
   border-radius: 100px;
   border: 1px solid #CBD5E1;
-  background-color: rgb(255 255 255 / 0.94);
-  box-shadow: 0 8px 24px rgb(15 23 42 / 0.16);
-  backdrop-filter: blur(8px);
+  background-color: #FFFFFF;
+  box-shadow: 0 4px 12px rgb(15 23 42 / 0.08);
   font-size: 11px;
   white-space: nowrap;
 }
