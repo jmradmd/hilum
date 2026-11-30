@@ -31,7 +31,7 @@ async function timeEmergencyInsertion(page: Page) {
   return page.evaluateHandle(() => {
     const state = { elapsed: null as number | null };
     let tap: number | undefined;
-    const capture = (event: MouseEvent) => { tap = event.timeStamp; };
+    const capture = () => { tap = performance.now(); };
     document.addEventListener('click', capture, { capture: true, once: true });
     const observer = new MutationObserver(() => {
       if (tap === undefined || !document.querySelector('.emergency')) return;
