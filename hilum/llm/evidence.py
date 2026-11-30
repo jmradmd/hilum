@@ -204,7 +204,12 @@ async def verify_evidence(draft, thread_id, traces, fhir_reader, imaging_reader,
             require(any(not frame or (uid == r.get("sop_instance_uid") and r.get("frame") == int(frame[1]))
                         for r in matches), "unbound narrative imaging reference")
     claims_no_active_anticoagulant = any(
-        re.search(r"\bno\s+active\s+anticoagulant\b", text, re.I) for text in narratives
+        re.search(
+            r"\b(?:no\s+active\s+anticoagul\w*|not\s+(?:on|taking)\s+(?:an?\s+)?anticoagul\w*)\b",
+            text,
+            re.I,
+        )
+        for text in narratives
     )
     complete_med_search_verified = False
     for ref in refs["fhir_refs"]:

@@ -61,6 +61,25 @@ async def test_unsearched_anticoagulant_absence_claim_fails_closed():
     refs = await verify_evidence(draft, str(uuid4()), AgentTraceRecorder(None), fhir_reader_with_search, None, None)
     assert "Patient/syn-patient-casea" in refs
 
+    # Broader phrasing ("not on anticoagulation" / "not taking an anticoagulant") also requires complete search (#119).
+    for phrasing in ("Patient is not on anticoagulation.", "Patient is not taking an anticoagulant."):
+        draft_alt = UnsignedTurnDraft(
+            "answer",
+            {"text": phrasing, "answered_by": "agent_proposed"},
+            {"scope": "clinical_only"},
+            ["MedicationRequest/syn-medreq-enoxaparin"],
+            [],
+            [],
+            None,
+            [],
+            str(uuid4()),
+            "test",
+            "test",
+            "native",
+        )
+        with pytest.raises(ValueError, match="complete active medication search"):
+            await verify_evidence(draft_alt, str(uuid4()), AgentTraceRecorder(None), fhir_reader_no_search, None, None)
+
 
 def test_scrub_volatile_fields_normalizes_envelope_crypto_and_trace_keys():
     payload = (
