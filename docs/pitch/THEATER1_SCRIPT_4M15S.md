@@ -4,7 +4,7 @@
 | :--- | :--- |
 | Speaker | Jake Mandel, MD |
 | Venue | RSNA Chicago, Theater 1, Microsoft Teams screen share |
-| Build | `v0.2.0` (repo: https://github.com/jmradmd/hilum) |
+| Build | Current staging build on the `v0.2.0` tagged baseline (repo: https://github.com/jmradmd/hilum). `main` is held at `v0.2.0` until the final tag; no newer tag exists yet. |
 | Story | One synthetic patient, one accession: Maribel SYNTHETIC-CASEA, `SYN-ACC-A001` |
 | Hard stop | 4:15 scripted + 0:45 buffer = 5:00 |
 
@@ -27,6 +27,7 @@
 - [ ] Environment: `APP_PROFILE=demo`, `DEMO_SAFE_DIAL=1` (the patient app refuses to start with `DEMO_SAFE_DIAL=1` outside `APP_PROFILE=demo`), `DEMO_MODE=live`, `LLM_CHAOS_OFFLINE=0` at curtain.
 - [ ] `PUBLIC_PATIENT_BASE_URL` points at a host a phone on the venue network can reach, so the QR (`PUBLIC_PATIENT_BASE_URL/l/<token>`) actually scans.
 - [ ] PHI egress: `.env.example` and `hilum/llm/egress.py` default `OPENPACS_PHI_EGRESS_ALLOW=ollama,vllm,mlx`, blocking cloud providers unless explicitly opted in (`scripts/gen_env.py` enables cloud providers only for local `APP_PROFILE=demo` evaluation on synthetic data). Confirm `DEMO_MODE=replay` (primary offline fallback, zero GPU/Ollama warm requirement) is tested and ready (<15 s switch); `DEMO_MODE=local` (Ollama/vLLM/MLX) is optional.
+- [ ] `/stage` switcher is on `Case A · Maribel` (not Case B, C or D) before curtain.
 - [ ] Fresh run thread for `SYN-ACC-A001`. On a repeat run, confirm the Level 0 Case dropdown selects the active run thread.
 - [ ] WintEHR `:3400` loads Maribel; HAPI `:8888/fhir` answers.
 - [ ] `http://127.0.0.1:8100/v1/audit/verify` returns `"ok": true` (baseline before curtain).
@@ -39,8 +40,8 @@
 
 - Chrome, one window, named `RSNA Demo` (Window > Name Window), at least 1600 px wide (the Playwright 5-beat suite runs at 1600 x 960).
 - **Left pane, `:3000` OpenPACS:** OHIF v3 on `SYN-ACC-A001` with the 420 px dark-slate sidebar. Tabs: Assistant, Report, Send finding. Chaos toggle visible and reading "Chaos off".
-- **Center pane, `:3100` Clinician Inbox:** daylight theme (`#F8F9FA`, `#FFFFFF`, `#1D4ED8`). Medication and Imaging preset buttons visible. Agent trace drawer closed.
-- **Right pane, `:3200` patient app:** mobile width, sitting on the date-of-birth check. QR visible under the OpenPACS "Patient check-in link".
+- **Center pane, `:3100` Clinician Inbox:** daylight theme (`#F8F9FA`, `#FFFFFF`, `#1D4ED8`). Maribel's case open on the **Alert** tab. The case tabs run **Alert → Assistant → Action**: Alert holds the finding card, timer and Acknowledge Receipt; Assistant holds the Medication and Imaging presets and the agent trace drawer (closed); Action holds the ED instruction and order approvals.
+- **Right pane, `:3200` patient app:** mobile width, on the signed-in Patient Care Portal home ("Hi, Maribel") with the red "Start Urgent Symptom Check" button. This 1-tap portal path opens the active check-in with no DOB prompt. A scanned SMS/QR link (`/l/<token>`) is the unsigned-in path and asks for date of birth first. QR visible under the OpenPACS "Patient check-in link".
 - **One tab away, same window:** WintEHR `:3400`, HAPI `:8888/fhir` readback, `:8100/v1/audit/verify`, `:8100/v1/jwks`, GitHub compare page, uncut backup clip.
 - Browser zoom pre-tested so the Report tab sentence stays readable after Teams compression.
 
@@ -57,8 +58,8 @@
 | Pane | Must show |
 | :--- | :--- |
 | `:3000` | `SYN-ACC-A001` compression clip loaded, sidebar on Send finding, "Chaos off" |
-| `:3100` | Maribel case, Medication + Imaging presets, SYNTHETIC DATA badge |
-| `:3200` | Date-of-birth prompt, SYNTHETIC DATA badge |
+| `:3100` | Maribel case on the Alert tab (Assistant presets one tap away), SYNTHETIC DATA badge |
+| `:3200` | Portal home with "Start Urgent Symptom Check", SYNTHETIC DATA badge |
 
 ---
 
@@ -80,8 +81,8 @@ Pace target: about 150 spoken words per minute, with deliberate silence while th
 | Time | SAY | DO / on screen |
 | :--- | :--- | :--- |
 | 0:35 | "Dr. Marcus Chen, the radiologist, sends a Category 2 finding from inside the viewer." | `:3000` sidebar > Send finding > Category 2 > send. |
-| 0:42 | "It lands in front of the ordering provider, Dr. Elena Rostova, with an acknowledgment timer already running." | `:3100` finding card appears with timer. |
-| 0:50 | "Judges, your call. Medication or imaging?" | Pause up to 4 s. If no answer, choose Imaging. |
+| 0:42 | "It lands in front of the ordering provider, Dr. Elena Rostova, with an acknowledgment timer already running." | `:3100` Alert tab: finding card appears with timer. |
+| 0:50 | "Judges, your call. Medication or imaging?" | `:3100`: switch to the Assistant tab. Pause up to 4 s. If no answer, choose Imaging. |
 
 **Branch M: "Medication"** *(follow immediately with Imaging so both isolated agents sign live)*
 
@@ -103,7 +104,7 @@ Pace target: about 150 spoken words per minute, with deliberate silence while th
 
 | Time | SAY | DO / on screen |
 | :--- | :--- | :--- |
-| 1:18 | "Now the receipts." | Open the agent trace drawer on `:3100`. |
+| 1:18 | "Now the receipts." | Open the agent trace drawer on the `:3100` Assistant tab. |
 | 1:21 | "The model wrote a draft. It never held a signing key." | Highlight the streamed trace rows. |
 | 1:26 | "A deterministic gate re-fetched every record it cited, checked none was entered in error, and only then logged: grounding gate, UNLOCKED." | Highlight `grounding_gate: UNLOCKED`. |
 | 1:35 | "Two different Ed25519 keys. Question and answer, separately signed." | Highlight the two distinct `kid` values. |
@@ -115,13 +116,13 @@ Pace target: about 150 spoken words per minute, with deliberate silence while th
 | :--- | :--- | :--- |
 | 1:45 | "Now I turn the AI off. Every worker." | `:3000` sidebar: Chaos toggle to on. |
 | 1:49 | (silence) | Badge reads "AI offline — deterministic". |
-| 1:51 | "Maribel opens her link and confirms her date of birth." | `:3200`: enter `1958-03-14`, submit. |
+| 1:51 | "Maribel sees an urgent message from her care team and taps once." | `:3200`: tap "Start Urgent Symptom Check" (already signed in to her portal, so no DOB prompt). |
 | 1:55 | "She reports chest pain." | `:3200`: "Select any symptoms you have right now:" > tap Chest pain, submit. |
 | 1:58 | "'Call 911 now.' Under ten milliseconds, decided on the phone itself. No model, no round trip." | `:3200` shows "Call 911 now"; status goes "Alerting your care team..." then "Your care team has been alerted." Dial is intercepted on stage (`DEMO_SAFE_DIAL=1`). |
 | 2:04 | "One tap: 'Show / Read to 911 Dispatcher.' 68 female, knee replacement, chest pain, stopped blood thinner, contrast allergy. Never the unreleased DVT." | Tap the dispatcher button; card opens (`discloses_result: false`). |
 | 2:11 | "The assistant pauses itself." | Banner: "Assistant paused. Follow the emergency instructions above." |
-| 2:13 | "Her care team: Category 2 just became Category 1, atomically. The old timer is cancelled." | `:3100` card now Category 1, chest pain shown. |
-| 2:19 | "Dr. Elena Rostova, MD, acknowledges. AI still 100% off." | Acknowledge as Dr. Elena Rostova, MD. |
+| 2:13 | "Her care team: Category 2 just became Category 1, atomically. The old timer is cancelled." | `:3100` Alert tab: card now Category 1, chest pain shown. |
+| 2:19 | "Dr. Elena Rostova, MD, acknowledges. AI still 100% off." | `:3100` Alert tab: Acknowledge Receipt as Dr. Elena Rostova, MD. |
 | 2:24 | (silence) | `:3000` sidebar > Report tab. Zoom on the communication sentence. |
 | 2:28 | "This is the sentence you spend minutes on hold to write. Nobody typed it, and no AI wrote it." | Hold on the sentence. Do not talk over it. Silence until 2:40. |
 
@@ -131,7 +132,7 @@ The on-screen sentence is rendered from the frozen template: `Category {cat} fin
 
 | Time | SAY | DO / on screen |
 | :--- | :--- | :--- |
-| 2:40 | "Two separate human approvals, each bound to the exact version it approves." | `:3100` approvals panel. |
+| 2:40 | "Two separate human approvals, each bound to the exact version it approves." | `:3100`: switch to the Action tab (approvals). |
 | 2:45 | "First, the patient instruction. Paramedics first if she called 911; otherwise, go now to her nearest emergency room, Lakeside Memorial, resolved from her home address." | Approve the nearest-ER instruction. |
 | 2:55 | "Second, a signed CT angiogram for PE, drafted for the ED. It carries her active contrast allergy: IV premedication per institutional protocol, or consider a V/Q scan." | Show the contrast caution; sign the CTA PE draft. |
 | 3:06 | "Active order read back live from WintEHR's FHIR server. Not a mock." | One tab over: WintEHR / HAPI (`:8888/fhir`) active `ServiceRequest` readback (idempotent order ID/version, `basedOn` draft). Return. |
@@ -147,7 +148,7 @@ The on-screen sentence is rendered from the frozen template: `Category {cat} fin
 | 3:38 | "Audit verify walks an append-only SHA-256 chain Postgres refuses to rewrite. OK." | `:8100/v1/audit/verify` shows `"ok": true`. |
 | 3:42 | "Trace hashes bind every reasoning receipt — all in one public Chicago diff." | Point at `tr:<hash32>:<trig16>`, then GitHub `v0.1.0...v0.2.0` compare tab. |
 | 3:47 | "Also live now: Whisper dictation with undo, care navigator, CDS Hooks, SIIM, and DICOM SR." | Static list on screen; do not click. |
-| 3:54 | "Academic centers can buy multi-million-dollar AI suites; community, rural, and low-resource global health systems cannot. Hilum is Apache-2.0 on free Orthanc and OHIF, runs small local models, holds sub-ten-millisecond safety offline, and needs only a mobile web link." | Show Slide 5 Global Health / LMIC impact band (or hold on the 3-pane view). |
+| 3:54 | "Academic centers can buy multi-million-dollar AI suites; community, rural, and low-resource global health systems cannot. Hilum is Apache-2.0 on free Orthanc and OHIF, runs small local models, holds sub-ten-millisecond safety offline, and needs only a mobile web link." | Show Slide 6 (Academic → Rural → Global LMICs), or hold on the 3-pane view. |
 | 4:09 | "Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them. Thank you." | Return to the 3-pane view. Stop at 4:14 (`< 4:15`). |
 
 ---
@@ -158,7 +159,7 @@ Use only what the clock allows. Each block stands alone.
 
 | Remaining | Use |
 | :--- | :--- |
-| 45 s | Free-text red flag: on `:3200` tap "Explain in my own words" and type "my chest hurts". Say: "Typed words are screened before any model sees them. A red flag pauses the assistant and asks her to confirm the emergency symptoms." |
+| 45 s | Free-text red flag: on `:3200` tap "Explain in my own words", type "my chest hurts", tap "Send to care team". The phone screens the words before any model call, mutes the companion, and shows the confirmation question ("You mentioned symptoms that could be urgent..."). Tap "Yes, get emergency help" and "Call 911 now" mounts. Say: "Typed words are screened before any model sees them. A red flag pauses the assistant and asks her to confirm the emergency symptoms first." |
 | 30 s | Run the preset branch (Medication or Imaging) the judges did not pick. |
 | 20 s | Toggle Chaos off. Say: "AI back on. The safety path never needed it." |
 | 10 s | Repeat the anchor: "Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them." |
@@ -179,8 +180,8 @@ Decide in 3 seconds. Narrate over the fallback; never spend more than one senten
 
 | Symptom | Fix |
 | :--- | :--- |
-| QR will not scan | Use the `:3200` pane; it is the same patient link. |
-| Patient pane stuck on DOB | Re-enter `1958-03-14`. If still stuck, Tier 3 for Beat 3 only. |
+| QR will not scan | Use the `:3200` pane; tap "Start Urgent Symptom Check" for the same active check-in. |
+| Patient pane shows a DOB prompt (opened via `/l/<token>` instead of the portal) | Enter `1958-03-14`. If still stuck, Tier 3 for Beat 3 only. |
 | Judges pick nothing | Default to Imaging; it shows the peer hop. |
 | WintEHR tab slow | Show the HAPI `:8888/fhir` readback instead. |
 | `audit/verify` slow | Show the `tr:` key in the trace drawer and move on. |

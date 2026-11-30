@@ -92,8 +92,8 @@ html, body {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  font-size: 14px;
-  line-height: 18px;
+  font-size: 16px;
+  line-height: 20px;
   color: var(--ink-3);
   letter-spacing: 0.01em;
 }
@@ -200,13 +200,6 @@ html, body {
   color: var(--ink);
   max-width: 320px;
   text-wrap: balance;
-}
-.step-sub {
-  margin-top: 6px;
-  font-size: 18px;
-  font-weight: 500;
-  color: var(--ink-3);
-  letter-spacing: -0.01em;
 }
 .step-4 .label { color: var(--crimson); }
 
@@ -346,7 +339,7 @@ html, body {
 .s5-head .title { font-size: 48px; line-height: 1.12; }
 .stage-frame {
   margin: 20px 0 0;
-  height: 636px;
+  height: 608px;
   aspect-ratio: 16 / 9;
   padding: 0;
   border: 1px solid var(--rule);
