@@ -289,7 +289,7 @@ class SIIMClient(_Endpoints):
     def post_fhir_bundle(self, bundle_bytes: bytes) -> dict:
         count = len(transaction_refs(bundle_bytes))
         return _transaction_response(self._request(
-            "FHIR transaction", "POST", self.fhir_base, FHIR_JSON,
+            "FHIR transaction", "POST", f"{self.fhir_base}/", FHIR_JSON,
             content_type=FHIR_JSON, content=bundle_bytes,
         ), count)
 
@@ -361,7 +361,7 @@ class AsyncSIIMClient(_Endpoints):
     async def post_fhir_bundle(self, bundle_bytes: bytes) -> dict:
         count = len(transaction_refs(bundle_bytes))
         response = await self._request(
-            "FHIR transaction", "POST", self.fhir_base, FHIR_JSON, content_type=FHIR_JSON,
+            "FHIR transaction", "POST", f"{self.fhir_base}/", FHIR_JSON, content_type=FHIR_JSON,
             content=bundle_bytes,
         )
         return _transaction_response(response, count)

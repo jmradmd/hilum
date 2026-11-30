@@ -185,7 +185,7 @@ def test_bundle_limit_is_strict_and_every_entry_must_put_its_id(clock):
         client.post_fhir_bundle(valid)
     assert len(requests) == 1
     assert requests[0].method == "POST"
-    assert requests[0].url.path == "/fhir-r4"
+    assert requests[0].url.path == "/fhir-r4/"
     assert requests[0].content == valid
 
 
