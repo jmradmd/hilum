@@ -35,30 +35,7 @@ TEMPLATE = yaml.safe_load((ROOT / "config/question-library/core.v1.yaml").read_t
 
 
 def persistent_key(path, *, db_url=None, demo=False):
-    if db_url and demo:
-        try:
-            with psycopg.connect(db_url, connect_timeout=3) as conn:
-                conn.execute("SELECT pg_advisory_xact_lock(8110, 2)")
-                conn.execute(
-                    """CREATE TABLE IF NOT EXISTS relay_meta (
-                        key text PRIMARY KEY, value_json jsonb NOT NULL,
-                        updated_at timestamptz NOT NULL DEFAULT now()
-                    )"""
-                )
-                pair = Ed25519KeyPair.generate("radiologist-agent")
-                jwk = pair.private_jwk()
-                jwk["kid"] += "-" + sha256(jwk["x"].encode()).hexdigest()[:16]
-                conn.execute(
-                    "INSERT INTO relay_meta(key, value_json) VALUES ('radiologist_agent_demo_jwk', %s) ON CONFLICT DO NOTHING",
-                    (Jsonb(jwk),),
-                )
-                row = conn.execute(
-                    "SELECT value_json FROM relay_meta WHERE key='radiologist_agent_demo_jwk'"
-                ).fetchone()
-                if row:
-                    return Ed25519KeyPair.from_private_jwk(row[0])
-        except psycopg.Error as exc:
-            LOG.warning("Falling back to local demo signing key (%s)", type(exc).__name__)
+    # Keep signing keys isolated on the service's private filesystem rather than shared relay_meta.
     path = Path(path)
     if not path.exists():
         pair = Ed25519KeyPair.generate("radiologist-agent")
@@ -295,6 +272,8 @@ class RoleWorker:
         return rows
 
     async def submit(self, client, envelope):
+        if await self.turns.traces.is_chaos_offline():
+            return False
         try:
             await client.send_signed_envelope(envelope["thread_id"], envelope)
         except httpx.HTTPStatusError as exc:
