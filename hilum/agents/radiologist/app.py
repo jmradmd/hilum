@@ -137,7 +137,7 @@ def create_app(
                 http,
                 fhir=os.getenv("WINTEHR_FHIR_BASE", "") if fhir_base is None else fhir_base,
                 orthanc=os.getenv("ORTHANC_URL", "") if orthanc_url is None else orthanc_url,
-                seed_allowed=True,
+                seed_allowed=demo,
             )
             relay = Relay(http, relay_url, profile, transport)
             pair = keypair or persistent_key(
@@ -208,6 +208,8 @@ def create_app(
             ):
                 raise ValueError("Chart context differs from thread")
             patient, accession = thread["patient_ref"], thread["accession"]
+        elif not demo:
+            await state.relay.human(bearer)
         if not (patient or accession or req.study_instance_uid):
             accession = "SYN-ACC-A001"
         study = None
@@ -226,7 +228,9 @@ def create_app(
         return await state.hanging.interpret(req)
 
     @app.post("/r/v1/findings/draft")
-    async def finding(req: FindingRequest):
+    async def finding(req: FindingRequest, bearer: Bearer = None):
+        if not demo:
+            await state.relay.human(bearer)
         study = await state.sources.study(
             accession=req.accession, patient_ref=req.patient_ref, study_instance_uid=req.study_instance_uid
         )
