@@ -111,11 +111,14 @@ test('model outage preserves the phone emergency path and named Category 1 recei
     let releaseAnswers!: () => void;
     const hold = new Promise<void>((resolve) => { releaseAnswers = resolve; });
     const submitted: Route[] = [];
-    const stall = async (route: Route) => {
-      if (route.request().method() !== 'POST') return route.fallback();
+    const continuing: Promise<void>[] = [];
+    let held = true;
+    const stall = (route: Route) => {
+      if (!held || route.request().method() !== 'POST') return route.fallback();
       submitted.push(route);
-      await hold;
-      await route.continue();
+      const pending = hold.then(() => route.continue());
+      continuing.push(pending);
+      return pending;
     };
     await page.route(answerUrl, stall);
     try {
@@ -163,7 +166,9 @@ test('model outage preserves the phone emergency path and named Category 1 recei
       await expect(ems).not.toContainText(/\b(?:DVT|PE|diagnos\w*|deep vein thrombosis|pulmonary embol(?:ism|us))\b/i);
       await expectNoPatientJargon(page);
     } finally {
+      held = false;
       releaseAnswers();
+      await Promise.all(continuing);
       await page.unroute(answerUrl, stall);
     }
 
