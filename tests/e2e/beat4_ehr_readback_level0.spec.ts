@@ -78,8 +78,8 @@ test('Level 0 separately approves the ED instruction and signs a version-bound C
   const messages = () => getMessages(request, token, run.threadId);
   await page.goto(level0);
   await expect(page).toHaveURL(level0);
-  await expect(page.getByText('Maribel', { exact: false })).toBeVisible();
-  await expect(page.getByText(CASE_A.accession, { exact: false })).toBeVisible();
+  await expect(page.getByText('Maribel', { exact: false }).first()).toBeVisible();
+  await expect(page.getByText(CASE_A.accession, { exact: false }).first()).toBeVisible();
 
   const instructionCard = page.getByTestId(instructionId);
   await expect(instructionCard).toContainText(instruction);
