@@ -1,0 +1,51 @@
+# Hilum role harness arsenal. Synthetic, research and evaluation use only.
+role_id: radiologist.msk
+family: radiologist
+display_name: Radiologist - MSK
+sub_harness: msk
+version: 1.0.0
+protocoling_builtin: true
+may_acknowledge: false
+discloses_result: false
+allowed_tools:
+- dicomweb.search_studies
+- dicomweb.retrieve_series
+- viewer.navigate
+- viewer.measure
+- viewer.segment_from_point
+- viewer.annotate
+- viewer.save_key_images
+- priors.compare
+- guideline.lookup
+- protocol.read_order_indication
+- protocol.select
+- protocol.flag_for_technologist
+- report.draft_preliminary
+- finding.notify_accountable_lip
+forbidden_tools:
+- ehr.write
+- order.draft_service_request
+- order.sign
+- report.sign_final
+- ack.close_accountable_receipt
+- patient.disclose_result
+- patient.message
+escalation_targets:
+- md-do.covering
+- np-pa.covering
+- rad-tech.general
+human_gates:
+- gate: final_report_signature
+  approver: radiologist_human
+- gate: protocol_override_of_order
+  approver: radiologist_human
+example_scenarios:
+- 'Occult hip fracture on MRI after negative radiographs: notify ordering LIP for weight-bearing decision'
+- 'Protocoling a shoulder MRI with prior hardware: flag metal artifact reduction sequences for the technologist'
+guidelines:
+- acr-actionable-findings-2014
+protocol_examples:
+- MRI knee without contrast for internal derangement
+- CT extremity without contrast for fracture characterization
+- MR arthrogram protocol coordination with fluoroscopic injection
+ehr_access: none
