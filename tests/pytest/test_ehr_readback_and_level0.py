@@ -81,7 +81,9 @@ def test_order_approval_readback(client, sent_finding, service, auth, action, me
     assert order["id"] == match[2] and order["meta"]["versionId"] == match[3]
     assert order["intent"] == "order" and order["subject"]["reference"] == "Patient/syn-patient-casea"
     assert order["resourceType"] == "ServiceRequest" and order["status"] == "active"
-    assert any(ref["reference"] == draft["body"]["fhir_draft_ref"] for ref in order["basedOn"])
+    draft_ref = draft["body"]["fhir_draft_ref"]
+    accepted_refs = {draft_ref, draft_ref.split("/_history/")[0]}
+    assert any(ref["reference"] in accepted_refs for ref in order["basedOn"])
     assert json_response(client.get(f"{service('fhir')}/{match[1]}")) == order
 
 

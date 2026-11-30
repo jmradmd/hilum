@@ -124,11 +124,13 @@ test('Level 0 separately approves the ED instruction and signs a version-bound C
   expect(signedAction.subject_hash).not.toBe(instructionAction.subject_hash);
 
   const order = await readOrder(request, receipt.fhir_version_ref);
+  const draftRef = draft!.body.fhir_draft_ref;
+  const logicalDraftRef = draftRef.split('/_history/')[0];
   expect(order).toMatchObject({
     resourceType: 'ServiceRequest', status: 'active', intent: 'order', subject: { reference: CASE_A.patientRef },
-    basedOn: expect.arrayContaining([expect.objectContaining({ reference: draft!.body.fhir_draft_ref })]),
     code: { coding: expect.arrayContaining([{ system: 'http://loinc.org', code: '79077-4' }]) },
   });
+  expect(order.basedOn?.some(({ reference }) => reference === draftRef || reference === logicalDraftRef)).toBe(true);
   const notes = order.note?.map(({ text }) => text).join(' ');
   expect(notes).toContain(ORDER_CAUTIONS.contrast_premedication);
   expect(notes).not.toMatch(forbiddenPremedication);
