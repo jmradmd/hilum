@@ -179,9 +179,10 @@ export async function resolvePatientBaseUrl(origin = location.origin): Promise<s
 }
 
 export function serializeMeasurements(items: any[]) {
-  return items.map((m) => {
+  return items.flatMap((m) => {
+    const isLengthTool = typeof m.tool === 'string' && /^length$/i.test(m.tool.trim());
     let value = typeof m.value === 'number' && Number.isFinite(m.value) ? m.value : undefined;
-    if (value === undefined && Array.isArray(m.world_points) && m.world_points.length >= 2) {
+    if (value === undefined && isLengthTool && Array.isArray(m.world_points) && m.world_points.length === 2) {
       const [p1, p2] = m.world_points;
       if (Array.isArray(p1) && Array.isArray(p2) && p1.length >= 3 && p2.length >= 3) {
         value = Math.round(Math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]) * 100) / 100;
@@ -191,6 +192,9 @@ export function serializeMeasurements(items: any[]) {
       m.origin === 'human' || m.origin === 'human_accepted' ? m.origin : 'agent_proposed';
     const accepted =
       typeof m.accepted === 'boolean' ? m.accepted : origin === 'human' || origin === 'human_accepted';
+    if (value === undefined && accepted) {
+      return [];
+    }
     const unit = typeof m.unit === 'string' && m.unit.trim() ? m.unit.trim().slice(0, 16) : 'mm';
     const label = String(m.label || m.concept_name || m.tool || 'Measurement').trim().slice(0, 64) || 'Measurement';
     const out: Record<string, unknown> = {
@@ -213,6 +217,6 @@ export function serializeMeasurements(items: any[]) {
         out.frame_number = m.frame_number;
       }
     }
-    return out;
+    return [out];
   });
 }

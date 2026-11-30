@@ -659,7 +659,7 @@ test('resolvePatientBaseUrl prefers /openpacs-env.json PUBLIC_PATIENT_BASE_URL o
   assert.equal(globalThis.window.config.openpacs.publicPatientBaseUrl, 'https://demo-phone.example.org');
 });
 
-test('serializeMeasurements preserves agent_proposed fail-closed flag and computes 3D distance on accepted drafts', () => {
+test('serializeMeasurements preserves agent_proposed fail-closed flag and omits non-numeric accepted annotations', () => {
   const raw = [
     {
       id: 'm-1',
@@ -678,6 +678,30 @@ test('serializeMeasurements preserves agent_proposed fail-closed flag and comput
       world_points: [[0, 0, 0], [3, 4, 12]],
       origin: 'human_accepted',
     },
+    {
+      id: 'm-3',
+      study: '2.25.100',
+      tool: 'Probe',
+      label: '1-point marker',
+      world_points: [[1, 2, 3]],
+      origin: 'human_accepted',
+    },
+    {
+      id: 'm-4',
+      study: '2.25.100',
+      tool: 'ArrowAnnotate',
+      label: '2-point arrow',
+      world_points: [[0, 0, 0], [10, 0, 0]],
+      origin: 'human_accepted',
+    },
+    {
+      id: 'm-5',
+      study: '2.25.100',
+      tool: 'ArrowAnnotate',
+      label: 'Unaccepted arrow',
+      world_points: [[0, 0, 0], [10, 0, 0]],
+      origin: 'agent_proposed',
+    },
   ];
   assert.deepEqual(serializeMeasurements(raw), [
     {
@@ -695,6 +719,14 @@ test('serializeMeasurements preserves agent_proposed fail-closed flag and comput
       unit: 'mm',
       origin: 'human_accepted',
       accepted: true,
+    },
+    {
+      id: 'm-5',
+      label: 'Unaccepted arrow',
+      value: 0,
+      unit: 'mm',
+      origin: 'agent_proposed',
+      accepted: false,
     },
   ]);
 });
