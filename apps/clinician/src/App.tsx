@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { RegulatoryBar, REGULATORY_NOTICE, SYNTHETIC_BADGE, REPLAY_BADGE } from "../../shared";
+import { CHAOS_OFFLINE_BADGE, RegulatoryBar } from "../../shared";
 import {
   api,
   canReceive,
@@ -314,9 +314,14 @@ function Session({
       <header className="mast">
         <div className="mast-top">
           <div className="brand">
-            <img src="/mark.svg" alt="" />
+            <img src="/mark.svg" alt="" width={22} height={22} decoding="async" />
             <h1 className="mast-title">{title}</h1>
           </div>
+          {chaosOffline && (
+            <span className="badge chaos mast-chaos-badge" data-testid="badge-chaos-offline">
+              {CHAOS_OFFLINE_BADGE}
+            </span>
+          )}
         </div>
         <div className="identity">
           <span>
@@ -341,18 +346,6 @@ function Session({
           </select>
         </div>
       </header>
-      <div
-        className="reg-wrap"
-        aria-label={[
-          SYNTHETIC_BADGE,
-          REGULATORY_NOTICE,
-          activeMode === "replay" ? REPLAY_BADGE : "",
-        ]
-          .filter(Boolean)
-          .join(". ")}
-      >
-        <RegulatoryBar demoMode={activeMode} chaosOffline={chaosOffline} activeModel={model} />
-      </div>
       <main className="phone-main">
         {error && (
           <p className="error" role="alert">
@@ -374,7 +367,15 @@ function Session({
               onUnreadCount={setUnread}
             />
           ))}
-        <footer className="quiet-footer">Hilum v1.1</footer>
+        <footer className="reg-footer">
+          {/* Chaos state lives in the mast badge only, so the footer never duplicates it. */}
+          <RegulatoryBar
+            demoMode={activeMode}
+            chaosOffline={false}
+            activeModel={chaosOffline ? null : model}
+            rightSlot={<span className="reg-version">Hilum v1.1</span>}
+          />
+        </footer>
       </main>
       <nav aria-label="Workspace" className="bottom-nav">
         {nav.map(([label, url, icon, pageTitle]) => (
@@ -390,6 +391,9 @@ function Session({
     </div>
   );
 }
+const STAGE_KEY_CODES: Record<string, string> = { Digit1: "1", Digit2: "2", Digit3: "3", Digit0: "0" };
+const STAGE_KEYS = new Set(["1", "2", "3", "0"]);
+
 export default function App() {
   const params = new URLSearchParams(location.search);
   const isStage = location.pathname.startsWith("/stage") || params.get("view") === "stage";
@@ -397,6 +401,25 @@ export default function App() {
   const [id, setId] = useState(
     () => sessionStorage.getItem("daylight.persona") ?? personas[0].participant_id,
   );
+  useEffect(() => {
+    if (!embedded || isStage || window.parent === window) return;
+    const post = (message: Record<string, string>) => window.parent?.postMessage(message, "*");
+    const onPointerDown = () => post({ type: "hilum:pane-focus", pane: "clinician" });
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || e.metaKey || e.ctrlKey) return;
+      // macOS Option+digit yields symbols in e.key, so prefer the physical e.code.
+      const key = STAGE_KEY_CODES[e.code] ?? (STAGE_KEYS.has(e.key) ? e.key : null);
+      if (!key) return;
+      e.preventDefault();
+      post({ type: "hilum:stage-key", key });
+    };
+    window.addEventListener("pointerdown", onPointerDown, { passive: true });
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [embedded, isStage]);
   if (isStage) return <StageView />;
   const active = personas.find((p) => p.participant_id === id) ?? personas[0];
   return (
