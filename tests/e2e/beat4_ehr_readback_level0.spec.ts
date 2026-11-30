@@ -112,11 +112,17 @@ test('Level 0 separately approves the ED instruction and signs a version-bound C
   await expect(orderCard).toContainText('CTA Pulmonary Arteries');
   await expect(orderCard).toContainText(ORDER_CAUTIONS.contrast_premedication);
   await expect(orderCard).not.toContainText(forbiddenPremedication);
-  const draft = afterInstruction.find((message) => message.type === 'order_draft' && message.body.order_key === 'cta_pe');
+  const signOrder = orderCard.getByRole('button', { name: 'Sign order', exact: true });
+  await expect(signOrder).toBeEnabled();
+  const afterDraft = await messages();
+  const draft = afterDraft.find((message) => message.type === 'order_draft' && message.body.order_key === 'cta_pe');
   expect(draft?.body.fhir_draft_ref).toMatch(/^ServiceRequest\/[\w.-]+\/_history\/[\w.-]+$/);
+  expect(afterDraft.filter((message) =>
+    message.type === 'approval' && message.body.gate_type === 'order_draft',
+  )).toHaveLength(0);
 
   const signed = actionResponse(page, 'approve');
-  await orderCard.getByRole('button', { name: 'Sign order', exact: true }).click();
+  await signOrder.click();
   const signResponse = await signed;
   const receipt = await json<{ fhir_version_ref: string }>(signResponse, 202);
   const signedAction = signResponse.request().postDataJSON() as ApprovalAction;
