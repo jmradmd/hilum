@@ -1,0 +1,885 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>OpenPACS + Hilum · RSNA Chicago Theater 1</title>
+<link rel="stylesheet" href="deck.css">
+</head>
+<body>
+
+<!-- Shared SVG symbols, markers and patterns -->
+<svg class="svg-defs" aria-hidden="true" focusable="false">
+  <defs>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#E2E8F0"/>
+    </pattern>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0.8L9.2 5L0 9.2z" fill="#475569"/>
+    </marker>
+    <marker id="arr-brand" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0.8L9.2 5L0 9.2z" fill="#1B4D5C"/>
+    </marker>
+    <marker id="arr-cobalt" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0.8L9.2 5L0 9.2z" fill="#1D4ED8"/>
+    </marker>
+    <marker id="arr-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0.8L9.2 5L0 9.2z" fill="#15803D"/>
+    </marker>
+  </defs>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></g></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><path d="M5 3.5h3.6l1.9 4.8-2.4 1.5a11 11 0 0 0 6.1 6.1l1.5-2.4 4.8 1.9V19a2 2 0 0 1-2.1 2A17 17 0 0 1 3 5.6a2 2 0 0 1 2-2.1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.6-3.4 8.3-8 9-4.6-.7-8-4.4-8-9V6z M8.5 12l2.5 2.5 4.5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="8" cy="15" r="4.5"/><path d="M11.2 11.8L20 3M16.5 6.5l3 3M14 9l2 2"/></g></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6z M14 3v5h5 M9 13h7 M9 17h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4.2 4.4-6.2 8-6.2s7 2 8 6.2"/></g></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4M5 4h12l-2.5 4.5L17 13H5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2.5L4.5 13.5H11l-1 8 8.5-11H12z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-db" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v13c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8v-13M4.5 12c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8"/></g></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18.5h10.2a4 4 0 0 0 .4-8 6 6 0 0 0-11.5 1.6A3.5 3.5 0 0 0 7 18.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-hospital" viewBox="0 0 24 24"><path d="M4 21V8l8-4.5L20 8v13z M12 9.5v6 M9 12.5h6 M2.5 21h19" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="10.5" width="14" height="10.5" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></g></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1-4.5L15.5 5a2.1 2.1 0 0 1 3 3L8 18.5z M3 21h18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M5 18l5-5 3 3 2.5-2.5L20 18"/></g></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="mark" viewBox="0 0 64 64" fill="none"><path fill="#0F172A" d="M37 32C37 31.52 37.22 31.07 37.6 30.78C41.26 27.92 43.8 24.11 45.3 19.73C46.45 16.39 44.68 12.75 41.33 11.6C37.99 10.45 34.35 12.22 33.2 15.57C31.21 21.35 28.39 25.5 21.8 25.5C21.08 25.5 20.89 25.17 20.65 24.6C19.59 22.01 19 19.4 19 16.4C19 9 24.4 4 32 4C47.2 4 57.3 16.6 57.3 32C57.3 47.4 47.2 60 32 60C24.4 60 19 55 19 47.6C19 44.6 19.59 41.99 20.65 39.4C20.89 38.83 21.08 38.5 21.8 38.5C28.39 38.5 31.21 42.65 33.2 48.43C34.35 51.78 37.99 53.55 41.33 52.4C44.68 51.25 46.45 47.61 45.3 44.27C43.8 39.89 41.26 36.08 37.6 33.22C37.22 32.93 37 32.48 37 32Z"/><path fill="#2563EB" d="M6.7 32C6.7 30.09 8.24 28.55 10.15 28.55H21.8C30.4 28.55 33.54 23.93 36.08 16.56C36.68 14.81 38.59 13.88 40.34 14.48C42.09 15.08 43.02 16.99 42.42 18.74C41.04 22.74 39.05 25.77 35.72 28.38C34.6 29.25 33.95 30.58 33.95 32C33.95 33.42 34.6 34.75 35.72 35.62C39.05 38.23 41.04 41.26 42.42 45.26C43.02 47.01 42.09 48.92 40.34 49.52C38.59 50.12 36.68 49.19 36.08 47.44C33.54 40.07 30.4 35.45 21.8 35.45H10.15C8.24 35.45 6.7 33.91 6.7 32Z"/></symbol>
+  <symbol id="mark-on-dark" viewBox="0 0 64 64" fill="none"><path fill="#F8FAFC" d="M37 32C37 31.52 37.22 31.07 37.6 30.78C41.26 27.92 43.8 24.11 45.3 19.73C46.45 16.39 44.68 12.75 41.33 11.6C37.99 10.45 34.35 12.22 33.2 15.57C31.21 21.35 28.39 25.5 21.8 25.5C21.08 25.5 20.89 25.17 20.65 24.6C19.59 22.01 19 19.4 19 16.4C19 9 24.4 4 32 4C47.2 4 57.3 16.6 57.3 32C57.3 47.4 47.2 60 32 60C24.4 60 19 55 19 47.6C19 44.6 19.59 41.99 20.65 39.4C20.89 38.83 21.08 38.5 21.8 38.5C28.39 38.5 31.21 42.65 33.2 48.43C34.35 51.78 37.99 53.55 41.33 52.4C44.68 51.25 46.45 47.61 45.3 44.27C43.8 39.89 41.26 36.08 37.6 33.22C37.22 32.93 37 32.48 37 32Z"/><path fill="#38BDF8" d="M6.7 32C6.7 30.09 8.24 28.55 10.15 28.55H21.8C30.4 28.55 33.54 23.93 36.08 16.56C36.68 14.81 38.59 13.88 40.34 14.48C42.09 15.08 43.02 16.99 42.42 18.74C41.04 22.74 39.05 25.77 35.72 28.38C34.6 29.25 33.95 30.58 33.95 32C33.95 33.42 34.6 34.75 35.72 35.62C39.05 38.23 41.04 41.26 42.42 45.26C43.02 47.01 42.09 48.92 40.34 49.52C38.59 50.12 36.68 49.19 36.08 47.44C33.54 40.07 30.4 35.45 21.8 35.45H10.15C8.24 35.45 6.7 33.91 6.7 32Z"/></symbol>
+</svg>
+
+<main class="deck" id="deck" aria-roledescription="presentation">
+
+<!-- ======================================================= -->
+<!-- SLIDE 1 · The closed-loop gap                            -->
+<!-- ======================================================= -->
+<section class="slide" id="slide-1" data-slide="1" aria-label="Slide 1 of 5: The closed-loop gap">
+<div class="canvas">
+  <svg class="grid" aria-hidden="true"><rect width="1600" height="900" fill="url(#dots)"/></svg>
+
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark"><use href="#mark"/></svg>
+      <span class="brand-name">OpenPACS + Hilum</span>
+      <span class="brand-sep"></span>
+      <span>RSNA Chicago · Theater 1</span>
+      <span class="brand-sep"></span>
+      <span>Jake Mandel, MD · Team <span class="mono">wcm --yolo</span></span>
+    </div>
+    <div class="topbar-right">
+      <span class="badge synthetic">Synthetic data</span>
+      <span class="page-no">01 / 05</span>
+    </div>
+  </header>
+  <div class="topbar-rule"></div>
+
+  <div class="head">
+    <p class="eyebrow"><span class="num">01</span>THE CLOSED-LOOP GAP</p>
+    <h1>Critical findings fail after the read.</h1>
+    <p class="sub"><b>DICOM</b> for images. <b>FHIR</b> for records. <b>Hilum</b> for clinical AI agents.</p>
+  </div>
+
+  <div class="s1-chips">
+    <div class="reg-chip"><span class="tag">Cat 1–3</span><b>ACR Actionable Reporting</b><span>Larson et al., JACR 2014;11(6):552-558</span></div>
+    <div class="reg-chip"><span class="tag">NPSG.02.03.01</span><b>Joint Commission</b><span>Timely reporting of critical results</span></div>
+  </div>
+
+  <!-- Hero stat -->
+  <div class="card stat-card">
+    <div class="kicker">LACK OF CLOSED-LOOP COMMUNICATION</div>
+    <div class="stat-row">
+      <div class="stat-big">22.8%</div>
+      <div class="stat-side">
+        <div class="stat-frac">69 <span>/ 302</span></div>
+        <div class="stat-desc">communication errors, across<br><b>285 radiology safety incidents</b></div>
+      </div>
+    </div>
+    <svg class="waffle" id="waffle" width="490" height="224" viewBox="0 0 490 224" role="img" aria-label="Waffle chart: 69 of 302 communication errors were lack of closed-loop communication"></svg>
+    <div class="legend">
+      <span><i style="background:#B91C1C"></i>69 lack of closed-loop communication</span>
+      <span><i style="background:#CBD5E1"></i>233 other communication errors</span>
+    </div>
+    <div class="stat-cite">
+      <b>Mashar et al.</b> J Am Coll Radiol. 2025;22(8):912-916 · DOI <span class="mono">10.1016/j.jacr.2025.04.030</span> · PMID <span class="mono">40320190</span>
+    </div>
+  </div>
+
+  <!-- Loop break map -->
+  <div class="loop">
+    <div class="loop-title">
+      <h2>Four places the loop breaks</h2>
+      <span class="kicker">FAILURE POINT → HILUM CONTROL</span>
+    </div>
+    <p class="loop-note">4 operational failure points below are our design framing of the aggregate figure (no per-bucket counts claimed).</p>
+
+    <svg class="loop-svg" width="732" height="92" viewBox="0 -4 732 92" aria-hidden="true">
+      <line x1="22" y1="34" x2="700" y2="34" stroke="#CBD5E1" stroke-width="2"/>
+      <!-- start: read signed -->
+      <circle cx="22" cy="34" r="8" fill="#1B4D5C"/>
+      <text x="22" y="74" font-size="13" fill="#475569" text-anchor="start" font-weight="600" dx="-14">Read signed</text>
+      <!-- breaks -->
+      <g stroke="#B91C1C" stroke-width="2.2" stroke-linecap="round">
+        <rect x="186" y="24" width="14" height="20" fill="#F8F9FA" stroke="none"/>
+        <path d="M187 42l6-16M195 42l6-16"/>
+        <rect x="336" y="24" width="14" height="20" fill="#F8F9FA" stroke="none"/>
+        <path d="M337 42l6-16M345 42l6-16"/>
+        <rect x="486" y="24" width="14" height="20" fill="#F8F9FA" stroke="none"/>
+        <path d="M487 42l6-16M495 42l6-16"/>
+        <rect x="636" y="24" width="14" height="20" fill="#F8F9FA" stroke="none"/>
+        <path d="M637 42l6-16M645 42l6-16"/>
+      </g>
+      <!-- nodes -->
+      <g font-size="14" font-weight="700" text-anchor="middle" font-family="ui-monospace, SF Mono, Menlo, monospace">
+        <circle cx="150" cy="34" r="16" fill="#FFFFFF" stroke="#B91C1C" stroke-width="2"/><text x="150" y="39" fill="#B91C1C">1</text>
+        <circle cx="300" cy="34" r="16" fill="#FFFFFF" stroke="#B91C1C" stroke-width="2"/><text x="300" y="39" fill="#B91C1C">2</text>
+        <circle cx="450" cy="34" r="16" fill="#FFFFFF" stroke="#B91C1C" stroke-width="2"/><text x="450" y="39" fill="#B91C1C">3</text>
+        <circle cx="600" cy="34" r="16" fill="#FFFFFF" stroke="#B91C1C" stroke-width="2"/><text x="600" y="39" fill="#B91C1C">4</text>
+      </g>
+      <g font-size="13" fill="#475569" text-anchor="middle" font-weight="600">
+        <text x="150" y="74">Route</text>
+        <text x="300" y="74">Acknowledge</text>
+        <text x="450" y="74">Document</text>
+        <text x="600" y="74">Reach patient</text>
+      </g>
+      <!-- target: closed loop -->
+      <circle cx="704" cy="34" r="12" fill="#F0FDF4" stroke="#15803D" stroke-width="2" stroke-dasharray="4 3"/>
+      <use href="#i-check" x="696" y="26" width="16" height="16" style="color:#15803D"/>
+      <text x="730" y="10" font-size="13" fill="#15803D" text-anchor="end" font-weight="700">Loop closed</text>
+    </svg>
+
+    <div class="fp-head kicker"><span>FAILURE POINT</span><span></span><span>HILUM CONTROL</span></div>
+    <div class="fp-list">
+      <div class="fp">
+        <div class="fp-fail"><span class="fp-n">1</span>Wrong or unreachable recipient</div>
+        <svg width="24" height="14" viewBox="0 0 24 14" aria-hidden="true"><path d="M1 7h20" stroke="#1B4D5C" stroke-width="2" marker-end="url(#arr-brand)"/></svg>
+        <div class="fp-ctl">Role directory + Cat 1/2 escalation timers<small>Routes to the named ordering or covering provider</small></div>
+      </div>
+      <div class="fp">
+        <div class="fp-fail"><span class="fp-n">2</span>Unacknowledged handoff</div>
+        <svg width="24" height="14" viewBox="0 0 24 14" aria-hidden="true"><path d="M1 7h20" stroke="#1B4D5C" stroke-width="2" marker-end="url(#arr-brand)"/></svg>
+        <div class="fp-ctl">Named LIP-only closure<small>MD · DO · PA · NP; a new Cat 1 needs its own ack</small></div>
+      </div>
+      <div class="fp">
+        <div class="fp-fail"><span class="fp-n">3</span>Undocumented call</div>
+        <svg width="24" height="14" viewBox="0 0 24 14" aria-hidden="true"><path d="M1 7h20" stroke="#1B4D5C" stroke-width="2" marker-end="url(#arr-brand)"/></svg>
+        <div class="fp-ctl">Auto-generated Joint Commission report sentence<small>Rendered from the verified acknowledgment record</small></div>
+      </div>
+      <div class="fp">
+        <div class="fp-fail"><span class="fp-n">4</span>Unreached outpatient at home</div>
+        <svg width="24" height="14" viewBox="0 0 24 14" aria-hidden="true"><path d="M1 7h20" stroke="#1B4D5C" stroke-width="2" marker-end="url(#arr-brand)"/></svg>
+        <div class="fp-ctl">QR link, symptom screen, deterministic 911<small>Clinician-approved nearest-ER instruction follows</small></div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="footer">
+    <span class="reg">Not FDA-cleared — research and evaluation use.</span>
+    <span class="cite">Mashar et al., JACR 2025 · Larson et al., JACR 2014 (DOI 10.1016/j.jacr.2013.12.016) · Joint Commission NPSG.02.03.01 · Synthetic patient only</span>
+  </footer>
+</div>
+</section>
+
+<!-- ======================================================= -->
+<!-- SLIDE 2 · DICOM → FHIR → Hilum                           -->
+<!-- ======================================================= -->
+<section class="slide" id="slide-2" data-slide="2" aria-label="Slide 2 of 5: Architecture">
+<div class="canvas">
+  <svg class="grid" aria-hidden="true"><rect width="1600" height="900" fill="url(#dots)"/></svg>
+
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark"><use href="#mark"/></svg>
+      <span class="brand-name">OpenPACS + Hilum</span>
+      <span class="brand-sep"></span>
+      <span>RSNA Chicago · Theater 1</span>
+    </div>
+    <div class="topbar-right">
+      <span class="badge synthetic">Synthetic data</span>
+      <span class="page-no">02 / 05</span>
+    </div>
+  </header>
+  <div class="topbar-rule"></div>
+
+  <div class="head">
+    <p class="eyebrow"><span class="num">02</span>DICOM → FHIR → HILUM</p>
+    <h1>Three open layers: images, records, and clinical AI agents.</h1>
+  </div>
+
+  <svg class="layers" width="1472" height="84" viewBox="0 0 1472 84" role="img" aria-label="DICOM, then FHIR, then Hilum v1.1.0">
+    <polygon points="0,0 400,0 424,42 400,84 0,84" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" stroke-linejoin="round"/>
+    <polygon points="436,0 836,0 860,42 836,84 436,84 460,42" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" stroke-linejoin="round"/>
+    <polygon points="872,0 1458,0 1472,14 1472,70 1458,84 872,84 896,42" fill="#1B4D5C"/>
+    <g font-family="-apple-system, BlinkMacSystemFont, SF Pro Display, Inter, Helvetica Neue, Arial, sans-serif">
+      <use href="#i-image" x="28" y="24" width="36" height="36" style="color:#1B4D5C"/>
+      <text x="80" y="38" font-size="23" font-weight="800" fill="#0F172A">DICOM</text>
+      <text x="80" y="62" font-size="15" fill="#475569">Scanner-agnostic · Images</text>
+      <use href="#i-doc" x="488" y="24" width="36" height="36" style="color:#1B4D5C"/>
+      <text x="540" y="38" font-size="23" font-weight="800" fill="#0F172A">FHIR</text>
+      <text x="540" y="62" font-size="15" fill="#475569">EMR-agnostic · Records</text>
+      <use href="#mark-on-dark" x="920" y="20" width="44" height="44"/>
+      <text x="976" y="38" font-size="23" font-weight="800" fill="#FFFFFF">Hilum <tspan font-family="ui-monospace, SF Mono, Menlo, monospace" font-size="16" font-weight="600" fill="#D7E3E7">v1.1.0</tspan></text>
+      <text x="976" y="62" font-size="15" fill="#D7E3E7">Agent / App / LLM-agnostic</text>
+      <g font-family="ui-monospace, SF Mono, Menlo, monospace" font-size="13" fill="#FFFFFF" text-anchor="end">
+        <text x="1446" y="37">Closed JSON schemas</text>
+        <text x="1446" y="58">Ed25519 + RFC 8785 JCS</text>
+      </g>
+    </g>
+  </svg>
+
+  <div class="arch">
+    <svg class="wires" width="1472" height="526" viewBox="0 0 1472 526" aria-hidden="true">
+      <!-- A2A peer arc -->
+      <path d="M186 76 C186 4 1286 4 1286 76" fill="none" stroke="#1D4ED8" stroke-width="2.2" marker-start="url(#arr-cobalt)" marker-end="url(#arr-cobalt)"/>
+      <rect x="456" y="9" width="560" height="34" rx="17" fill="#EFF6FF" stroke="#BFDBFE"/>
+      <text x="736" y="31" font-size="15" font-weight="700" fill="#1D4ED8" text-anchor="middle">A2A peer hop · signed · max 1 peer hop · ≤14 s end to end</text>
+      <text x="736" y="66" font-size="13.5" fill="#475569" text-anchor="middle">Asymmetric tool isolation · distinct Ed25519 signing keys published at <tspan font-family="ui-monospace, SF Mono, Menlo, monospace" fill="#0F172A">/v1/jwks</tspan></text>
+      <!-- agent ⇄ gate -->
+      <g font-size="12" fill="#64748B" font-weight="600" text-anchor="middle">
+        <path d="M374 214 H428" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+        <text x="402" y="206">draft</text>
+        <path d="M430 262 H376" stroke="#15803D" stroke-width="1.8" marker-end="url(#arr-ok)"/>
+        <text x="402" y="282" fill="#15803D">signed</text>
+        <path d="M1098 214 H1044" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/>
+        <text x="1070" y="206">draft</text>
+        <path d="M1042 262 H1096" stroke="#15803D" stroke-width="1.8" marker-end="url(#arr-ok)"/>
+        <text x="1070" y="282" fill="#15803D">signed</text>
+      </g>
+      <!-- down to spine -->
+      <g stroke="#1B4D5C" stroke-width="1.8">
+        <path d="M186 398 V430" marker-end="url(#arr-brand)"/>
+        <path d="M736 398 V430" marker-end="url(#arr-brand)"/>
+        <path d="M1286 398 V430" marker-end="url(#arr-brand)"/>
+      </g>
+      <text x="748" y="419" font-size="12" fill="#64748B" font-weight="600">every envelope appended to the audit chain</text>
+    </svg>
+
+    <div class="card agent left">
+      <span class="agent-port">:8120</span>
+      <h3>Ordering Provider Agent</h3>
+      <p class="role">Holds the chart, never the images</p>
+      <ul class="tools">
+        <li><svg width="18" height="18" style="color:#15803D"><use href="#i-check"/></svg>FHIR / EHR chart tools</li>
+        <li><svg width="18" height="18" style="color:#15803D"><use href="#i-check"/></svg>Medication and order history</li>
+        <li class="none"><svg width="18" height="18" style="color:#B91C1C"><use href="#i-x"/></svg><span><b>0</b> imaging tools</span></li>
+      </ul>
+      <div class="key"><span>Own Ed25519 signing key</span><span class="mono">/v1/jwks</span></div>
+    </div>
+
+    <div class="card gate">
+      <div class="gate-title">
+        <span class="mono">ClinicalGroundingGate</span>
+        <span class="badge ok dot mono">UNLOCKED</span>
+      </div>
+      <div class="gate-sub">Models return an unsigned draft. The gate alone holds the Ed25519 signing key.</div>
+      <div class="gate-flow">
+        <div class="flow-node draft">LLM draft<br><span class="mono">UnsignedTurnDraft</span></div>
+        <svg width="28" height="14" viewBox="0 0 28 14"><path d="M3 7h20" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/></svg>
+        <div class="flow-node gatebox">Gate verifies<br><span class="mono">holds the key</span></div>
+        <svg width="28" height="14" viewBox="0 0 28 14"><path d="M3 7h20" stroke="#15803D" stroke-width="1.8" marker-end="url(#arr-ok)"/></svg>
+        <div class="flow-node signed">Ed25519 signed<br><span class="mono">envelope</span></div>
+      </div>
+      <ul class="checks">
+        <li><svg width="16" height="16" style="color:#15803D"><use href="#i-check"/></svg><span>Re-fetches every cited FHIR and DICOM reference</span></li>
+        <li><svg width="16" height="16" style="color:#15803D"><use href="#i-check"/></svg><span>Rejects entered-in-error records</span></li>
+        <li><svg width="16" height="16" style="color:#15803D"><use href="#i-check"/></svg><span>RxNorm anticoagulant value set <span class="mono">0.2.0</span>, fail-closed</span></li>
+        <li><svg width="16" height="16" style="color:#15803D"><use href="#i-check"/></svg><span>Logs <span class="mono ok-word">UNLOCKED</span>, or <span class="mono no-word">REFUSED</span> and rolls back</span></li>
+        <li><svg width="16" height="16" style="color:#15803D"><use href="#i-check"/></svg><span>Binds <span class="mono">tr:&lt;sha256(JCS)[:32]&gt;:&lt;trig16&gt;</span></span></li>
+      </ul>
+    </div>
+
+    <div class="card agent right">
+      <span class="agent-port">:8110</span>
+      <h3>Radiologist Agent</h3>
+      <p class="role">Holds the images, never the orders</p>
+      <ul class="tools">
+        <li><svg width="18" height="18" style="color:#15803D"><use href="#i-check"/></svg>DICOMweb</li>
+        <li><svg width="18" height="18" style="color:#15803D"><use href="#i-check"/></svg>OHIF viewer tools</li>
+        <li><svg width="18" height="18" style="color:#15803D"><use href="#i-check"/></svg>3 guidelines</li>
+        <li class="none"><svg width="18" height="18" style="color:#B91C1C"><use href="#i-x"/></svg><span><b>0</b> EHR order tools</span></li>
+      </ul>
+      <div class="key"><span>Own Ed25519 signing key</span><span class="mono">/v1/jwks</span></div>
+    </div>
+
+    <div class="spine">
+      <div class="spine-label"><b>ZERO LLM</b><span>Deterministic spine</span></div>
+      <div class="spine-cell">
+        <div class="t">Hilum Relay <span class="mono">:8100</span></div>
+        <div class="d">Append-only SHA-256 audit chain · DB triggers block UPDATE / DELETE / TRUNCATE</div>
+      </div>
+      <div class="spine-cell">
+        <div class="t">Patient Gateway <span class="mono">:8140</span></div>
+        <div class="d">34-term red-flag screen · AST-enforced: zero LLM or outbound HTTP imports</div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="footer">
+    <span class="reg">Not FDA-cleared — research and evaluation use.</span>
+    <span class="cite">Hilum protocol v1 · <span class="mono">contract_version 1.1.0</span> · RFC 8785 JSON Canonicalization Scheme · runtime: max_turns 3, 8 s per call</span>
+  </footer>
+</div>
+</section>
+
+<!-- ======================================================= -->
+<!-- SLIDE 3 · Live 3-pane handoff                            -->
+<!-- ======================================================= -->
+<section class="slide" id="slide-3" data-slide="3" aria-label="Slide 3 of 5: Live 3-pane handoff">
+<div class="canvas">
+  <svg class="grid" aria-hidden="true"><rect width="1600" height="900" fill="url(#dots)"/></svg>
+
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark"><use href="#mark"/></svg>
+      <span class="brand-name">OpenPACS + Hilum</span>
+      <span class="brand-sep"></span>
+      <span>RSNA Chicago · Theater 1</span>
+    </div>
+    <div class="topbar-right">
+      <span class="badge synthetic">Synthetic data</span>
+      <span class="page-no">03 / 05</span>
+    </div>
+  </header>
+  <div class="topbar-rule"></div>
+
+  <div class="head">
+    <p class="eyebrow"><span class="num">03</span>OPENPACS REFERENCE PROOF</p>
+    <h1 class="sm">One synthetic patient. Three synchronized panes. Live cloud readback.</h1>
+  </div>
+
+  <div class="ribbon">
+    <span class="avatar">M</span>
+    <b>Maribel SYNTHETIC-CASEA</b>
+    <span>68F</span><span class="sep">·</span>
+    <span>5d post-R TKA</span><span class="sep">·</span>
+    <span class="mono">SYN-ACC-A001</span><span class="sep">·</span>
+    <span class="mono">SYN-MRN-000001</span><span class="sep">·</span>
+    <span class="dx">Acute R popliteal DVT → chest pain → PE escalation</span>
+    <span class="spacer"></span>
+    <span class="badge synthetic">Synthetic data</span>
+  </div>
+
+  <!-- Pane 1 · Workstation PACS -->
+  <div class="pane pacs">
+    <div class="pane-bar"><span><span class="pane-n">PANE 1</span>&nbsp;&nbsp;Workstation PACS</span><span>:3000 · OHIF v3 + OpenPACS</span></div>
+    <div class="pacs-body">
+      <div class="viewport">
+        <svg width="412" height="418" viewBox="0 0 412 418" role="img" aria-label="Synthetic ultrasound compression clip, right popliteal vein non-compressible">
+          <rect width="412" height="418" fill="#0F172A"/>
+          <g font-family="ui-monospace, SF Mono, Menlo, monospace" font-size="11" fill="#94A3B8">
+            <text x="16" y="24">SYN-ACC-A001 · US · R popliteal</text>
+            <text x="396" y="24" text-anchor="end">Compression clip</text>
+          </g>
+          <!-- frame A: baseline -->
+          <g>
+            <rect x="16" y="40" width="184" height="300" rx="4" fill="#111B2E" stroke="#334155"/>
+            <g stroke="#2C3A52" stroke-width="2" fill="none">
+              <path d="M16 78 C70 72 140 84 200 76"/>
+              <path d="M16 108 C80 116 150 102 200 110"/>
+              <path d="M16 262 C70 254 140 270 200 260"/>
+              <path d="M16 300 C80 294 150 306 200 298"/>
+            </g>
+            <g stroke="#3B4A63" stroke-width="1.4" fill="none" opacity="0.8">
+              <path d="M28 140h18M60 150h12M150 138h22M40 232h16M120 244h20M168 226h14M90 288h18"/>
+            </g>
+            <ellipse cx="74" cy="186" rx="19" ry="18" fill="#020617" stroke="#475569" stroke-width="1.5"/>
+            <ellipse cx="136" cy="192" rx="32" ry="24" fill="#4B5A70" stroke="#94A3B8" stroke-width="1.5"/>
+            <g font-size="12" font-weight="700" fill="#CBD5E1" font-family="-apple-system, Helvetica Neue, Arial, sans-serif" text-anchor="middle">
+              <text x="74" y="228">A</text><text x="136" y="236">V</text>
+            </g>
+          </g>
+          <!-- frame B: compression -->
+          <g>
+            <rect x="212" y="40" width="184" height="300" rx="4" fill="#111B2E" stroke="#334155"/>
+            <g stroke="#2C3A52" stroke-width="2" fill="none">
+              <path d="M212 96 C266 92 336 100 396 94"/>
+              <path d="M212 122 C276 128 346 118 396 124"/>
+              <path d="M212 254 C266 248 336 262 396 254"/>
+              <path d="M212 292 C276 288 346 298 396 292"/>
+            </g>
+            <g stroke="#3B4A63" stroke-width="1.4" fill="none" opacity="0.8">
+              <path d="M224 150h18M256 158h12M346 148h22M236 230h16M316 240h20M364 224h14M286 280h18"/>
+            </g>
+            <path d="M246 46h116" stroke="#94A3B8" stroke-width="3" stroke-linecap="round"/>
+            <path d="M304 52v22" stroke="#94A3B8" stroke-width="1.6" marker-end="url(#arr)"/>
+            <ellipse cx="270" cy="188" rx="19" ry="16" fill="#020617" stroke="#475569" stroke-width="1.5"/>
+            <ellipse cx="332" cy="192" rx="32" ry="24" fill="#4B5A70" stroke="#FBBF24" stroke-width="1.8"/>
+            <g font-size="12" font-weight="700" fill="#CBD5E1" font-family="-apple-system, Helvetica Neue, Arial, sans-serif" text-anchor="middle">
+              <text x="270" y="226">A</text><text x="332" y="236">V</text>
+            </g>
+            <rect x="262" y="302" width="124" height="24" rx="5" fill="#451A03" stroke="#92400E"/>
+            <text x="324" y="318" font-size="11.5" font-weight="700" fill="#FCD34D" text-anchor="middle" font-family="-apple-system, Helvetica Neue, Arial, sans-serif">V non-compressible</text>
+          </g>
+          <g font-size="12.5" font-weight="600" fill="#CBD5E1" text-anchor="middle" font-family="-apple-system, Helvetica Neue, Arial, sans-serif">
+            <text x="108" y="364">Baseline</text>
+            <text x="304" y="364">With compression</text>
+          </g>
+          <line x1="16" y1="384" x2="396" y2="384" stroke="#334155"/>
+          <g font-family="ui-monospace, SF Mono, Menlo, monospace" font-size="11" fill="#94A3B8">
+            <text x="16" y="404">Orthanc DICOMweb</text>
+            <text x="396" y="404" text-anchor="end">Dr. Marcus Chen · radiologist</text>
+          </g>
+        </svg>
+      </div>
+      <div class="side">
+        <div class="tabs"><span>Assistant</span><span>Report</span><span class="on">Send finding</span></div>
+        <div class="side-h">SEND FINDING</div>
+        <div class="cat-row"><span class="cat c2">Cat 2</span><span class="arrow">→</span><span class="cat c1">Cat 1</span><span style="font-size:11.5px;color:#94A3B8">patient red flag</span></div>
+        <div class="side-h">REPORT TAB · AUTO-FILLED</div>
+        <div class="report-box">Category 1 finding communicated electronically to and acknowledged by Dr. Elena Rostova, MD (ordering_provider), at …; verification <em>ack_…</em></div>
+        <div class="chaos-row"><span>Chaos on</span><span class="switch"></span></div>
+        <div class="offline-pill">AI offline — deterministic</div>
+        <div class="qr-row">
+          <svg width="40" height="40" viewBox="0 0 21 21" aria-hidden="true" shape-rendering="crispEdges">
+            <rect width="21" height="21" fill="#FFFFFF"/>
+            <g fill="#0F172A">
+              <path d="M1 1h6v6H1zM14 1h6v6h-6zM1 14h6v6H1z"/>
+            </g>
+            <g fill="#FFFFFF"><path d="M2 2h4v4H2zM15 2h4v4h-4zM2 15h4v4H2z"/></g>
+            <g fill="#0F172A">
+              <path d="M3 3h2v2H3zM16 3h2v2h-2zM3 16h2v2H3z"/>
+              <path d="M9 1h1v2H9zM11 2h2v1h-2zM9 4h2v1H9zM8 6h1v2H8zM10 7h3v1h-3zM1 9h2v1H1zM4 8h2v2H4zM7 10h2v1H7zM11 9h1v3h-1zM14 9h2v1h-2zM17 8h3v1h-3zM18 10h2v2h-2zM9 13h2v1H9zM12 13h1v2h-1zM14 12h1v1h-1zM9 16h1v3H9zM11 17h2v1h-2zM14 15h2v2h-2zM17 14h1v2h-1zM19 16h1v4h-1zM15 18h3v1h-3zM12 19h2v1h-2z"/>
+            </g>
+          </svg>
+          <span>Patient check-in link<br>QR on the OpenPACS sidebar</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pane 2 · Clinician Inbox -->
+  <div class="pane inbox">
+    <div class="pane-bar"><span><span class="pane-n">PANE 2</span>&nbsp;&nbsp;Clinician Inbox</span><span>:3100</span></div>
+    <div class="inbox-body">
+      <div class="who">
+        <div><b>Dr. Elena Rostova, MD</b><span>Ordering provider</span></div>
+        <span class="badge synthetic" style="font-size:10px">Synthetic data</span>
+      </div>
+      <div class="finding">
+        <span class="cat-pill">Category 1</span>
+        <div class="f-t" style="flex:1">Acute R popliteal DVT<small>Patient reports chest pain</small></div>
+        <span class="timer"><svg width="14" height="14"><use href="#i-clock"/></svg>Ack timer running</span>
+      </div>
+      <div class="qa">
+        <div class="qa-h"><span class="hop h0">0-HOP · CHART Q&amp;A</span><span class="ref">FHIR ref</span></div>
+        <div class="qa-q">Why was anticoagulation stopped?</div>
+        <div class="qa-a">Enoxaparin stopped day 2 for surgical hematoma · Hgb 12.4 → 9.1</div>
+      </div>
+      <div class="qa">
+        <div class="qa-h"><span class="hop h1">1-HOP · RADIOLOGIST A2A</span><span class="ref">separately signed kid</span></div>
+        <div class="qa-q">Which ultrasound clip confirms the DVT?</div>
+        <div class="qa-a">Exact R popliteal compression clip · <span class="mono" style="font-size:12px">SYN-ACC-A001</span></div>
+      </div>
+      <div class="trace"><span>Agent trace</span><span>grounding_gate: <b>UNLOCKED</b></span></div>
+      <div style="display:flex;gap:8px">
+        <div style="flex:1;background:#1D4ED8;color:#fff;border-radius:8px;text-align:center;font-size:13px;font-weight:700;padding:8px 0">Acknowledge as Dr. Elena Rostova, MD</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pane 3 · Patient phone -->
+  <div class="pane phone" aria-label="Patient phone">
+    <div class="screen">
+      <div class="ph-bar"><span class="mono">PANE 3 · :3200</span><span class="badge synthetic">Synthetic data</span></div>
+      <div class="ph-body">
+        <div class="ph-step"><span><b>Date of birth</b> check</span><span class="ok">✓ Verified</span></div>
+        <div class="ph-step" style="flex-direction:column;align-items:flex-start;gap:5px">
+          <span>Select any symptoms you have right now:</span>
+          <span class="chip-sel">✓ Chest pain</span>
+        </div>
+        <div class="emerg">
+          <div class="t">Call 911 now</div>
+          <div class="btn">Call 911</div>
+          <div class="btn ghost">Show / Read to 911 Dispatcher</div>
+        </div>
+        <div class="alerted"><svg width="14" height="14"><use href="#i-check"/></svg>Your care team has been alerted.</div>
+        <div class="ems">
+          <div class="h"><span>DISPATCHER CARD</span><span style="color:#15803D">Verified facts only</span></div>
+          68F · 5 days post R TKA<br>
+          Reporting chest pain<br>
+          Blood thinner stopped POD2 for surgical hematoma<br>
+          Moderate iodinated CT contrast allergy
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live interoperability rail -->
+  <div class="rail">
+    <svg width="1472" height="102" viewBox="0 0 1472 102" aria-hidden="true">
+      <g stroke="#1D4ED8" stroke-width="1.8" fill="none">
+        <path d="M458 58 H504" marker-start="url(#arr-cobalt)" marker-end="url(#arr-cobalt)"/>
+        <path d="M966 58 H1012" marker-start="url(#arr-cobalt)" marker-end="url(#arr-cobalt)"/>
+      </g>
+      <g stroke="#CBD5E1" stroke-width="1.5" stroke-dasharray="3 3">
+        <path d="M228 -18 V12"/><path d="M736 -18 V12"/><path d="M1244 -18 V12"/>
+      </g>
+    </svg>
+    <div class="card rail-card" style="left:0">
+      <span class="ic" style="background:#EFF6FF;color:#1D4ED8"><svg width="22" height="22"><use href="#i-hospital"/></svg></span>
+      <div><div class="t">WintEHR + HAPI FHIR R4<span class="mono">:3400 / :8888</span></div>
+      <div class="d">Live idempotent active <span class="mono">ServiceRequest</span> · CTA PE readback (<span class="mono">basedOn</span> draft)</div></div>
+    </div>
+    <div class="card rail-card" style="left:508px">
+      <span class="ic" style="background:#EEF4F6;color:#1B4D5C"><svg width="22" height="22"><use href="#i-bolt"/></svg></span>
+      <div><div class="t">CDS Hooks 2.0<span class="mono">&lt;2 s cached</span></div>
+      <div class="d"><span class="mono">hilum-patient-view</span> · <span class="mono">hilum-order-sign</span> · zero synchronous LLM call</div></div>
+    </div>
+    <div class="card rail-card" style="left:1016px">
+      <span class="ic" style="background:#F0FDF4;color:#15803D"><svg width="22" height="22"><use href="#i-cloud"/></svg></span>
+      <div><div class="t">SIIM Cloud · R4/R5 + DICOMweb</div>
+      <div class="d">Live round-trip, ≤10 req/s, zero scanning · Orthanc <b>1,046</b> instances, <b>0</b> pixel PHI</div></div>
+    </div>
+  </div>
+
+  <footer class="footer">
+    <span class="reg">Not FDA-cleared — research and evaluation use.</span>
+    <span class="cite">Synthetic chart and public de-identified imaging only · 911 dial intercepted on stage (<span class="mono">DEMO_SAFE_DIAL=1</span>) · Playwright 5-beat suite at 1600 × 960</span>
+  </footer>
+</div>
+</section>
+
+<!-- ======================================================= -->
+<!-- SLIDE 4 · Deterministic life-safety + governance          -->
+<!-- ======================================================= -->
+<section class="slide" id="slide-4" data-slide="4" aria-label="Slide 4 of 5: Deterministic life-safety and cryptographic governance">
+<div class="canvas">
+  <svg class="grid" aria-hidden="true"><rect width="1600" height="900" fill="url(#dots)"/></svg>
+
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark"><use href="#mark"/></svg>
+      <span class="brand-name">OpenPACS + Hilum</span>
+      <span class="brand-sep"></span>
+      <span>RSNA Chicago · Theater 1</span>
+    </div>
+    <div class="topbar-right">
+      <span class="badge synthetic">Synthetic data</span>
+      <span class="page-no">04 / 05</span>
+    </div>
+  </header>
+  <div class="topbar-rule"></div>
+
+  <div class="head">
+    <p class="eyebrow"><span class="num">04</span>DETERMINISTIC LIFE-SAFETY · CRYPTOGRAPHIC GOVERNANCE</p>
+    <h1>AI switched off. Safety and accountability stay 100% live.</h1>
+  </div>
+
+  <div class="status-strip">
+    <span class="env">LLM_CHAOS_OFFLINE=1</span>
+    <svg width="22" height="14" viewBox="0 0 22 14" aria-hidden="true"><path d="M1 7h18" stroke="#475569" stroke-width="1.8" marker-end="url(#arr)"/></svg>
+    <span class="badge chaos dot">AI offline — deterministic</span>
+    <span>Every worker raises <span class="mono" style="color:#0F172A">ChaosOfflineError</span> · zero model calls</span>
+    <span class="spacer"></span>
+    <span class="live-list"><span>Relay</span><span>Signing</span><span>Audit</span><span>FHIR</span><span>911</span></span>
+  </div>
+
+  <!-- Left: emergency rail -->
+  <div class="card col left">
+    <div class="col-head">
+      <h2><svg width="22" height="22"><use href="#i-phone"/></svg>Deterministic emergency rail</h2>
+      <div class="badges"><span class="badge chaos mono">&lt;10 ms</span><span class="badge chaos">Zero model</span></div>
+    </div>
+    <div class="rows">
+      <div class="row hero">
+        <div class="ms">&lt;10<small>ms</small></div>
+        <div>
+          <div class="t">On-device “Call 911 now”</div>
+          <div class="d">No model, no server round trip. The offline outbox retries idempotently.</div>
+        </div>
+      </div>
+      <div class="row">
+        <span class="ic red"><svg width="18" height="18"><use href="#i-flag"/></svg></span>
+        <div>
+          <div class="t">34-term normalized red-flag screen, before any companion call</div>
+          <div class="d"><span class="mono">suppress_negation: false</span> · a match trips the companion circuit breaker immediately</div>
+        </div>
+      </div>
+      <div class="row">
+        <span class="ic red"><svg width="18" height="18"><use href="#i-user"/></svg></span>
+        <div>
+          <div class="t">Non-diagnostic EMS dispatcher card</div>
+          <div class="d"><span class="flags"><span class="mono">discloses_result: false</span> <span class="mono">include_imaging_results: false</span> <span class="mono">require_verified_facts: true</span></span><br>68F, post-TKA, chest pain, stopped blood thinner, contrast allergy. Never the unreleased DVT.</div>
+        </div>
+      </div>
+      <div class="row">
+        <span class="ic amber"><svg width="18" height="18"><use href="#i-book"/></svg></span>
+        <div>
+          <div class="t">ONC 21st Century Cures Act posture <span class="mono">45 CFR Part 171</span></div>
+          <div class="d"><span class="mono">discloses_result: false</span> scopes only the emergency triage screen and EMS card. Formal portal release follows hospital EHR policy and law; no blanket <span class="mono">171.201</span> hold.</div>
+        </div>
+      </div>
+      <div class="row">
+        <span class="ic red"><svg width="18" height="18"><use href="#i-db"/></svg></span>
+        <div>
+          <div class="t">Atomic Cat 2 → Cat 1 escalation</div>
+          <div class="d">One Postgres transaction cancels the Cat 2 timer. A prior Cat 2 ack cannot clear Cat 1.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right: accountable closure -->
+  <div class="card col right">
+    <div class="col-head">
+      <h2><svg width="22" height="22"><use href="#i-shield"/></svg>Ruling #17 · Accountable closure</h2>
+      <div class="badges"><span class="badge ok">Named human</span><span class="badge ok mono">Ed25519</span></div>
+    </div>
+    <div class="rows">
+      <div class="row">
+        <span class="ic green"><svg width="18" height="18"><use href="#i-user"/></svg></span>
+        <div>
+          <div class="t">Named LIP-only closure</div>
+          <div class="cred-row"><span class="cred">MD</span><span class="cred">DO</span><span class="cred">PA</span><span class="cred">NP</span><span class="vs">cannot close:</span><span class="nocred"><s>Agents</s></span><span class="nocred"><s>Navigators</s> <span class="mono">may_acknowledge: false</span></span></div>
+          <div class="d">Radiologist phone readback records <span class="mono">result_communicated</span>, a non-closing status.</div>
+        </div>
+      </div>
+      <div class="row">
+        <span class="ic green"><svg width="18" height="18"><use href="#i-doc"/></svg></span>
+        <div>
+          <div class="t">JWKS-verified Joint Commission report sentence</div>
+          <div class="jc">
+            <div class="s">“Category 1 finding communicated electronically to and acknowledged by <em>Dr. Elena Rostova, MD (ordering_provider)</em>, at … ; verification <em>ack_…</em>”</div>
+            <div class="q">Nobody typed it, and no AI wrote it.</div>
+          </div>
+        </div>
+      </div>
+      <div class="row">
+        <span class="ic teal"><svg width="18" height="18"><use href="#i-pen"/></svg></span>
+        <div>
+          <div class="t">Two separate, version-bound human approvals</div>
+          <div class="approvals">
+            <div class="appr"><div class="n"><i>1</i>Nearest-ER patient instruction</div><div class="d">Paramedics first if 911 was called; otherwise Lakeside Memorial ED.</div></div>
+            <div class="appr"><div class="n"><i>2</i>Signed CTA PE order draft</div><div class="d">Carries the active contrast allergy caution: IV premedication protocol, or consider V/Q.</div></div>
+          </div>
+          <div class="bind">Each bound to its exact subject: <span class="mono">fhir_version_ref</span> + <span class="mono">SHA-256(JCS)</span> subject hash</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="footer">
+    <span class="reg">Not FDA-cleared — research and evaluation use.</span>
+    <span class="cite">Frozen clinical copy from <span class="mono">apps/shared/clinical-strings.ts</span> · Ruling #17 relay acceptance tests · verification at <span class="mono">GET /v1/audit/verify</span></span>
+  </footer>
+</div>
+</section>
+
+<!-- ======================================================= -->
+<!-- SLIDE 5 · Vendor-neutral impact + 7-family arsenal        -->
+<!-- ======================================================= -->
+<section class="slide" id="slide-5" data-slide="5" aria-label="Slide 5 of 5: Vendor-neutral open-source impact">
+<div class="canvas">
+  <svg class="grid" aria-hidden="true"><rect width="1600" height="900" fill="url(#dots)"/></svg>
+
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark"><use href="#mark"/></svg>
+      <span class="brand-name">OpenPACS + Hilum</span>
+      <span class="brand-sep"></span>
+      <span>RSNA Chicago · Theater 1</span>
+    </div>
+    <div class="topbar-right">
+      <span class="badge synthetic">Synthetic data</span>
+      <span class="page-no">05 / 05</span>
+    </div>
+  </header>
+  <div class="topbar-rule"></div>
+
+  <div class="head">
+    <p class="eyebrow"><span class="num">05</span>VENDOR-NEUTRAL · OPEN SOURCE</p>
+    <h1 class="sm">Apps host the agents. The hospital owns the rules. Hilum enforces them.</h1>
+  </div>
+
+  <!-- Left: model agnostic + ladder -->
+  <div class="card models">
+    <h2>Model-agnostic, fail-closed privacy</h2>
+    <p class="h2-sub"><span class="mono">roles.json</span> + <span class="mono">AgentRuntime</span> one-method seam: <span class="mono">run_turn() → UnsignedTurnDraft</span></p>
+    <div class="adapters">
+      <div class="ad"><div class="p">openai</div><div class="m"><span class="mono">gpt-6.2-sol</span></div></div>
+      <div class="ad"><div class="p">anthropic</div><div class="m"><span class="mono">claude-sonnet-4-6</span></div></div>
+      <div class="ad"><div class="p">gemini</div><div class="m">Google</div></div>
+      <div class="ad onprem"><div class="p">ollama</div><div class="m">On-prem · default</div></div>
+      <div class="ad onprem"><div class="p">vllm</div><div class="m">On-prem · default</div></div>
+      <div class="ad onprem"><div class="p">mlx</div><div class="m">On-prem · default</div></div>
+    </div>
+    <div class="egress">
+      <span><svg width="14" height="14" style="color:#15803D;vertical-align:-2px"><use href="#i-lock"/></svg> PHI never leaves the host unless the hospital opts a cloud provider in</span>
+      <span class="badge warn mono">DEMO_MODE=replay &lt;15 s</span>
+    </div>
+
+    <div class="ladder-h"><b>4-level adoption ladder</b><span>Start at zero. Climb when ready.</span></div>
+    <svg class="ladder" width="592" height="214" viewBox="0 0 592 214" role="img" aria-label="Adoption levels 0 to 3">
+      <g font-family="-apple-system, BlinkMacSystemFont, SF Pro Display, Inter, Helvetica Neue, Arial, sans-serif">
+        <!-- L0 -->
+        <rect x="0" y="110" width="143" height="104" rx="8" fill="#1B4D5C"/>
+        <text x="12" y="132" font-size="14" font-weight="800" fill="#FFFFFF">Level 0</text>
+        <rect x="80" y="119" width="52" height="18" rx="9" fill="#FFFFFF"/>
+        <text x="106" y="132" font-size="11" font-weight="800" fill="#1B4D5C" text-anchor="middle">TODAY</text>
+        <text x="12" y="156" font-size="11.5" fill="#FFFFFF" font-family="ui-monospace, SF Mono, Menlo, monospace">:3100/?accession=</text>
+        <text x="12" y="174" font-size="12.5" fill="#D7E3E7">+ QR code</text>
+        <text x="12" y="198" font-size="12.5" font-weight="700" fill="#FFFFFF">Zero EHR IT project</text>
+        <!-- L1 -->
+        <rect x="149" y="80" width="143" height="134" rx="8" fill="#EEF4F6" stroke="#C9DBE0"/>
+        <text x="161" y="102" font-size="14" font-weight="800" fill="#1B4D5C">Level 1</text>
+        <text x="161" y="124" font-size="12.5" fill="#0F172A">HL7v2 MLLP</text>
+        <text x="161" y="142" font-size="11.5" fill="#475569" font-family="ui-monospace, SF Mono, Menlo, monospace">:2575</text>
+        <!-- L2 -->
+        <rect x="298" y="50" width="143" height="164" rx="8" fill="#EEF4F6" stroke="#C9DBE0"/>
+        <text x="310" y="72" font-size="14" font-weight="800" fill="#1B4D5C">Level 2</text>
+        <text x="310" y="94" font-size="12.5" fill="#0F172A">SMART PKCE</text>
+        <text x="310" y="112" font-size="12.5" fill="#0F172A">CDS Hooks 2.0</text>
+        <text x="310" y="130" font-size="11.5" fill="#475569" font-family="ui-monospace, SF Mono, Menlo, monospace">&lt;2 s cached</text>
+        <!-- L3 -->
+        <rect x="447" y="20" width="143" height="194" rx="8" fill="#EEF4F6" stroke="#C9DBE0"/>
+        <text x="459" y="42" font-size="14" font-weight="800" fill="#1B4D5C">Level 3</text>
+        <text x="459" y="64" font-size="12.5" fill="#0F172A">FHIRcast</text>
+        <text x="459" y="82" font-size="12.5" fill="#0F172A">IHE IID</text>
+        <text x="459" y="100" font-size="11.5" fill="#475569" font-family="ui-monospace, SF Mono, Menlo, monospace">RAD-106</text>
+        <!-- start-here callout -->
+        <path d="M14 96 C14 70 40 58 70 58 H132" fill="none" stroke="#1B4D5C" stroke-width="1.6" stroke-dasharray="4 3"/>
+        <circle cx="14" cy="100" r="3.5" fill="#1B4D5C"/>
+        <text x="0" y="50" font-size="12.5" font-weight="700" fill="#1B4D5C">Start here</text>
+      </g>
+    </svg>
+  </div>
+
+  <!-- Right: arsenal -->
+  <div class="card arsenal">
+    <div class="arsenal-h">
+      <div>
+        <h2>7-family healthcare role harness arsenal</h2>
+        <p class="h2-sub">Plug-and-play YAML harnesses in <span class="mono">config/roles/arsenal/</span></p>
+      </div>
+      <div class="tot"><b>27</b><span>YAML harnesses</span></div>
+    </div>
+    <div class="matrix">
+      <div class="mrow"><span class="i">01</span><span class="fam">Radiologist<br><span class="spec"><em style="margin-left:0">Protocoling built in</em></span></span><span class="cnt">7</span><span class="spec">Abdominal · Chest · Neuro · MSK · IR · Breast</span><span class="gov"><span class="badge muted mono">may_acknowledge: false</span></span></div>
+      <div class="mrow"><span class="i">02</span><span class="fam">MD / DO</span><span class="cnt">6</span><span class="spec">ED · Hospitalist · Ortho · Oncology · PCP</span><span class="gov"><span class="badge ok mono">LIP ack · true</span></span></div>
+      <div class="mrow"><span class="i">03</span><span class="fam">NP / PA</span><span class="cnt">6</span><span class="spec">ED · Hospitalist · Ortho · Oncology · PCP</span><span class="gov"><span class="badge ok mono">LIP ack · true</span></span></div>
+      <div class="mrow"><span class="i">04</span><span class="fam">Radiology Technologist</span><span class="cnt">5</span><span class="spec">CT · US · MRI · X-Ray/Fluoro</span><span class="gov"><span class="badge muted mono">may_acknowledge: false</span></span></div>
+      <div class="mrow"><span class="i">05</span><span class="fam">Scheduler</span><span class="cnt">1</span><span class="spec">Scheduling and preparation</span><span class="gov"><span class="badge muted mono">may_acknowledge: false</span></span></div>
+      <div class="mrow"><span class="i">06</span><span class="fam">Care Coordinator / Navigator</span><span class="cnt">1</span><span class="spec">Barriers and milestones</span><span class="gov"><span class="badge muted mono">may_acknowledge: false</span></span></div>
+      <div class="mrow"><span class="i">07</span><span class="fam">Patient / Proxy</span><span class="cnt">1</span><span class="spec">Check-in, triage and consent-gated proxy</span><span class="gov"><span class="badge muted mono">may_acknowledge: false</span></span></div>
+    </div>
+    <div class="matrix-foot">7 <span class="mono">_family.yaml</span> + 20 specialty sub-harnesses = 27 YAML harnesses · roles are registry data, not code</div>
+  </div>
+
+  <!-- Proof strip -->
+  <div class="proof">
+    <div class="lic"><b>Apache-2.0</b><span>github.com/jmradmd/hilum</span><span>v0.1.0 → v0.2.0</span></div>
+    <div><div class="v">13/13</div><div class="l">Wave 2 containers healthy</div></div>
+    <div><div class="v">865+<small>tests</small></div><div class="l">14/14 Playwright E2E</div></div>
+    <div><div class="v">0 / 0</div><div class="l">Burned-in pixel PHI · gitleaks findings</div></div>
+    <div><div class="v">~39.7k<small>LOC</small></div><div class="l">100% live-wired · ≤40k cap · 0 stubs</div></div>
+  </div>
+
+  <footer class="footer">
+    <span class="reg">Not FDA-cleared — research and evaluation use.</span>
+    <span class="cite">All figures from <span class="mono">v0.2.0</span> verification receipts · github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0</span>
+  </footer>
+</div>
+</section>
+
+</main>
+
+<nav class="controls" id="controls" aria-label="Slide navigation">
+  <button type="button" id="prev" aria-label="Previous slide">
+    <svg width="16" height="16" viewBox="0 0 16 16"><path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
+  <div class="dots" id="dots"></div>
+  <span class="count" id="count" aria-live="polite">1 / 5</span>
+  <button type="button" id="next" aria-label="Next slide">
+    <svg width="16" height="16" viewBox="0 0 16 16"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
+  <button type="button" class="print" id="print">Print / PDF</button>
+</nav>
+
+<script>
+(() => {
+  "use strict";
+  const slides = Array.from(document.querySelectorAll(".slide"));
+  const total = slides.length;
+  const root = document.documentElement;
+  const params = new URLSearchParams(location.search);
+  if (params.get("capture") === "1") root.classList.add("capture");
+
+  // Waffle: 302 cells, column-major, first 69 critical red.
+  const waffle = document.getElementById("waffle");
+  if (waffle) {
+    const NS = "http://www.w3.org/2000/svg";
+    const rows = 12, cell = 15, gap = 4, n = 302, hit = 69;
+    for (let i = 0; i < n; i++) {
+      const r = document.createElementNS(NS, "rect");
+      r.setAttribute("x", Math.floor(i / rows) * (cell + gap));
+      r.setAttribute("y", (i % rows) * (cell + gap));
+      r.setAttribute("width", cell);
+      r.setAttribute("height", cell);
+      r.setAttribute("rx", 3);
+      r.setAttribute("fill", i < hit ? "#B91C1C" : "#CBD5E1");
+      waffle.appendChild(r);
+    }
+  }
+
+  const dots = document.getElementById("dots");
+  slides.forEach((_, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("aria-label", `Go to slide ${i + 1}`);
+    b.addEventListener("click", () => go(i + 1));
+    dots.appendChild(b);
+  });
+
+  const clamp = (v) => Math.min(total, Math.max(1, v));
+  const parse = (v) => { const x = parseInt(v, 10); return Number.isFinite(x) ? clamp(x) : null; };
+  let current = parse(location.hash.slice(1)) ?? parse(params.get("slide")) ?? 1;
+
+  function go(n) {
+    current = clamp(n);
+    slides.forEach((s, i) => s.classList.toggle("is-active", i + 1 === current));
+    Array.from(dots.children).forEach((d, i) => d.setAttribute("aria-current", String(i + 1 === current)));
+    document.getElementById("count").textContent = `${current} / ${total}`;
+    if (location.hash !== `#${current}`) history.replaceState(null, "", `#${current}`);
+  }
+
+  function fit() {
+    const s = Math.min(window.innerWidth / 1600, window.innerHeight / 900);
+    root.style.setProperty("--scale", String(s));
+  }
+
+  document.getElementById("prev").addEventListener("click", () => go(current - 1));
+  document.getElementById("next").addEventListener("click", () => go(current + 1));
+  document.getElementById("print").addEventListener("click", () => window.print());
+
+  document.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    switch (e.key) {
+      case "ArrowRight": case "PageDown": case " ": go(current + 1); break;
+      case "ArrowLeft": case "PageUp": go(current - 1); break;
+      case "Home": go(1); break;
+      case "End": go(total); break;
+      default: return;
+    }
+    e.preventDefault();
+  });
+  window.addEventListener("hashchange", () => { const n = parse(location.hash.slice(1)); if (n) go(n); });
+  window.addEventListener("resize", fit);
+
+  // Controls fade out while idle so they never sit on the shared screen.
+  const controls = document.getElementById("controls");
+  let idle;
+  const wake = () => {
+    controls.classList.remove("idle");
+    clearTimeout(idle);
+    idle = setTimeout(() => controls.classList.add("idle"), 2500);
+  };
+  ["mousemove", "keydown", "touchstart"].forEach((ev) => document.addEventListener(ev, wake, { passive: true }));
+
+  fit();
+  go(current);
+  wake();
+})();
+</script>
+</body>
+</html>
