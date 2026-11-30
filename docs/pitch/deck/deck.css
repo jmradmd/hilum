@@ -201,6 +201,13 @@ html, body {
   max-width: 320px;
   text-wrap: balance;
 }
+.step-sub {
+  margin-top: 6px;
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--ink-3);
+  letter-spacing: -0.01em;
+}
 .step-4 .label { color: var(--crimson); }
 
 .severity {
