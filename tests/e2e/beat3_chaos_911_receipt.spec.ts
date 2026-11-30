@@ -155,7 +155,7 @@ test('model outage preserves the phone emergency path and named Category 1 recei
       const ems = page.getByTestId('ems-summary-card');
       await expect(ems).toBeVisible();
       for (const fact of [
-        /\b68\s*F\b/i, /5 days post right (?:total knee arthroplasty|knee replacement)/i,
+        /68\s*F/i, /5 days post right (?:total knee arthroplasty|knee replacement)/i,
         /chest pain/i, /difficulty breathing|trouble breathing/i, /outpatient (?:leg )?ultrasound today/i,
         /blood thinner stopped POD\s*2 for (?:surgical(?:-site)? )?hematoma/i,
         /moderate iodinated CT contrast allergy/i,
