@@ -315,17 +315,29 @@ async function main() {
         await setChaos(provToken, false);
       }
       await clinicianPage.goto(`${URLS.clinician}/?accession=${CASE_A.accession}`);
+      await clinicianPage.getByText(CASE_A.accession, { exact: false }).first().waitFor({ state: 'visible', timeout: 10_000 });
       const caseSelect = clinicianPage.getByLabel('Case');
       if (await caseSelect.count()) await caseSelect.selectOption(threadId);
 
       // Approve ED instruction separately
       const instrCard = clinicianPage.getByTestId('instr.go_to_ed_now');
       await instrCard.waitFor({ state: 'visible', timeout: 15_000 });
+      const approveBtn = instrCard.getByRole('button', { name: 'Approve instruction', exact: true });
+      await approveBtn.waitFor({ state: 'visible', timeout: 15_000 });
+      await clinicianPage.waitForFunction(
+        () => {
+          const card = document.querySelector('[data-testid="instr.go_to_ed_now"]');
+          const btn = card ? [...card.querySelectorAll('button')].find(b => b.textContent === 'Approve instruction') : null;
+          return Boolean(btn && !btn.disabled);
+        },
+        null,
+        { timeout: 15_000 },
+      );
       const instrWait = clinicianPage.waitForResponse(
         r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/v1/human/actions' &&
           r.request().postDataJSON()?.action === 'approve',
       );
-      await instrCard.getByRole('button', { name: 'Approve instruction', exact: true }).click();
+      await approveBtn.click();
       if ((await instrWait).status() !== 202) throw new Error('ED instruction approval failed');
 
       // Sign CTA PE order and verify active HAPI readback
