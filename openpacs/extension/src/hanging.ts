@@ -91,7 +91,7 @@ const studySets = (im: Imaging, uid) =>
   im.displays.filter((d) => field(d, 'StudyInstanceUID') === uid);
 async function query(params: Record<string, string>) {
   const r = await fetch(
-    '/dicom-web/studies?' + new URLSearchParams({ ...params, includefield: 'all' }),
+    '/dicom-web/studies?' + new URLSearchParams({ ...params, includefield: '00081030,00080060' }),
     {
       headers: { Accept: 'application/dicom+json' },
       signal: AbortSignal.timeout(8000),
@@ -104,7 +104,7 @@ async function query(params: Record<string, string>) {
     StudyDate: item['00080020']?.Value?.[0],
     StudyTime: item['00080030']?.Value?.[0],
     StudyDescription: item['00081030']?.Value?.[0],
-    modalities: item['00080061']?.Value ?? [],
+    modalities: item['00080061']?.Value ?? item['00080060']?.Value ?? [],
   }));
 }
 async function load(im: Imaging, uid: string, patient: string) {
@@ -148,9 +148,10 @@ async function prior(im: Imaging, protocol: Protocol, current: any[]) {
       if (row.modalities.length && !row.modalities.includes(protocol.study_match.modality))
         continue;
       if (
+        row.StudyDescription &&
         protocol.study_match.description_any_of &&
         !protocol.study_match.description_any_of.some((t) =>
-          String(row.StudyDescription ?? '')
+          String(row.StudyDescription)
             .toLowerCase()
             .includes(t.toLowerCase())
         )
