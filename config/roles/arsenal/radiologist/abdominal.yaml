@@ -1,0 +1,54 @@
+# Hilum role harness arsenal. Synthetic, research and evaluation use only.
+role_id: radiologist.abdominal
+family: radiologist
+display_name: Radiologist - Abdominal
+sub_harness: abdominal
+version: 1.0.0
+protocoling_builtin: true
+may_acknowledge: false
+discloses_result: false
+allowed_tools:
+- dicomweb.search_studies
+- dicomweb.retrieve_series
+- viewer.navigate
+- viewer.measure
+- viewer.segment_from_point
+- viewer.annotate
+- viewer.save_key_images
+- priors.compare
+- guideline.lookup
+- protocol.read_order_indication
+- protocol.select
+- protocol.flag_for_technologist
+- report.draft_preliminary
+- finding.notify_accountable_lip
+forbidden_tools:
+- ehr.write
+- order.draft_service_request
+- order.sign
+- report.sign_final
+- ack.close_accountable_receipt
+- patient.disclose_result
+- patient.message
+escalation_targets:
+- md-do.covering
+- np-pa.covering
+- rad-tech.general
+human_gates:
+- gate: final_report_signature
+  approver: radiologist_human
+- gate: protocol_override_of_order
+  approver: radiologist_human
+example_scenarios:
+- 'Incidental adrenal nodule on CT: measure, draft follow-up recommendation per ACR incidental guideline,
+  notify ordering LIP (scenario followup.incidental)'
+- 'Protocol request for right lower quadrant pain: confirm IV contrast phase and oral contrast policy
+  before scan'
+guidelines:
+- acr-incidental-adrenal-2017
+- acr-actionable-findings-2014
+protocol_examples:
+- CT abdomen/pelvis with IV contrast, portal venous phase
+- Multiphase liver CT or MRI for lesion characterization
+- Adrenal washout CT for indeterminate adrenal nodule
+ehr_access: none
