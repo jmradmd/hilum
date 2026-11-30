@@ -1,5 +1,8 @@
+from pathlib import Path
 import string
 import unicodedata
+
+import yaml
 
 from .errors import RelayError, require
 from .validator import LIBRARY, LOOP, MATRIX, ROLES, validate
@@ -7,6 +10,12 @@ from .validator import LIBRARY, LOOP, MATRIX, ROLES, validate
 ITEMS = LIBRARY["items"]
 ACK_ROLES = set(LOOP["patient_safety"]["accountable_roles"])
 LIP = set(LOOP["patient_safety"]["credentials"])
+_INSTITUTION = yaml.safe_load((Path(__file__).resolve().parents[2] / "config/institution.yaml").read_text())
+CURATED_ERS = {
+    (loc["name"], loc["address"])
+    for loc in _INSTITUTION.get("locations", [])
+    if loc.get("type") == "emergency_department"
+}
 
 
 def canonical_role(role):
@@ -48,8 +57,10 @@ def member(thread, sender):
 
 
 def role_member(thread, identity):
-    return identity["side"] == "clinical" and any(
-        canonical_role(p["role"]) == identity["role"] for p in thread["participants_json"]
+    return (
+        identity["side"] == "clinical"
+        and identity.get("actor_type") == "agent"
+        and any(canonical_role(p["role"]) == identity["role"] for p in thread["participants_json"])
     )
 
 
@@ -109,7 +120,8 @@ def red_flag(body):
 
 def screen(text):
     def normalize(value):
-        return "".join(ch for ch in unicodedata.normalize("NFKC", value).lower() if ch.isalnum())
+        cleaned = unicodedata.normalize("NFKC", value).lower().translate(str.maketrans("", "", "'‘’ʼ\u00ad"))
+        return "".join(ch for ch in cleaned if ch.isalnum())
 
     normalized = normalize(text)
     return [term for term in LIBRARY["free_text_screen"]["terms"] if normalize(term) in normalized]
@@ -147,6 +159,9 @@ def authorize(envelope, definition):
         library_check(
             slots == set(body["slots"]) and template.format(**body["slots"]) == body["rendered_text"]
         )
+        if {"nearest_er_name", "nearest_er_address"} <= slots:
+            pair = (body["slots"]["nearest_er_name"], body["slots"]["nearest_er_address"])
+            library_check(pair in CURATED_ERS)
     elif rule == "close" and body["reason"] == "human_withdraw":
         require(actor == "clinical_human")
     return actor

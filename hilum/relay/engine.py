@@ -300,7 +300,7 @@ class Engine:
         self.stop_timers(lower=True)
         self.c.execute(
             """UPDATE open_gates SET status='SUPERSEDED',updated_at=now() WHERE thread_id=%s
-                          AND category>1 AND status='OPEN' AND gate_type='finding_ack'""",
+                          AND category>1 AND status='OPEN' AND gate_type IN ('finding_ack','symptom_ack')""",
             (self.tid,),
         )
         self.c.execute(
@@ -427,6 +427,7 @@ class Engine:
             self.log("gate_resolved", note=gate["gate_id"])
 
     def check_instruction(self, body):
+        require(not self.t["cat1_gate_open"], "Acknowledge Category 1 gate before sending patient instructions")
         digest = subject_hash({k: v for k, v in body.items() if k != "subject_hash"})
         if body["subject_hash"] != digest:
             subject_changed()
