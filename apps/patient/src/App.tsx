@@ -6,11 +6,20 @@ import { readConfig, type Config } from "./config";
 import { readReply } from "./gateway";
 import { linkPath } from "./outbox";
 
+const TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/;
+const ACTIVE_CHECKIN_PATH = "/p/v1/demo/active-checkin";
+const CODE_FALLBACK_MESSAGE = "Enter the check-in code from your text message below.";
+
 function parseToken() {
   const { pathname, search } = window.location;
   const value = pathname.match(/^\/l\/([A-Za-z0-9_-]+)\/?$/)?.[1] ?? new URLSearchParams(search).get("token");
-  return value && /^[A-Za-z0-9_-]+$/.test(value) ? value : "";
+  return value && TOKEN_PATTERN.test(value) ? value : "";
 }
+
+const keepEmbed = (path: string, embedded: boolean) => embedded ? path + "?embed=1" : path;
+
+type CheckInData = Record<string, unknown>;
+type OpenCheckIn = (token: string, initialData?: CheckInData) => void;
 
 type Tile = { id: string; label: string; badge?: number; icon: string; target: "checkin" | "results" | "info" };
 
@@ -23,26 +32,113 @@ const TILES: readonly Tile[] = [
   { id: "companion", label: "Care Companion", icon: "M12 4a8 8 0 0 1 7 11.8L20 20l-4.2-1A8 8 0 1 1 12 4z", target: "checkin" },
 ];
 
-function PortalHome() {
+function StatusBar({ checkIn }: { checkIn: boolean }) {
+  return <div className={checkIn ? "status-bar checkin" : "status-bar"} aria-hidden="true">
+    <span className="status-time">9:41</span>
+    <span className="status-icons">
+      <svg viewBox="0 0 18 12" width="18" height="12" fill="currentColor">
+        <rect x="0" y="8" width="3" height="4" rx="1" />
+        <rect x="5" y="5.5" width="3" height="6.5" rx="1" />
+        <rect x="10" y="3" width="3" height="9" rx="1" />
+        <rect x="15" y="0" width="3" height="12" rx="1" />
+      </svg>
+      <svg viewBox="0 0 16 12" width="16" height="12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+        <path d="M1.5 4.2a9.5 9.5 0 0 1 13 0" />
+        <path d="M4 6.9a6 6 0 0 1 8 0" />
+        <circle cx="8" cy="10" r="1.2" fill="currentColor" stroke="none" />
+      </svg>
+      <svg viewBox="0 0 27 12" width="27" height="12" fill="none">
+        <rect x=".75" y=".75" width="22" height="10.5" rx="3" stroke="currentColor" strokeWidth="1.2" opacity=".55" />
+        <rect x="2.5" y="2.5" width="18.5" height="7" rx="1.6" fill="currentColor" />
+        <path d="M24.8 4.2v3.6a1.9 1.9 0 0 0 0-3.6z" fill="currentColor" opacity=".55" />
+      </svg>
+    </span>
+  </div>;
+}
+
+function PortalHome({ onOpen }: { onOpen: OpenCheckIn }) {
   const [code, setCode] = useState("");
-  const [showCode, setShowCode] = useState(true);
+  const [showCode, setShowCode] = useState(false);
   const [notice, setNotice] = useState("");
+  const [codeMessage, setCodeMessage] = useState("");
+  const [opening, setOpening] = useState(false);
+  const [focusCode, setFocusCode] = useState(0);
+  const inFlight = useRef(false);
+  const mounted = useRef(true);
   const codeInput = useRef<HTMLInputElement>(null);
 
-  function openCheckInPrompt() {
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
+    if (focusCode) codeInput.current?.focus();
+  }, [focusCode]);
+
+  function revealCode(message = "") {
     setShowCode(true);
+    setCodeMessage(message);
+    setFocusCode(n => n + 1);
+  }
+
+  async function openActiveCheckIn() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setOpening(true);
     setNotice("");
-    requestAnimationFrame(() => codeInput.current?.focus());
+    try {
+      const response = await fetch(ACTIVE_CHECKIN_PATH, { method: "POST", credentials: "include", cache: "no-store" });
+      if (!response.ok) throw new Error("Check-in is not available");
+      const reply = await readReply(response);
+      if (typeof reply.token !== "string" || !TOKEN_PATTERN.test(reply.token)) throw new Error("Check-in is not available");
+      if (!mounted.current) return;
+      onOpen(reply.token, reply);
+    } catch {
+      if (mounted.current) revealCode(CODE_FALLBACK_MESSAGE);
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) setOpening(false);
+    }
+  }
+
+  function submitCode(event: FormEvent) {
+    event.preventDefault();
+    const value = code.trim();
+    if (!TOKEN_PATTERN.test(value)) {
+      setCodeMessage("Check the code and try again.");
+      return;
+    }
+    onOpen(value);
   }
 
   return <>
+    <section className="urgent-alert" aria-labelledby="urgent-heading">
+      <span className="urgent-stripe" aria-hidden="true" />
+      <div className="urgent-body">
+        <div className="urgent-title">
+          <svg className="urgent-icon" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"
+            stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 3.5 2.8 19.5h18.4L12 3.5z" />
+            <path d="M12 10v4.2M12 17.2v.1" />
+          </svg>
+          <h2 id="urgent-heading">Urgent message from your care team</h2>
+        </div>
+        <p className="urgent-prompt">Please tell us how you are feeling right now.</p>
+        <button type="button" className="urgent-cta" disabled={opening} aria-busy={opening} onClick={openActiveCheckIn}>
+          {opening ? "Opening check-in..." : "Start Urgent Symptom Check"}
+        </button>
+      </div>
+    </section>
+
     <section className="portal-band" aria-label="Portal shortcuts">
       <div className="tile-grid">
-        {TILES.map(tile => <button type="button" key={tile.id} className="portal-tile" onClick={() => {
-          if (tile.target === "checkin") openCheckInPrompt();
-          else if (tile.target === "results") setNotice("New imaging results are under care team review.");
-          else setNotice(`${tile.label} details are available after opening your check-in.`);
-        }}>
+        {TILES.map(tile => <button type="button" key={tile.id} className="portal-tile"
+          disabled={opening && tile.target === "checkin"} onClick={() => {
+            if (tile.target === "checkin") void openActiveCheckIn();
+            else if (tile.target === "results") setNotice("New imaging results are under care team review.");
+            else setNotice(`${tile.label} details are available after opening your check-in.`);
+          }}>
           <span className="tile-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
               <path d={tile.icon} />
@@ -60,27 +156,6 @@ function PortalHome() {
 
       <article className="portal-card">
         <div className="card-header">
-          <span className="avatar clinician" aria-hidden="true">ER</span>
-          <div>
-            <p className="card-sender">Care Team</p>
-            <p className="card-meta">Action requested</p>
-          </div>
-        </div>
-        <p className="speech-bubble">Your care team sent a quick symptom check-in</p>
-        <button type="button" className="primary" onClick={openCheckInPrompt}>Open Check-In</button>
-        {showCode && <form className="code-entry" onSubmit={event => {
-          event.preventDefault();
-          window.location.assign("/l/" + encodeURIComponent(code.trim()));
-        }}>
-          <label htmlFor="check-code">Check-in code</label>
-          <input ref={codeInput} id="check-code" value={code} onChange={e => setCode(e.target.value)}
-            pattern="[a-zA-Z0-9_\-]+" autoComplete="off" autoCapitalize="none" required />
-          <button className="secondary">Continue</button>
-        </form>}
-      </article>
-
-      <article className="portal-card">
-        <div className="card-header">
           <span className="avatar results" aria-hidden="true">TR</span>
           <div>
             <p className="card-sender">Test Results</p>
@@ -90,20 +165,36 @@ function PortalHome() {
         <p className="card-note">New imaging results are under care team review</p>
       </article>
     </section>
+
+    <section className="code-area" aria-label="Check-in code">
+      {!showCode && <button type="button" className="code-link" onClick={() => revealCode()}>Have a text-message code?</button>}
+      {showCode && <form className="code-entry" onSubmit={submitCode}>
+        <label htmlFor="check-code">Check-in code</label>
+        {codeMessage && <p id="check-code-message" className="code-message" role="alert">{codeMessage}</p>}
+        <input ref={codeInput} id="check-code" value={code} onChange={e => setCode(e.target.value)}
+          aria-describedby={codeMessage ? "check-code-message" : undefined}
+          pattern="[a-zA-Z0-9_\-]+" autoComplete="off" autoCapitalize="none" required />
+        <button className="secondary">Continue</button>
+      </form>}
+    </section>
+
+    <footer className="portal-footer"><p>Powered by Hilum</p></footer>
   </>;
 }
 
-function Enrollment({ token, config, onReplay }: { token: string; config: Config; onReplay: () => void }) {
-  const [stage, setStage] = useState<"loading" | "dob" | "ready" | "locked" | "unavailable">("loading");
-  const [data, setData] = useState<Record<string, unknown>>({});
+function Enrollment({ token, initialData, config, onReplay }: { token: string; initialData?: CheckInData; config: Config; onReplay: () => void }) {
+  const hydrated = !!initialData && (initialData.verified === true || initialData.dob_verified === true);
+  const [stage, setStage] = useState<"loading" | "dob" | "ready" | "locked" | "unavailable">(hydrated ? "ready" : "loading");
+  const [data, setData] = useState<CheckInData>(() => hydrated && initialData ? initialData : {});
   const [dob, setDob] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [urgent, setUrgent] = useState(false);
+  const skipFirstPoll = useRef(hydrated);
   const path = linkPath(token);
   const rememberEmergency = useCallback(() => setUrgent(true), []);
-  const apply = useCallback((value: Record<string, unknown>) => {
+  const apply = useCallback((value: CheckInData) => {
     if (value.demo_mode === "replay") onReplay();
     setData(old => ({ ...old, ...value }));
   }, [onReplay]);
@@ -115,6 +206,12 @@ function Enrollment({ token, config, onReplay }: { token: string; config: Config
   }, []);
 
   useEffect(() => {
+    if (hydrated && initialData?.demo_mode === "replay") onReplay();
+  }, [hydrated, initialData, onReplay]);
+
+  useEffect(() => {
+    // The active check-in reply already carries this token's verified view.
+    if (hydrated && refresh === 0) return;
     const controller = new AbortController();
     async function lookup() {
       try {
@@ -133,7 +230,7 @@ function Enrollment({ token, config, onReplay }: { token: string; config: Config
     }
     void lookup();
     return () => controller.abort();
-  }, [path, refresh, apply, access, onReplay]);
+  }, [path, refresh, apply, access, onReplay, hydrated]);
 
   // Only this token's authenticated view can receive later clinician deliveries.
   useEffect(() => {
@@ -158,7 +255,8 @@ function Enrollment({ token, config, onReplay }: { token: string; config: Config
       } catch { if (!controller.signal.aborted) setError("Updates are unavailable. Trying again."); }
       finally { pending = false; }
     }
-    void poll();
+    if (skipFirstPoll.current) skipFirstPoll.current = false;
+    else void poll();
     const timer = setInterval(poll, 4000);
     window.addEventListener("online", poll);
     return () => { controller.abort(); clearInterval(timer); window.removeEventListener("online", poll); };
@@ -195,7 +293,7 @@ function Enrollment({ token, config, onReplay }: { token: string; config: Config
     {urgent && <section className="emergency" role="alert"><h2>{SN_EMERGENCY_NOW.title}</h2>
       <p>{SN_EMERGENCY_NOW.instruction}</p><SafeTelLink phone="911" config={config} label={SN_EMERGENCY_NOW.button_label} className="dial" />
     </section>}
-    {stage === "loading" && <p role="status">Opening your check-in...</p>}
+    {stage === "loading" && <p className="loading-note" role="status">Opening your check-in...</p>}
     {stage === "unavailable" && <section className="sheet"><h2>Check-in unavailable</h2>
       <button className="primary" onClick={() => { setStage("loading"); setRefresh(n => n + 1); }}>Try again</button></section>}
     {stage === "locked" && <section className="sheet" role="alert">
@@ -212,12 +310,42 @@ function Enrollment({ token, config, onReplay }: { token: string; config: Config
 
 export default function App() {
   const [config] = useState(() => readConfig(window.__OPENPACS_PATIENT_CONFIG__));
-  const [token] = useState(parseToken);
+  const [isEmbedded] = useState(() => new URLSearchParams(window.location.search).get("embed") === "1");
+  const [token, setToken] = useState(parseToken);
+  const [initialData, setInitialData] = useState<CheckInData | undefined>();
   const [replay, setReplay] = useState(config.demoMode === "replay");
   const [large, setLarge] = useState(false);
   const onReplay = useCallback(() => setReplay(true), []);
-  const goHome = () => window.location.assign("/");
-  return <main data-testid="page-shell">
+
+  useEffect(() => {
+    function sync() {
+      setInitialData(undefined);
+      setToken(parseToken());
+    }
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, []);
+
+  const openCheckIn = useCallback<OpenCheckIn>((next, data) => {
+    window.history.pushState(null, "", keepEmbed("/l/" + encodeURIComponent(next), isEmbedded));
+    setInitialData(data);
+    setToken(next);
+    window.scrollTo(0, 0);
+  }, [isEmbedded]);
+
+  const goHome = () => {
+    window.history.pushState(null, "", keepEmbed("/", isEmbedded));
+    setInitialData(undefined);
+    setToken("");
+    window.scrollTo(0, 0);
+  };
+
+  const toggleLarge = () => { document.documentElement.classList.toggle("large-print", !large); setLarge(!large); };
+  const fontToggle = <button type="button" className="font-toggle" aria-label={large ? "Use standard print" : "Use large print"}
+    aria-pressed={large} onClick={toggleLarge}>Aa</button>;
+
+  return <main data-testid="page-shell" className={isEmbedded ? "embedded-shell" : "phone-shell"}>
+    <StatusBar checkIn={!!token} />
     <header className="portal-header">
       {token ? <div className="app-bar sub-bar">
         <button type="button" className="bar-pill" onClick={goHome}>Back</button>
@@ -226,32 +354,28 @@ export default function App() {
           <span className="bar-title">Care Check-In</span>
         </div>
         <div className="bar-actions">
-          <button type="button" className="font-toggle" aria-label={large ? "Use standard print" : "Use large print"} aria-pressed={large}
-            onClick={() => { document.documentElement.classList.toggle("large-print", !large); setLarge(!large); }}>Aa</button>
+          {fontToggle}
           <button type="button" className="bar-pill" onClick={goHome}>Close</button>
         </div>
       </div> : <div className="app-bar">
         <div className="identity">
           <span className="avatar patient-avatar" aria-hidden="true">M</span>
-          <div className="brand-stack">
-            <span className="bar-title">Patient Care Portal</span>
-            <span className="hilum-pill">Powered by Hilum</span>
-          </div>
+          <span className="bar-title">Patient Care Portal</span>
         </div>
-        <button type="button" className="font-toggle" aria-label={large ? "Use standard print" : "Use large print"} aria-pressed={large}
-          onClick={() => { document.documentElement.classList.toggle("large-print", !large); setLarge(!large); }}>Aa</button>
+        {fontToggle}
       </div>}
       <div className="subhead">
         <h1>{token ? "Patient check-in" : "Welcome, Maribel"}</h1>
         <div className="badges">
           <span className="badge synthetic">{SYNTHETIC_BADGE}</span>
           {replay && <span className="badge replay">{REPLAY_BADGE}</span>}
-          {token && <span className="hilum-chip">Powered by Hilum</span>}
         </div>
         <p className="regulatory">{REGULATORY_NOTICE}</p>
         {token && <p className="emergency-strip">Call 911 if you have an emergency.</p>}
       </div>
     </header>
-    {token ? <Enrollment token={token} config={config} onReplay={onReplay} /> : <PortalHome />}
+    {token
+      ? <Enrollment key={token} token={token} initialData={initialData} config={config} onReplay={onReplay} />
+      : <PortalHome onOpen={openCheckIn} />}
   </main>;
 }

@@ -21,7 +21,32 @@
 :root.large-print { font-size: 125%; }
 * { box-sizing: border-box; }
 body { margin: 0; }
-main { background: var(--bg); min-height: 100vh; width: min(100%, 34rem); margin: 0 auto; padding: 0 0 max(2rem, env(safe-area-inset-bottom)); }
+main {
+  background: var(--bg); min-height: 100vh; width: 100%; max-width: none; margin: 0;
+  border: 0; border-radius: 0; box-shadow: none; padding: 0 0 max(2rem, env(safe-area-inset-bottom));
+}
+.status-bar {
+  display: none; position: relative; align-items: center; justify-content: space-between;
+  height: 34px; padding: 0 1.15rem 0 1.6rem; background: var(--teal); color: #FFFFFF;
+  font-size: .82rem; font-weight: 650; letter-spacing: .01em; line-height: 1; user-select: none;
+}
+.status-bar.checkin { background: var(--teal-deep); }
+.status-bar::after {
+  content: ""; position: absolute; top: 7px; left: 50%; width: 86px; height: 22px;
+  margin-left: -43px; border-radius: 999px; background: #0B1220;
+}
+.status-time { font-variant-numeric: tabular-nums; }
+.status-icons { display: inline-flex; align-items: center; gap: .32rem; }
+.status-icons svg { display: block; }
+@media (min-width: 520px) {
+  html:has(main.phone-shell), html:has(main.phone-shell) body { background: #E9EEF5; }
+  main.phone-shell {
+    max-width: 410px; margin: 18px auto; border-radius: 34px; border: 8px solid #1E293B;
+    background: #F4F6F9; overflow: hidden; box-shadow: 0 18px 40px rgb(15 23 42 / 0.14);
+    min-height: min(812px, calc(100vh - 36px));
+  }
+  main.phone-shell .status-bar { display: flex; }
+}
 .portal-header { margin-bottom: .75rem; }
 .app-bar {
   display: flex; align-items: center; justify-content: space-between; gap: .6rem;
@@ -29,23 +54,12 @@ main { background: var(--bg); min-height: 100vh; width: min(100%, 34rem); margin
 }
 .sub-bar { background: var(--teal-deep); }
 .identity, .bar-center, .bar-actions { display: flex; align-items: center; gap: .55rem; }
-.brand-stack { display: flex; flex-direction: column; gap: .15rem; }
 .bar-title { font-weight: 700; font-size: 1rem; line-height: 1.2; color: #FFFFFF; }
-.hilum-pill {
-  display: inline-block; width: fit-content; font-size: .7rem; font-weight: 600;
-  color: #E2EEF2; background: #133B47; border: 1px solid #2D6A7B;
-  border-radius: 999px; padding: .08rem .5rem;
-}
-.hilum-chip {
-  padding: .1rem .45rem; font-size: .7rem; line-height: 1.5; font-weight: 650;
-  border-radius: .25rem; color: var(--teal); background: #E6F0F3;
-}
 .avatar {
   display: inline-grid; place-items: center; width: 2.1rem; height: 2.1rem; flex-shrink: 0;
   border-radius: 999px; font-weight: 700; font-size: .9rem;
 }
 .patient-avatar { background: #FFFFFF; color: var(--teal-deep); }
-.avatar.clinician { background: #E6F0F3; color: var(--teal-deep); }
 .avatar.results { background: #EEF2F6; color: #374151; }
 .bar-pill {
   min-height: 36px; padding: .25rem .7rem; border-radius: 999px; font-size: .85rem;
@@ -67,6 +81,23 @@ h2, legend { font-size: 1.25rem; font-weight: 680; line-height: 1.25; letter-spa
   margin: .6rem 0 0; padding: .45rem .7rem; border-radius: .5rem; font-size: .85rem; font-weight: 650;
   background: #FEF2F2; color: #991B1B; border: 1px solid #FECACA;
 }
+.urgent-alert {
+  display: flex; gap: .75rem; margin: 0 1rem .9rem; padding: .9rem .95rem .95rem .8rem;
+  background: #FEF2F2; border: 2px solid #DC2626; border-radius: 12px;
+}
+.urgent-stripe { display: flex; width: 4px; background: #DC2626; flex-shrink: 0; border-radius: 2px; }
+.urgent-body { flex: 1; min-width: 0; }
+.urgent-title { display: flex; align-items: center; gap: .5rem; color: #B91C1C; }
+.urgent-icon { flex-shrink: 0; }
+.urgent-title h2 { font-size: 1.12rem; color: #7F1D1D; }
+.urgent-prompt { margin: .4rem 0 0; color: var(--ink); font-size: .98rem; }
+.urgent-cta {
+  width: 100%; min-height: 48px; margin-top: .8rem; padding: .7rem .9rem; font-size: 1rem;
+  background: #B91C1C; border: 1px solid #B91C1C; color: #FFFFFF;
+}
+.urgent-cta:hover:not(:disabled) { background: #991B1B; border-color: #991B1B; }
+.urgent-cta:focus-visible { outline: 3px solid #7F1D1D; outline-offset: 2px; }
+.urgent-cta:disabled { opacity: .85; cursor: progress; }
 .portal-band { background: #E9F0F3; padding: .9rem 1rem; border-bottom: 1px solid var(--border); }
 .tile-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: .6rem; }
 .portal-tile {
@@ -75,6 +106,7 @@ h2, legend { font-size: 1.25rem; font-weight: 680; line-height: 1.25; letter-spa
   background: var(--surface); border: 1px solid var(--border); color: var(--ink);
   font-size: .78rem; font-weight: 650; text-align: center;
 }
+.portal-tile:hover:not(:disabled) { border-color: #9FB8C2; }
 .tile-icon { position: relative; display: inline-flex; color: var(--teal); }
 .tile-badge {
   position: absolute; top: -6px; right: -10px; min-width: 18px; height: 18px; padding: 0 4px;
@@ -97,7 +129,21 @@ h2, legend { font-size: 1.25rem; font-weight: 680; line-height: 1.25; letter-spa
   background: #EDF4F7; color: var(--ink); font-size: .95rem;
 }
 .card-note { margin: 0; color: var(--muted); font-size: .92rem; }
-.code-entry { margin-top: .9rem; padding-top: .85rem; border-top: 1px solid var(--border); }
+.code-area { padding: .4rem 1rem 0; text-align: center; }
+.code-link {
+  min-height: 44px; padding: .4rem .6rem; background: transparent; border: 0;
+  color: var(--primary); font-size: .9rem; font-weight: 600; text-decoration: underline; text-underline-offset: 3px;
+}
+.code-entry {
+  text-align: left; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 1rem;
+}
+.code-message {
+  margin: .45rem 0 0; padding: .55rem .7rem; border-radius: .5rem; font-size: .9rem;
+  background: #FFF7ED; color: #9A3412; border: 1px solid #FED7AA;
+}
+.portal-footer p { margin: 1.1rem 0 0; text-align: center; font-size: .72rem; color: var(--muted); }
+.loading-note { padding: 0 1rem; color: var(--muted); }
 .sheet, .emergency { padding: 1.1rem; margin: 0 1rem .85rem; border-radius: 12px; overflow-wrap: anywhere; }
 .sheet { background: var(--surface); border: 1px solid var(--border); }
 fieldset { min-width: 0; border: 0; margin: 0; padding: 0; }
