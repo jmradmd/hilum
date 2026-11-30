@@ -190,7 +190,7 @@ def test_bundle_limit_is_strict_and_every_entry_must_put_its_id(clock):
 
 
 def test_stow_splits_only_between_files_and_counts_multipart_overhead(clock, tmp_path):
-    sizes = [26 * 1024 * 1024, 24 * 1024 * 1024, 1024]
+    sizes = [5 * 1024 * 1024, 3 * 1024 * 1024, 1024]
     paths = []
     for index, size in enumerate(sizes):
         path = tmp_path / f"{index}.dcm"
@@ -203,6 +203,7 @@ def test_stow_splits_only_between_files_and_counts_multipart_overhead(clock, tmp
     def handler(request):
         assert request.method == "POST" and request.url.path == "/dicomweb/studies"
         assert request.headers["apikey"] == KEY
+        assert request.extensions["timeout"]["read"] == 60.0
         content_type = request.headers["content-type"]
         assert content_type.startswith('multipart/related; type="application/dicom"; boundary="')
         boundary = content_type.split('"')[-2].encode()

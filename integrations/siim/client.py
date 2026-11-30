@@ -18,6 +18,7 @@ FHIR_R5_BASE = "https://hackathon.siim.org/fhir"
 DICOMWEB_BASE = "https://hackathon.siim.org/dicomweb"
 FHIR_LIMIT = 10 * 1024 * 1024
 STOW_LIMIT = 50 * 1024 * 1024
+STOW_BATCH_TARGET = 8 * 1024 * 1024
 FHIR_JSON = "application/fhir+json"
 DICOM_JSON = "application/dicom+json"
 RESOURCE_REF = re.compile(r"[A-Z][A-Za-z0-9]*/[A-Za-z0-9.-]{1,64}")
@@ -26,6 +27,7 @@ _MISSING = {404, 410}
 _RETRYABLE = {429, 503}
 _ATTEMPTS = 4
 _TIMEOUT = 15.0
+_STOW_TIMEOUT = 60.0
 
 
 class SIIMError(RuntimeError):
@@ -144,7 +146,9 @@ def _check_file(path: Path) -> int:
 
 
 class _Multipart:
-    def __init__(self, paths: Iterable[Path]):
+    def __init__(self, paths: Iterable[Path], *, batch_limit: int = STOW_BATCH_TARGET):
+        if not (0 < batch_limit <= STOW_LIMIT):
+            raise SIIMInputError("STOW-RS batch limit must be between 1 byte and 50 MiB")
         boundary = uuid4().hex
         self.content_type = f'multipart/related; type="application/dicom"; boundary="{boundary}"'
         self.head = f"--{boundary}\r\nContent-Type: application/dicom\r\n\r\n".encode("ascii")
@@ -157,7 +161,7 @@ class _Multipart:
             part = len(self.head) + size + 2
             if part + len(self.end) >= STOW_LIMIT:
                 raise SIIMInputError("A DICOM file cannot fit in a STOW-RS request smaller than 50 MiB")
-            if total + part >= STOW_LIMIT:
+            if batch and (total + part >= batch_limit or total + part >= STOW_LIMIT):
                 self.batches.append(batch)
                 batch = []
                 total = len(self.end)
@@ -249,7 +253,7 @@ class SIIMClient(_Endpoints):
 
     def _request(
         self, operation: str, method: str, url: str, accept: str, *, missing: bool = False,
-        attempts: int = _ATTEMPTS, deadline: float | None = None,
+        attempts: int = _ATTEMPTS, deadline: float | None = None, timeout: float = _TIMEOUT,
         content_type: str | None = None, content: bytes | None = None,
         params: dict[str, str] | None = None,
     ) -> httpx.Response:
@@ -263,7 +267,7 @@ class SIIMClient(_Endpoints):
                 try:
                     response = self._http.request(
                         method, url, headers=headers, content=content, params=params,
-                        timeout=_TIMEOUT if remaining is None else min(_TIMEOUT, remaining),
+                        timeout=timeout if remaining is None else min(timeout, remaining),
                     )
                 except (httpx.RequestError, httpx.InvalidURL):
                     raise SIIMError(f"{operation} transport failed") from None
@@ -299,12 +303,12 @@ class SIIMClient(_Endpoints):
             params={"StudyInstanceUID": study_uid},
         ))
 
-    def stow_dicom_files(self, paths: Iterable[Path]) -> int:
-        multipart = _Multipart(paths)
+    def stow_dicom_files(self, paths: Iterable[Path], *, batch_limit: int = STOW_BATCH_TARGET) -> int:
+        multipart = _Multipart(paths, batch_limit=batch_limit)
         for batch in multipart.batches:
             _checked_stow(self._request(
                 "STOW-RS", "POST", f"{self.dicomweb_base}/studies", DICOM_JSON,
-                content_type=multipart.content_type, content=multipart.body(batch),
+                timeout=_STOW_TIMEOUT, content_type=multipart.content_type, content=multipart.body(batch),
             ))
         return len(multipart.batches)
 
@@ -328,7 +332,7 @@ class AsyncSIIMClient(_Endpoints):
 
     async def _request(
         self, operation: str, method: str, url: str, accept: str, *, missing: bool = False,
-        content_type: str | None = None, content: bytes | None = None,
+        timeout: float = _TIMEOUT, content_type: str | None = None, content: bytes | None = None,
         params: dict[str, str] | None = None,
     ) -> httpx.Response:
         headers = {**self._headers, "Accept": accept}
@@ -338,7 +342,7 @@ class AsyncSIIMClient(_Endpoints):
             async with self._limiter.async_slot():
                 try:
                     response = await self._http.request(
-                        method, url, headers=headers, content=content, params=params, timeout=_TIMEOUT
+                        method, url, headers=headers, content=content, params=params, timeout=timeout
                     )
                 except (httpx.RequestError, httpx.InvalidURL):
                     raise SIIMError(f"{operation} transport failed") from None
@@ -373,12 +377,12 @@ class AsyncSIIMClient(_Endpoints):
         )
         return _studies(response)
 
-    async def stow_dicom_files(self, paths: Iterable[Path]) -> int:
-        multipart = await asyncio.to_thread(_Multipart, paths)
+    async def stow_dicom_files(self, paths: Iterable[Path], *, batch_limit: int = STOW_BATCH_TARGET) -> int:
+        multipart = await asyncio.to_thread(_Multipart, paths, batch_limit=batch_limit)
         for batch in multipart.batches:
             payload = await asyncio.to_thread(multipart.body, batch)
             _checked_stow(await self._request(
                 "STOW-RS", "POST", f"{self.dicomweb_base}/studies", DICOM_JSON,
-                content_type=multipart.content_type, content=payload,
+                timeout=_STOW_TIMEOUT, content_type=multipart.content_type, content=payload,
             ))
         return len(multipart.batches)
