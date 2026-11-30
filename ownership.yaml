@@ -35,6 +35,8 @@ path_policies:
   - data/
   external-open:
   - docs/pitch/
+  - docs/roles/
+  - config/roles/arsenal/
   - hilum/agents/navigator/
   - integrations/mira/
   - integrations/adapters/optional/

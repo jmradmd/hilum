@@ -7,6 +7,7 @@ name: CI
 
 permissions:
   contents: read
+  issues: read
 
 jobs:
   verify:
@@ -26,6 +27,7 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           BEFORE: ${{ github.event.before }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tmp=$(mktemp -d)
@@ -40,7 +42,7 @@ jobs:
               worker=${BASH_REMATCH[1]}
               issue=${BASH_REMATCH[2]}
               [[ "${worker,,}" == "${PR_AUTHOR,,}" ]]
-              curl -fsS "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/$issue" -o "$tmp/issue.json"
+              curl -fsS -H "Authorization: Bearer $GITHUB_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/$issue" -o "$tmp/issue.json"
               issue_args=(--github-issue-file "$tmp/issue.json" --issue-owner "$GITHUB_REPOSITORY_OWNER")
             fi
             trusted=$(git rev-parse "origin/$BASE_BRANCH^{commit}")
