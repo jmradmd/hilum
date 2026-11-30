@@ -39,6 +39,7 @@ const hooks = registerHooks({
 const { default: extension } = await import('../../viewer/dist/extension.js');
 const { default: openpacsMode } = await import('../../viewer/dist/mode.js');
 const { communicationDetail, verifyDetached } = await import('../src/jcsVerify.ts');
+const { resolvePatientBaseUrl, serializeMeasurements } = await import('../src/api.ts');
 const { formatCommunicationReceipt } = await import(clinicalStrings.href);
 hooks.deregister();
 
@@ -646,4 +647,54 @@ test('Joint Commission receipt ignores pre-escalation acknowledgments after a ne
     sentence: postSafetyProof.report_statement,
     ackId: postSafetyAckId,
   });
+});
+
+test('resolvePatientBaseUrl prefers /openpacs-env.json PUBLIC_PATIENT_BASE_URL over localhost:3200', async (t) => {
+  setTestGlobal(t, 'window', { config: { openpacs: { identityKeyId: 'hilum-relay', publicPatientBaseUrl: '' } } });
+  setTestGlobal(t, 'fetch', async (url) => {
+    assert.equal(url, '/openpacs-env.json');
+    return Response.json({ publicPatientBaseUrl: 'https://demo-phone.example.org' });
+  });
+  assert.equal(await resolvePatientBaseUrl('http://localhost:3000'), 'https://demo-phone.example.org');
+  assert.equal(globalThis.window.config.openpacs.publicPatientBaseUrl, 'https://demo-phone.example.org');
+});
+
+test('serializeMeasurements preserves agent_proposed fail-closed flag and computes 3D distance on accepted drafts', () => {
+  const raw = [
+    {
+      id: 'm-1',
+      study: '2.25.100',
+      tool: 'Length',
+      label: 'Right adrenal short axis',
+      world_points: [[0, 0, 0], [12, 16, 0]],
+      frame_of_reference_uid: '2.25.200',
+      origin: 'agent_proposed',
+    },
+    {
+      id: 'm-2',
+      study: '2.25.100',
+      tool: 'Length',
+      label: 'Accepted lesion',
+      world_points: [[0, 0, 0], [3, 4, 12]],
+      origin: 'human_accepted',
+    },
+  ];
+  assert.deepEqual(serializeMeasurements(raw), [
+    {
+      id: 'm-1',
+      label: 'Right adrenal short axis',
+      value: 20,
+      unit: 'mm',
+      origin: 'agent_proposed',
+      accepted: false,
+    },
+    {
+      id: 'm-2',
+      label: 'Accepted lesion',
+      value: 13,
+      unit: 'mm',
+      origin: 'human_accepted',
+      accepted: true,
+    },
+  ]);
 });
