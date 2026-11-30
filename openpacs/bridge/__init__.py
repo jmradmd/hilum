@@ -1,1 +1,1 @@
-# WAVE0A_STUB
+"""OpenPACS schema-validated viewer WebSocket bridge (:8130)."""
