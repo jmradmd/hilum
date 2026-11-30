@@ -297,13 +297,13 @@ export function StageView() {
           </button>
           <div className="stage-links" aria-label="Standalone app links">
             <a href={heroViewerUrl} target="_blank" rel="noreferrer">
-              :3000
+              PACS
             </a>
             <a href={`${clinicianOrigin}/`} target="_blank" rel="noreferrer">
-              :3100
+              Clinician
             </a>
             <a href={`${patientOrigin}/`} target="_blank" rel="noreferrer">
-              :3200
+              Patient
             </a>
           </div>
         </div>
@@ -315,9 +315,7 @@ export function StageView() {
           onPointerDown={() => setFocused("pacs")}
         >
           <div className="stage-pane-caption">
-            <span className="stage-caption-label">
-              OpenPACS Workstation <span className="stage-caption-port">· :3000</span>
-            </span>
+            <span className="stage-caption-label">OpenPACS Workstation</span>
             {soloButton("pacs")}
           </div>
           <iframe
@@ -335,13 +333,11 @@ export function StageView() {
           onPointerDown={() => setFocused("clinician")}
         >
           <div className="stage-pane-caption stage-phone-caption">
-            <span className="stage-caption-label">
-              Clinician <span className="stage-caption-port">· :3100</span>
-            </span>
+            <span className="stage-caption-label">Clinician</span>
             {soloButton("clinician")}
           </div>
           <div className="stage-phone">
-            <PhoneStatusBar tone="teal" className="stage-phone-status" />
+            <PhoneStatusBar tone="navy" className="stage-phone-status" />
             <iframe
               ref={clinicianFrameRef}
               key={`clinician-${reloadKey}`}
@@ -357,13 +353,11 @@ export function StageView() {
           onPointerDown={() => setFocused("patient")}
         >
           <div className="stage-pane-caption stage-phone-caption">
-            <span className="stage-caption-label">
-              Patient <span className="stage-caption-port">· :3200</span>
-            </span>
+            <span className="stage-caption-label">Patient</span>
             {soloButton("patient")}
           </div>
           <div className="stage-phone">
-            <PhoneStatusBar tone="light" className="stage-phone-status" />
+            <PhoneStatusBar tone="teal" className="stage-phone-status" />
             <iframe
               ref={patientFrameRef}
               key={`patient-${reloadKey}`}

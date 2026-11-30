@@ -1,8 +1,8 @@
 export function PhoneStatusBar({
-  tone = "teal",
+  tone = "navy",
   className = "phone-status-bar",
 }: {
-  tone?: "teal" | "light";
+  tone?: "navy" | "teal" | "light";
   className?: string;
 }) {
   return (

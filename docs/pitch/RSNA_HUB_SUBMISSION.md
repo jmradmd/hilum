@@ -81,7 +81,7 @@ We map the loop to four failure points. This is our design framing; we cite only
 
 ## 5. Solution: DICOM -> FHIR -> Hilum + OpenPACS + 7-Family Role Hierarchy
 
-Budget: 300 words or fewer (measured: 243 words).
+Budget: 300 words or fewer (measured: 290 words).
 
 ```markdown
 DICOM standardized the image. FHIR standardized the record. Hilum standardizes the clinical AI agent: a signed, role-aware message protocol (contract version 1.1.0, closed JSON schemas) that any app, any model and any institution can speak.
@@ -103,6 +103,8 @@ Hilum is not a DVT tool. It is a role protocol with seven families:
 | Patient / Patient Proxy | Patient, proxy |
 
 Roles are registry data (roles.json); new agents plug in through one AgentRuntime method.
+
+Built for community, rural, and low-resource global health systems (LMICs): unlike multi-million-dollar proprietary AI suites, Hilum is Apache-2.0 vendor-neutral on free Orthanc/OHIF and FHIR/HL7v2, runs small local models when cloud APIs are costly or restricted, holds <10 ms safety offline, and needs no patient app.
 ```
 
 ---

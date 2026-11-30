@@ -310,7 +310,7 @@ function Session({
   const chaosOffline = Boolean(chaos.data?.chaos || fallback);
   return (
     <div data-testid="page-shell" className={"shell" + (embedded ? " embedded" : "")}>
-      <PhoneStatusBar tone="teal" />
+      <PhoneStatusBar tone="navy" />
       <header className="mast">
         <div className="mast-top">
           <div className="brand">

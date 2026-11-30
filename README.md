@@ -27,6 +27,10 @@ Healthcare institutions are deploying specialized AI tools inside isolated radio
 
 **OpenPACS (`openpacs/`, `apps/`)** proves Hilum is working clinical software today rather than slideware — uniting an agent-native OHIF v3 + Orthanc radiology cockpit (`:3000`), an unbranded mobile-ready Clinician Inbox & Care Navigator workspace (`:3100`), a Patient Care Portal & emergency safety net (`:3200`), local WintEHR / HAPI FHIR R4 (`:3400` / `:8888`), and the SIIM cloud sandbox.
 
+### Built for Community, Rural, and Low-Resource Global Health Systems (LMICs)
+
+While large academic centers can buy multi-million-dollar proprietary PACS and EHR AI suites, community, rural, and low-resource global health systems (LMICs) cannot. Because Hilum is **Apache-2.0 open-source and vendor-neutral** (running on free Orthanc/OHIF and standard FHIR/HL7v2), **model-agnostic** (supporting small local/open models via `ollama`, `vllm`, or `mlx` when cloud APIs are unaffordable or restricted), **offline-resilient** (deterministic `<10 ms` emergency safety rails hold even when cloud AI or connectivity drops), and **requires no proprietary patient app** (lightweight mobile web link), any hospital worldwide can run closed-loop clinical AI safely without vendor lock-in.
+
 ---
 
 ## 2. Clinical Problem: Closing the Loop on Actionable Findings (`Mashar et al., JACR 2025`)

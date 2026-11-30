@@ -139,16 +139,16 @@ The on-screen sentence is rendered from the frozen template: `Category {cat} fin
 | 3:19 | "This isn't a DVT app. One protocol, seven role families: radiologists, with protocoling built in; MD and DO; NP and PA; technologists; schedulers; care coordinators and navigators; patients and proxies." | Show the 7-family role card (Section 5). |
 | 3:31 | "Same wire. Any role." | Return to the 3-pane view. |
 
-### Beat 5 (3:35 to 4:15): Proof + close
+### Beat 5 (3:35 to 4:15): Proof, global access + close
 
 | Time | SAY | DO / on screen |
 | :--- | :--- | :--- |
 | 3:35 | "Proof, not promises. Two distinct signing keys." | `:8100/v1/jwks` tab, distinct `kid` values. |
-| 3:38 | "Audit verify walks an append-only SHA-256 chain the database refuses to rewrite. OK." | `:8100/v1/audit/verify` shows `"ok": true`. |
-| 3:44 | "Every agent message carries a trace hash that binds it to its private reasoning receipts." | Point at an agent `idempotency_key` of the form `tr:<hash32>:<trig16>`. |
-| 3:50 | "Everything we built in Chicago is one public diff, v0.1.0 to v0.2.0." | GitHub compare tab. |
-| 3:55 | "Also built and live-testable now: Whisper dictation with one-click undo, a care navigator, CDS Hooks in WintEHR, live SIIM, and unsigned DICOM SR." | Static list on screen; do not click. |
-| 4:05 | "Apache-2.0. Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them. Thank you." | Return to the 3-pane view. Stop. |
+| 3:38 | "Audit verify walks an append-only SHA-256 chain Postgres refuses to rewrite. OK." | `:8100/v1/audit/verify` shows `"ok": true`. |
+| 3:42 | "Trace hashes bind every reasoning receipt — all in one public Chicago diff." | Point at `tr:<hash32>:<trig16>`, then GitHub `v0.1.0...v0.2.0` compare tab. |
+| 3:47 | "Also live now: Whisper dictation with undo, care navigator, CDS Hooks, SIIM, and DICOM SR." | Static list on screen; do not click. |
+| 3:54 | "Academic centers can buy multi-million-dollar AI suites; community, rural, and low-resource global health systems cannot. Hilum is Apache-2.0 on free Orthanc and OHIF, runs small local models, holds sub-ten-millisecond safety offline, and needs only a mobile web link." | Show Slide 5 Global Health / LMIC impact band (or hold on the 3-pane view). |
+| 4:09 | "Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them. Thank you." | Return to the 3-pane view. Stop at 4:14 (`< 4:15`). |
 
 ---
 

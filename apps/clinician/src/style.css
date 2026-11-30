@@ -45,6 +45,12 @@ body {
   user-select: none;
 }
 
+.phone-status-bar.tone-navy,
+.stage-phone-status.tone-navy {
+  background-color: #0F2942;
+  color: #FFFFFF;
+}
+
 .phone-status-bar.tone-teal,
 .stage-phone-status.tone-teal {
   background-color: #1B4D5C;
@@ -110,9 +116,9 @@ body {
 
 .mast {
   flex-shrink: 0;
-  background-color: #1B4D5C;
+  background-color: #0F2942;
   color: #FFFFFF;
-  border-bottom: 1px solid #133A46;
+  border-bottom: 1px solid #0A1D30;
   padding: 6px 12px 8px;
   display: flex;
   flex-direction: column;
@@ -165,7 +171,7 @@ body {
 .persona-select {
   max-width: 150px;
   font-size: 11px;
-  background-color: #133A46;
+  background-color: #0A1D30;
   color: #FFFFFF;
   border: 1px solid rgb(255 255 255 / 0.28);
   border-radius: 100px;
@@ -967,9 +973,9 @@ p code {
 .stage-bar {
   height: 36px;
   flex: 0 0 36px;
-  background-color: #1B4D5C;
+  background-color: #0F172A;
   color: #FFFFFF;
-  border-bottom: 1px solid #133A46;
+  border-bottom: 1px solid #1E293B;
   padding: 0 12px;
   display: flex;
   align-items: center;
@@ -1009,7 +1015,7 @@ p code {
 }
 
 .stage-tag {
-  background-color: #133A46;
+  background-color: #1E293B;
   border: 1px solid rgb(255 255 255 / 0.24);
   border-radius: 100px;
   padding: 1px 8px;
@@ -1031,7 +1037,7 @@ p code {
   font-weight: 600;
   line-height: 1.4;
   background-color: #FFFFFF;
-  color: #1B4D5C;
+  color: #0F172A;
   border: 1px solid #FFFFFF;
 }
 
@@ -1065,7 +1071,7 @@ p code {
 }
 
 .stage-links a:hover {
-  background-color: #133A46;
+  background-color: #1E293B;
   color: #FFFFFF;
 }
 
