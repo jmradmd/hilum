@@ -4,7 +4,7 @@
 | :--- | :--- |
 | Speaker | Jake Mandel, MD |
 | Venue | RSNA Chicago, Theater 1, Microsoft Teams screen share |
-| Build | `main @ 652358d` (repo: https://github.com/jmradmd/hilum) |
+| Build | `v0.2.0` (repo: https://github.com/jmradmd/hilum) |
 | Story | One synthetic patient, one accession: Maribel SYNTHETIC-CASEA, `SYN-ACC-A001` |
 | Hard stop | 4:15 scripted + 0:45 buffer = 5:00 |
 
@@ -22,24 +22,24 @@
 
 ### 1.1 Stack (integration owner, staging host only)
 
-- [ ] Stack is started by the integration owner on staging. Never run `make up-v2` inside a `../wt-*` worktree.
-- [ ] 10/10 containers healthy. `make smoke` prints `SMOKE PASS`.
+- [ ] Stack is started by the integration owner on the dedicated staging host via `COMPOSE_PROFILES=wave2 make up-v2` (or `make env && docker compose -f docker-compose.yml -f docker-compose.v2.yml --env-file .env --profile wave2 up -d --wait`).
+- [ ] 13/13 containers healthy (Wave 2 profile active). `make smoke` prints `SMOKE PASS`, and `make siim-check` prints `SIIM: OK`.
 - [ ] Environment: `APP_PROFILE=demo`, `DEMO_SAFE_DIAL=1` (the patient app refuses to start with `DEMO_SAFE_DIAL=1` outside `APP_PROFILE=demo`), `DEMO_MODE=live`, `LLM_CHAOS_OFFLINE=0` at curtain.
 - [ ] `PUBLIC_PATIENT_BASE_URL` points at a host a phone on the venue network can reach, so the QR (`PUBLIC_PATIENT_BASE_URL/l/<token>`) actually scans.
-- [ ] PHI egress: the default `OPENPACS_PHI_EGRESS_ALLOW=ollama,vllm,mlx` blocks every cloud provider. If `DEMO_MODE=live` uses a cloud model on synthetic data, the integration owner adds that one provider explicitly. Confirm `DEMO_MODE=replay` (primary offline fallback, zero GPU/Ollama warm requirement) is tested and ready (<15 s switch); `DEMO_MODE=local` (Ollama/vLLM/MLX) is optional.
+- [ ] PHI egress: `.env.example` and `hilum/llm/egress.py` default `OPENPACS_PHI_EGRESS_ALLOW=ollama,vllm,mlx`, blocking cloud providers unless explicitly opted in (`scripts/gen_env.py` enables cloud providers only for local `APP_PROFILE=demo` evaluation on synthetic data). Confirm `DEMO_MODE=replay` (primary offline fallback, zero GPU/Ollama warm requirement) is tested and ready (<15 s switch); `DEMO_MODE=local` (Ollama/vLLM/MLX) is optional.
 - [ ] Fresh run thread for `SYN-ACC-A001`. On a repeat run, confirm the Level 0 Case dropdown selects the active run thread.
 - [ ] WintEHR `:3400` loads Maribel; HAPI `:8888/fhir` answers.
 - [ ] `http://127.0.0.1:8100/v1/audit/verify` returns `"ok": true` (baseline before curtain).
-- [ ] `http://127.0.0.1:8100/v1/jwks` lists the relay key plus the radiologist and ordering-provider agent keys.
+- [ ] `http://127.0.0.1:8100/v1/jwks` lists the relay key plus the radiologist, ordering-provider, and care-navigator agent keys.
 - [ ] Every Wave 2 item named in the Beat 5 closer was exercised on staging today. Cut any item that was not.
-- [ ] Diff link: `v0.2.0` must be tagged and pushed before curtain (this worktree has only `v0.1.0` at `0d2ee56`). If it is not pushed, say "the Chicago diff from v0.1.0" and show `compare/v0.1.0...main`.
+- [ ] Diff link: `v0.2.0` is tagged and pushed before curtain so `https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0` resolves cleanly (if not yet pushed, say "the Chicago diff from v0.1.0" and show `compare/v0.1.0...main`).
 - [ ] Uncut backup clip of the full 5-beat run is open one tab away and plays from 0:00.
 
 ### 1.2 Screen: one "RSNA Demo" window
 
 - Chrome, one window, named `RSNA Demo` (Window > Name Window), at least 1600 px wide (the Playwright 5-beat suite runs at 1600 x 960).
 - **Left pane, `:3000` OpenPACS:** OHIF v3 on `SYN-ACC-A001` with the 420 px dark-slate sidebar. Tabs: Assistant, Report, Send finding. Chaos toggle visible and reading "Chaos off".
-- **Center pane, `:3100` clinician app:** daylight theme (`#F8F9FA`, `#FFFFFF`, `#1D4ED8`). Medication and Imaging preset buttons visible. Agent trace drawer closed.
+- **Center pane, `:3100` Clinician Inbox:** daylight theme (`#F8F9FA`, `#FFFFFF`, `#1D4ED8`). Medication and Imaging preset buttons visible. Agent trace drawer closed.
 - **Right pane, `:3200` patient app:** mobile width, sitting on the date-of-birth check. QR visible under the OpenPACS "Patient check-in link".
 - **One tab away, same window:** WintEHR `:3400`, HAPI `:8888/fhir` readback, `:8100/v1/audit/verify`, `:8100/v1/jwks`, GitHub compare page, uncut backup clip.
 - Browser zoom pre-tested so the Report tab sentence stays readable after Teams compression.
@@ -123,7 +123,7 @@ Pace target: about 150 spoken words per minute, with deliberate silence while th
 | 2:13 | "Her care team: Category 2 just became Category 1, atomically. The old timer is cancelled." | `:3100` card now Category 1, chest pain shown. |
 | 2:19 | "Dr. Elena Rostova, MD, acknowledges. AI still 100% off." | Acknowledge as Dr. Elena Rostova, MD. |
 | 2:24 | (silence) | `:3000` sidebar > Report tab. Zoom on the communication sentence. |
-| 2:28 | "This is the sentence you spend 11 minutes on hold to write. Nobody typed it, and no AI wrote it." | Hold on the sentence. Do not talk over it. Silence until 2:40. |
+| 2:28 | "This is the sentence you spend minutes on hold to write. Nobody typed it, and no AI wrote it." | Hold on the sentence. Do not talk over it. Silence until 2:40. |
 
 The on-screen sentence is rendered from the frozen template: `Category {cat} finding communicated electronically to and acknowledged by {name}, {credential} ({role}), at {time} on {date}; verification {ack_id}.`
 

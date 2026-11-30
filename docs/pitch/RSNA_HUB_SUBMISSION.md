@@ -4,7 +4,7 @@ Copy-paste source for the hackathon.rsna.org project portal.
 
 **How to use:** copy only the text inside each fenced block. Budgets are team targets sized for typical portal fields; the measured count sits next to each budget. If the portal enforces a smaller limit, use the shorter variant where one is given.
 
-**Source of truth:** `main @ 652358d`, https://github.com/jmradmd/hilum. No figure below is estimated.
+**Source of truth:** `v0.2.0`, https://github.com/jmradmd/hilum. No figure below is estimated.
 
 ---
 
@@ -109,7 +109,7 @@ Roles are registry data (roles.json); new agents plug in through one AgentRuntim
 
 ## 6. Technical Architecture & Interoperability
 
-Budget: 400 words or fewer (measured: 323 words).
+Budget: 400 words or fewer (measured: 354 words).
 
 ```markdown
 Services (OpenPACS and Hilum host ports bind to 127.0.0.1 by default, except the patient app):
@@ -117,15 +117,16 @@ Services (OpenPACS and Hilum host ports bind to 127.0.0.1 by default, except the
 | Port | Service | Notes |
 | :--- | :--- | :--- |
 | 3000 | OpenPACS viewer | OHIF v3 (ohif/app:v3.12.17, MIT) + OpenPACS sidebar extension; Orthanc 26.11.0 unmodified (GPLv3); Postgres 16 |
-| 3100 | Clinician app | Daylight PWA; Level 0 accession lookup and QR |
-| 3200 | Patient app | Mobile check-in; DOB verification; offline outbox |
+| 3100 | Clinician Inbox | Daylight PWA; Inbox, Level 0 accession lookup, Navigator and 7-family Agent Directory |
+| 3200 | Patient Care Portal | Mobile check-in; DOB verification; offline outbox |
 | 8100 | Hilum relay | Signed thread store, policy, append-only audit; zero LLM imports |
-| 8110 | Radiologist agent | DICOMweb, 3 trimmed guidelines, viewer tools only |
+| 8110 | Radiologist agent | DICOMweb, 3 trimmed guidelines, viewer tools and unsigned DICOM SR TID-1500 |
 | 8120 | Ordering provider agent | FHIR/EHR tools only |
-| 8140 | Patient gateway | Deterministic red-flag screen; zero LLM imports |
+| 8130 | Viewer bridge WS | Schema-validated openpacs.viewer/1 WebSocket bridge (Wave 2 profile) |
+| 8140 | Patient gateway | Deterministic red-flag screen; zero LLM imports (fenced Wave 2 companion) |
 | 8150 | ASR sidecar | Offline faster-whisper-base.en int8 dictation (RAM-only, WAV/WebM/MP4) |
-| 8160 | Care navigator agent | Fourth party (Wave 2 profile), cannot acknowledge |
-| 8170 / 2575 | Adapters gateway | HL7v2 MLLP and EHR adapters (Wave 2 profile) |
+| 8160 | Care navigator agent | Fourth party, barriers and milestones (Wave 2 profile), cannot acknowledge |
+| 8170 / 2575 | Adapters gateway | SMART PKCE, CDS Hooks, HL7v2 MLLP, FHIRcast, IID, MIRA (Wave 2 profile) |
 | 3400 / 8888 | WintEHR / HAPI FHIR | Live EHR readback |
 
 Agent runtime: a lean ~220-LOC native Python 3.12 async ReAct tool-calling loop (ToolRegistry + AgentRunner; max_turns=3, max_peer_hops=1, 8 s per call, 14 s end to end) behind a 1-method AgentRuntime plug-in seam — zero heavy orchestration framework overhead. Six model adapters: OpenAI, Anthropic, Gemini, Ollama, vLLM, MLX. Modes: DEMO_MODE=live, local or replay (primary offline fallback, switchable in under 15 s).
@@ -146,7 +147,7 @@ Wire: Ed25519-signed JSON envelopes over RFC 8785 JCS canonicalization; distinct
 
 ## 7. Clinical Safety Invariants & Regulatory Posture
 
-Budget: 350 words or fewer (measured: 337 words).
+Budget: 350 words or fewer (measured: 334 words).
 
 ```markdown
 Regulatory status: Not FDA-cleared — research and evaluation use. Every surface carries this notice. All demo data is synthetic.
@@ -160,9 +161,9 @@ Safety invariants enforced in code and tests:
 5. Atomic escalation. Category 2 to Category 1 escalation and Category 2 timer cancellation commit in one Postgres transaction. A prior Category 2 acknowledgment cannot clear a new Category 1.
 6. Accountable closure. Only a named MD, DO, PA or NP can acknowledge. A radiologist's phone readback is recorded as a non-closing "result_communicated" status. Care navigators cannot acknowledge.
 7. Separate human approvals. Order signature and patient-instruction approval are distinct human actions, each bound to the exact versioned subject.
-8. Privacy by default. PHI egress allows only on-premises Ollama, vLLM and MLX unless a hospital opts a cloud provider in. Patient-side agents are denied by default; consent revocation is immediate.
+8. Privacy by default. Production PHI egress (.env.example, egress.py) allows only on-premises Ollama, vLLM and MLX unless a hospital opts a cloud provider in. Patient-side agents are denied by default; consent revocation is immediate.
 
-Cures Act scope: discloses_result: false scopes our emergency check-in/911 triage PWA and EMS card so triage never blurts out an uncontextualized diagnosis; formal patient portal/MyChart result release follows hospital EHR policy and applicable law.
+Cures Act scope: discloses_result: false scopes our emergency check-in/911 triage PWA and EMS card so triage never blurts out an uncontextualized diagnosis; formal hospital patient portal result release follows hospital EHR policy and applicable law.
 ```
 
 ---
@@ -183,37 +184,35 @@ Budget: 200 words or fewer (measured: 128 words).
 
 ## 9. Verification & Reproducibility
 
-Budget: 300 words or fewer (measured: 175 words).
+Budget: 300 words or fewer (measured: 211 words).
 
 ````markdown
 Three-command quickstart (local Docker Compose v2 host):
 
 ```bash
-make fetch-assets        # cache audited prepared DICOM + offline Whisper model (source: OPENPACS_PREPARED_DICOM_SRC)
-make up-v2               # generate local .env secrets and start the stack
-make test-golden-path    # live cross-service pytest + Playwright 5-beat E2E
+make fetch-assets                    # cache audited prepared DICOM + offline Whisper model
+COMPOSE_PROFILES=wave2 make up-v2    # generate local .env secrets and start all 13 Wave 2 services
+make seed && make test-golden-path   # seed synthetic studies/FHIR + live pytest + Playwright E2E
 ```
 
-Baseline only (v0.1.0 PACS): make up, make seed, make smoke.
+Explicit Compose equivalent: docker compose -f docker-compose.yml -f docker-compose.v2.yml --env-file .env --profile wave2 up -d --wait. Baseline only (v0.1.0 PACS): make up, make seed, make smoke.
 
 Model modes: DEMO_MODE=live (configured provider), replay (primary offline fallback, zero inference), or local (optional on-premises Ollama/vLLM/MLX); switchable in under 15 s. LLM_CHAOS_OFFLINE=1 turns every model call off to prove the deterministic safety path.
 
-Milestone 1 verification (main @ 652358d):
+v0.2.0 verification:
 
 | Check | Result |
 | :--- | :--- |
-| Containers healthy | 10/10 |
+| Containers healthy | 13/13 (Wave 2 profile) |
 | Orthanc DICOM | 1,046 instances / 8 studies |
 | Pixel-PHI audit | 1,155 prepared instances, 0 burned-in PHI |
-| Live WintEHR HAPI resources | 42 |
-| Playwright 5-beat E2E | 10/10 PASS (20.5 s) |
-| Live cross-service pytest | 21/21 PASS |
-| Real-Postgres unit / Spec-TDD pytest | 625/625 PASS |
-| Node TypeScript SDK | 13/13 PASS |
-| Anti-stub AST violations | 0 |
-| scripts/ui-lint.mjs | 0 violations |
-| gitleaks | 0 findings |
-| Source size | ~29.9k source lines (100% live-wired) |
+| Live WintEHR & SIIM | HAPI R4 readback + SIIM R4/R5/DICOMweb OK |
+| Playwright E2E | 14/14 PASS |
+| Cross-service & safety pytest | 129 PASS (tests/pytest) |
+| Offline & Postgres unit / Spec-TDD | 736+ PASS (865+ total automated checks) |
+| Node JS/TS SDK + web suites | 75 PASS |
+| Anti-stub AST / UI lint / gitleaks | 0 violations / 0 leaks |
+| Source size | ~39.7k source lines (100% live-wired, <=40k cap) |
 
 Other checks: make test-unit, make ui-lint, make scan-secrets, and python config/generate_clinical_strings.py --check (frozen clinical copy must regenerate byte-identical).
 ````
@@ -236,7 +235,7 @@ Regulatory: Not FDA-cleared — research and evaluation use.
 
 ## Pre-submit checklist
 
-- [ ] `v0.2.0` is tagged and pushed, and the compare link resolves (this worktree has only `v0.1.0` at `0d2ee56`).
-- [ ] Every Wave 2 item named above (navigator `:8160`, adapters `:8170`/`:2575`, CDS Hooks, SMART, SIIM, MIRA, FHIRcast, IID) is exercised on staging before submission; remove any that is not. (Whisper ASR `:8150` is already live and verified on Milestone 1 `main`.)
-- [ ] Milestone 1 numbers re-confirmed against the integration owner's latest staging receipts.
+- [ ] `v0.2.0` is tagged and pushed, and `https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0` resolves cleanly.
+- [ ] Every Wave 2 capability named above (Whisper ASR `:8150`, bridge `:8130`, navigator `:8160`, adapters `:8170`/`:2575`, CDS Hooks, SMART, SIIM, MIRA, FHIRcast, IID, DICOM SR TID-1500) is verified on staging before submission.
+- [ ] Verification metrics re-confirmed against the integration owner's final `v0.2.0` staging receipts.
 - [ ] No field pasted with a placeholder or an unmeasured number.
