@@ -1,0 +1,208 @@
+[data-theme='pacs'] {
+  --bg: #0f172a;
+  --surface: #111827;
+  --surface-muted: #1e293b;
+  --ink: #e5e7eb;
+  --primary: #3b82f6;
+  box-sizing: border-box;
+  width: 420px;
+  max-width: 100%;
+  height: 100%;
+  overflow: auto;
+  background: var(--bg);
+  color: var(--ink);
+  padding: 16px;
+  font:
+    14px/1.45 Inter,
+    system-ui,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+@media (min-width: 860px) {
+  #viewerLayoutResizableRightPanel:has([data-theme='pacs']):not([data-panel-size='0']):not(
+      [data-panel-size='0.0']
+    ):not([data-state='collapsed']):not([data-panel-collapsed='true']) {
+    min-width: 380px;
+    max-width: 440px;
+  }
+}
+[data-theme='pacs'] *,
+[data-theme='pacs'] *::before {
+  box-sizing: border-box;
+}
+[data-theme='pacs'] [hidden] {
+  display: none;
+}
+[data-theme='pacs'] header {
+  display: grid;
+  gap: 6px;
+  padding-bottom: 14px;
+}
+[data-theme='pacs'] small {
+  display: block;
+  color: #cbd5e1;
+  font-size: 12px;
+}
+[data-theme='pacs'] .badges,
+[data-theme='pacs'] .actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+[data-theme='pacs'] .badge {
+  font-size: 11px;
+  letter-spacing: 0.045em;
+  font-weight: 700;
+  padding: 2px 6px;
+  border: 1px solid #64748b;
+  border-radius: 4px;
+}
+[data-theme='pacs'] .model-state {
+  color: #bfdbfe;
+}
+[data-theme='pacs'] label {
+  display: grid;
+  gap: 5px;
+  margin: 9px 0;
+}
+[data-theme='pacs'] .actions label {
+  flex: 1;
+  min-width: 0;
+}
+[data-theme='pacs'] select,
+[data-theme='pacs'] textarea {
+  width: 100%;
+  border: 1px solid #64748b;
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 8px;
+  font: inherit;
+}
+[data-theme='pacs'] textarea {
+  resize: vertical;
+}
+[data-theme='pacs'] button {
+  background: var(--surface-muted);
+  color: var(--ink);
+  border: 1px solid #475569;
+  border-radius: 5px;
+  padding: 6px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+[data-theme='pacs'] button:hover {
+  border-color: var(--primary);
+}
+[data-theme='pacs'] :focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
+}
+[data-theme='pacs'] button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+[data-theme='pacs'] button.primary {
+  background: #1d4ed8;
+  border-color: var(--primary);
+  color: white;
+}
+[data-theme='pacs'] nav {
+  display: flex;
+  border-bottom: 1px solid #475569;
+  gap: 8px;
+}
+[data-theme='pacs'] nav button {
+  flex: 1;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 8px 2px;
+}
+[data-theme='pacs'] nav [aria-selected='true'] {
+  border-color: var(--primary);
+  color: #bfdbfe;
+  font-weight: 600;
+}
+[data-theme='pacs'] [role='tabpanel'] {
+  padding-top: 16px;
+}
+[data-theme='pacs'] h2 {
+  font-size: 17px;
+  font-weight: 600;
+  margin: 0 0 12px;
+}
+[data-theme='pacs'] h3 {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 12px 0 4px;
+}
+[data-theme='pacs'] p {
+  margin: 8px 0;
+  white-space: pre-wrap;
+}
+[data-theme='pacs'] [role='alert'] {
+  color: #fecaca;
+}
+[data-theme='pacs'] .chips {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+[data-theme='pacs'] .chips button {
+  text-align: left;
+  min-height: 42px;
+}
+[data-theme='pacs'] .receipt {
+  color: #bbf7d0;
+  margin: 12px 0;
+}
+[data-theme='pacs'] .receipt button {
+  border: 0;
+  background: transparent;
+  text-decoration: underline;
+  color: inherit;
+}
+[data-theme='pacs'] details,
+[data-theme='pacs'] .composer {
+  border-top: 1px solid #334155;
+  padding-top: 12px;
+  margin-top: 16px;
+}
+[data-theme='pacs'] summary {
+  cursor: pointer;
+}
+[data-theme='pacs'] .composer .actions {
+  margin-top: 8px;
+  justify-content: space-between;
+}
+[data-theme='pacs'] .approval {
+  padding: 10px;
+  border: 1px solid #64748b;
+  margin-top: 10px;
+}
+[data-theme='pacs'] a {
+  color: #93c5fd;
+}
+[data-theme='pacs'] img {
+  display: block;
+}
+
+[data-theme='pacs'] .badge.replay {
+  color: #fde68a;
+  border-color: #b45309;
+}
+[data-theme='pacs'] {
+  display: flex;
+  flex-direction: column;
+}
+[data-theme='pacs'] #cockpit-page-0:not([hidden]) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+[data-theme='pacs'] .composer {
+  margin-top: auto;
+}

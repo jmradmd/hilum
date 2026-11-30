@@ -3,28 +3,37 @@
 window.__filename = new URL('app-config.js', document.baseURI).href;
 
 window.config = {
+  openpacs: { identityKeyId: 'hilum-relay' },
   routerBasename: '/',
   showStudyList: true,
   investigationalUseDialog: { option: 'never' },
   whiteLabeling: {
     createLogoComponentFn: function (React) {
-      return React.createElement(
-        'span',
-        {
-          style: {
-            color: '#E5E7EB',
-            fontWeight: 600,
-            fontSize: '15px',
-            letterSpacing: '-0.01em',
-            paddingLeft: '4px',
-          },
-        },
-        'OpenPACS',
-      );
+      window.__OHIF_REACT__ = React;
+      return React.createElement(OpenPACSHeader, { React });
     },
   },
-  extensions: [],
-  modes: [],
+  extensions: ['/openpacs-ext/extension.js'],
+  modes: ['/openpacs-ext/mode.js'],
+  modesConfiguration: {
+    '@ohif/mode-longitudinal': {
+      routes: {
+        0: {
+          layoutInstance: {
+            props: {
+              rightPanels: { $unshift: ['openpacs-cockpit.panelModule.cockpit'] },
+              rightPanelClosed: {
+                $set: typeof window !== 'undefined' ? window.innerWidth < 860 : false,
+              },
+              rightPanelResizable: { $set: true },
+              rightPanelInitialExpandedWidth: { $set: 420 },
+              rightPanelMinimumExpandedWidth: { $set: 380 },
+            },
+          },
+        },
+      },
+    },
+  },
   defaultDataSourceName: 'orthanc',
   dataSources: [
     {
@@ -46,3 +55,46 @@ window.config = {
     },
   ],
 };
+
+function OpenPACSHeader({ React }) {
+  const [status, setStatus] = React.useState({});
+  React.useEffect(() => {
+    let mounted = true;
+    let unsubscribe;
+    import('/openpacs-ext/extension.js')
+      .then((module) => {
+        if (mounted) unsubscribe = module.subscribeStatus(setStatus);
+      })
+      .catch(() => {
+        if (mounted) setStatus({ unavailable: true });
+      });
+    return () => {
+      mounted = false;
+      unsubscribe?.();
+    };
+  }, []);
+  const el = React.createElement;
+  const pill = { border: '1px solid #64748B', borderRadius: 4, padding: '1px 5px', fontSize: 11 };
+  const sidebarMounted =
+    typeof document !== 'undefined' && Boolean(document.querySelector('[data-testid="openpacs-sidebar"]'));
+  return el(
+    'span',
+    {
+      'data-openpacs-header-notices': '1',
+      style: {
+        display: 'inline-flex',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: 6,
+        color: '#E5E7EB',
+        lineHeight: 1.25,
+      },
+    },
+    el('strong', null, 'OpenPACS'),
+    el('span', { className: 'badge synthetic', style: pill }, 'SYNTHETIC DATA'),
+    el('small', null, 'Not FDA-cleared — research and evaluation use.'),
+    status.replay && el('span', { className: 'badge replay', style: pill }, 'REPLAY'),
+    status.offline && !sidebarMounted && el('span', { style: pill }, 'AI offline — deterministic'),
+    status.unavailable && el('small', null, 'Viewer status unavailable')
+  );
+}
