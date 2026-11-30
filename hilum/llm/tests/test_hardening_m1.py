@@ -62,7 +62,13 @@ async def test_unsearched_anticoagulant_absence_claim_fails_closed():
     assert "Patient/syn-patient-casea" in refs
 
     # Broader phrasing ("not on anticoagulation" / "not taking an anticoagulant") also requires complete search (#119).
-    for phrasing in ("Patient is not on anticoagulation.", "Patient is not taking an anticoagulant."):
+    for phrasing in (
+        "Patient is not on anticoagulation.",
+        "Patient is not taking an anticoagulant.",
+        "Patient has no anticoagulants on file.",
+        "Patient is not currently on anticoagulation.",
+        "Patient is without anticoagulation.",
+    ):
         draft_alt = UnsignedTurnDraft(
             "answer",
             {"text": phrasing, "answered_by": "agent_proposed"},
