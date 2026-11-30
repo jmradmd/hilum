@@ -146,7 +146,13 @@ def create_app(
                 demo=demo,
             )
             turns = Turns(
-                sources, recorder, models, pair, os.getenv("RAD_AGENT_ID", "radiologist-agent"), profile
+                sources,
+                recorder,
+                models,
+                pair,
+                os.getenv("RAD_AGENT_ID", "radiologist-agent"),
+                profile,
+                relay=relay,
             )
             del pair
             skills = VettedSkillRegistry(
@@ -220,7 +226,7 @@ def create_app(
             patient = patient_of(study)
         if not patient:
             raise ValueError("Patient context required")
-        result = await state.turns.chart(tid, patient, req.question, study)
+        result = await state.turns.chart(tid, patient, req.question, study, accession=accession)
         return {**result, "client_request_id": req.client_request_id}
 
     @app.post("/r/v1/hanging/interpret")

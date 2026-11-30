@@ -79,8 +79,26 @@ class World:
                 existing = value
             return httpx.Response(201, json=existing)
         if req.url.params:
-            self.queries.append((ref, dict(req.url.params)))
-            return httpx.Response(200, json={"resourceType": "Bundle", "type": "searchset"})
+            params = dict(req.url.params)
+            self.queries.append((ref, params))
+            pid = params.get("patient", "")
+            patient_ref = pid if pid.startswith("Patient/") else f"Patient/{pid}"
+            statuses = set(params["status"].split(",")) if "status" in params else None
+            entries = []
+            if pid:
+                for key, res in self.resources.items():
+                    if "/_history/" in key or not isinstance(res, dict) or res.get("resourceType") != ref:
+                        continue
+                    owner = (res.get("subject") or res.get("patient") or {}).get("reference")
+                    if owner != patient_ref:
+                        continue
+                    if statuses is not None and res.get("status") not in statuses:
+                        continue
+                    entries.append({"resource": deepcopy(res)})
+            bundle = {"resourceType": "Bundle", "type": "searchset"}
+            if entries:
+                bundle["entry"] = entries
+            return httpx.Response(200, json=bundle)
         self.reads.append(ref)
         resource = self.resources.get(ref)
         if self.bad_readback and resource and resource.get("status") == "active" and ref.startswith("ServiceRequest/"):

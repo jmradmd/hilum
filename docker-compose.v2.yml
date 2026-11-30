@@ -108,6 +108,7 @@ services:
       ORTHANC_USERNAME: ${ORTHANC_USERNAME:-admin}
       ORTHANC_ADMIN_PASSWORD: ${ORTHANC_ADMIN_PASSWORD:?}
       ASR_URL: ${ASR_URL:-http://asr:8150}
+      PROVIDER_AGENT_URL: ${PROVIDER_AGENT_URL:-http://provider-agent:8120}
     volumes:
       - radiologist-state:/var/lib/radiologist-agent
     ports:
