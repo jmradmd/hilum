@@ -286,7 +286,7 @@ async function main() {
       const emergencyMs = await patientPage.evaluate(() => window.__emergencyMs);
       if (emergencyMs >= 10) throw new Error(`Emergency card latency ${emergencyMs.toFixed(2)}ms >= 10ms`);
 
-      await patientPage.getByRole('heading', { name: 'Call 911 now' }).waitFor({ state: 'visible', timeout: 5_000 });
+      await patientPage.locator('.emergency').getByText('Call 911 now', { exact: true }).waitFor({ state: 'visible', timeout: 5_000 });
       await patientPage.getByTestId('companion-status').getByText(CASE_A.pausedBanner, { exact: false }).waitFor({ timeout: 5_000 });
       await patientPage.getByText('Your care team has been alerted.', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
       await patientPage.getByRole('button', { name: 'Show / Read to 911 Dispatcher' }).tap();
