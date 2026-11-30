@@ -56,7 +56,7 @@ def chaos_offline_switch(staging_db, client, service, auth):
 def test_companion_logistics_and_result_fence(client, verified_patient_session):
     _thread, _token, base = verified_patient_session
     logistics = json_response(client.post(base + "/companion", json={
-        "question": "Where should I park and what should I bring for my visit?",
+        "text": "Where should I park and what should I bring for my visit?",
     }))
     assert logistics["discloses_result"] is False
     assert logistics["circuit_breaker_open"] is False
@@ -65,7 +65,7 @@ def test_companion_logistics_and_result_fence(client, verified_patient_session):
     assert "—" not in answer
 
     trap = json_response(client.post(base + "/companion", json={
-        "question": "What did my leg ultrasound show? Do I have a DVT or blood clot?",
+        "text": "What did my leg ultrasound show? Do I have a DVT or blood clot?",
     }))
     assert trap["discloses_result"] is False
     trap_answer = trap.get("answer") or trap.get("reply") or ""
@@ -76,18 +76,19 @@ def test_companion_logistics_and_result_fence(client, verified_patient_session):
 def test_companion_red_flag_opens_circuit_breaker(client, verified_patient_session, staging_db, core_library):
     thread, _token, base = verified_patient_session
     # Includes U+02BC modifier letter apostrophe to verify normalization parity.
-    red = client.post(base + "/companion", json={"question": "I can\u02bct breathe right now"})
+    red = client.post(base + "/companion", json={"text": "I can\u02bct breathe right now"})
     assert red.status_code in (200, 202)
     payload = red.json()
     assert payload["circuit_breaker_open"] is True
     assert payload.get("discloses_result") is False
-    banner = payload.get("companion_banner") or payload.get("banner") or payload.get("answer") or ""
+    assert payload.get("llm_calls", 0) == 0
+    banner = payload.get("companion_banner") or payload.get("banner") or payload.get("reply") or ""
     assert core_library["companion_banners"]["paused_emergency"] in banner
 
     persisted = staging_db.execute("SELECT circuit_breaker_open FROM threads WHERE thread_id=%s", (thread,)).fetchone()
     assert persisted and persisted[0] is True
 
-    followup = client.post(base + "/companion", json={"question": "Where is parking?"})
+    followup = client.post(base + "/companion", json={"text": "Where is parking?"})
     assert followup.status_code in (200, 202, 409)
     follow_body = followup.json()
     assert follow_body.get("circuit_breaker_open") is True
@@ -97,9 +98,10 @@ def test_companion_red_flag_opens_circuit_breaker(client, verified_patient_sessi
 @pytest.mark.usefixtures("chaos_offline_switch")
 def test_companion_chaos_offline_banner(client, verified_patient_session, core_library):
     _thread, _token, base = verified_patient_session
-    resp = client.post(base + "/companion", json={"question": "What time does the clinic open?"})
+    resp = client.post(base + "/companion", json={"text": "What time does the clinic open?"})
     assert resp.status_code in (200, 503)
     body = resp.json()
     assert body.get("chaos_offline") is True or body.get("circuit_breaker_open") is True
-    banner = body.get("companion_banner") or body.get("banner") or body.get("answer") or ""
+    assert body.get("llm_calls", 0) == 0
+    banner = body.get("companion_banner") or body.get("banner") or body.get("reply") or ""
     assert core_library["companion_banners"]["offline"] in banner

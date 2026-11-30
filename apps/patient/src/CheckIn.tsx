@@ -148,7 +148,7 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
     setAsking(true); setQuestionError("");
     try {
       const res = await fetch(linkPath(token) + "/companion", { method: "POST", credentials: "include",
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: text }), signal: controller.signal });
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }), signal: controller.signal });
       if ([401, 423].includes(res.status)) return onAccess(res.status);
       const body = await readReply(res);
       if (controller.signal.aborted) return;
