@@ -1,0 +1,213 @@
+# Judge Q&A Arsenal: OpenPACS + Hilum
+
+RSNA Chicago, Theater 1. Two-minute Q&A. Speaker: Jake Mandel, MD.
+
+**How to use:** speak the **20-second answer** verbatim (about 50 to 65 words). Use the **proof** bullets only if a judge follows up or asks for specifics. Every endpoint, file and number below is from `v0.2.0` or a cited source.
+
+> Not FDA-cleared — research and evaluation use. All demo data is SYNTHETIC DATA.
+
+**Universal bridge line (use if a question is out of scope):** "Great question. The short answer is the wire enforces it, and I can show you the endpoint right now."
+
+---
+
+## Q1. Federated hosting, HIPAA and liability: who holds the PHI and the risk?
+
+**20-second answer**
+
+> "Hilum doesn't hold your PHI or your liability. Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them. The hospital runs the relay, defines roles, consent and escalation policy, and keeps the signed audit chain. Patient-side agents are denied by default. Revoke a patient's consent and access stops at once, while historical audit verification still holds."
+
+**Proof**
+
+- Hospital-hosted relay `:8100`; policy lives in `config/institution.yaml` and the frozen `hilum/protocol/v1/` contracts (`contract_version: "1.1.0"`).
+- Default-deny: `side='patient'` + `patient_agent` returns `403`.
+- Instant revocation: `POST /v1/consents/{party_id}/revoke`. Key rotation through `/v1/jwks`; an optional `revoked_at` keeps historical `GET /v1/audit/verify` valid.
+- Accountable closure is a named human MD, DO, PA or NP (`accountable_credentials` in `config/institution.yaml`). Agents never close a loop.
+- Role registry hashes are pinned outside the thread wire shape (`role_registry_hash` in `/.well-known/agent-card.json`).
+
+---
+
+## Q2. 21st Century Cures Act: isn't hiding the result information blocking?
+
+**20-second answer**
+
+> "We don't block information. discloses_result: false scopes only our emergency check-in, the 911 triage screen and the dispatcher card, so triage never blurts out an uncontextualized diagnosis to a frightened patient or a dispatcher. Formal result release through the hospital's patient portal follows the hospital's EHR policy and applicable law. We don't replace or delay that path."
+
+**Proof**
+
+- `discloses_result: false` on `sn.emergency_now`, `status.scan_complete` and the EMS card (`apps/shared/clinical-strings.ts`).
+- EMS card: `discloses_result: false`, `include_imaging_results: false`, `require_verified_facts: true`. Verified fields only: age/sex, recent surgery, reported symptoms, outpatient imaging today, care team alerted, medication stop reason, contrast allergy.
+- Patient screens exclude unreleased diagnoses by contract (`AGENTS.md`, Clinical surfaces); `scripts/ui-lint.mjs` patient-copy rules also block technical status terms on `:3200`.
+- Hilum writes nothing that gates the portal release workflow.
+
+---
+
+## Q3. Why not a proprietary EHR inbox, a dictation vendor's critical-results module, or generic hospital messaging?
+
+**20-second answer**
+
+> "Each is a good channel inside one vendor. Hilum is the open wire across vendors: the radiologist's PACS, the EHR and the patient's phone share one signed thread. Closure requires a named licensed clinician, a patient red flag escalates instantly, and it all works with AI off. We feed those systems through HL7v2, CDS Hooks and FHIR. We don't replace them."
+
+**Proof**
+
+- One thread spans `:3000` OpenPACS, `:3100` Clinician Inbox, `:3200` patient phone, WintEHR `:3400`.
+- Every message is an Ed25519-signed envelope chained in an append-only `relay_audit` table (DB triggers block `UPDATE`, `DELETE`, `TRUNCATE`).
+- Integration, not replacement: HL7v2 MLLP `:2575`, SMART + CDS Hooks 2.0, FHIR Subscriptions, FHIRcast, IHE IID (see Q7).
+- Generic chat tools carry no accountable-role model, no versioned approval binding and no deterministic emergency path.
+
+---
+
+## Q4. How do you prevent hallucinations and fabricated clinical citations?
+
+**20-second answer**
+
+> "The model never signs anything. It returns an unsigned draft. A deterministic grounding gate re-fetches every cited FHIR and DICOM reference, rejects entered-in-error records, checks anticoagulants against a pinned RxNorm value set, and only then unlocks signing. A forged or unverifiable citation means refusal. Each signed message carries a trace hash binding it to its private receipts."
+
+**Proof**
+
+- `AgentRuntime.run_turn()` returns `UnsignedTurnDraft` and holds no Ed25519 private key (`hilum/agents/runner.py`).
+- `ClinicalGroundingGate.verify_and_sign()` alone holds the clinical signing handle; logs `grounding_gate: UNLOCKED` or refuses (`REFUSED`); a refused gate rolls back.
+- Value set: `urn:openpacs:valueset:anticoagulants|0.2.0` (`hilum/protocol/v1/rxnorm-anticoagulants.json`), fail-closed.
+- Binding: `idempotency_key = tr:<sha256(JCS(trace_hashes))[:32]>:<trigger_id[:16]>`, re-checked in `hilum/relay/audit.py` and by `GET /v1/audit/verify`.
+- Bounded runtime: `max_turns=3`, `max_peer_hops=1`, 8 s per call, 14 s end to end.
+
+---
+
+## Q5. How big is the closed-loop problem, really?
+
+**20-second answer**
+
+> "In Mashar and colleagues, JACR 2025, missing closed-loop communication accounted for 69 of 302 errors, 22.8 percent, across 285 radiology safety incidents. That's our target. The loop breaks in four places: the wrong recipient, no acknowledgment, no documentation, and the patient never reached. Each failure point maps to an enforced control in Hilum, not a reminder."
+
+**Proof**
+
+- Mashar et al., *J Am Coll Radiol*. 2025;22(8):912-916: 69/302 (22.8%) missing closed-loop communication errors across 285 radiology safety incidents.
+- Standards: ACR Actionable Findings (Larson et al., *J Am Coll Radiol*, 2014); Joint Commission NPSG.02.03.01 (timely reporting of critical results).
+
+| Failure point (our mapping) | Hilum control |
+| :--- | :--- |
+| Wrong or unreachable recipient | Role directory routes to the named ordering/covering provider; Category timers escalate on silence |
+| Acknowledgment never captured | LIP-only acknowledgment (MD/DO/PA/NP); new Cat 1 needs its own ack |
+| Acknowledgment never documented | Frozen Joint Commission sentence generated from the verified ack record into the OpenPACS Report tab |
+| Patient never reached | Patient link + QR, symptom check, deterministic 911 screen, nearest-ER instruction after clinician approval |
+
+The four-bucket mapping is our design framing. We cite only the paper's aggregate figure and claim no per-bucket counts.
+
+---
+
+## Q6. Cloud LLMs and PHI: can a hospital run fully local models?
+
+**20-second answer**
+
+> "Yes, and it's the default. PHI egress ships fail-closed: only Ollama, vLLM and MLX, all on-premises, are allowed until a hospital explicitly opts a cloud provider in. The same router speaks OpenAI, Anthropic and Gemini when permitted. And the safety path, the red-flag screen, 911 and acknowledgment, needs no model at all. Replay mode runs with zero inference."
+
+**Proof**
+
+- `OPENPACS_PHI_EGRESS_ALLOW` defaults to `ollama,vllm,mlx` (`hilum/llm/egress.py`, `.env.example`, `docker-compose.v2.yml`; `scripts/gen_env.py` enables cloud providers only for local `APP_PROFILE=demo` synthetic evaluation); any disallowed provider raises `EgressDeniedError`.
+- Adapters: `openai`, `anthropic`, `gemini`, `ollama`, `vllm`, `mlx` (`hilum/llm/client.py`).
+- `DEMO_MODE=live|local|replay`, with primary offline fallback (`replay`) switching in under 15 s (zero GPU/Ollama warm requirement on stage; `local` supports Ollama/vLLM/MLX on-premises).
+- Zero-LLM boundary: `hilum/relay/` (`:8100`) and `hilum/agents/patient/gateway.py` (`:8140`) import no LLM or outbound HTTP client, AST-enforced (`tests/pytest/test_no_llm_boundary.py`).
+
+---
+
+## Q7. How does this deploy without a two-year EHR IT project?
+
+**20-second answer**
+
+> "Four levels, and you start at zero. Level 0 is a standalone accession URL and QR code, with no interface work. Level 1 is standard HL7v2 over MLLP: admissions, orders, results. Level 2 is a SMART on FHIR launch plus CDS Hooks answering from cache in under two seconds, with no live model call. Level 3 adds FHIRcast and IHE IID."
+
+**Proof**
+
+| Level | Mechanism |
+| :--- | :--- |
+| 0 | `:3100/?accession=...` + QR (Level 0 Accession Lookup in the clinician app) |
+| 1 | HL7v2 MLLP `:2575`: `ADT^A04`, `ORM^O01` / `OMI^O23`, `ORU^R01` (adapters gateway `:8170`) |
+| 2 | SMART OAuth2/PKCE + cached CDS Hooks 2.0 under 2 s (`hilum-patient-view`, `hilum-order-sign`; zero synchronous LLM calls) + FHIR Subscriptions |
+| 3 | FHIRcast + IHE IID (RAD-106) |
+
+- Live in the demo: WintEHR `:3400` with HAPI `:8888/fhir` idempotent active `ServiceRequest` readback (`basedOn` draft).
+
+---
+
+## Q8. FDA and SaMD: isn't this autonomous clinical decision-making?
+
+**20-second answer**
+
+> "It's not FDA-cleared, and every screen says so: research and evaluation use. By design, no agent decides anything clinical. Agents draft, a deterministic gate verifies, and named humans sign orders and approve patient instructions as separate acts. Before any clinical use we'd seek a formal regulatory determination, treating the patient symptom-to-911 path as the most regulated component."
+
+**Proof**
+
+- Regulatory notice on every surface: "Not FDA-cleared — research and evaluation use."
+- Order signature and instruction approval are separate human actions bound to the exact versioned subject (`fhir_version_ref` + `subject_hash` in the approval envelope).
+- Agent answers are labelled `answered_by: agent_proposed`; treatment questions return "That's a clinician decision; here are the relevant facts."
+- Unsigned DICOM SR TID-1500 output carries `CompletionFlag PARTIAL`, `VerificationFlag UNVERIFIED`.
+
+---
+
+## Q9. What happens when the AI fails, times out, or the patient has no signal?
+
+**20-second answer**
+
+> "You just watched it: AI off across every worker, and the loop still closed. The 911 screen is decided on the phone in under 10 milliseconds, with no server round trip. Reports queue in an offline outbox and retry idempotently. Escalation to Category 1 is one atomic database transaction, and acknowledgment timers run server-side whether or not the phone reconnects."
+
+**Proof**
+
+- `LLM_CHAOS_OFFLINE=1` raises `ChaosOfflineError` in every worker; UI badge "AI offline — deterministic"; companion banner "Assistant offline".
+- Client-side 911: "Call 911 now" with `DEMO_SAFE_DIAL=1` intercepting `tel:` on stage only (fails closed at startup outside `APP_PROFILE=demo`).
+- 34-term normalized free-text red-flag screen before any model call, `suppress_negation: false`; a match opens the companion circuit breaker.
+- Atomic Postgres transaction (shared `xmin`) escalates Cat 2 to Cat 1 and cancels the Cat 2 timer.
+- Model fallback: primary offline stage fallback `DEMO_MODE=replay` in under 15 s (zero GPU/Ollama warm requirement); optional `DEMO_MODE=local` for on-prem Ollama/vLLM/MLX.
+
+---
+
+## Q10. Accountability: can a nurse, navigator or radiologist close a Category 1?
+
+**20-second answer**
+
+> "No. Only a named licensed independent practitioner, an MD, DO, PA or NP, can accountably close a critical result. A radiologist's phone readback is recorded as result communicated, a non-closing status. Navigators cannot acknowledge at all. And a prior Category 2 acknowledgment can never clear a new Category 1. That gate requires its own acknowledgment."
+
+**Proof**
+
+- Ruling #17 (relay acceptance tests: `hilum/relay/tests/test_spec_tdd_relay.py`).
+- LIP credentials `MD`, `DO`, `PA`, `NP` (`hilum/protocol/v1/loop-transitions.json`, `config/institution.yaml`); ack requires verified `actor_display` + `actor_credential`.
+- Radiologist readback: `code='result_communicated'`, `note='rad_noted: ...'`, non-closing; `radiologist.may_acknowledge: false`.
+- `care_navigator.may_acknowledge: false` (`hilum/protocol/v1/roles.json`).
+- Report sentence: "Category {cat} finding communicated electronically to and acknowledged by {name}, {credential} ({role}), at {time} on {date}; verification {ack_id}."
+
+---
+
+## Q11. Isn't this just a DVT/PE point solution?
+
+**20-second answer**
+
+> "No. DVT is the proof case, not the product. Hilum is a role protocol with seven families: radiologists, with protocoling built into every radiologist harness; physicians; NPs and PAs; technologists; schedulers; navigators; and patients or proxies. Roles are data in a registry, and new agents plug in through one AgentRuntime method. Same wire, same safety rules, any role."
+
+**Proof**
+
+| Family | Harnesses |
+| :--- | :--- |
+| Radiologist | Abdominal, Chest, Neuro, MSK, IR, Breast (protocoling built in) |
+| MD / DO | ED, Hospitalist, Ortho, Oncology, PCP |
+| NP / PA | By specialty |
+| Radiology Technologist | CT, US, MRI, X-Ray/Fluoro |
+| Scheduler | Scheduling |
+| Patient Care Coordinator / Navigator | Care coordination and navigation |
+| Patient / Patient Proxy | Patient, proxy |
+
+- Registry: `hilum/protocol/v1/roles.json` (schema `roles.schema.json`); new roles via `POST /v1/directory/agents` with `role_definition`.
+- One-method seam: `AgentRuntime` Protocol (`hilum/llm/types.py`), `run_turn()` returning `UnsignedTurnDraft`.
+- Asymmetric tools in the demo: provider agent `:8120` FHIR/EHR only; radiologist agent `:8110` DICOMweb, guidelines and viewer only.
+
+---
+
+## Q12. What did you actually build in Chicago, and can we test it now?
+
+**20-second answer**
+
+> "Everything built in Chicago is one public diff, v0.1.0 to v0.2.0. The baseline was a minimal Orthanc, OHIF and Postgres PACS. The diff adds Hilum, the role agents, the Clinician Inbox and Patient Care Portal, and the safety spine — lean, live-wired code with zero dead stubs, verified by over 865 automated unit, live integration and end-to-end checks. Scan the QR and try it."
+
+**Proof**
+
+- Diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0 (baseline `v0.1.0` = `0d2ee56`: Postgres 16 + Orthanc + OHIF v3 + synthetic phantom).
+- Codebase footprint: ~39.7k source lines at `v0.2.0` (`<=40k LOC` cap; Python, TS/JS, SQL, CSS, HTML, shell, excluding the prebuilt viewer bundle) — 100% live-wired with 0 anti-stub violations.
+- `v0.2.0` verification: 13/13 containers healthy (with Wave 2 profile); 1,046 Orthanc instances / 8 studies (1,155 prepared instances audited, 0 burned-in PHI); live WintEHR HAPI R4 and SIIM R4/R5/DICOMweb (`SIIM: OK`); 865+ automated checks (736+ offline/Postgres unit & Spec-TDD pytest, 129 `tests/pytest` cross-service & safety checks, 75 Node JS/TS SDK + UI tests, 14/14 Playwright E2E checks); 0 anti-stub AST violations; `ui-lint.mjs` 0; gitleaks 0.
+- Live-testable in Q&A: Case D Whisper ASR (`:8150`) 2x2 multiphasic liver MRI hanging (`SYN-ACC-D002`/`SYN-ACC-D001`) + 1-click Undo; Care Navigator (`:8160`); WintEHR CDS Hooks + SMART; live SIIM R4/R5/DICOMweb (10 req/s or less, zero scanning); unsigned DICOM SR TID-1500.

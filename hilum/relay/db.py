@@ -1,7 +1,10 @@
+import hashlib
 import os
 import secrets
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import psycopg
 from psycopg.rows import dict_row
@@ -63,12 +66,24 @@ def ensure_schema():
                 (name, Jsonb(value)),
             )
         seed = os.environ.get("RELAY_SIGNING_SEED_HEX")
-        # Retain the first identity. An accidental config change must not invalidate history.
-        c.execute(
-            "INSERT INTO relay_meta(key,value_json) VALUES ('relay_seed',%s) ON CONFLICT DO NOTHING",
-            (Jsonb(seed or secrets.token_hex(32)),),
-        )
-        stored = meta(c, "relay_seed")
+        key_file = os.environ.get("RELAY_SIGNING_KEY_FILE")
+        if key_file:
+            key_path = Path(key_file)
+        else:
+            # Keep the private relay signing seed off shared relay_meta in PostgreSQL.
+            tag = hashlib.sha256(os.environ["HILUM_DB_URL"].encode("utf-8")).hexdigest()[:16]
+            key_path = Path(f"/tmp/hilum-relay-{tag}.jwk")
+        key_path.parent.mkdir(parents=True, exist_ok=True)
+        if not key_path.exists():
+            raw_seed = seed or secrets.token_hex(32)
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=key_path.parent) as tmp:
+                tmp.write(raw_seed)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                os.chmod(tmp.name, 0o600)
+                with suppress(FileExistsError):
+                    os.link(tmp.name, key_path)
+        stored = key_path.read_text(encoding="utf-8").strip()
         if seed and seed != stored:
             raise ValueError("Configured relay seed differs from persisted signing identity")
         key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(stored))

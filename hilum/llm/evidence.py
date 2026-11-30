@@ -22,6 +22,9 @@ FHIR_REF = re.compile(r"\b[A-Z][a-z][A-Za-z0-9]*/[A-Za-z0-9.-]{1,64}(?:/_history
 _DICOM_UID = re.compile(r"(?<![.\w])[012](?:\.[0-9]+){2,}(?!\w)")
 _FRAME = re.compile(r"^\s*[,;:(-]?\s*frame\s+(\d+)\b", re.IGNORECASE)
 _GUIDELINES = _PROTOCOL.parents[2] / "config/guidelines"
+ALLOWED_RESOURCE_CHECKS = frozenset(
+    {"laterality", "status", "active_anticoagulant", "active_med_search_complete"}
+)
 
 
 def require(condition, reason):
@@ -68,8 +71,20 @@ def verify_resource(ref, result, *, claims_no_active_anticoagulant=False):
     if marker:
         require(resource.get("meta", {}).get("versionId") == version, "FHIR version mismatch")
     require(resource.get("status") != "entered-in-error", "invalidated resource")
+    ver_status = resource.get("verificationStatus")
+    if isinstance(ver_status, dict):
+        ver_codes = {
+            str(c.get("code", "")).strip().lower()
+            for c in ver_status.get("coding", [])
+            if isinstance(c, dict)
+        }
+        if isinstance(ver_status.get("text"), str):
+            ver_codes.add(ver_status["text"].strip().lower())
+        require(not (ver_codes & {"entered-in-error", "refuted"}), "invalidated verificationStatus")
+    elif isinstance(ver_status, str):
+        require(ver_status.strip().lower() not in {"entered-in-error", "refuted"}, "invalidated verificationStatus")
     checks = result.get("checks", {})
-    require(set(checks) <= {"laterality", "status", "active_anticoagulant"}, "unknown resource check")
+    require(set(checks) <= ALLOWED_RESOURCE_CHECKS, "unknown resource check")
     if "laterality" in checks:
         sites = resource.get("bodySite", [])
         sites = sites if isinstance(sites, list) else [sites]
@@ -189,14 +204,30 @@ async def verify_evidence(draft, thread_id, traces, fhir_reader, imaging_reader,
             require(any(not frame or (uid == r.get("sop_instance_uid") and r.get("frame") == int(frame[1]))
                         for r in matches), "unbound narrative imaging reference")
     claims_no_active_anticoagulant = any(
-        re.search(r"\bno\s+active\s+anticoagulant\b", text, re.I) for text in narratives
+        re.search(
+            r"\b(?:no(?:\s+(?:current|active))?\s+anticoagul\w*|"
+            r"not\s+(?:currently\s+|actively\s+)?(?:on|taking|receiving)\s+(?:an?\s+)?anticoagul\w*|"
+            r"(?:off|without)\s+(?:any\s+)?anticoagul\w*)\b",
+            text,
+            re.I,
+        )
+        for text in narratives
     )
+    complete_med_search_verified = False
     for ref in refs["fhir_refs"]:
         require(FHIR_REF.fullmatch(ref), "invalid FHIR reference")
+        fetched = await read_verified(fhir_reader, ref)
         verify_resource(
             ref,
-            await read_verified(fhir_reader, ref),
+            fetched,
             claims_no_active_anticoagulant=claims_no_active_anticoagulant,
+        )
+        if isinstance(fetched, dict) and fetched.get("checks", {}).get("active_med_search_complete") is True:
+            complete_med_search_verified = True
+    if claims_no_active_anticoagulant:
+        require(
+            complete_med_search_verified,
+            "anticoagulant absence requires verified complete active medication search",
         )
 
     peer_images = []

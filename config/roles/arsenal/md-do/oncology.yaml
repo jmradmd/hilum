@@ -1,0 +1,44 @@
+# Hilum role harness arsenal. Synthetic, research and evaluation use only.
+role_id: md-do.oncology
+family: md-do
+display_name: Physician (MD/DO) - Oncology
+sub_harness: oncology
+version: 1.0.0
+protocoling_builtin: false
+may_acknowledge: true
+allowed_tools:
+- fhir.read_chart
+- fhir.read_imaging_results
+- fhir.read_medications_allergies
+- report.read_final_and_preliminary
+- viewer.view_key_images
+- order.draft_service_request
+- patient_instructions.draft
+- ack.accountable_receipt
+- finding.reply_to_radiologist
+- navigator.assign_followup
+forbidden_tools:
+- dicomweb.retrieve_pixels_for_interpretation
+- report.draft_preliminary
+- order.sign_without_human
+- patient_instructions.release_without_human
+- ehr.write_unreviewed
+escalation_targets:
+- radiologist.general
+- navigator.general
+human_gates:
+- gate: order_signature
+  approver: named_lip_human
+  note: Bound to the exact versioned order. Separate from instruction approval.
+- gate: patient_instruction_approval
+  approver: named_lip_human
+  note: Bound to the exact versioned instructions. Separate from order signature.
+- gate: accountable_ack
+  approver: named_lip_human
+  note: Each new Cat 1 gate needs its own acknowledgment.
+example_scenarios:
+- 'Restaging CT: review measured target lesions versus prior and draft next-cycle imaging order'
+- 'New incidental PE on staging CT: acknowledge Cat 1 result and draft treatment order for signature'
+accountable_credentials:
+- MD
+- DO

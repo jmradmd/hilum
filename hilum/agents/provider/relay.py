@@ -10,14 +10,12 @@ from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 import httpx
-import psycopg
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from psycopg.types.json import Jsonb
 
 from hilum.agents.runner import ClinicalGroundingGate
 from hilum.agents.traces import AgentTraceRecorder, derive_trace_idempotency_key
-from hilum.llm import LLMRouter, UnsignedTurnDraft
+from hilum.llm import LLMRouter, UnsignedTurnDraft, evidence
 from hilum.llm.evidence import require
 from hilum.llm.jcs import sha256_jcs
 from hilum.sdk.py import Ed25519KeyPair, HilumClient, b64url_decode, generate_nonce, verify_envelope_or_raise
@@ -32,7 +30,15 @@ current_turn = ContextVar("provider_turn")
 
 
 async def read_ref(ref):
-    return await current_turn.get().chart.read(ref)
+    chart = current_turn.get().chart
+    resource = await chart.read(ref)
+    if (
+        ref == chart.patient
+        and "active_med_search_complete" in getattr(evidence, "ALLOWED_RESOURCE_CHECKS", ())
+        and (await chart.absence())[0] == "absent"
+    ):
+        return {"resource": resource, "checks": {"active_med_search_complete": True}}
+    return resource
 
 
 async def peer_key(envelope):
@@ -45,43 +51,21 @@ def draft_for(kind, body, trigger=None):
 
 
 def demo_key(directory, *, db_url=None):
-    if db_url:
-        try:
-            with psycopg.connect(db_url, connect_timeout=3) as conn:
-                conn.execute("SELECT pg_advisory_xact_lock(8120, 2)")
-                conn.execute(
-                    """CREATE TABLE IF NOT EXISTS relay_meta (
-                        key text PRIMARY KEY, value_json jsonb NOT NULL,
-                        updated_at timestamptz NOT NULL DEFAULT now()
-                    )"""
-                )
+    # Prefer a private per-service volume over shared relay_meta so private keys stay isolated.
+    if directory:
+        path = Path(directory) / "signing.jwk"
+        if not path.exists():
+            with NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8") as temp:
                 candidate = Ed25519KeyPair.generate("provider-" + uuid4().hex)
-                conn.execute(
-                    "INSERT INTO relay_meta(key, value_json) VALUES ('provider_agent_demo_jwk', %s) ON CONFLICT DO NOTHING",
-                    (Jsonb(candidate.private_jwk()),),
-                )
-                row = conn.execute(
-                    "SELECT value_json FROM relay_meta WHERE key='provider_agent_demo_jwk'"
-                ).fetchone()
-                if row:
-                    return Ed25519KeyPair.from_private_jwk(row[0])
-        except psycopg.Error:
-            pass  # DETERMINISTIC_FALLBACK: fall back to local signing key when DB is unavailable at import/test time
-    if not directory:
-        return Ed25519KeyPair.generate("provider-" + uuid4().hex)
-    # An atomic hard link publishes only a complete, mode-0600 key on the private volume.
-    path = Path(directory) / "signing.jwk"
-    if not path.exists():
-        with NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8") as temp:
-            candidate = Ed25519KeyPair.generate("provider-" + uuid4().hex)
-            json.dump(candidate.private_jwk(), temp)
-            temp.flush()
-            os.fsync(temp.fileno())
-            try:
-                os.link(temp.name, path)
-            except FileExistsError:
-                return Ed25519KeyPair.from_private_jwk(json.loads(path.read_bytes()))
-    return Ed25519KeyPair.from_private_jwk(json.loads(path.read_bytes()))
+                json.dump(candidate.private_jwk(), temp)
+                temp.flush()
+                os.fsync(temp.fileno())
+                try:
+                    os.link(temp.name, path)
+                except FileExistsError:
+                    return Ed25519KeyPair.from_private_jwk(json.loads(path.read_bytes()))
+        return Ed25519KeyPair.from_private_jwk(json.loads(path.read_bytes()))
+    return Ed25519KeyPair.generate("provider-" + uuid4().hex)
 
 
 class Service:
@@ -194,12 +178,17 @@ class Turn:
                 raise ProviderError(503, "GROUNDING_REFUSED", "Unable to verify cited evidence")
             signed = result.signed_envelope
             if publish:
-                if await self.service.traces.is_chaos_offline():
+                deterministic_staging = (
+                    draft.model == "deterministic" and draft.message_type in {"order_draft", "approval_request"}
+                )
+                if not deterministic_staging and await self.service.traces.is_chaos_offline():
                     raise ProviderError(503, "LLM_CHAOS_OFFLINE", "Signing suspended")
                 try:
                     await self.relay.send_signed_envelope(self.id, signed)
                 except httpx.TransportError:
-                    # An interrupted acknowledgment may follow a committed relay write.
+                    # Re-check chaos offline before retrying non-deterministic envelopes.
+                    if not deterministic_staging and await self.service.traces.is_chaos_offline():
+                        raise ProviderError(503, "LLM_CHAOS_OFFLINE", "Signing suspended")
                     await self.relay.send_signed_envelope(self.id, signed)
             return signed
 

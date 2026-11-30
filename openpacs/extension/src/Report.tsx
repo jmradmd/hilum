@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { communicationDetail } from './jcsVerify';
-import { api } from './api';
+import { api, serializeMeasurements } from './api';
 
 export function Report({ viewer, thread, study, accession, run, busy, visible }) {
   const [receipt, setReceipt] = useState(''),
@@ -74,6 +74,7 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
             const r = await api('/r/v1/reports/' + encodeURIComponent(study) + '/export', {
               findings: viewer.report.findings,
               impression: viewer.report.impression,
+              measurements: serializeMeasurements(viewer.measurements()),
               ...(accession ? { accession } : {}),
               ...(thread ? { thread_id: thread } : {}),
               ...(verified.ackId || ackId ? { ack_id: verified.ackId || ackId } : {}),

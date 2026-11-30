@@ -1,0 +1,38 @@
+# Hilum role harness arsenal. Synthetic, research and evaluation use only.
+role_id: rad-tech.general
+family: rad-tech
+display_name: Radiology Technologist
+sub_harness: null
+version: 1.0.0
+protocoling_builtin: false
+may_acknowledge: false
+allowed_tools:
+- worklist.read
+- order.read_indication_and_protocol
+- fhir.read_allergies
+- fhir.read_relevant_labs
+- screening.record
+- exam_status.update
+- protocol.ask_radiologist
+forbidden_tools:
+- protocol.select
+- report.draft_preliminary
+- finding.interpret
+- patient.disclose_result
+- order.draft_service_request
+- ack.close_accountable_receipt
+escalation_targets:
+- radiologist.general
+- md-do.covering
+- np-pa.covering
+human_gates:
+- gate: protocol_change
+  approver: radiologist_human
+- gate: proceed_despite_failed_screening
+  approver: radiologist_human
+example_scenarios:
+- 'Protocol question at the scanner: ask the covering radiologist'
+status_updates:
+- arrived
+- exam_started
+- exam_completed

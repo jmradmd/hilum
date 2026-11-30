@@ -145,3 +145,78 @@ export function subscribeStatus(fn: (s: Status) => void) {
     if (!subscribers.size) clearTimeout(timer);
   };
 }
+
+export async function resolvePatientBaseUrl(origin = location.origin): Promise<string> {
+  const pick = (...vals: unknown[]) =>
+    vals.find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim();
+  const win = typeof window !== 'undefined' ? (window as any) : undefined;
+  let configured = pick(
+    win?.config?.openpacs?.publicPatientBaseUrl,
+    win?.config?.openpacs?.PUBLIC_PATIENT_BASE_URL,
+    win?.config?.openpacs?.patientBaseUrl,
+    win?.__OPENPACS_CLINICIAN_CONFIG__?.PUBLIC_PATIENT_BASE_URL,
+    win?.PUBLIC_PATIENT_BASE_URL
+  );
+  if (!configured && typeof fetch === 'function') {
+    try {
+      const r = await fetch('/openpacs-env.json', { cache: 'no-store' });
+      if (r.ok) {
+        const data = await r.json();
+        configured = pick(data?.publicPatientBaseUrl, data?.PUBLIC_PATIENT_BASE_URL);
+        if (configured && win?.config?.openpacs) {
+          win.config.openpacs.publicPatientBaseUrl = configured;
+          win.config.openpacs.PUBLIC_PATIENT_BASE_URL = configured;
+        }
+      }
+    } catch {
+      // DETERMINISTIC_FALLBACK: fall back to host port 3200 when /openpacs-env.json is unavailable.
+    }
+  }
+  if (configured) return configured;
+  const base = new URL(origin);
+  base.port = '3200';
+  return base.origin;
+}
+
+export function serializeMeasurements(items: any[]) {
+  return items.flatMap((m) => {
+    const isLengthTool = typeof m.tool === 'string' && /^length$/i.test(m.tool.trim());
+    let value = typeof m.value === 'number' && Number.isFinite(m.value) ? m.value : undefined;
+    if (value === undefined && isLengthTool && Array.isArray(m.world_points) && m.world_points.length === 2) {
+      const [p1, p2] = m.world_points;
+      if (Array.isArray(p1) && Array.isArray(p2) && p1.length >= 3 && p2.length >= 3) {
+        value = Math.round(Math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]) * 100) / 100;
+      }
+    }
+    const origin =
+      m.origin === 'human' || m.origin === 'human_accepted' ? m.origin : 'agent_proposed';
+    const accepted =
+      typeof m.accepted === 'boolean' ? m.accepted : origin === 'human' || origin === 'human_accepted';
+    if (value === undefined && accepted) {
+      return [];
+    }
+    const unit = typeof m.unit === 'string' && m.unit.trim() ? m.unit.trim().slice(0, 16) : 'mm';
+    const label = String(m.label || m.concept_name || m.tool || 'Measurement').trim().slice(0, 64) || 'Measurement';
+    const out: Record<string, unknown> = {
+      ...(typeof m.id === 'string' && m.id.trim() ? { id: m.id.trim().slice(0, 64) } : {}),
+      label,
+      value: value ?? 0,
+      unit,
+      origin,
+      accepted,
+    };
+    if (typeof m.unit_code === 'string' && m.unit_code.trim()) out.unit_code = m.unit_code.trim().slice(0, 16);
+    if (typeof m.tracking_id === 'string' && m.tracking_id.trim()) out.tracking_id = m.tracking_id.trim().slice(0, 64);
+    if (typeof m.tracking_uid === 'string' && m.tracking_uid.trim()) out.tracking_uid = m.tracking_uid.trim();
+    if (typeof m.referenced_sop_instance_uid === 'string' && m.referenced_sop_instance_uid.trim()) {
+      out.referenced_sop_instance_uid = m.referenced_sop_instance_uid.trim();
+      if (typeof m.referenced_sop_class_uid === 'string' && m.referenced_sop_class_uid.trim()) {
+        out.referenced_sop_class_uid = m.referenced_sop_class_uid.trim();
+      }
+      if (Number.isInteger(m.frame_number) && m.frame_number >= 1) {
+        out.frame_number = m.frame_number;
+      }
+    }
+    return [out];
+  });
+}

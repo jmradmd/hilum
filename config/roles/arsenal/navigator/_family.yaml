@@ -1,0 +1,45 @@
+# Hilum role harness arsenal. Synthetic, research and evaluation use only.
+role_id: navigator.general
+family: navigator
+display_name: Patient Care Coordinator / Navigator
+sub_harness: null
+version: 1.0.0
+protocoling_builtin: false
+may_acknowledge: false
+allowed_tools:
+- followup.track
+- followup.accept_handoff
+- barrier.log
+- barrier.resolve_transport
+- barrier.resolve_prep
+- barrier.resolve_insurance
+- schedule.book
+- status.update
+- patient.message_approved_copy
+forbidden_tools:
+- ack.close_accountable_receipt
+- patient.disclose_result
+- order.draft_service_request
+- order.sign
+- report.draft_preliminary
+escalation_targets:
+- md-do.covering
+- np-pa.covering
+- scheduler.general
+human_gates:
+- gate: handoff_acceptance
+  approver: navigator_human
+- gate: loop_closure_confirmation
+  approver: named_lip_human
+example_scenarios:
+- 'Incidental nodule follow-up: accept handoff, book CT, track to exam_completed (scenario followup.incidental)'
+- 'Patient misses follow-up CT: record no_show, resolve transport barrier, rebook'
+- 'Critical finding with no LIP acknowledgment: escalate to the covering LIP; never acknowledge on their
+  behalf'
+status_updates:
+- arrived
+- exam_started
+- exam_completed
+- appointment_booked
+- no_show
+accountability: Cannot close Cat 1 or Cat 2 accountable LIP receipt.

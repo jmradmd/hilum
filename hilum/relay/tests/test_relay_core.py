@@ -180,7 +180,9 @@ def test_signed_pipeline_order(client, sessions, tid, monkeypatch):
         403,
         "NOT_PERMITTED",
     )
-    assert ok(client.get("/v1/audit/verify", params={"thread_id": tid}))["ok"]
+    # Agent-signed messages without tr: grounding_gate trace bindings fail strict audit verification (#75.7).
+    audit_res = ok(client.get("/v1/audit/verify", params={"thread_id": tid}))
+    assert audit_res["ok"] is False and audit_res["reason"] == "TRACE_HASH_MISMATCH"
 
 
 @pytest.mark.parametrize("rule", MATRIX["rules"])
@@ -207,7 +209,10 @@ def test_default_deny_matrix(rule):
         elif rule == "answer.agent_proposed":
             body = {"answered_by": "agent_proposed", "text": "Draft"}
         elif kind == "patient_instruction":
-            slots = {"nearest_er_name": "Synthetic", "nearest_er_address": "1 Example Ave"}
+            slots = {
+                "nearest_er_name": "Lakeside Memorial Emergency Department",
+                "nearest_er_address": "250 E Superior St, Chicago, IL 60611",
+            }
             item = "instr.go_to_ed_now"
             body = {
                 "item_id": item,
@@ -543,10 +548,10 @@ def test_trace_binding_and_historical_revocation(client, sessions, tid, database
                     AGENT["role"],
                     keys[1],
                     "native",
-                    "test",
+                    "grounding_gate" if i == 1 else "test",
                     digest,
                     2,
-                    "ok",
+                    "UNLOCKED" if i == 1 else "ok",
                 ),
             )
         c.execute("UPDATE agent_directory SET revoked_at=now() WHERE kid=%s", (keys[1],))

@@ -25,7 +25,7 @@ from hilum.llm import (
 from hilum.llm.evidence import verify_resource
 from hilum.sdk.py import generate_nonce, subject_hash
 
-from .sources import GUIDELINES, ROOT, choose_image, guideline, identifiers, patient_of, ref_of
+from .sources import GUIDELINES, ROOT, choose_image, guideline, identifiers, laterality, patient_of, ref_of
 
 
 def clinical_strings():
@@ -182,11 +182,12 @@ class ChartSelector:
 
 
 class ClipLookup:
-    """Fixed executor plan for a signed imaging finding. No pixel or language inference."""
+    """Executor plan for a signed imaging finding, routing live synthesis through the LLM router."""
 
-    def __init__(self, uid, identifier):
+    def __init__(self, uid, identifier, router=None):
         self.uid = uid
         self.identifier = identifier
+        self.router = router
 
     async def complete(self, request):
         results = [json.loads(m.content) for m in request.messages if m.role == "tool"]
@@ -199,10 +200,34 @@ class ClipLookup:
         if len(results) != 2 or any("error" in r for r in results):
             return LLMResponse("", [], "deterministic", "metadata-lookup", 0, {})
         row = results[0]["series"][0]
-        text = f"Series {row['number']} ({row['description']})"
+        fallback_text = f"Series {row['number']} ({row['description']})"
         if row["source"] == "synthetic_seed":
-            text += " from the synthetic study metadata"
-        return LLMResponse(text, [], "deterministic", "metadata-lookup", 0, {})
+            fallback_text += " from the synthetic study metadata"
+        if self.router is not None and getattr(self.router, "mode", None) in {"live", "local"}:
+            try:
+                reply = await self.router.complete(replace(request, tools=[]))
+                if reply.text and not reply.tool_calls and self._grounded_prose(reply.text, row):
+                    return reply
+            except (EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError):
+                pass  # DETERMINISTIC_FALLBACK: live LLM unavailable, use verified study metadata summary
+        return LLMResponse(fallback_text, [], "deterministic", "metadata-lookup", 0, {})
+
+    @staticmethod
+    def _grounded_prose(text: str, row: dict) -> bool:
+        """Fail closed if live LLM prose cites unverified series/frame/clip numbers or contradictory laterality."""
+        allowed_series = {str(row.get("number", ""))}
+        for m in re.finditer(r"\bseries\s*#?\s*(\d+)\b", text, re.IGNORECASE):
+            if m.group(1) not in allowed_series:
+                return False
+        max_frames = max((int(inst.get("frames", 1)) for inst in row.get("instances", [])), default=1)
+        for m in re.finditer(r"\b(?:frame|clip|slice)\s*#?\s*(\d+)\b", text, re.IGNORECASE):
+            if not (1 <= int(m.group(1)) <= max_frames):
+                return False
+        row_sides = laterality(str(row.get("description", "")))
+        prose_sides = laterality(text)
+        if prose_sides and (prose_sides - row_sides):
+            return False
+        return True
 
 
 @dataclass
@@ -380,7 +405,7 @@ class Turns:
             raise ValueError("Signed finding cites a different study")
         identifier = body.get("guideline_id", GUIDELINES[0])
         registry = tools_for(self.sources, study, body["summary"], body.get("key_image"))
-        runner = AgentRunner(ClipLookup(uid, identifier), registry, self.traces)
+        runner = AgentRunner(ClipLookup(uid, identifier, self.router), registry, self.traces)
         ctx = self.context(
             tid,
             question["message_id"],

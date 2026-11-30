@@ -16,7 +16,7 @@ DEFAULTS = {
     "DEMO_MODE": "live",
     "APP_PROFILE": "demo",
     "DEMO_SAFE_DIAL": "1",
-    "OPENPACS_PHI_EGRESS_ALLOW": "openai,anthropic,gemini,ollama,vllm,mlx",
+    "OPENPACS_PHI_EGRESS_ALLOW": "ollama,vllm,mlx",
     "LIVE_LLM_PROVIDER": "openai",
     "LIVE_LLM_MODEL": "gpt-6.2-astra",
     "LLM_REASONING_EFFORT": "low",

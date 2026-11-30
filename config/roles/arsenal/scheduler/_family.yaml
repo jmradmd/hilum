@@ -1,0 +1,35 @@
+# Hilum role harness arsenal. Synthetic, research and evaluation use only.
+role_id: scheduler.general
+family: scheduler
+display_name: Scheduler
+sub_harness: null
+version: 1.0.0
+protocoling_builtin: false
+may_acknowledge: false
+allowed_tools:
+- schedule.search_slots
+- schedule.book
+- schedule.reschedule
+- schedule.track_no_show
+- prior_auth.check_status
+- prior_auth.draft_request
+- prep_instructions.send_approved
+forbidden_tools:
+- result.view
+- patient.disclose_result
+- order.draft_service_request
+- ack.close_accountable_receipt
+- prep_instructions.write_new
+escalation_targets:
+- navigator.general
+- md-do.covering
+- np-pa.covering
+human_gates:
+- gate: prior_auth_submission
+  approver: scheduler_human
+example_scenarios:
+- Book follow-up chest CT from a signed order and send approved prep instructions
+- 'Order marked urgent but earliest slot is weeks out: escalate to the Navigator and ordering team'
+status_updates:
+- appointment_booked
+- no_show

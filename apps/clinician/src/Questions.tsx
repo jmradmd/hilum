@@ -78,7 +78,10 @@ export function Questions({
   }
   return (
     <section className="panel">
-      <h2>Ask about this finding</h2>
+      <div className="spread">
+        <h2>Ask Hilum Agent</h2>
+        <span className="pill">Powered by Hilum Protocol</span>
+      </div>
       <div className="presets">
         {(["Medication", "Imaging"] as const).map((k) => (
           <button

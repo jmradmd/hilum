@@ -38,7 +38,7 @@ def load_dotenv(path: Path) -> dict[str, str]:
 
 
 def get_cfg(dotenv: dict[str, str], key: str, default: str = "") -> str:
-    return os.environ.get(key) or dotenv.get(key, default)
+    return os.environ.get(key) or dotenv.get(key) or default
 
 
 def orthanc_request(url: str, auth_header: str, data: bytes | None = None) -> dict | list:

@@ -1,6 +1,7 @@
 """HTTP adapter for the deterministic patient gateway."""
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -8,18 +9,19 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime
 from threading import Lock
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import httpx
 import psycopg
 import yaml
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
-from . import gateway
+from . import companion, gateway
 from .local import LocalStore, PatientError, digest, unauthenticated
 
 LOGGER = logging.getLogger(__name__)
@@ -54,6 +56,13 @@ class Answer(BaseModel):
     red_flag: bool | None = None
     possible_red_flag: bool | None = None
     matched_terms: list[str] | None = None
+
+
+class CompanionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=4000, validation_alias=AliasChoices("text", "question"))
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class Relay:
@@ -165,7 +174,21 @@ def _credential(request):
     return request.cookies.get(SESSION_COOKIE)
 
 
-def _visible(messages):
+def _sanitize_key(token: str, key: str | None) -> str | None:
+    """Prevent raw patient enrollment link tokens from leaking into relay idempotency keys."""
+    if not key or not token or token not in key:
+        return key
+    return "pat:" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+
+
+def _sanitize_receipt(receipt):
+    """Strip internal global sequence and audit hash fields from patient-facing receipts."""
+    if not isinstance(receipt, dict):
+        return receipt
+    return {k: v for k, v in receipt.items() if k not in {"relay_seq", "audit_hash"}}
+
+
+def _visible(messages, approved_status_notes=frozenset()):
     visible = []
     for message in messages:
         envelope = message["envelope"]
@@ -174,7 +197,12 @@ def _visible(messages):
             and envelope["type"] not in {"finding", "proposal", "order_draft", "approval_request", "approval"}
             and envelope["body"].get("discloses_result") is not True
         ):
-            visible.append({**envelope, "relay_seq": message.get("relay_seq"), "envelope": envelope})
+            sanitized = {k: v for k, v in envelope.items() if k not in {"relay_seq", "audit_hash"}}
+            body = dict(sanitized["body"])
+            if sanitized["type"] == "status" and "note" in body and body["note"] not in approved_status_notes:
+                body.pop("note", None)
+            sanitized["body"] = body
+            visible.append({**sanitized, "envelope": sanitized})
     return visible
 
 
@@ -205,12 +233,17 @@ def _history(messages):
     return emergency, alerted, confirm, screened, symptoms, reports
 
 
-def create_app(*, local_enrollments=None, relay_transport=None):
+def create_app(*, local_enrollments=None, relay_transport=None, companion_model_caller=None):
     profile = os.getenv("APP_PROFILE", "prod")
     safe_dial = gateway.validate_safe_dial_config(profile, os.getenv("DEMO_SAFE_DIAL", "0"))
     if local_enrollments is not None and profile not in {"demo", "test"}:
         raise RuntimeError("Standalone patient enrollments require APP_PROFILE=demo or test")
     library = gateway.load_question_library()
+    approved_status_notes = frozenset(
+        item["text"]
+        for key, item in library.get("items", {}).items()
+        if key.startswith("status.") and isinstance(item, dict) and isinstance(item.get("text"), str)
+    )
     bundle = gateway.load_seed_bundle()
     institution = yaml.safe_load((gateway.ROOT / "config/institution.yaml").read_text(encoding="utf-8"))
     timezone = ZoneInfo(institution["timezone"])
@@ -218,6 +251,7 @@ def create_app(*, local_enrollments=None, relay_transport=None):
     secure = gateway.cookie_secure_flag(os.getenv("PUBLIC_PATIENT_BASE_URL", ""))
     relay = Relay(os.getenv("RELAY_URL"), os.getenv("HILUM_DB_URL"), relay_transport)
     local = LocalStore(local_enrollments, library) if local_enrollments is not None else None
+    signer = gateway.GatewaySigner(Ed25519PrivateKey.generate(), f"patient-gateway-{uuid4().hex[:12]}")
     bindings = {}
     opened_threads = set()
     lock = Lock()
@@ -269,7 +303,7 @@ def create_app(*, local_enrollments=None, relay_transport=None):
             if include_messages:
                 context["messages"] = await relay.messages(context["thread_id"], session)
         if include_messages:
-            context["messages"] = _visible(context["messages"])
+            context["messages"] = _visible(context["messages"], approved_status_notes)
         return context
 
     def card(context, symptoms, reports, alerted):
@@ -367,7 +401,7 @@ def create_app(*, local_enrollments=None, relay_transport=None):
             selected = body.selected_option_ids or ([body.selected_option_id] if body.selected_option_id is not None else [])
             submissions = gateway.prepare_submissions(
                 library, kind=body.type, text=body.text, matches=matches, item_id=body.item_id,
-                selected=selected, base_key=body.idempotency_key,
+                selected=selected, base_key=_sanitize_key(token, body.idempotency_key),
             )
         except ValueError as exc:
             raise PatientError(422, "INVALID_REQUEST", str(exc)) from exc
@@ -384,7 +418,7 @@ def create_app(*, local_enrollments=None, relay_transport=None):
             receipt = local.post(token, session, submission) if local is not None else await relay.post(
                 thread_id, session, submission,
             )
-            receipts.append(receipt)
+            receipts.append(_sanitize_receipt(receipt))
 
         if local is not None:
             messages = local.context(token, session)["messages"]
@@ -396,7 +430,7 @@ def create_app(*, local_enrollments=None, relay_transport=None):
                     raise
                 LOGGER.warning("Patient message history unavailable after receipt")
                 messages = []
-        emergency, alerted, confirm, screened, symptoms, reports = _history(_visible(messages))
+        emergency, alerted, confirm, screened, symptoms, reports = _history(_visible(messages, approved_status_notes))
         for submission in submissions:
             if submission.kind == "symptom_report" or submission.body.get("red_flag"):
                 alerted = True
@@ -418,6 +452,73 @@ def create_app(*, local_enrollments=None, relay_transport=None):
             "possible_red_flag": bool(matches), "matched_terms": matches,
             "safety_net": gateway.get_emergency_item(library) if emergency else None,
             "confirm_item": gateway.get_confirm_item(library) if (matches or confirm) and not emergency else None,
+            "ems_summary_card": card(context, symptoms, reports, alerted),
+        }
+
+    @app.post("/p/v1/link/{token}/companion")
+    async def companion_turn(token: str, body: CompanionRequest, request: Request):
+        # Mandatory 34-term red-flag screen runs BEFORE any model or companion logic.
+        matches = gateway.screen_free_text(body.text, library)
+        session = _credential(request)
+        context = await get_context(token, session, include_messages=True)
+        thread_id = context["thread_id"]
+        emergency, alerted, confirm, screened, symptoms, reports = _history(context["messages"])
+        with lock:
+            locally_open = thread_id in opened_threads
+        breaker_open = locally_open or bool(context.get("circuit_breaker_open")) or emergency or screened
+        offline = is_chaos_offline(context)
+
+        receipts = []
+        if matches:
+            with lock:
+                opened_threads.add(thread_id)
+            if local is None:
+                await relay.open_breaker(thread_id)
+            submissions = gateway.prepare_submissions(
+                library,
+                kind="symptom_report",
+                text=body.text,
+                matches=matches,
+                item_id=None,
+                selected=[],
+                base_key=_sanitize_key(token, body.idempotency_key),
+            )
+            for submission in submissions:
+                receipt = local.post(token, session, submission) if local is not None else await relay.post(
+                    thread_id, session, submission,
+                )
+                receipts.append(_sanitize_receipt(receipt))
+            alerted = True
+            confirm = True
+            reports.add(body.text)
+
+        result = await companion.respond(
+            body.text,
+            library=library,
+            circuit_breaker_open=breaker_open or bool(matches),
+            offline=offline,
+            demo_mode=os.getenv("DEMO_MODE", "live"),
+            model_caller=companion_model_caller,
+        )
+        return {
+            **link_fields(),
+            "ok": True,
+            "reply": result.reply,
+            "discloses_result": False,
+            "circuit_breaker_open": result.circuit_breaker_open,
+            "companion_banner": result.companion_banner,
+            "chaos_offline": result.chaos_offline,
+            "possible_red_flag": result.red_flag_triggered or bool(matches),
+            "matched_terms": result.matched_terms,
+            "llm_calls": result.llm_calls,
+            "mode": result.mode,
+            "guarded": result.guarded,
+            "emergency": emergency,
+            "emergency_now": emergency,
+            "care_team_alerted": alerted,
+            "receipts": receipts,
+            "confirm_item": gateway.get_confirm_item(library) if (matches or confirm) and not emergency else None,
+            "safety_net": gateway.get_emergency_item(library) if emergency else None,
             "ems_summary_card": card(context, symptoms, reports, alerted),
         }
 

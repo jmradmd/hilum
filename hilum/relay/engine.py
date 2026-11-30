@@ -280,7 +280,10 @@ class Engine:
             self.log("timer_superseded", note=row["timer_id"])
 
     def escalate_patient(self, mid):
-        if self.t["cat1_gate_open"]:
+        if self.c.execute(
+            "SELECT 1 FROM open_gates WHERE thread_id=%s AND gate_type='safety_net_ack' AND status='OPEN'",
+            (self.tid,),
+        ).fetchone():
             return
         item = policy.ITEMS["sn.emergency_now"]
         safety = self.emit(
@@ -300,7 +303,7 @@ class Engine:
         self.stop_timers(lower=True)
         self.c.execute(
             """UPDATE open_gates SET status='SUPERSEDED',updated_at=now() WHERE thread_id=%s
-                          AND category>1 AND status='OPEN' AND gate_type='finding_ack'""",
+                          AND category>1 AND status='OPEN' AND gate_type IN ('finding_ack','symptom_ack')""",
             (self.tid,),
         )
         self.c.execute(
@@ -323,7 +326,9 @@ class Engine:
             args.append(target)
         gates = self.c.execute(sql + " ORDER BY category,created_at,gate_id", args).fetchall()
         if not target and self.t["cat1_gate_open"]:
-            gates = [g for g in gates if g["gate_type"] == "safety_net_ack"]
+            safety_gates = [g for g in gates if g["gate_type"] == "safety_net_ack"]
+            if safety_gates:
+                gates = safety_gates
         if len(gates) != 1:
             raise RelayError(409, "GATE_MISMATCH", "Identify one open receipt obligation")
         gate = gates[0]
@@ -346,13 +351,20 @@ class Engine:
         if gate["category"] == 2:
             self.c.execute("UPDATE threads SET cat2_ack_id=%s WHERE thread_id=%s", (mid, self.tid))
         elif gate["category"] == 1:
-            if gate["gate_type"] == "safety_net_ack":
+            still_open_cat1 = self.c.execute(
+                """SELECT 1 FROM open_gates WHERE thread_id=%s AND status='OPEN'
+                   AND category=1 AND gate_type=ANY(%s)""",
+                (self.tid, list(ACK_GATES)),
+            ).fetchone()
+            if gate["gate_type"] == "safety_net_ack" or not still_open_cat1:
                 self.c.execute(
-                    "UPDATE threads SET cat1_gate_open=false,cat1_ack_id=%s WHERE thread_id=%s",
-                    (mid, self.tid),
+                    "UPDATE threads SET cat1_gate_open=%s,cat1_ack_id=%s WHERE thread_id=%s",
+                    (bool(still_open_cat1), mid, self.tid),
                 )
+                self.t.update(cat1_gate_open=bool(still_open_cat1), cat1_ack_id=mid)
             elif not self.t["cat1_gate_open"]:
                 self.c.execute("UPDATE threads SET cat1_ack_id=%s WHERE thread_id=%s", (mid, self.tid))
+                self.t["cat1_ack_id"] = mid
         if not self.c.execute(
             """SELECT 1 FROM open_gates WHERE thread_id=%s AND status='OPEN'
                                  AND gate_type=ANY(%s)""",
@@ -427,6 +439,15 @@ class Engine:
             self.log("gate_resolved", note=gate["gate_id"])
 
     def check_instruction(self, body):
+        open_cat1 = self.c.execute(
+            """SELECT 1 FROM open_gates WHERE thread_id=%s AND status='OPEN'
+               AND category=1 AND gate_type=ANY(%s)""",
+            (self.tid, list(ACK_GATES)),
+        ).fetchone()
+        require(
+            not self.t["cat1_gate_open"] and not open_cat1,
+            "Acknowledge Category 1 gate before sending patient instructions",
+        )
         digest = subject_hash({k: v for k, v in body.items() if k != "subject_hash"})
         if body["subject_hash"] != digest:
             subject_changed()
@@ -456,11 +477,24 @@ class Engine:
             ).fetchone()
             if not initial:
                 self.open_gate("finding_ack", mid)
+                if body["category"] == 1:
+                    self.c.execute(
+                        "UPDATE threads SET cat1_gate_open=true,cat1_ack_id=NULL WHERE thread_id=%s",
+                        (self.tid,),
+                    )
+                    self.t.update(cat1_gate_open=True, cat1_ack_id=None)
+                    self.set_state("CREATED")
             self.transition("delivery_confirmed")
         elif kind == "answer" and actor == "patient_human" and policy.red_flag(body):
             self.escalate_patient(mid)
         elif kind == "symptom_report" or matches:
             self.open_gate("symptom_ack", mid)
+            if self.t["category"] == 1:
+                self.c.execute(
+                    "UPDATE threads SET cat1_gate_open=true,cat1_ack_id=NULL WHERE thread_id=%s",
+                    (self.tid,),
+                )
+                self.t.update(cat1_gate_open=True, cat1_ack_id=None)
             if self.t["state"] in {"ACKNOWLEDGED", "ACTIONED"}:
                 self.set_state("CREATED")
             if matches:
@@ -485,6 +519,15 @@ class Engine:
                     self.transition("policy_closes_on_action")
                     self.stop_timers()
         elif kind == "close":
+            open_cat1 = self.c.execute(
+                """SELECT 1 FROM open_gates WHERE thread_id=%s AND status='OPEN'
+                   AND category=1 AND gate_type=ANY(%s)""",
+                (self.tid, list(ACK_GATES)),
+            ).fetchone()
+            require(
+                not self.t["cat1_gate_open"] and not open_cat1,
+                "Acknowledge open Category 1 gate before closing thread",
+            )
             reason = body["reason"]
             if reason == "policy_closes_on_ack":
                 require(self.t["category"] in {1, 2})

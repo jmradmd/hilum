@@ -36,13 +36,20 @@ test("all phone numbers use the selected dial policy", () => {
     }
   }
   assert.equal(readConfig().demoSafeDial, false);
+  assert.throws(() => readConfig({ DEMO_SAFE_DIAL: "1" }), /prohibited/);
+  const unsetEnv = { ...process.env, DEMO_SAFE_DIAL: "1" };
+  delete unsetEnv.APP_PROFILE;
+  const unsetStartup = spawnSync("sh", ["scripts/nginx-entrypoint.sh"], { encoding: "utf8", env: unsetEnv });
+  assert.equal(unsetStartup.status, 1);
+  assert.match(unsetStartup.stderr, /FATAL: DEMO_SAFE_DIAL=1 is strictly prohibited outside APP_PROFILE=demo/);
 });
 
 test("all 34 signed phrases survive case, punctuation, apostrophes and soft hyphens", () => {
   assert.equal(FREE_TEXT_RED_FLAG_TERMS.length, 34);
   for (const term of FREE_TEXT_RED_FLAG_TERMS) {
     const variants = [term, term.toUpperCase(), term.replaceAll(" ", ".\n"),
-      term.replaceAll("'", "\u2019"), term.replaceAll("'", "\u2018"), Array.from(term).join("\u00ad"),
+      term.replaceAll("'", "\u2019"), term.replaceAll("'", "\u2018"), term.replaceAll("'", "\u02bc"),
+      Array.from(term).join("\u00ad"),
       Array.from(term, ch => /[a-z]/.test(ch) ? String.fromCharCode(ch.charCodeAt(0) + 0xfee0) : ch).join("")];
     for (const input of variants) {
       const result = screenFreeTextRedFlags("I do not have " + input);

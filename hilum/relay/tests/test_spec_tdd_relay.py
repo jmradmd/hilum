@@ -468,7 +468,7 @@ def test_audit_verify_detects_tampered_trace_row(client, actors, signer, databas
             """INSERT INTO agent_traces
                (trace_id, thread_id, message_id, in_reply_to, role, kid, runtime, tool_name,
                 tool_result_sha256, duration_ms, status)
-               VALUES (%s,%s,%s,%s,%s,%s,'native','synthetic-review',%s,1,'ok')""",
+               VALUES (%s,%s,%s,%s,%s,%s,'native','grounding_gate',%s,1,'UNLOCKED')""",
             (trace_id, thread_id, envelope["message_id"], trigger, AGENT["role"], signer[1], digest),
         )
     receipt = _json(client.post(_message_path(thread_id), json=_sign(envelope, signer)), 202)

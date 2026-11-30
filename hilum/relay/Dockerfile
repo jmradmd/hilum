@@ -6,6 +6,10 @@ COPY hilum/__init__.py hilum/__init__.py
 COPY hilum/protocol hilum/protocol
 COPY hilum/relay hilum/relay
 COPY config/question-library config/question-library
+COPY config/institution.yaml config/institution.yaml
+RUN install -d -m 0700 -o 65534 -g 65534 /var/lib/hilum-relay
+ENV RELAY_SIGNING_KEY_FILE=/var/lib/hilum-relay/signing.jwk
+VOLUME ["/var/lib/hilum-relay"]
 USER 65534:65534
 EXPOSE 8100
 CMD ["uvicorn", "hilum.relay.app:app", "--host", "0.0.0.0", "--port", "8100"]

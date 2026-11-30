@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { api, demoRadiologist } from './api';
+import { api, demoRadiologist, resolvePatientBaseUrl } from './api';
 import { envelope, Viewer } from './viewerCommands';
 
 export const cases = {
@@ -156,9 +156,7 @@ export function Finding({
         party_id: a.party,
         dob: '1958-03-14',
       });
-      const base = new URL(location.origin);
-      base.port = '3200';
-      const publicBase = window.config?.openpacs?.patientBaseUrl ?? base.origin;
+      const publicBase = await resolvePatientBaseUrl();
       if (!a.enrollment.token && !a.enrollment.url && !a.enrollment.patient_url)
         throw Error('Patient check-in link unavailable.');
       const url = new URL(

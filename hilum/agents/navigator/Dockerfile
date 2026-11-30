@@ -1,4 +1,21 @@
-# WAVE0A_STUB
-FROM busybox:1.36
+FROM python:3.12-slim
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN pip install --no-cache-dir fastapi 'uvicorn[standard]' pydantic 'psycopg[binary]' cryptography jsonschema pyyaml websockets httpx
+COPY hilum/__init__.py hilum/
+COPY hilum/protocol hilum/protocol
+COPY hilum/sdk hilum/sdk
+COPY hilum/llm hilum/llm
+COPY hilum/relay/crypto.py hilum/relay/jcs.py hilum/relay/errors.py hilum/relay/
+COPY hilum/agents/runner.py hilum/agents/traces.py hilum/agents/
+COPY hilum/agents/radiologist/delivery.py hilum/agents/radiologist/
+COPY hilum/agents/patient/gateway.py hilum/agents/patient/
+COPY hilum/agents/navigator hilum/agents/navigator
+COPY config config
+COPY apps/shared/clinical-strings.ts apps/shared/
+RUN install -d -m 0700 -o 65534 -g 65534 /var/lib/hilum-navigator
+ENV NAVIGATOR_STATE_DIR=/var/lib/hilum-navigator
+VOLUME ["/var/lib/hilum-navigator"]
+USER 65534:65534
 EXPOSE 8160
-CMD ["sh", "-c", "echo 'navigator-agent: Wave 0a contract stub' >&2; exit 78"]
+CMD ["uvicorn", "hilum.agents.navigator.app:app", "--host", "0.0.0.0", "--port", "8160"]

@@ -78,14 +78,17 @@ def test_env(repo_root):
 def service_urls(test_env):
     endpoints = {
         "relay": ("RELAY_URL", 8100), "radiologist": ("RAD_AGENT_URL", 8110),
-        "provider": ("PROV_AGENT_URL", 8120), "patient": ("PATIENT_GATEWAY_URL", 8140),
-        "asr": ("ASR_URL", 8150), "orthanc": ("ORTHANC_URL", 8042),
-        "fhir": ("WINTEHR_FHIR_BASE", 8888), "clinician": ("CLINICIAN_URL", 3100),
+        "provider": ("PROV_AGENT_URL", 8120), "bridge": ("BRIDGE_URL", 8130),
+        "patient": ("PATIENT_GATEWAY_URL", 8140), "asr": ("ASR_URL", 8150),
+        "navigator": ("NAVIGATOR_URL", 8160), "adapters": ("ADAPTERS_URL", 8170),
+        "orthanc": ("ORTHANC_URL", 8042), "fhir": ("WINTEHR_FHIR_BASE", 8888),
+        "viewer": ("VIEWER_URL", 3000), "clinician": ("CLINICIAN_URL", 3100),
+        "patient_app": ("PATIENT_URL", 3200),
     }
     urls = {}
     for name, (variable, port) in endpoints.items():
         suffix = "/fhir" if name == "fhir" else ""
-        urls[name] = test_env.get(variable, f"http://127.0.0.1:{port}{suffix}").rstrip("/")
+        urls[name] = (test_env.get(variable) or f"http://127.0.0.1:{port}{suffix}").rstrip("/")
     return urls
 
 
@@ -262,20 +265,24 @@ def patient_party():
 @pytest.fixture
 def auth(client, service, test_env, patient_party):
     identities = {
-        "radiologist": ("demo-radiologist", "radiologist", "Dr. Chen"),
-        "provider": ("demo-provider", "ordering_provider", "Dr. Elena Rostova"),
-        "patient": (patient_party, "patient", None),
-        "admin": ("pytest-directory-admin", "admin", None),
+        "radiologist": ("demo-radiologist", "radiologist", "Dr. Chen", "MD"),
+        "provider": ("demo-provider", "ordering_provider", "Dr. Elena Rostova", "MD"),
+        "navigator": ("demo-navigator", "care_navigator", "Pat Morgan", None),
+        "technologist": ("demo-technologist", "technologist", "Alex Rivera", None),
+        "patient": (patient_party, "patient", None, None),
+        "admin": ("pytest-directory-admin", "admin", None, None),
     }
 
     def headers(role):
         token = None if role == "patient" else test_env.get(f"E2E_{role.upper()}_TOKEN")
         if not token:
-            default, clinical_role, display = identities[role]
+            default, clinical_role, display, credential = identities[role]
             participant = patient_party if role == "patient" else test_env.get(f"E2E_{role.upper()}_PARTY", default)
             login = {"role": clinical_role, "participant_id": participant}
             if display:
-                login.update(actor_display=display, actor_credential="MD")
+                login["actor_display"] = display
+            if credential:
+                login["actor_credential"] = credential
             token = json_response(client.post(service("relay") + "/v1/dev/login", json=login))["token"]
         return {"Authorization": "Bearer " + token}
 

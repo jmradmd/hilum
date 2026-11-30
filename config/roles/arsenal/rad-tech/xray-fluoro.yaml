@@ -1,0 +1,51 @@
+# Hilum role harness arsenal. Synthetic, research and evaluation use only.
+role_id: rad-tech.xray-fluoro
+family: rad-tech
+display_name: Radiology Technologist - X-Ray / Fluoroscopy
+sub_harness: xray-fluoro
+version: 1.0.0
+protocoling_builtin: false
+may_acknowledge: false
+allowed_tools:
+- worklist.read
+- order.read_indication_and_protocol
+- fhir.read_allergies
+- fhir.read_relevant_labs
+- screening.record
+- exam_status.update
+- protocol.ask_radiologist
+forbidden_tools:
+- protocol.select
+- report.draft_preliminary
+- finding.interpret
+- patient.disclose_result
+- order.draft_service_request
+- ack.close_accountable_receipt
+escalation_targets:
+- radiologist.general
+- md-do.covering
+- np-pa.covering
+human_gates:
+- gate: protocol_change
+  approver: radiologist_human
+- gate: proceed_despite_failed_screening
+  approver: radiologist_human
+example_scenarios:
+- 'Upper GI with suspected perforation: ask radiologist to confirm water-soluble contrast before exam_started'
+- 'Portable chest radiograph: update exam status from the bedside'
+status_updates:
+- arrived
+- exam_started
+- exam_completed
+screening_checks:
+- check: pregnancy_screening
+  applies: abdomen, pelvis, and fluoroscopy
+- check: fluoro_contrast_choice_and_allergy
+  action: barium vs water-soluble contrast per radiologist protocol
+- check: aspiration_risk
+  applies: swallow studies
+- check: prep_fasting
+  setting: institution_settings.fluoro.fasting_hours
+  applies: upper GI studies
+- check: radiation_dose_tracking
+  setting: institution_settings.fluoro.dose_alert_threshold

@@ -1,0 +1,60 @@
+# Hilum role harness arsenal. Synthetic, research and evaluation use only.
+arsenal_version: 1.0.0
+notice: Synthetic, research and evaluation use only.
+principle: Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them.
+shared_fields:
+- role_id
+- family
+- display_name
+- sub_harness
+- version
+- protocoling_builtin
+- may_acknowledge
+- discloses_result
+- allowed_tools
+- forbidden_tools
+- escalation_targets
+- human_gates
+- example_scenarios
+families:
+- family: radiologist
+  files:
+  - radiologist/_family.yaml
+  - radiologist/abdominal.yaml
+  - radiologist/chest.yaml
+  - radiologist/neuro.yaml
+  - radiologist/msk.yaml
+  - radiologist/ir.yaml
+  - radiologist/breast.yaml
+- family: md-do
+  files:
+  - md-do/_family.yaml
+  - md-do/ed.yaml
+  - md-do/hospitalist.yaml
+  - md-do/ortho.yaml
+  - md-do/oncology.yaml
+  - md-do/pcp.yaml
+- family: np-pa
+  files:
+  - np-pa/_family.yaml
+  - np-pa/ed.yaml
+  - np-pa/hospitalist.yaml
+  - np-pa/ortho.yaml
+  - np-pa/oncology.yaml
+  - np-pa/pcp.yaml
+- family: rad-tech
+  files:
+  - rad-tech/_family.yaml
+  - rad-tech/ct.yaml
+  - rad-tech/mri.yaml
+  - rad-tech/us.yaml
+  - rad-tech/xray-fluoro.yaml
+- family: scheduler
+  files:
+  - scheduler/_family.yaml
+- family: navigator
+  files:
+  - navigator/_family.yaml
+- family: patient
+  files:
+  - patient/_family.yaml

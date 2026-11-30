@@ -236,6 +236,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
           </>
         )}
         <div className="model-state">
+          <span className="hilum-protocol-pill">Powered by Hilum Protocol</span>{' '}
           {status.offline
             ? CHAOS_OFFLINE_BADGE
             : status.model

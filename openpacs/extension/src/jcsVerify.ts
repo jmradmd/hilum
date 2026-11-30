@@ -67,7 +67,21 @@ export async function communicationDetail(
   if (thread.thread_id !== threadId) throw Error('Active finding changed.');
   const rows = Array.isArray(backlog) ? backlog : (backlog.messages ?? []);
   const messages = rows.map((row) => row.envelope ?? row);
-  const ack = [...messages]
+  const latestSafetyNetIndex = messages.map((m) => m.type === 'safety_net').lastIndexOf(true);
+  const latestSafetyNet = latestSafetyNetIndex >= 0 ? messages[latestSafetyNetIndex] : undefined;
+  const openCat1Gate = Array.isArray(thread.open_gates)
+    ? thread.open_gates.find(
+        (g) =>
+          g?.gate_type === 'safety_net_ack' ||
+          (g?.category === 1 && /ack/.test(String(g?.gate_type ?? '')))
+      )
+    : undefined;
+  const expectedCat1AckId =
+    typeof thread.cat1_ack_id === 'string' && thread.cat1_ack_id ? thread.cat1_ack_id : undefined;
+  if (openCat1Gate && !requiredId && !expectedCat1AckId) return { sentence: '', ackId: '' };
+  const candidateSlice =
+    latestSafetyNetIndex >= 0 ? messages.slice(latestSafetyNetIndex + 1) : messages;
+  const ack = [...candidateSlice]
     .reverse()
     .find(
       (m) =>
@@ -78,7 +92,11 @@ export async function communicationDetail(
         m.sender?.actor_type === 'human' &&
         m.authn &&
         ['ordering_provider', 'covering_provider'].includes(m.sender.role) &&
-        (!requiredId || m.message_id === requiredId)
+        (!requiredId || m.message_id === requiredId) &&
+        (!expectedCat1AckId || m.message_id === expectedCat1AckId) &&
+        (!latestSafetyNet ||
+          !m.body?.target_message_id ||
+          m.body.target_message_id === latestSafetyNet.message_id)
     );
   if (!ack) return { sentence: '', ackId: '' };
   const id = ack.message_id;
@@ -105,7 +123,10 @@ export async function communicationDetail(
     proof.actor_role !== ack.sender.role ||
     !proof.actor_display?.trim() ||
     proof.actor_display !== ack.body.actor_display ||
-    proof.actor_credential !== ack.body.actor_credential
+    proof.actor_credential !== ack.body.actor_credential ||
+    (latestSafetyNet &&
+      proof.target_message_id &&
+      proof.target_message_id !== latestSafetyNet.message_id)
   )
     throw Error('Acknowledgment could not be verified.');
   const stamp = new Date(proof.acknowledged_at).toISOString();
