@@ -165,14 +165,13 @@ async function main() {
       const caseDUid = await findStudyUid('SYN-ACC-D001');
       await viewerPage.goto(`${URLS.viewer}/openpacs?StudyInstanceUIDs=${caseDUid}`);
       await viewerPage.waitForSelector(`html[data-openpacs-study-ready="${caseDUid}"]`, { timeout: 20_000 });
-      const hangTab = viewerPage.getByRole('tab', { name: /hang|voice/i }).first();
-      if (await hangTab.count()) await hangTab.click();
-      const commandInput = viewerPage.getByRole('textbox', { name: /command|voice|hang/i }).first();
-      await commandInput.fill('Hang liver MRI with prior linked');
-      await viewerPage.getByRole('button', { name: /apply|hang|run/i }).first().click();
-      await viewerPage.getByRole('button', { name: /undo/i }).first().waitFor({ state: 'visible', timeout: 10_000 });
-      await viewerPage.getByRole('button', { name: /undo/i }).first().click();
-      return `Case D study ${caseDUid.slice(0, 18)}... hung & undone cleanly`;
+      const sidebar = viewerPage.getByTestId('openpacs-sidebar');
+      await sidebar.getByRole('tab', { name: 'Assistant' }).click();
+      await sidebar.getByRole('button', { name: /liver mri.*prior/i }).click();
+      const undoBtn = sidebar.getByRole('button', { name: /undo/i }).first();
+      await undoBtn.waitFor({ state: 'visible', timeout: 10_000 });
+      await undoBtn.click();
+      return `Case D study ${caseDUid.slice(0, 18)}... hung 2x2 & undone cleanly`;
     });
 
     await runBeat(beats, 'Beat 2 — Case A Dispatch & Judge Presets (Med + Imaging)', async () => {
@@ -289,17 +288,20 @@ async function main() {
 
       await patientPage.getByRole('heading', { name: 'Call 911 now' }).waitFor({ state: 'visible', timeout: 5_000 });
       await patientPage.getByTestId('companion-status').getByText(CASE_A.pausedBanner, { exact: false }).waitFor({ timeout: 5_000 });
+      await patientPage.getByText('Your care team has been alerted.', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
       await patientPage.getByRole('button', { name: 'Show / Read to 911 Dispatcher' }).tap();
       const emsText = await patientPage.getByTestId('ems-summary-card').innerText();
       if (DIAG_LEAK.test(emsText)) throw new Error(`EMS summary card leaked diagnosis: ${emsText}`);
 
       // Named LIP acknowledges Cat 1 receipt
       await clinicianPage.reload();
+      const ackBtn = clinicianPage.getByRole('button', { name: 'Acknowledge Receipt', exact: true });
+      await ackBtn.waitFor({ state: 'visible', timeout: 10_000 });
       const ackWait = clinicianPage.waitForResponse(
         r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/v1/human/actions' &&
           r.request().postDataJSON()?.action === 'acknowledge',
       );
-      await clinicianPage.getByRole('button', { name: /acknowledge/i }).first().click();
+      await ackBtn.click();
       const ackResp = await ackWait;
       if (ackResp.status() !== 202) throw new Error(`Cat 1 ack failed: ${ackResp.status()}`);
       const ackJson = await ackResp.json();

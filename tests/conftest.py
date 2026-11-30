@@ -88,7 +88,7 @@ def service_urls(test_env):
     urls = {}
     for name, (variable, port) in endpoints.items():
         suffix = "/fhir" if name == "fhir" else ""
-        urls[name] = test_env.get(variable, f"http://127.0.0.1:{port}{suffix}").rstrip("/")
+        urls[name] = (test_env.get(variable) or f"http://127.0.0.1:{port}{suffix}").rstrip("/")
     return urls
 
 
