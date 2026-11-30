@@ -304,12 +304,12 @@ input {
   display: grid;
   gap: 10px;
 }
-.inbasket-list {
+.inbox-list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
   gap: 10px;
 }
-.inbasket-card {
+.inbox-card {
   width: 100%;
   text-align: left;
   display: grid;
@@ -319,7 +319,7 @@ input {
   border: 1px solid #D8DEE9;
   background: #FFFFFF;
 }
-.inbasket-card.active {
+.inbox-card.active {
   border-color: #1B4D5C;
   background: #FFFFFF;
 }
