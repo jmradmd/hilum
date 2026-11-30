@@ -1,0 +1,228 @@
+"""Bounded native runtime and the separate, verifier-controlled signing gate."""
+import asyncio
+import json
+import time
+from collections import OrderedDict
+from copy import deepcopy
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+from jsonschema import Draft202012Validator
+from referencing import Registry
+
+from hilum.llm import (AgentTurnContext, ChaosOfflineError, LLMRequest, Message, ToolSpec,
+                       UnsignedTurnDraft)
+from hilum.llm.client import check_chaos
+from hilum.llm.evidence import citation_lists, require, validator, verify_evidence
+from hilum.llm.jcs import canonicalize
+from hilum.llm.signatures import private_handle, sign_envelope
+from .traces import AgentTraceRecorder, derive_trace_idempotency_key
+
+def _offline_badge():
+    # The generated TS export is a JSON object literal, shared with the clinical apps.
+    path = Path(__file__).resolve().parents[2] / "apps/shared/clinical-strings.ts"
+    literal = path.read_text(encoding="utf-8").split("export const CLINICAL_STRINGS = ", 1)[1]
+    strings, _ = json.JSONDecoder().raw_decode(literal)
+    return strings["chaos_offline_badge"]
+
+
+DETERMINISTIC_FALLBACK = _offline_badge()
+
+
+class ToolRegistry:
+    """Register handlers accepting one JSON arguments dict. Mark peer delegates explicitly."""
+    def __init__(self):
+        self._tools = {}
+
+    def register(self, spec: ToolSpec, handler, *, peer=False):
+        require(spec.name not in self._tools and spec.name != "grounding_gate", "reserved/duplicate tool")
+        Draft202012Validator.check_schema(spec.parameters)
+        self._tools[spec.name] = spec, handler, peer
+
+    @property
+    def specs(self):
+        return [spec for spec, _, _ in self._tools.values()]
+
+    def is_peer(self, name):
+        return name in self._tools and self._tools[name][2]
+
+    async def call(self, call, peer_permitted=True):
+        entry = self._tools.get(call.name)
+        if entry is None or (entry[2] and not peer_permitted):
+            return {"error": "TOOL_NOT_PERMITTED"}
+        spec, handler, _ = entry
+        if not Draft202012Validator(spec.parameters, registry=Registry()).is_valid(call.arguments):
+            return {"error": "INVALID_TOOL_ARGUMENTS"}
+        return await handler(call.arguments)
+
+
+def _draft(ctx, reason=None):
+    return UnsignedTurnDraft("answer", {"answered_by": "agent_proposed", "text": DETERMINISTIC_FALLBACK},
+                             {"scope": "clinical_only"}, [], [], [], None, [], ctx.trigger_id,
+                             "", "", "native", bool(reason), reason)
+
+
+def _degrade(draft, reason):
+    draft.fallback = True
+    draft.fallback_reason = reason
+    draft.body = {"answered_by": "agent_proposed", "text": DETERMINISTIC_FALLBACK}
+    return draft
+
+
+class AgentRunner:
+    max_turns = 3
+    max_peer_hops = 1
+    per_call_timeout_s = 8.0
+    e2e_timeout_s = 14.0
+
+    def __init__(self, router, tools: ToolRegistry, trace_recorder=None, *, chaos_check=None):
+        self.router, self.tools = router, tools
+        self.traces = trace_recorder or AgentTraceRecorder()
+        self.chaos_check = chaos_check or self.traces.is_chaos_offline
+        self._seen = OrderedDict()
+        self._running = set()
+
+    async def run_turn(self, ctx: AgentTurnContext) -> UnsignedTurnDraft:
+        key = ctx.thread_id, ctx.trigger_id, ctx.role
+        if key in self._running or key in self._seen:
+            return _draft(ctx, "DUPLICATE_TRIGGER")
+        if not 0 <= ctx.peer_hops_used <= self.max_peer_hops:
+            return _draft(ctx, "PEER_HOP_LIMIT")
+        deadline = time.monotonic() + self.e2e_timeout_s
+        if ctx.deadline_monotonic is not None:
+            deadline = min(deadline, ctx.deadline_monotonic)
+        draft = _draft(ctx)
+        self._running.add(key)
+        try:
+            if deadline <= time.monotonic():
+                return _degrade(draft, "TIMEOUT")
+            async with asyncio.timeout(deadline - time.monotonic()):
+                await self._loop(ctx, draft, deadline)
+                await check_chaos(self.chaos_check)
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+        except TimeoutError:
+            return _degrade(draft, "TIMEOUT")
+        except ChaosOfflineError:
+            return _degrade(draft, "LLM_CHAOS_OFFLINE")
+        finally:
+            self._running.remove(key)
+            self._seen[key] = None
+            if len(self._seen) > 4096:
+                self._seen.popitem(last=False)
+        return draft
+
+    async def _loop(self, ctx, draft, deadline):
+        messages = [Message("system", ctx.system_prompt), *ctx.extra_messages, Message("user", ctx.user_prompt)]
+        hops = ctx.peer_hops_used
+        for _ in range(self.max_turns):
+            await check_chaos(self.chaos_check)
+            req = LLMRequest(list(messages), self.tools.specs, cassette_name=ctx.cassette_name,
+                             deadline_monotonic=deadline)
+            async with asyncio.timeout(min(self.per_call_timeout_s, deadline - time.monotonic())):
+                reply = await self.router.complete(req)
+            draft.model, draft.provider = reply.model, reply.provider
+            if not reply.tool_calls:
+                draft.body["text"] = reply.text
+                return
+            messages.append(Message("assistant", reply.text, reply.tool_calls))
+            for call in reply.tool_calls:
+                start = time.monotonic()
+                allowed = hops < self.max_peer_hops
+                if self.tools.is_peer(call.name) and allowed:
+                    hops += 1
+                try:
+                    result = deepcopy(await self.tools.call(call, allowed))
+                except TimeoutError:
+                    raise
+                except Exception as exc:
+                    result = {"error": "TOOL_FAILED", "exception_type": type(exc).__name__}
+                output = result
+                try:
+                    refs = citation_lists(result) if isinstance(result, dict) else {}
+                except ValueError:
+                    refs, output = {}, {"error": "INVALID_TOOL_CITATIONS"}
+                error = output.get("error") if isinstance(output, dict) else None
+                status = "DENIED" if error == "TOOL_NOT_PERMITTED" else "ERROR" if error else "OK"
+                receipt = await self.traces.record(thread_id=ctx.thread_id, in_reply_to=ctx.trigger_id,
+                    role=ctx.role, runtime=draft.runtime, model=draft.model, tool_name=call.name,
+                    result=result, cited_refs=[r for group in refs.values() for r in group],
+                    duration_ms=round((time.monotonic() - start) * 1000), status=status)
+                draft.trace_hashes.append(receipt.tool_result_sha256)
+                if not error:
+                    draft.cited_fhir_refs.extend(refs.get("fhir_refs", []))
+                    draft.cited_imaging_refs.extend(refs.get("imaging_refs", []))
+                    draft.cited_guideline_refs.extend(refs.get("guideline_refs", []))
+                    if self.tools.is_peer(call.name) and isinstance(result, dict):
+                        draft.peer_answer_envelope = result.get("peer_answer_envelope")
+                messages.append(Message("tool", canonicalize(output).decode(), tool_call_id=call.id, name=call.name))
+        _degrade(draft, "TURN_LIMIT")
+
+
+@dataclass
+class GroundingGateResult:
+    unlocked: bool
+    signed_envelope: dict | None
+    trace_ids: list[str]
+    fallback_text: str | None = None
+
+
+class ClinicalGroundingGate:
+    def __init__(self, private_jwk, kid, *, fhir_verifier=None, imaging_verifier=None,
+                 peer_answer_verifier=None, trace_recorder=None, chaos_check=None):
+        self._key = private_handle(private_jwk, kid)
+        self.kid = kid
+        self.readers = fhir_verifier, imaging_verifier, peer_answer_verifier
+        self.traces = trace_recorder or AgentTraceRecorder()
+        self.chaos_check = chaos_check or self.traces.is_chaos_offline
+
+    async def verify_and_sign(self, draft, *, thread_id, sender, authn, sequence, nonce,
+                              in_reply_to=None, created_at=None) -> GroundingGateResult:
+        # Snapshot mutable caller input before yielding to any asynchronous reader.
+        draft, sender, authn = deepcopy((draft, sender, authn))
+        meta = dict(thread_id=thread_id, in_reply_to=draft.trigger_id, role=sender["role"],
+                    kid=self.kid, runtime=draft.runtime, model=draft.model, tool_name="grounding_gate")
+        refs = []
+        try:
+            await check_chaos(self.chaos_check)
+            require(not draft.fallback, "degraded draft")
+            require(sender["actor_type"] == "agent" and draft.visibility == {"scope": "clinical_only"},
+                    "invalid clinical agent audience")
+            require(in_reply_to in (None, draft.trigger_id), "trigger mismatch")
+            require(draft.message_type in {"answer", "question", "proposal", "order_draft", "approval_request"}
+                    or (draft.message_type == "status" and draft.body.get("code") in {"reminder", "agent_degraded"}),
+                    "clinical agent cannot sign this action")
+            if draft.message_type == "answer":
+                require(draft.body.get("answered_by") == "agent_proposed", "invalid agent answer")
+            async with asyncio.timeout(8.0):
+                refs = await verify_evidence(draft, thread_id, self.traces, *self.readers)
+            unsigned = dict(contract_version="1.1.0", thread_id=thread_id, message_id=str(uuid4()),
+                            sender=sender, authn=authn, type=draft.message_type, body=draft.body,
+                            visibility=draft.visibility, sequence=sequence, nonce=nonce, in_reply_to=draft.trigger_id,
+                            created_at=created_at or datetime.now(UTC).isoformat().replace("+00:00", "Z"))
+            decision = {"status": "UNLOCKED", "cited_refs": refs}
+            await check_chaos(self.chaos_check)
+            async with self.traces.signing_transaction(thread_id, draft.trigger_id, sender["role"]) as tx:
+                rows = [r for r in await tx.list_for_thread(thread_id)
+                        if r.in_reply_to == draft.trigger_id and r.role == sender["role"]]
+                require(all(r.message_id is None for r in rows), "previously bound trigger")
+                rows = [r for r in rows if r.status != "REFUSED"]
+                require([r.tool_result_sha256 for r in rows] == draft.trace_hashes, "executor receipt mismatch")
+                gate = await tx.record(**meta, result=decision, status="UNLOCKED", cited_refs=refs)
+                # Match the relay audit's ordering even across worker clock skew.
+                bound = sorted([*rows, gate], key=lambda r: (r.created_at, r.trace_id))
+                hashes = [r.tool_result_sha256 for r in bound]
+                unsigned["idempotency_key"] = derive_trace_idempotency_key(hashes, draft.trigger_id)
+                validator("unsigned_envelope").validate(unsigned)
+                ids = [r.trace_id for r in bound]
+                await tx.attach_message_id(ids, unsigned["message_id"], self.kid)
+                await check_chaos(self.chaos_check)
+                signed = sign_envelope(unsigned, self._key, self.kid)
+            return GroundingGateResult(True, signed, ids)
+        except Exception as exc:
+            reason = "LLM_CHAOS_OFFLINE" if isinstance(exc, ChaosOfflineError) else type(exc).__name__
+            refused = await self.traces.record(**meta, result={"reason": reason}, status="REFUSED", cited_refs=refs)
+            text = DETERMINISTIC_FALLBACK if draft.fallback or isinstance(exc, (TimeoutError, ChaosOfflineError)) else "not found"
+            return GroundingGateResult(False, None, [refused.trace_id], text)
