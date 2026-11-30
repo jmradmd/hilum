@@ -76,12 +76,15 @@ async def test_changed_latest_subject_and_event_requires_verified_clinician(worl
     action = w.approval("cta_pe", sha256_jcs(draft))
     msg = w.posts[-1]
     async with w.service.session(w.token()) as relay:
+        # Non-LIP credential in explicit identity must be rejected even on relay-signed approvals.
+        bad_ack = {k: v for k, v in msg.items() if k != "signature"}
+        bad_ack.update(type="status", message_id=str(uuid4()), body=dict(code="acknowledged",
+                       actor_display="Nurse B", actor_credential="RN", target_message_id=str(uuid4())))
+        w.posts.append(sign_envelope(bad_ack, w.issuer))
         with pytest.raises(ProviderError, match="Clinical thread access"):
             await activate_event(w.service, relay, w.thread, msg)
-        acknowledgment = {k: v for k, v in msg.items() if k != "signature"}
-        acknowledgment.update(type="status", message_id=str(uuid4()), body=dict(code="acknowledged",
-                              actor_display="Dr. A", actor_credential="PA", target_message_id=str(uuid4())))
-        w.posts.append(sign_envelope(acknowledgment, w.issuer))
+        w.posts.pop()
+        # Relay-signed human LIP approval activates idempotently over WS without requiring a prior ack.
         await activate_event(w.service, relay, w.thread, msg)
         await activate_event(w.service, relay, w.thread, msg)
     assert len(w.writes) == 3

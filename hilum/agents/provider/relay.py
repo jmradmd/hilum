@@ -255,8 +255,12 @@ class Turn:
                 relay_key, = [k for k in keys if k["kid"] == "hilum-relay"]
                 verify_envelope_or_raise(m, relay_key)
                 identities.append(m["body"])
-        if not any(i.get("actor_credential") in INSTITUTION["accountable_credentials"]
-                   and (i.get("actor_display") or "").strip() for i in identities):
+        if identities:
+            if not any(i.get("actor_credential") in INSTITUTION["accountable_credentials"]
+                       and (i.get("actor_display") or "").strip() for i in identities):
+                raise forbidden()
+        elif not (key["kid"] == "hilum-relay" and sender["actor_type"] == "human"
+                  and sender["role"] in INSTITUTION["accountable_roles"]):
             raise forbidden()
 
     def verify_order_draft(self, envelope):
