@@ -14,7 +14,6 @@ from uuid import uuid4
 
 import httpx
 import psycopg
-from psycopg.types.json import Jsonb
 from websockets.exceptions import WebSocketException
 
 from hilum.agents.radiologist.delivery import Delivery, DeliveryTraces
@@ -35,22 +34,7 @@ def signing_key(db_url, demo):
     configured = os.getenv("NAVIGATOR_SIGNING_JWK_FILE")
     if not configured and not demo:
         raise ValueError("A provisioned navigator signing key is required")
-    if not configured and db_url:
-        with psycopg.connect(db_url, connect_timeout=3) as conn:
-            conn.execute("SELECT pg_advisory_xact_lock(8100,1)")
-            conn.execute("""CREATE TABLE IF NOT EXISTS relay_meta (key text PRIMARY KEY, value_json jsonb
-                         NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())""")
-            row = conn.execute(
-                "SELECT value_json FROM relay_meta WHERE key='navigator_agent_demo_jwk'"
-            ).fetchone()
-            if row:
-                return Ed25519KeyPair.from_private_jwk(row[0])
-            pair = Ed25519KeyPair.generate("navigator-" + uuid4().hex)
-            conn.execute(
-                "INSERT INTO relay_meta(key,value_json) VALUES ('navigator_agent_demo_jwk',%s)",
-                (Jsonb(pair.private_jwk()),),
-            )
-            return pair
+    # Keep private navigator keys strictly on the service's local volume, never in shared relay_meta.
     directory = os.getenv("NAVIGATOR_STATE_DIR")
     if not configured and not directory:
         if os.getenv("RELAY_URL"):

@@ -137,6 +137,7 @@ async def test_companion_respects_llm_chaos_offline_with_zero_calls(monkeypatch)
         "Stop taking aspirin tonight and take 80 mg tomorrow.",
         "Written at a 6th grade reading level for your DiagnosticReport in FHIR.",
         "Your care team — via the Copilot relay — staged a packet for you.",
+        "There is a popliteal vein occlusion and you need an anticoagulant.",
     ],
 )
 async def test_companion_post_guard_blocks_result_disclosure_dosing_and_jargon(unsafe_model_output):
@@ -232,7 +233,10 @@ async def test_patient_gateway_strips_status_note_relay_seq_audit_hash_and_token
         if request.url.path == "/v1/human/actions":
             payload = httpx.Response(200, content=request.content).json()
             posted_actions.append(payload)
-            return httpx.Response(200, json={"message_id": str(uuid4()), "duplicate": False})
+            return httpx.Response(
+                200,
+                json={"message_id": str(uuid4()), "duplicate": False, "relay_seq": 99, "audit_hash": "abcd" * 16},
+            )
         return httpx.Response(404)
 
     app = patient_app_mod.create_app(relay_transport=httpx.MockTransport(relay_handler))
@@ -263,3 +267,7 @@ async def test_patient_gateway_strips_status_note_relay_seq_audit_hash_and_token
             assert len(posted_actions) == 1
             assert TOKEN not in posted_actions[0]["idempotency_key"]
             assert posted_actions[0]["idempotency_key"].startswith("pat:")
+            # Global relay_seq and audit_hash are stripped from patient receipts (#113.3).
+            for receipt in ans.json()["receipts"]:
+                assert "relay_seq" not in receipt
+                assert "audit_hash" not in receipt

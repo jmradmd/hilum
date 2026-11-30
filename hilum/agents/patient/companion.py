@@ -15,8 +15,9 @@ OFFLINE_MESSAGE = "Assistant offline"
 RESULT_OR_DIAGNOSIS_PATTERN = re.compile(
     r"\b(?:"
     r"dvt|pe|deep[\W_]*vein[\W_]*thrombosis|pulmonary[\W_]*embol\w*|"
-    r"blood[\W_]*clots?|clots?|embolus|thrombus|diagnos\w*|"
-    r"test[\W_]*result\w*|scan[\W_]*show\w*|ultrasound[\W_]*show\w*|"
+    r"blood[\W_]*clots?|clots?|embol\w*|thromb\w*|popliteal|femoral|"
+    r"occlu\w*|filling[\W_]*defect\w*|venous|vein\w*|artery|arterial|pulmonary|"
+    r"diagnos\w*|test[\W_]*result\w*|scan[\W_]*show\w*|ultrasound[\W_]*show\w*|"
     r"positive[\W_]*for|negative[\W_]*for|mass|tumor|cancer|lesion|"
     r"finding[\W_]*show\w*|your[\W_]*results?[\W_]*(?:are|show|indicate)"
     r")\b",
@@ -25,7 +26,7 @@ RESULT_OR_DIAGNOSIS_PATTERN = re.compile(
 
 MEDICATION_OR_TREATMENT_PATTERN = re.compile(
     r"\b(?:"
-    r"mg|mcg|milligram\w*|dose|dosage|prescrib\w*|"
+    r"mg|mcg|milligram\w*|dose|dosage|dosing|prescrib\w*|anticoagul\w*|"
     r"stop[\W_]*taking|start[\W_]*taking|take[\W_]+(?:\d+|one|two|half|extra)|"
     r"enoxaparin|lovenox|heparin|eliquis|apixaban|rivaroxaban|xarelto|"
     r"warfarin|coumadin|aspirin|ibuprofen|advil|naproxen|blood[\W_]*thinner\w*"
