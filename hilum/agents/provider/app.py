@@ -37,6 +37,7 @@ class AskRequest(BaseModel):
 class DraftRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     orderset: Literal["pe", "critical_pe", "adrenal_incidentaloma"]
+    client_request_id: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class ActivateRequest(BaseModel):

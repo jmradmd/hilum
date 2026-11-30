@@ -10,8 +10,8 @@ from hilum.llm.jcs import sha256_jcs
 from hilum.sdk.py import sign_envelope
 
 
-async def stage(w, name="pe"):
-    return await w.client.post(w.path + "/draft-orders", json={"orderset": name})
+async def stage(w, name="pe", **extra):
+    return await w.client.post(w.path + "/draft-orders", json={"orderset": name, **extra})
 
 
 async def activate(w, action):
@@ -27,7 +27,7 @@ async def test_orders_draft_approval_activation_and_retry(world):
     assert consult["order_key"] == "anticoagulation_consult"
     assert draft["cautions"] == [COPY["order_cautions"][k] for k in ("cta_pe", "contrast_premedication")]
     assert [m["type"] for m in w.posts] == ["order_draft", "order_draft", "approval_request"]
-    assert (await stage(w)).json() == first and len(w.posts) == 3 and len(w.writes) == 2
+    assert (await stage(w, client_request_id=str(uuid4()))).json() == first and len(w.posts) == 3 and len(w.writes) == 2
     slots = dict(nearest_er_name=ER["name"], nearest_er_address=ER["address"])
     instruction = dict(item_id="instr.go_to_ed_now", locale="en", slots=slots, discloses_result=False,
         rendered_text=COPY["items"]["instr.go_to_ed_now"]["instruction"].format(**slots))
