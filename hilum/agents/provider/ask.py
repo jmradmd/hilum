@@ -144,13 +144,21 @@ class Ask:
 
     async def imaging(self):
         turn = self.turn
-        result = await self.tools.call(ToolCall(self.trigger, "ask_radiologist_agent", {}))
+        already_called = self.peer_result is not None
+        result = self.peer_result if already_called else await self.tools.call(ToolCall(self.trigger, "ask_radiologist_agent", {}))
         peer = result["peer_answer_envelope"]
         draft = draft_for("answer", peer["body"].copy(), self.trigger)
         draft.cited_fhir_refs, draft.cited_imaging_refs = result["fhir_refs"], result["imaging_refs"]
         draft.peer_answer_envelope = peer
         refs = [*draft.cited_fhir_refs, *draft.cited_imaging_refs]
-        await turn.record(draft, "ask_radiologist_agent", result, refs)
+        rows = await turn.service.traces.list_for_thread(turn.id)
+        draft.trace_hashes = [
+            r.tool_result_sha256
+            for r in rows
+            if r.in_reply_to == self.trigger and r.role == SENDER["role"] and r.status != "REFUSED"
+        ]
+        if not already_called:
+            await turn.record(draft, "ask_radiologist_agent", result, refs)
         # Verify privately. The radiologist has already posted the thread's single answer.
         await turn.sign(draft, publish=False)
         return self.response(peer["body"]["text"], [r if isinstance(r, str) else r["sop_instance_uid"] for r in refs])
@@ -167,13 +175,16 @@ class Ask:
                     return await self.local(True)
                 replay = service.router.mode == "replay"
                 preset = self.question in COPY["judge_presets"].values()
-                if self.kind == "imaging" and not replay:
-                    return await self.imaging()
                 if self.kind == "decision" and not replay:
                     return await self.local(False)
+                prompt = (
+                    "Use ask_radiologist_agent for imaging finding details and cite the verified clip."
+                    if self.kind == "imaging"
+                    else "Use read_chart for verified chart facts. Do not make treatment decisions."
+                )
                 runner = AgentRunner(service.router, self.tools, service.traces)
                 ctx = AgentTurnContext(self.turn.id, self.trigger, SENDER["role"], SENDER["participant_id"],
-                    "Use read_chart for verified chart facts. Do not make treatment decisions.", self.question,
+                    prompt, self.question,
                     cassette_name=("hero.dvt-pe." + self.kind) if preset else "provider.custom",
                     deadline_monotonic=self.deadline)
                 try:
@@ -188,6 +199,8 @@ class Ask:
                     # Pending preset exchanges use verified chart reads or the actual signed peer exchange.
                     draft = None
                 except (EgressDeniedError, LLMProviderError):
+                    if self.kind == "imaging":
+                        return await self.imaging()
                     return await self.local(await service.traces.is_chaos_offline(), degraded=True)
                 if draft and draft.fallback:
                     if draft.fallback_reason == "TIMEOUT":
