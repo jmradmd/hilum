@@ -180,13 +180,16 @@ async def _call_live_http(question: str, client: httpx.AsyncClient) -> tuple[str
         return None, 0
     if provider == "openai" and (key := os.getenv("OPENAI_API_KEY", "").strip()):
         base = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-        model = os.getenv("LIVE_LLM_MODEL", "gpt-4o-mini")
+        model = os.getenv("LIVE_LLM_MODEL", "gpt-6.2-sol")
         try:
             resp = await client.post(
                 f"{base}/chat/completions",
                 headers={"Authorization": f"Bearer {key}"},
                 json={
                     "model": model,
+                    "reasoning_effort": os.getenv("LLM_REASONING_EFFORT", "low"),
+                    "service_tier": os.getenv("LLM_SERVICE_TIER", "default"),
+                    "max_completion_tokens": 180,
                     "messages": [
                         {"role": "system", "content": SYSTEM_PROMPT},
                         {"role": "user", "content": question},
@@ -202,7 +205,7 @@ async def _call_live_http(question: str, client: httpx.AsyncClient) -> tuple[str
             return None, 1  # DETERMINISTIC_FALLBACK: live HTTP error falls back to vetted logistics copy
     if provider == "anthropic" and (key := os.getenv("ANTHROPIC_API_KEY", "").strip()):
         base = os.getenv("LLM_BASE_URL", "https://api.anthropic.com").rstrip("/")
-        model = os.getenv("LIVE_LLM_MODEL", "claude-haiku-4-5-20251001")
+        model = os.getenv("LIVE_LLM_MODEL", "claude-sonnet-4-6")
         try:
             resp = await client.post(
                 f"{base}/v1/messages",
