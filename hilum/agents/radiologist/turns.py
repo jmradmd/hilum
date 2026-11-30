@@ -225,7 +225,7 @@ class ClipLookup:
                 return False
         row_sides = laterality(str(row.get("description", "")))
         prose_sides = laterality(text)
-        if row_sides and prose_sides and (prose_sides - row_sides):
+        if prose_sides and (prose_sides - row_sides):
             return False
         return True
 
