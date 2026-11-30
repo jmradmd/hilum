@@ -104,13 +104,18 @@ class Submission:
     key: str
 
 
-def _wire_key(key):
+def _wire_key(key, token=None):
+    # Never allow raw enrollment link tokens to pass through into wire envelopes or audit logs.
+    if token and token in key:
+        return "pat:" + hashlib.sha256(key.encode()).hexdigest()
+    if key.startswith("pat:") and len(key.split(":")) >= 3:
+        return "pat:" + hashlib.sha256(key.encode()).hexdigest()
     if WIRE_KEY.fullmatch(key):
         return key
     return "pat:" + hashlib.sha256(key.encode()).hexdigest()
 
 
-def prepare_submissions(library, *, kind, text, matches, item_id, selected, base_key):
+def prepare_submissions(library, *, kind, text, matches, item_id, selected, base_key, token=None):
     key = base_key or str(uuid4())
     if text is not None:
         if selected or not text.strip() or kind == "answer" or (item_id is not None and item_id not in ITEM_IDS):
@@ -121,8 +126,8 @@ def prepare_submissions(library, *, kind, text, matches, item_id, selected, base
                 body["matched_terms"] = matches
             if item_id is not None:
                 body["item_id"] = item_id
-            return [Submission("symptom_report", body, _wire_key(key))]
-        return [Submission("question", {"text": text}, _wire_key(key))]
+            return [Submission("symptom_report", body, _wire_key(key, token))]
+        return [Submission("question", {"text": text}, _wire_key(key, token))]
 
     if item_id not in (SYMPTOM_CHECK, CONFIRM) or not selected or kind not in (None, "answer"):
         raise ValueError("Choose a response from the symptom checklist")
@@ -135,7 +140,7 @@ def prepare_submissions(library, *, kind, text, matches, item_id, selected, base
         Submission(
             "answer",
             {"item_id": item_id, "selected_option_id": option, "red_flag": options[option]},
-            _wire_key(f"{key}:{option}" if len(selected) > 1 else key),
+            _wire_key(f"{key}:{option}" if len(selected) > 1 else key, token),
         )
         for option in unique
     ]
