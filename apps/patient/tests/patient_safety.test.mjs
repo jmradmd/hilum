@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import { CLINICAL_STRINGS, EMS_SUMMARY_CARD, FREE_TEXT_RED_FLAG_TERMS, PE_SYMPTOM_CHECK }
+  from "../../shared/clinical-strings.ts";
+import { SafeTelLink } from "../src/SafeTelLink.tsx";
+import { readConfig } from "../src/config.ts";
+import { buildEmsSummaryLines, CASE_A_FACTS } from "../src/emsCard.ts";
+import { deliveredText } from "../src/gateway.ts";
+import { screenFreeTextRedFlags, validateSafeDialConfig } from "../src/safety.ts";
+
+test("all phone numbers use the selected dial policy", () => {
+  for (const phone of ["911", "555-0100"]) {
+    for (const appProfile of ["prod", "demo", "test"]) {
+      const props = { phone, label: phone, config: { appProfile, demoSafeDial: false } };
+      assert.ok(renderToStaticMarkup(React.createElement(SafeTelLink, props)).includes('href="tel:' + phone + '"'));
+      props.config.demoSafeDial = true;
+      const render = () => renderToStaticMarkup(React.createElement(SafeTelLink, props));
+      if (appProfile === "demo") {
+        assert.match(render(), /<button type="button"/);
+        assert.doesNotMatch(render(), /tel:|intercepted/);
+      } else {
+        assert.throws(render, /prohibited/);
+        assert.throws(() => validateSafeDialConfig(appProfile, true), /prohibited/);
+        assert.throws(() => readConfig({ APP_PROFILE: appProfile, DEMO_SAFE_DIAL: "1" }), /prohibited/);
+        const startup = spawnSync("sh", ["scripts/nginx-entrypoint.sh"], { encoding: "utf8",
+          env: { ...process.env, APP_PROFILE: appProfile, DEMO_SAFE_DIAL: "1" } });
+        assert.equal(startup.status, 1);
+        assert.match(startup.stderr, /FATAL: DEMO_SAFE_DIAL=1 is strictly prohibited outside APP_PROFILE=demo/);
+      }
+    }
+  }
+  assert.equal(readConfig().demoSafeDial, false);
+});
+
+test("all 34 signed phrases survive case, punctuation, apostrophes and soft hyphens", () => {
+  assert.equal(FREE_TEXT_RED_FLAG_TERMS.length, 34);
+  for (const term of FREE_TEXT_RED_FLAG_TERMS) {
+    const variants = [term, term.toUpperCase(), term.replaceAll(" ", ".\n"),
+      term.replaceAll("'", "\u2019"), term.replaceAll("'", "\u2018"), Array.from(term).join("\u00ad"),
+      Array.from(term, ch => /[a-z]/.test(ch) ? String.fromCharCode(ch.charCodeAt(0) + 0xfee0) : ch).join("")];
+    for (const input of variants) {
+      const result = screenFreeTextRedFlags("I do not have " + input);
+      assert.ok(result.matched && result.openCompanionCircuit && result.matchedTerms.includes(term), term);
+    }
+  }
+  assert.deepEqual(screenFreeTextRedFlags("Where should I park?"), { matched: false, matchedTerms: [], openCompanionCircuit: false });
+});
+
+test("dispatcher card admits only verified slots, signed labels and an actual receipt", () => {
+  assert.equal(EMS_SUMMARY_CARD.discloses_result, false);
+  assert.equal(EMS_SUMMARY_CARD.include_imaging_results, false);
+  const labels = PE_SYMPTOM_CHECK.options.slice(0, 2).map(o => o.label);
+  const lines = buildEmsSummaryLines(CASE_A_FACTS, labels, true);
+  assert.equal(lines.length, 7);
+  assert.equal(lines[0], "68F");
+  assert.ok(lines[2].endsWith(labels.join(", ").toLowerCase()));
+  assert.equal(lines[4], EMS_SUMMARY_CARD.field_templates.care_team_alert_receipt);
+  assert.equal(buildEmsSummaryLines(CASE_A_FACTS, labels, false).length, 6);
+  const preRendered = buildEmsSummaryLines({
+    fields: {
+      age_sex: "68F",
+      recent_surgery: "5 days post right total knee arthroplasty",
+      outpatient_imaging_today: "Outpatient leg ultrasound today",
+      medication_stop_reason: "Blood thinner stopped POD2 for surgical-site hematoma",
+      contrast_allergy: "Moderate iodinated CT contrast allergy",
+    },
+  }, labels, true);
+  assert.equal(preRendered.length, 7);
+  assert.deepEqual(buildEmsSummaryLines({ verified: false }, labels, true), []);
+  for (const attack of ["DVT", "deep vein thrombosis", "pulmonary embolism", "PE", "blood clot", "nodule", "p.e.", "ＤＶＴ", "lung cancer"]) {
+    const facts = Object.fromEntries(Object.keys(CASE_A_FACTS).map(k => [k, attack]));
+    assert.deepEqual(buildEmsSummaryLines({ ...facts, result: attack }, [attack], false), []);
+    assert.deepEqual(buildEmsSummaryLines({ recent_surgery: { days: 5, procedure: attack } }, [], false), []);
+  }
+});
+
+test("only delivered library instructions and allowed slots reach the patient", () => {
+  const payload = { item_id: "instr.go_for_imaging_now", rendered_text: "untrusted",
+    slots: { location: "Lakeside", arrive_by: "3 pm" } };
+  const text = deliveredText({ type: "patient_instruction", body: payload });
+  assert.ok(text.includes("Lakeside") && text.includes("3 pm"));
+  assert.ok(!text.includes(payload.rendered_text));
+  for (const override of [{ discloses_result: true }, { audience: "clinical_only" }, { status: "draft" }]) {
+    assert.equal(deliveredText({ ...payload, ...override }), undefined);
+  }
+  assert.equal(deliveredText({ ...payload, slots: { location: "nodule", arrive_by: "3 pm" } }), undefined);
+  for (const id of ["status.scan_complete", "notice.handoff_human", "notice.thread_closed"]) {
+    assert.equal(deliveredText(id), CLINICAL_STRINGS.items[id].text);
+  }
+});
+
+function walk(root) {
+  return readdirSync(root, { withFileTypes: true }).flatMap(entry => {
+    const name = path.join(root, entry.name);
+    return entry.isDirectory() ? walk(name) : [name];
+  });
+}
+
+test("source, production shell and styles enforce daylight, copy and dialing boundaries", () => {
+  const jargon = /(?:<|&lt;)\s*10\s*ms|offline-safe|zero\s+llm|\btel:911|\b(?:relay|queued|grade\s+6|reading\s+grade|copilot|imaging\s+communication|open\s+review\s+gates|packet|staged|grounded|ServiceRequest|MedicationRequest|PractitionerRole|DVT|PE|blood\s+clot|nodule)\b|bridge:|deep\s+vein\s+thrombosis|pulmonary\s+embolism/i;
+  const badCss = /prefers-color-scheme\s*:\s*dark|(?:linear|radial)-gradient\s*\(|border-(?:left|top)\s*:\s*[3-9]px|#(?:5eead4|0d9488|14b8a6|2dd4bf|0f766e|00645e)\b/i;
+  for (const file of [...walk("src"), ...walk("dist").filter(p => /\.(html|css)$/.test(p))]) {
+    const source = readFileSync(file, "utf8");
+    assert.doesNotMatch(source, /[\u2014\u2726]/u, file);
+    assert.doesNotMatch(source, badCss, file);
+    assert.doesNotMatch(source, /href\s*=\s*["']tel:/i, file);
+    if (/\.[jt]sx?$/.test(file)) {
+      const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+      const visit = node => {
+        // Item IDs and API paths are wire values. Inspect every remaining text literal.
+        if ((ts.isStringLiteralLike(node) || ts.isJsxText(node)) && !/^[\w/.-]+\.[\w/.-]+$/.test(node.text)) {
+          assert.doesNotMatch(node.text, jargon, file + ": " + node.text);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(ast);
+    } else assert.doesNotMatch(source, jargon, file);
+  }
+  const html = readFileSync("dist/index.html", "utf8");
+  assert.ok(html.indexOf('src="/app-env.js"') >= 0 && html.indexOf('src="/app-env.js"') < html.indexOf('type="module"'));
+  assert.match(readFileSync("src/styles.css", "utf8"), /:root, html, body\s*\{\s*color-scheme: light/);
+});

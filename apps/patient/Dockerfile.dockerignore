@@ -1,0 +1,8 @@
+**
+!apps/
+!apps/shared/
+!apps/shared/clinical-strings.ts
+!apps/patient/
+!apps/patient/**
+apps/patient/node_modules/
+apps/patient/dist/

@@ -1,1 +1,1 @@
-# WAVE0A_STUB
+"""Patient check-in application."""
