@@ -2,7 +2,7 @@
 
 RSNA Chicago, Theater 1. Two-minute Q&A. Speaker: Jake Mandel, MD.
 
-**How to use:** speak the **20-second answer** verbatim (about 50 to 65 words). Use the **proof** bullets only if a judge follows up or asks for specifics. Every endpoint, file and number below is from `main @ 652358d` or a cited source.
+**How to use:** speak the **20-second answer** verbatim (about 50 to 65 words). Use the **proof** bullets only if a judge follows up or asks for specifics. Every endpoint, file and number below is from `v0.2.0` or a cited source.
 
 > Not FDA-cleared — research and evaluation use. All demo data is SYNTHETIC DATA.
 
@@ -30,7 +30,7 @@ RSNA Chicago, Theater 1. Two-minute Q&A. Speaker: Jake Mandel, MD.
 
 **20-second answer**
 
-> "We don't block information. discloses_result: false scopes only our emergency check-in, the 911 triage screen and the dispatcher card, so triage never blurts out an uncontextualized diagnosis to a frightened patient or a dispatcher. Formal result release through the patient portal or MyChart follows the hospital's EHR policy and applicable law. We don't replace or delay that path."
+> "We don't block information. discloses_result: false scopes only our emergency check-in, the 911 triage screen and the dispatcher card, so triage never blurts out an uncontextualized diagnosis to a frightened patient or a dispatcher. Formal result release through the hospital's patient portal follows the hospital's EHR policy and applicable law. We don't replace or delay that path."
 
 **Proof**
 
@@ -41,7 +41,7 @@ RSNA Chicago, Theater 1. Two-minute Q&A. Speaker: Jake Mandel, MD.
 
 ---
 
-## Q3. Why not Epic InBasket, PowerScribe/Nuance critical-results tools, or Teams/Slack?
+## Q3. Why not a proprietary EHR inbox, a dictation vendor's critical-results module, or generic hospital messaging?
 
 **20-second answer**
 
@@ -49,7 +49,7 @@ RSNA Chicago, Theater 1. Two-minute Q&A. Speaker: Jake Mandel, MD.
 
 **Proof**
 
-- One thread spans `:3000` OpenPACS, `:3100` clinician app, `:3200` patient phone, WintEHR `:3400`.
+- One thread spans `:3000` OpenPACS, `:3100` Clinician Inbox, `:3200` patient phone, WintEHR `:3400`.
 - Every message is an Ed25519-signed envelope chained in an append-only `relay_audit` table (DB triggers block `UPDATE`, `DELETE`, `TRUNCATE`).
 - Integration, not replacement: HL7v2 MLLP `:2575`, SMART + CDS Hooks 2.0, FHIR Subscriptions, FHIRcast, IHE IID (see Q7).
 - Generic chat tools carry no accountable-role model, no versioned approval binding and no deterministic emergency path.
@@ -102,7 +102,7 @@ The four-bucket mapping is our design framing. We cite only the paper's aggregat
 
 **Proof**
 
-- `OPENPACS_PHI_EGRESS_ALLOW` defaults to `ollama,vllm,mlx` (`hilum/llm/egress.py`, `docker-compose.v2.yml`); any other provider raises `EgressDeniedError`.
+- `OPENPACS_PHI_EGRESS_ALLOW` defaults to `ollama,vllm,mlx` (`hilum/llm/egress.py`, `.env.example`, `docker-compose.v2.yml`; `scripts/gen_env.py` enables cloud providers only for local `APP_PROFILE=demo` synthetic evaluation); any disallowed provider raises `EgressDeniedError`.
 - Adapters: `openai`, `anthropic`, `gemini`, `ollama`, `vllm`, `mlx` (`hilum/llm/client.py`).
 - `DEMO_MODE=live|local|replay`, with primary offline fallback (`replay`) switching in under 15 s (zero GPU/Ollama warm requirement on stage; `local` supports Ollama/vLLM/MLX on-premises).
 - Zero-LLM boundary: `hilum/relay/` (`:8100`) and `hilum/agents/patient/gateway.py` (`:8140`) import no LLM or outbound HTTP client, AST-enforced (`tests/pytest/test_no_llm_boundary.py`).
@@ -203,11 +203,11 @@ The four-bucket mapping is our design framing. We cite only the paper's aggregat
 
 **20-second answer**
 
-> "Everything built in Chicago is one public diff, v0.1.0 to v0.2.0. The baseline was a minimal Orthanc, OHIF and Postgres PACS. The diff adds Hilum, the agents, the clinician and patient apps, and the safety spine — lean, live-wired code with zero dead stubs. Milestone 1 passes 625 unit, 21 live cross-service and 10 end-to-end tests. Scan the QR and try it."
+> "Everything built in Chicago is one public diff, v0.1.0 to v0.2.0. The baseline was a minimal Orthanc, OHIF and Postgres PACS. The diff adds Hilum, the role agents, the Clinician Inbox and Patient Care Portal, and the safety spine — lean, live-wired code with zero dead stubs, verified by over 865 automated unit, live integration and end-to-end checks. Scan the QR and try it."
 
 **Proof**
 
 - Diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0 (baseline `v0.1.0` = `0d2ee56`: Postgres 16 + Orthanc + OHIF v3 + synthetic phantom).
-- Codebase footprint: ~29.9k source lines at `652358d` (Python, TS/JS, SQL, CSS, HTML, shell; excluding the prebuilt viewer bundle) — 100% live-wired with 0 anti-stub violations.
-- Milestone 1 (`main @ 652358d`): 10/10 containers healthy; 1,046 Orthanc instances / 8 studies (1,155 prepared instances audited, 0 burned-in PHI); 42 live WintEHR HAPI resources; 10/10 Playwright 5-beat E2E (20.5 s); 21/21 live cross-service pytest; 625/625 real-Postgres unit/Spec-TDD pytest; 13/13 Node TS SDK; 0 anti-stub AST violations; `ui-lint.mjs` 0; gitleaks 0.
+- Codebase footprint: ~39.7k source lines at `v0.2.0` (`<=40k LOC` cap; Python, TS/JS, SQL, CSS, HTML, shell, excluding the prebuilt viewer bundle) — 100% live-wired with 0 anti-stub violations.
+- `v0.2.0` verification: 13/13 containers healthy (with Wave 2 profile); 1,046 Orthanc instances / 8 studies (1,155 prepared instances audited, 0 burned-in PHI); live WintEHR HAPI R4 and SIIM R4/R5/DICOMweb (`SIIM: OK`); 865+ automated checks (736+ offline/Postgres unit & Spec-TDD pytest, 129 `tests/pytest` cross-service & safety checks, 75 Node JS/TS SDK + UI tests, 14/14 Playwright E2E checks); 0 anti-stub AST violations; `ui-lint.mjs` 0; gitleaks 0.
 - Live-testable in Q&A: Case D Whisper ASR (`:8150`) 2x2 multiphasic liver MRI hanging (`SYN-ACC-D002`/`SYN-ACC-D001`) + 1-click Undo; Care Navigator (`:8160`); WintEHR CDS Hooks + SMART; live SIIM R4/R5/DICOMweb (10 req/s or less, zero scanning); unsigned DICOM SR TID-1500.
