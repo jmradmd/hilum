@@ -1,37 +1,47 @@
 {
+  "cassettes": [
+    {
+      "expected_hops": 0,
+      "path": "cassettes/hero.dvt-pe.medication.json",
+      "preset": "Medication",
+      "question": "Why was anticoagulation stopped?",
+      "scenario": "hero.dvt-pe",
+      "sha256": "f7a3e89687d85d88138ca81cf3ba06373177b9c97e8f7e0d26b63789af88f0ce",
+      "status": "recorded"
+    },
+    {
+      "expected_hops": 1,
+      "path": "cassettes/hero.dvt-pe.imaging.json",
+      "preset": "Imaging",
+      "question": "Which ultrasound clip confirms the DVT?",
+      "scenario": "hero.dvt-pe",
+      "sha256": "8da1d6e5b91f3c7980832d065f1b100d4027547dee975657cccd04849897ccd4",
+      "status": "recorded"
+    },
+    {
+      "path": "cassettes/hero.dvt-pe.companion.json",
+      "sha256": "838afc20143d78f85eb678cc09a599d8332b6b527fc6b16b74a17ba8526b1438",
+      "status": "recorded",
+      "scenario": "hero.dvt-pe",
+      "preset": "Companion",
+      "question": "Where should I park for my visit?",
+      "expected_hops": 0,
+      "discloses_result": false
+    }
+  ],
   "version": "1.0.0",
   "wav": [
     {
+      "duration_ms": 3026,
       "path": "wav/prior-compare-hang.wav",
       "sha256": "e11bfbd43ae09927cad31a4fb2ede6dfb5de9562b01fe48503c2053d40c546a3",
-      "duration_ms": 3026,
       "transcript": null
     },
     {
+      "duration_ms": 1245,
       "path": "wav/liver-window.wav",
       "sha256": "4ab1f1c1610b72ceeb8a591b7944d127312427497ad29b3c363d5a3d30e2c38f",
-      "duration_ms": 1245,
       "transcript": null
-    }
-  ],
-  "cassettes": [
-    {
-      "scenario": "hero.dvt-pe",
-      "preset": "Medication",
-      "question": "Why was anticoagulation stopped?",
-      "expected_hops": 0,
-      "path": "cassettes/hero.dvt-pe.medication.json",
-      "status": "pending",
-      "sha256": null
-    },
-    {
-      "scenario": "hero.dvt-pe",
-      "preset": "Imaging",
-      "question": "Which ultrasound clip confirms the DVT?",
-      "expected_hops": 1,
-      "path": "cassettes/hero.dvt-pe.imaging.json",
-      "status": "pending",
-      "sha256": null
     }
   ]
 }
