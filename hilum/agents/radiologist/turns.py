@@ -206,7 +206,7 @@ class ClipLookup:
         if self.router is not None and getattr(self.router, "mode", None) in {"live", "local"}:
             try:
                 reply = await self.router.complete(replace(request, tools=[]))
-                if reply.content and not reply.tool_calls:
+                if reply.text and not reply.tool_calls:
                     return reply
             except (EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError):
                 pass  # DETERMINISTIC_FALLBACK: live LLM unavailable, use verified study metadata summary
