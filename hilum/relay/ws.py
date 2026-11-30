@@ -90,7 +90,11 @@ async def stream(ws, by_role):
         jwk = ws.app.state.signing[1]
         identity = crypto.session_claims(token, jwk)
         if by_role:
-            require(identity["side"] == "clinical" and identity["participant_id"])
+            require(
+                identity["side"] == "clinical"
+                and identity["actor_type"] == "agent"
+                and identity["participant_id"]
+            )
             after, _ = await run_in_threadpool(role_page, None, identity)
         await ws.send_json({"type": "authenticated"})
         if not by_role:

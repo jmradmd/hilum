@@ -63,14 +63,25 @@ def ensure_schema():
                 (name, Jsonb(value)),
             )
         seed = os.environ.get("RELAY_SIGNING_SEED_HEX")
-        # Retain the first identity. An accidental config change must not invalidate history.
-        c.execute(
-            "INSERT INTO relay_meta(key,value_json) VALUES ('relay_seed',%s) ON CONFLICT DO NOTHING",
-            (Jsonb(seed or secrets.token_hex(32)),),
-        )
-        stored = meta(c, "relay_seed")
-        if seed and seed != stored:
-            raise ValueError("Configured relay seed differs from persisted signing identity")
+        key_file = os.environ.get("RELAY_SIGNING_KEY_FILE")
+        if key_file:
+            key_path = Path(key_file)
+            if not key_path.exists():
+                raw_seed = seed or secrets.token_hex(32)
+                key_path.write_text(raw_seed, encoding="utf-8")
+                os.chmod(key_path, 0o600)
+            stored = key_path.read_text(encoding="utf-8").strip()
+            if seed and seed != stored:
+                raise ValueError("Configured relay seed differs from persisted signing identity")
+        else:
+            # Retain the first identity. An accidental config change must not invalidate history.
+            c.execute(
+                "INSERT INTO relay_meta(key,value_json) VALUES ('relay_seed',%s) ON CONFLICT DO NOTHING",
+                (Jsonb(seed or secrets.token_hex(32)),),
+            )
+            stored = meta(c, "relay_seed")
+            if seed and seed != stored:
+                raise ValueError("Configured relay seed differs from persisted signing identity")
         key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(stored))
         jwk = public_jwk(key, "hilum-relay")
     return key, jwk

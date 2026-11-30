@@ -499,7 +499,8 @@ def human_action(action: Action, person: Identity):
 def acknowledgment_identity(thread_id: UUID, ack_id: UUID, person: Identity):
     clinical(person)
     with db.connect() as c:
-        views.authorize_read(c, db.thread(c, thread_id), person)
+        thread = db.thread(c, thread_id)
+        views.authorize_read(c, thread, person)
         g = c.execute(
             """SELECT * FROM open_gates WHERE thread_id=%s AND ack_message_id=%s
                          AND status='ACKNOWLEDGED'""",
@@ -507,6 +508,8 @@ def acknowledgment_identity(thread_id: UUID, ack_id: UUID, person: Identity):
         ).fetchone()
         if not g:
             raise RelayError(404, "NOT_FOUND", "Unknown acknowledgment for thread")
+        if g["category"] == 1 and (thread["cat1_gate_open"] or str(ack_id) != thread["cat1_ack_id"]):
+            raise RelayError(409, "UNVERIFIED_RECEIPT", "Category 1 acknowledgment is superseded or gate open")
         evidence = c.execute(
             """SELECT a.*,m.envelope_json FROM thread_messages m JOIN relay_audit a
                         ON a.hash=m.audit_hash AND a.thread_id=m.thread_id

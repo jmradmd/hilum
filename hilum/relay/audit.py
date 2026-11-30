@@ -95,17 +95,19 @@ def check_message(c, row, relay_jwk):
     ):
         return "MESSAGE_BINDING_MISMATCH"
     key = envelope["idempotency_key"]
-    if envelope["sender"]["actor_type"] == "agent" and key.startswith("tr:"):
+    if envelope["sender"]["actor_type"] == "agent":
         match = re.fullmatch(r"tr:([0-9a-f]{32}):(.{16})", key)
+        if not match:
+            return "TRACE_HASH_MISMATCH"
         traces = c.execute(
-            """SELECT tool_result_sha256,in_reply_to,role,kid FROM agent_traces
+            """SELECT tool_name,status,tool_result_sha256,in_reply_to,role,kid FROM agent_traces
                               WHERE thread_id=%s AND message_id=%s ORDER BY created_at,trace_id""",
             (row["thread_id"], m["message_id"]),
         ).fetchall()
         if (
-            not match
-            or not traces
+            not traces
             or subject_hash([t["tool_result_sha256"] for t in traces])[:32] != match[1]
+            or not any(t["tool_name"] == "grounding_gate" and t["status"] == "UNLOCKED" for t in traces)
         ):
             return "TRACE_HASH_MISMATCH"
         triggers = {str(t["in_reply_to"]) for t in traces if t["in_reply_to"]}
@@ -114,7 +116,7 @@ def check_message(c, row, relay_jwk):
         if len(triggers) != 1 or triggers.pop()[:16] != match[2]:
             return "TRACE_HASH_MISMATCH"
         if any(
-            t["role"] != envelope["sender"]["role"] or t["kid"] not in (None, envelope["signature"]["kid"])
+            t["role"] != envelope["sender"]["role"] or t["kid"] != envelope["signature"]["kid"]
             for t in traces
         ):
             return "TRACE_HASH_MISMATCH"
