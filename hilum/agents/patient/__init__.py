@@ -1,1 +1,1 @@
-# WAVE0A_STUB
+"""Deterministic patient enrollment and safety gateway."""
