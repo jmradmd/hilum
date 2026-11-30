@@ -232,10 +232,11 @@ export async function getMessages(
   token: string,
   threadId: string,
 ): Promise<Envelope[]> {
-  const result = await json<Envelope[] | { messages: Envelope[] }>(
+  const result = await json<(Envelope | { envelope: Envelope })[] | { messages: (Envelope | { envelope: Envelope })[] }>(
     await request.get(`${env.relayUrl}/v1/threads/${threadId}/messages`, { headers: bearer(token) }),
   );
-  return Array.isArray(result) ? result : result.messages;
+  const items = Array.isArray(result) ? result : result.messages;
+  return items.map((item) => ('envelope' in item ? item.envelope : item));
 }
 
 export function expectEd25519(message: Envelope): void {
