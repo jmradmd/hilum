@@ -20,7 +20,7 @@ from websockets.exceptions import WebSocketException
 from hilum.agents.runner import DETERMINISTIC_FALLBACK
 from hilum.llm import ReplayMissError
 from hilum.llm.jcs import canonicalize
-from .ask import Ask
+from .ask import Ask, a2a_chart_qa
 from .relay import SENDER, Service, current_turn
 from .settings import ER, ProviderError, forbidden
 
@@ -31,6 +31,14 @@ PREFIX = "/pr/v1/threads/{id}"
 class AskRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     client_request_id: str = Field(min_length=1, max_length=256)
+    question: str = Field(min_length=1, max_length=4000)
+
+
+class A2AChartQARequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question_envelope: dict
+    patient_ref: str = Field(min_length=1, max_length=128)
+    accession: str | None = Field(default=None, max_length=128)
     question: str = Field(min_length=1, max_length=4000)
 
 
@@ -224,6 +232,17 @@ def create_app(*, service=None):
                 "chaos_offline_badge": DETERMINISTIC_FALLBACK if offline else None,
                 "due_at": meta["urgency"]["due_at"],
                 "timer_status": meta["active_timer"]["status"] if meta["active_timer"] else None}
+
+    @app.post("/pr/v1/a2a/chart-qa")
+    async def a2a_chart(body: A2AChartQARequest):
+        result = await a2a_chart_qa(
+            service,
+            question_envelope=body.question_envelope,
+            patient_ref=body.patient_ref,
+            accession=body.accession,
+            question=body.question,
+        )
+        return Response(canonicalize(result), media_type="application/json")
 
     @app.post(PREFIX + "/ask")
     async def ask(body: AskRequest, request: Request, turn=Depends(clinical_turn)):

@@ -1,6 +1,7 @@
 """Bounded clinical turns. Only the gate can sign; model output can select evidence."""
 
 import json
+import os
 import re
 from contextvars import ContextVar
 from copy import copy
@@ -23,9 +24,10 @@ from hilum.llm import (
     ReplayMissError,
     ToolCall,
     ToolSpec,
+    UnsignedTurnDraft,
 )
-from hilum.llm.evidence import verify_resource
-from hilum.sdk.py import generate_nonce, subject_hash
+from hilum.llm.evidence import citation_lists, validator, verify_resource
+from hilum.sdk.py import generate_nonce, subject_hash, verify_envelope_or_raise
 
 from .sources import GUIDELINES, ROOT, choose_image, guideline, identifiers, laterality, patient_of, ref_of
 
@@ -242,8 +244,10 @@ class Evidence:
 
 
 class Turns:
-    def __init__(self, sources, traces, router, pair, participant_id, profile):
+    def __init__(self, sources, traces, router, pair, participant_id, profile, *, relay=None):
         self.sources, self.traces, self.router = sources, traces, router
+        self.relay = relay
+        self._a2a_registered = False
         self.public = pair.public_jwk()
         self.sender = {"participant_id": participant_id, "actor_type": "agent", "role": "radiologist"}
         self.profile = profile
@@ -322,7 +326,164 @@ class Turns:
             tid, trigger, "radiologist", self.sender["participant_id"], system, prompt, cassette
         )
 
-    async def chart(self, tid, patient, question, study=None):
+    async def _ensure_registered(self):
+        if self._a2a_registered or self.relay is None:
+            return
+        keys = (await self.relay.read("/v1/jwks"))["keys"]
+        if any(k == self.public for k in keys):
+            self._a2a_registered = True
+            return
+        if self.profile in {"demo", "test"}:
+            binding = {**self.sender, "agent_id": self.sender["participant_id"]}
+            card = {**binding, "contract_version": "1.1.0", "service": "radiologist-agent"}
+            admin = await self.relay.token(
+                {"role": "admin", "participant_id": "radiologist-registry", "actor_type": "human"},
+                "RAD_REGISTRY_TOKEN",
+            )
+            async with self.relay.client(admin) as registry:
+                await registry.register_agent({**binding, "agent_card": card, "public_jwk": self.public})
+            self._a2a_registered = True
+
+    async def _chart_via_provider_a2a(self, provider_url, tid, patient, question, study=None, accession=None):
+        await self._ensure_registered()
+        trigger = str(uuid4())
+        acc = accession or (identifiers(study)[1] if study else None)
+        study_refs = [ref_of(study)] if study else []
+        q_receipt = await self.traces.record(
+            thread_id=tid,
+            in_reply_to=trigger,
+            role="radiologist",
+            runtime="native",
+            model="a2a-chart-qa",
+            tool_name="a2a_chart_question",
+            result={"patient_ref": patient, "accession": acc, "question": question},
+            cited_refs=study_refs,
+        )
+        q_draft = UnsignedTurnDraft(
+            message_type="question",
+            body={"text": question, "client_request_id": trigger},
+            visibility={"scope": "clinical_only"},
+            cited_fhir_refs=list(study_refs),
+            cited_imaging_refs=[],
+            cited_guideline_refs=[],
+            peer_answer_envelope=None,
+            trace_hashes=[q_receipt.tool_result_sha256],
+            trigger_id=trigger,
+            model="a2a-chart-qa",
+            provider="hilum",
+            runtime="native",
+        )
+        q_gate = await self.sign(q_draft, tid, 1, Evidence({ref_of(study): study} if study else {}))
+        if not q_gate.unlocked or not q_gate.signed_envelope:
+            raise ValueError("Unable to sign radiologist A2A chart question")
+        question_envelope = q_gate.signed_envelope
+
+        reply = await self.sources.http.post(
+            provider_url.rstrip("/") + "/pr/v1/a2a/chart-qa",
+            json={
+                "question_envelope": question_envelope,
+                "patient_ref": patient,
+                "accession": acc,
+                "question": question,
+            },
+            timeout=12.0,
+        )
+        reply.raise_for_status()
+        payload = reply.json()
+        rad_kid = self.public["kid"]
+        if payload.get("chaos_offline"):
+            return dict(
+                thread_id=tid,
+                trigger_id=trigger,
+                chaos_offline=True,
+                badge=DETERMINISTIC_FALLBACK,
+                answer=payload.get("answer") or DETERMINISTIC_FALLBACK,
+                fhir_refs=payload.get("fhir_refs", []),
+                cited_refs=payload.get("cited_refs", []),
+                record_matches=payload.get("record_matches", []),
+                grounding_gate="REFUSED",
+                label="Record match",
+                radiologist_kid=rad_kid,
+                provider_kid=payload.get("provider_kid"),
+            )
+
+        answer_envelope = payload.get("answer_envelope")
+        if not isinstance(answer_envelope, dict):
+            raise ValueError("Missing signed provider A2A answer envelope")
+        validator().validate(answer_envelope)
+        sender = answer_envelope.get("sender") or {}
+        prov_kid = (answer_envelope.get("signature") or {}).get("kid", "")
+        if (
+            answer_envelope.get("type") != "answer"
+            or sender.get("role") != "ordering_provider"
+            or sender.get("actor_type") != "agent"
+            or answer_envelope.get("visibility") != {"scope": "clinical_only"}
+            or answer_envelope.get("thread_id") != tid
+            or answer_envelope.get("in_reply_to") != question_envelope["message_id"]
+            or (answer_envelope.get("body") or {}).get("answered_by") != "agent_proposed"
+            or not prov_kid
+            or prov_kid in {"hilum-relay", rad_kid}
+        ):
+            raise ValueError("Invalid provider A2A answer envelope")
+
+        if self.relay is None:
+            raise ValueError("Relay required to verify provider A2A signature")
+        keys = (await self.relay.read("/v1/jwks"))["keys"]
+        matches = [k for k in keys if k.get("kid") == prov_kid and "d" not in k]
+        if len(matches) != 1:
+            raise ValueError("Provider agent JWK missing from relay JWKS")
+        prov_jwk = matches[0]
+        agents = (await self.relay.read("/v1/directory/agents")).get("agents", [])
+        dir_matches = [a for a in agents if a.get("kid") == prov_kid]
+        if dir_matches and not any(
+            a.get("role") == "ordering_provider"
+            and a.get("actor_type") == "agent"
+            and a.get("public_jwk") == prov_jwk
+            for a in dir_matches
+        ):
+            raise ValueError("Provider directory entry mismatch")
+        try:
+            verify_envelope_or_raise(answer_envelope, prov_jwk)
+        except Exception as exc:
+            raise ValueError("Invalid provider A2A signature") from exc
+
+        answer_text = str((answer_envelope.get("body") or {}).get("text") or "").strip()
+        cited_refs = citation_lists(answer_envelope["body"])["fhir_refs"]
+        if not answer_text or not cited_refs:
+            raise ValueError("Provider A2A answer lacks grounded citations")
+
+        await self.traces.record(
+            thread_id=tid,
+            in_reply_to=trigger,
+            role="radiologist",
+            runtime="native",
+            model="a2a-chart-qa",
+            tool_name="verify_provider_a2a_answer",
+            result={"answer_message_id": answer_envelope["message_id"], "provider_kid": prov_kid},
+            cited_refs=cited_refs,
+            kid=rad_kid,
+        )
+        return dict(
+            thread_id=tid,
+            trigger_id=trigger,
+            chaos_offline=False,
+            badge=None,
+            answer=answer_text,
+            fhir_refs=cited_refs,
+            cited_refs=cited_refs,
+            record_matches=payload.get("record_matches", []),
+            grounding_gate="UNLOCKED",
+            label="Record match",
+            radiologist_kid=rad_kid,
+            provider_kid=prov_kid,
+        )
+
+    async def chart(self, tid, patient, question, study=None, *, accession=None):
+        provider_url = os.getenv("PROVIDER_AGENT_URL", "").strip()
+        if provider_url and not await self.traces.is_chaos_offline():
+            return await self._chart_via_provider_a2a(
+                provider_url, tid, patient, question, study=study, accession=accession
+            )
         ranked = ranked_records(question, await self.sources.chart(patient))
         if study:
             ranked = [

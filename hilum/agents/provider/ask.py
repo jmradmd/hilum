@@ -3,40 +3,67 @@ import asyncio
 import json
 import re
 import time
+from datetime import UTC, date, datetime
 from uuid import uuid4
 
 from hilum.agents.runner import AgentRunner, DETERMINISTIC_FALLBACK, ToolRegistry
 from hilum.llm import (AgentTurnContext, ChaosOfflineError, EgressDeniedError, LLMProviderError,
-                       ReplayMissError, ToolCall, ToolSpec)
-from hilum.llm.evidence import citation_lists
+                       LLMRequest, LLMTimeoutError, Message, ReplayMissError, ToolCall, ToolSpec)
+from hilum.llm.evidence import citation_lists, require, validator
+from hilum.llm.jcs import sha256_jcs
+from hilum.sdk.py import generate_nonce, verify_envelope_or_raise
 
-from .chart import MED_REFS
-from .relay import SENDER, draft_for
+from .chart import Chart, MED_REFS, _iso_date
+from .relay import SENDER, current_turn, draft_for
 from .settings import COPY, ProviderError
 
 _CHART_STOPWORDS = {
-    "a", "an", "the", "what", "was", "were", "is", "are", "on", "of", "and", "or", "in", "to",
-    "for", "with", "from", "by", "at", "my", "patient", "her", "his", "she", "he", "they",
-    "maribel", "rivera", "does", "did", "do", "have", "has", "had", "when", "where", "who",
-    "tell", "me", "about", "current", "latest", "recent", "value", "level", "result", "results",
-    "chart", "record", "records", "status", "any", "please",
+    "a", "an", "the", "what", "s", "was", "were", "is", "are", "on", "of", "and", "or", "in", "to",
+    "for", "with", "from", "by", "at", "my", "this", "that", "patient", "her", "his", "she", "he",
+    "they", "maribel", "rivera", "desmond", "corinne", "leonard", "does", "did", "do", "have",
+    "has", "had", "when", "where", "who", "why", "how", "tell", "me", "give", "summarize", "about",
+    "current", "latest", "recent", "value", "values", "level", "levels", "result", "results",
+    "chart", "record", "records", "status", "any", "please", "clinical", "history", "summary",
+    "overview", "background", "medical", "relevant", "pertinent", "full", "complete", "brief",
 }
 _CHART_SYNONYMS = {
     "dimer": {"ddimer", "dimer"},
     "ddimer": {"ddimer", "dimer"},
-    "kidney": {"egfr", "renal"},
-    "renal": {"egfr", "renal"},
-    "creatinine": {"egfr"},
+    "kidney": {"egfr", "renal", "creatinine"},
+    "renal": {"egfr", "renal", "creatinine"},
+    "creatinine": {"egfr", "creatinine"},
     "gfr": {"egfr"},
     "hgb": {"hemoglobin", "hgb"},
     "hb": {"hemoglobin", "hgb"},
-    "blood": {"hemoglobin", "enoxaparin"},
-    "surgery": {"arthroplasty", "postop", "tka", "knee"},
-    "surgical": {"arthroplasty", "hematoma", "postop"},
-    "postop": {"postop", "pod", "arthroplasty"},
+    "blood": {"hemoglobin", "enoxaparin", "pressure"},
+    "surgery": {"arthroplasty", "postop", "tka", "knee", "performed", "surgical"},
+    "surgical": {"arthroplasty", "hematoma", "postop", "performed"},
+    "postop": {"postop", "pod", "arthroplasty", "performed"},
     "reaction": {"allergy", "urticaria", "contrast"},
     "dye": {"contrast", "iodinated", "allergy"},
+    "afp": {"afp", "fetoprotein", "alpha"},
+    "bnp": {"bnp", "natriuretic", "probnp"},
+    "probnp": {"probnp", "bnp", "natriuretic"},
+    "troponin": {"troponin"},
+    "bilirubin": {"bilirubin", "tbili"},
+    "tbili": {"bilirubin", "tbili"},
+    "meld": {"meld", "cirrhosis", "liver", "bilirubin", "inr", "creatinine", "sodium"},
+    "cirrhosis": {"cirrhosis", "hepatic", "liver"},
+    "vitals": {"heart", "rate", "blood", "pressure", "oxygen", "saturation", "respiratory", "temperature"},
+    "bp": {"blood", "pressure", "systolic", "diastolic"},
+    "hr": {"heart", "rate"},
+    "spo2": {"oxygen", "saturation", "oximetry"},
+    "ctpa": {"ctpa", "pulmonary", "arteries", "cta"},
+    "mri": {"mri", "multiphasic", "liver"},
+    "medications": {"medication", "order"},
+    "meds": {"medication", "order"},
 }
+_BROAD_HISTORY_RE = re.compile(
+    r"\b(clinical\s+history|history|summary|summarize|overview|background|"
+    r"about\s+(?:this|the)\s+patient|who\s+is|tell\s+me\s+about|pertinent\s+history|"
+    r"chart\s+summary|hpi|pmh|presentation)\b",
+    re.I,
+)
 
 
 def registry(chart_tool, peer_tool):
@@ -58,10 +85,14 @@ def classify(question):
     if re.search(r"\b(stopp?\w*|held|enoxaparin|hematoma)\b", question, re.I):
         return "medication"
     if re.search(
-        r"\b(her|his|she|he|patient|maribel|rivera|chart|record|records|lab|labs|d-?dimer|egfr|"
-        r"creatinine|renal|kidney|hemoglobin|hgb|allergy|allergies|contrast|iodin\w*|urticaria|"
-        r"surgery|post-?op\w*|pod\s*\d*|knee|tka|arthroplasty|medication\w*|meds|anticoagul\w*|"
-        r"thinner|age|dob|mrn|history|vitals)\b",
+        r"\b(her|his|she|he|patient|maribel|rivera|desmond|corinne|leonard|chart|record|records|"
+        r"lab|labs|d-?dimer|egfr|creatinine|renal|kidney|hemoglobin|hgb|allergy|allergies|contrast|"
+        r"iodin\w*|urticaria|surgery|surgical|procedure\w*|post-?op\w*|pod\s*\d*|knee|tka|arthroplasty|"
+        r"medication\w*|meds|anticoagul\w*|thinner|age|dob|mrn|clinical\s+history|history|summary|"
+        r"summarize|overview|background|vitals|bp|blood\s+pressure|heart\s+rate|spo2|cirrhosis|hepatic|"
+        r"liver|afp|fetoprotein|meld|bilirubin|tbili|albumin|inr|platelet\w*|troponin|bnp|probnp|"
+        r"lipase|lactate|adrenal|metanephrin\w*|aldosterone|cortisol|potassium|sodium|ctpa|mri|"
+        r"condition\w*|diagnos\w*|indication)\b",
         question,
         re.I,
     ):
@@ -99,12 +130,24 @@ class Ask:
             claims = await self.turn.chart.claims(include_absence=False)
             selected = [c for c in claims if c["status"] == "verified"]
             if self.kind == "medication":
-                required = {"a-hgb-pre", "a-hgb-post", "a-stop-reason"}
-                if (not required.issubset(c["claim_id"] for c in selected)
-                        or not any(c["template"] == "procedure_performed" for c in selected)):
-                    raise ProviderError(409, "EVIDENCE_UNAVAILABLE", "The stop reason could not be corroborated")
-                selected = [c for c in selected if c["claim_id"] == "a-stop-reason"]
-                refs = MED_REFS.copy()
+                if self.turn.chart.patient == "Patient/syn-patient-casea":
+                    required = {"a-hgb-pre", "a-hgb-post", "a-stop-reason"}
+                    if (not required.issubset(c["claim_id"] for c in selected)
+                            or not any(c["template"] == "procedure_performed" for c in selected)):
+                        raise ProviderError(409, "EVIDENCE_UNAVAILABLE", "The stop reason could not be corroborated")
+                    selected = [c for c in selected if c["claim_id"] == "a-stop-reason"]
+                    refs = MED_REFS.copy()
+                else:
+                    med_claims = [
+                        c for c in selected
+                        if c["template"] in {"quoted_field.status_reason", "medication_order_status"}
+                    ]
+                    reason_claims = [c for c in med_claims if c["template"] == "quoted_field.status_reason"]
+                    if reason_claims and re.search(r"\b(stopp?\w*|held|why|reason)\b", self.question, re.I):
+                        selected = reason_claims
+                    elif med_claims:
+                        selected = med_claims
+                    refs = list(dict.fromkeys(r for c in selected for r in c["fhir_refs"]))
             else:
                 raw_terms = set(re.findall(r"[a-z0-9]+", self.question.lower())) - _CHART_STOPWORDS
                 expanded = set(raw_terms)
@@ -309,3 +352,348 @@ class Ask:
             return self.response(DETERMINISTIC_FALLBACK, [], True)
         except ChaosOfflineError:
             return self.response(DETERMINISTIC_FALLBACK, [])
+
+
+def _age_sex_prefix(patient: dict, ref_date: date) -> str:
+    sex_map = {"female": "F", "male": "M", "other": "O"}
+    sex = sex_map.get(str(patient.get("gender") or "").lower(), "")
+    dob = _iso_date(patient.get("birthDate"))
+    if dob and ref_date and ref_date >= dob:
+        age = ref_date.year - dob.year - ((ref_date.month, ref_date.day) < (dob.month, dob.day))
+        return f"{age}{sex}"
+    return sex
+
+
+def _sentence(parts: list[str]) -> str:
+    joined = "; ".join(p.strip().rstrip(".") for p in parts if p and p.strip())
+    return (joined + ".") if joined else ""
+
+
+def _deterministic_a2a_summary(patient: dict, claims: list[dict], study_date: date | None, is_broad: bool) -> str:
+    if not is_broad and claims:
+        return _clean_prose(" ".join(c["text"] for c in claims))
+    ref_dt = study_date
+    if ref_dt is None:
+        for c in claims:
+            dt = _iso_date((c.get("fields") or {}).get("date"))
+            if dt and (ref_dt is None or dt >= ref_dt):
+                ref_dt = dt
+    ref_dt = ref_dt or date(2026, 11, 17)
+    prefix = _age_sex_prefix(patient, ref_dt)
+
+    procs, conds, orders, studies = [], [], [], []
+    stopped_meds, stopped_refs, active_meds, allergies, labs = [], set(), [], [], []
+    for c in claims:
+        tpl = c["template"]
+        f = c.get("fields") or {}
+        if tpl == "procedure_performed":
+            days = f.get("days")
+            disp = c["text"].split(" performed ", 1)[0]
+            procs.append(f"POD{days} {disp}" if isinstance(days, int) and days <= 90 else f"s/p {disp}")
+        elif tpl == "procedure_recorded" and f.get("display"):
+            procs.append(f"s/p {f['display']} ({f.get('date', 'prior')})")
+        elif tpl == "condition_recorded" and f.get("display"):
+            conds.append(str(f["display"]))
+        elif tpl == "quoted_field.order_reason":
+            disp = c["text"].split(" ordered ", 1)[0]
+            orders.append(f"{disp} ordered for {f.get('reason', '')}".strip())
+        elif tpl == "service_request" and f.get("display"):
+            orders.append(f"ordered for {f['display']}")
+        elif tpl == "imaging_study_recorded" and f.get("display"):
+            studies.append(str(f["display"]))
+        elif tpl == "quoted_field.status_reason":
+            ref0 = (c.get("fhir_refs") or [""])[0]
+            stopped_refs.add(ref0)
+            disp = f.get("display") or c["text"].split(", status ", 1)[0].removeprefix("Medication order: ")
+            reason = f.get("statusReason") or f.get("status_reason") or ""
+            pod = f.get("postoperative_day_display", "").replace(" ", "")
+            when = pod or f.get("date", "recorded")
+            stopped_meds.append(f"{disp} {f.get('status', 'stopped')} ({when}: {reason})")
+        elif tpl == "medication_order_status":
+            ref0 = (c.get("fhir_refs") or [""])[0]
+            if ref0 not in stopped_refs and f.get("display"):
+                active_meds.append(f"{f['display']} ({f.get('status', 'active')})")
+        elif tpl == "allergy_recorded":
+            disp = f.get("display") or (f.get("substance") or {}).get("text") or "agent"
+            sev = f.get("severity")
+            rxn = f.get("reaction") or (f.get("manifestation") or {}).get("text") or "documented reaction"
+            allergies.append(f"confirmed {sev + ' ' if sev else ''}allergy to {disp} ({rxn})")
+        elif tpl in {"observation_quantity", "observation_quantity.above_range_high", "observation_recorded"}:
+            disp = f.get("display")
+            val = f.get("value")
+            unit = f.get("unit", "")
+            if disp is not None and val is not None:
+                labs.append(f"{disp} {val} {unit}".strip())
+
+    # Filter active_meds a second time in case medication_order_status preceded quoted_field.status_reason.
+    active_meds = [
+        f"{(c.get('fields') or {}).get('display')} ({(c.get('fields') or {}).get('status', 'active')})"
+        for c in claims
+        if c["template"] == "medication_order_status"
+        and (c.get("fhir_refs") or [""])[0] not in stopped_refs
+        and (c.get("fields") or {}).get("display")
+    ]
+
+    lead_items = []
+    if procs:
+        lead_items.append(", ".join(procs[:2]))
+    if conds:
+        lead_items.append("history of " + ", ".join(conds[:3]))
+    if orders:
+        lead_items.append(orders[0])
+    elif not lead_items and studies:
+        lead_items.append("imaging study " + ", ".join(studies[:2]))
+    first_clause = (f"{prefix} " + ", ".join(lead_items)).strip() if lead_items else f"{prefix} patient on synthetic chart".strip()
+    s1 = first_clause.rstrip(".") + "."
+
+    s2_parts = [*stopped_meds[:2], *((["active medications: " + ", ".join(active_meds[:4])] if active_meds else [])), *allergies[:2]]
+    s2 = _sentence(s2_parts)
+    if s2:
+        s2 = s2[0].upper() + s2[1:]
+
+    s3 = f"Pertinent labs and vitals: {', '.join(labs[:6])}." if labs else ""
+    sentences = [s for s in (s1, s2, s3) if s]
+    return _clean_prose(" ".join(sentences))
+
+
+def _format_record_matches(claims: list[dict]) -> list[dict]:
+    matches = []
+    for c in claims:
+        if not c.get("fhir_refs"):
+            continue
+        item = {
+            "ref": c["fhir_refs"][0],
+            "slots": c.get("fields", {}),
+            "text": c.get("text", ""),
+            "display": c.get("text", ""),
+        }
+        if c["template"] in COPY["record_match_templates"]:
+            item["template_key"] = c["template"]
+        matches.append(item)
+    return matches
+
+
+async def _verify_radiologist_question(service, question_envelope: dict, question: str) -> None:
+    try:
+        validator().validate(question_envelope)
+        sender = question_envelope.get("sender") or {}
+        rad_kid = (question_envelope.get("signature") or {}).get("kid", "")
+        require(
+            question_envelope.get("type") == "question"
+            and sender.get("role") == "radiologist"
+            and sender.get("actor_type") == "agent"
+            and (question_envelope.get("visibility") or {}).get("scope") == "clinical_only"
+            and (question_envelope.get("body") or {}).get("text") == question
+            and bool(rad_kid)
+            and rad_kid not in {"hilum-relay", service.gate.kid},
+            "Invalid radiologist question envelope",
+        )
+        await service.register()
+        async with service.session(None) as relay:
+            agents = (await relay.list_agents())["agents"]
+            jwks = (await relay.get_jwks())["keys"]
+        by_kid = [a for a in agents if a.get("kid") == rad_kid]
+        if by_kid:
+            peer = by_kid[0]
+            require(
+                peer.get("role") == "radiologist"
+                and peer.get("actor_type") == "agent"
+                and peer.get("participant_id") == sender.get("participant_id"),
+                "Peer directory role mismatch",
+            )
+            rad_jwk = peer["public_jwk"]
+            require(any(k == rad_jwk for k in jwks), "Radiologist JWK missing from relay JWKS")
+        else:
+            matches = [k for k in jwks if k.get("kid") == rad_kid and "d" not in k]
+            require(len(matches) == 1, "Unregistered radiologist signing key")
+            rad_jwk = matches[0]
+        verify_envelope_or_raise(question_envelope, rad_jwk)
+    except ProviderError:
+        raise
+    except Exception as exc:
+        raise ProviderError(403, "NOT_PERMITTED", "Unverified radiologist question envelope") from exc
+
+
+async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, accession: str | None, question: str) -> dict:
+    await _verify_radiologist_question(service, question_envelope, question)
+    thread_id = question_envelope["thread_id"]
+    trigger_id = question_envelope["message_id"]
+    turn = service.turn(None, {"thread_id": thread_id, "patient_ref": patient_ref})
+    chart: Chart = turn.chart
+    token = current_turn.set(turn)
+    try:
+        patient = await chart.open()
+        claims = [c for c in await chart.claims(include_absence=False) if c.get("status") == "verified"]
+        if patient_ref == "Patient/syn-patient-casea":
+            # Supplement pre-finding chart QA with additional verified Case A labs/vitals/conditions without altering Chart.claims().
+            extra: list[dict] = []
+
+            def add_extra(key, template, refs, fields, **slots):
+                text = COPY["record_match_templates"][template].format(**slots)
+                extra.append(dict(claim_id=key, template=template, label="Record match", status="verified",
+                                  text=text, fhir_refs=refs, fields=fields))
+
+            await chart._multi_patient_claims(extra, add_extra)
+            existing_refs = {r for c in claims for r in c.get("fhir_refs", [])}
+            for item in extra:
+                if not set(item.get("fhir_refs", [])).issubset(existing_refs):
+                    claims.append(item)
+
+        study_date = None
+        studies = await chart.patient_resources("ImagingStudy")
+        for st in studies:
+            if accession and any(i.get("value") == accession for i in st.get("identifier", [])):
+                study_date = _iso_date(st.get("started"))
+                break
+        if study_date is None and studies:
+            study_date = _iso_date(studies[0].get("started"))
+
+        is_broad = bool(_BROAD_HISTORY_RE.search(question))
+        kind = classify(question)
+        selected = list(claims)
+        if not is_broad and selected:
+            if kind == "medication" and patient_ref == "Patient/syn-patient-casea":
+                stop_claims = [c for c in selected if c["claim_id"] == "a-stop-reason"]
+                if stop_claims:
+                    selected = stop_claims
+            elif kind == "medication":
+                med_claims = [c for c in selected if c["template"] in {"quoted_field.status_reason", "medication_order_status"}]
+                reason_claims = [c for c in med_claims if c["template"] == "quoted_field.status_reason"]
+                selected = reason_claims or med_claims or selected
+            else:
+                raw_terms = set(re.findall(r"[a-z0-9]+", question.lower())) - _CHART_STOPWORDS
+                expanded = set(raw_terms)
+                for term in raw_terms:
+                    expanded.update(_CHART_SYNONYMS.get(term, ()))
+                matches = [
+                    c for c in selected
+                    if expanded.intersection(re.findall(r"[a-z0-9]+", (c["claim_id"] + " " + c["text"]).lower()))
+                ]
+                if matches:
+                    selected = matches
+
+        if is_broad or not selected:
+            cited_refs = list(dict.fromkeys([patient_ref, *(r for c in selected for r in c.get("fhir_refs", []))]))
+        elif kind == "medication" and patient_ref == "Patient/syn-patient-casea" and any(c["claim_id"] == "a-stop-reason" for c in selected):
+            for r in MED_REFS:
+                await chart.read(r)
+            cited_refs = MED_REFS.copy()
+        else:
+            cited_refs = list(dict.fromkeys(r for c in selected for r in c.get("fhir_refs", [])))
+            if not cited_refs:
+                cited_refs = [patient_ref]
+
+        det_text = _deterministic_a2a_summary(patient, selected, study_date, is_broad or not selected)
+        record_matches = _format_record_matches(selected)
+        offline = await service.traces.is_chaos_offline()
+
+        llm_prose = None
+        if not offline and getattr(service.router, "mode", None) in {"live", "local"}:
+            ref_dt = study_date or date(2026, 11, 17)
+            demographics = _age_sex_prefix(patient, ref_dt)
+            fact_lines = [f"Demographics: {demographics}"] + [c["text"] for c in selected]
+            sys_prompt = (
+                "You are an EHR clinical chart summarizer answering a radiologist over Hilum A2A. "
+                "Write a crisp 2 to 3 sentence radiologist-style clinical summary (or 1 to 2 crisp sentences for a single-value question) "
+                "grounded strictly in the supplied verified chart facts. "
+                "For broad clinical history questions, open with age/sex shorthand (for example, '68F POD5 right total knee arthroplasty...') "
+                "and cover active conditions/procedures, relevant active or stopped medications with stop reasons, confirmed contrast allergies, "
+                "and pertinent labs or vitals with units. "
+                "Do not use em-dashes, bullet points, markdown headings, raw FHIR IDs, or treatment orders. "
+                "State medications by name and recorded status; do not assert 'no active anticoagulation' or 'off anticoagulation' unless explicitly supplied."
+            )
+            user_prompt = f"Radiologist question: {question}\nVerified chart facts:\n" + "\n".join(f"- {line}" for line in fact_lines)
+            try:
+                reply = await service.router.complete(
+                    LLMRequest(
+                        [Message("system", sys_prompt), Message("user", user_prompt)],
+                        [],
+                        cassette_name="provider.a2a.chart-qa",
+                    )
+                )
+                candidate = _clean_prose(reply.text or "")
+                if (
+                    candidate
+                    and candidate != DETERMINISTIC_FALLBACK
+                    and "{" not in candidate
+                    and reply.model not in {"", "deterministic", "unit", "test", "record-match"}
+                    and reply.provider not in {"", "deterministic", "unit", "test"}
+                ):
+                    llm_prose = candidate
+                    model_used, provider_used = reply.model, reply.provider
+            except (EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError, ChaosOfflineError):
+                llm_prose = None
+
+        final_text = llm_prose or det_text
+        model_name = model_used if llm_prose else "deterministic"
+        provider_name = provider_used if llm_prose else "hilum"
+
+        receipt = await service.traces.record(
+            thread_id=thread_id,
+            in_reply_to=trigger_id,
+            role=SENDER["role"],
+            runtime="native",
+            model=model_name,
+            tool_name="a2a_chart_qa",
+            result={"patient_ref": patient_ref, "accession": accession, "cited_refs": cited_refs},
+            cited_refs=cited_refs,
+        )
+        authn = dict(
+            issuer="hilum-provider",
+            subject_sha256=sha256_jcs(SENDER["participant_id"]),
+            auth_time=datetime.now(UTC).isoformat(),
+            method="dev_jwt",
+        )
+        draft = draft_for("answer", {"text": final_text, "answered_by": "agent_proposed"}, trigger_id)
+        draft.model, draft.provider = model_name, provider_name
+        draft.cited_fhir_refs = list(cited_refs)
+        draft.trace_hashes = [receipt.tool_result_sha256]
+
+        if offline:
+            for ref in cited_refs:
+                await chart.read(ref)
+            await service.gate.verify_and_sign(
+                draft, thread_id=thread_id, sender=SENDER, authn=authn,
+                sequence=1, nonce=generate_nonce(), in_reply_to=trigger_id,
+            )
+            return dict(
+                answer_envelope=None,
+                answer=DETERMINISTIC_FALLBACK + "\n" + det_text,
+                cited_refs=cited_refs,
+                fhir_refs=cited_refs,
+                record_matches=record_matches,
+                grounding_gate="REFUSED",
+                chaos_offline=True,
+                badge=DETERMINISTIC_FALLBACK,
+                provider_kid=service.gate.kid,
+            )
+
+        gate_res = await service.gate.verify_and_sign(
+            draft, thread_id=thread_id, sender=SENDER, authn=authn,
+            sequence=1, nonce=generate_nonce(), in_reply_to=trigger_id,
+        )
+        if not gate_res.unlocked and llm_prose:
+            final_text = det_text
+            fallback_draft = draft_for("answer", {"text": final_text, "answered_by": "agent_proposed"}, trigger_id)
+            fallback_draft.model, fallback_draft.provider = "deterministic", "hilum"
+            fallback_draft.cited_fhir_refs = list(cited_refs)
+            fallback_draft.trace_hashes = [receipt.tool_result_sha256]
+            gate_res = await service.gate.verify_and_sign(
+                fallback_draft, thread_id=thread_id, sender=SENDER, authn=authn,
+                sequence=1, nonce=generate_nonce(), in_reply_to=trigger_id,
+            )
+        if not gate_res.unlocked or not gate_res.signed_envelope:
+            raise ProviderError(503, "GROUNDING_REFUSED", "Unable to verify cited chart evidence")
+
+        return dict(
+            answer_envelope=gate_res.signed_envelope,
+            answer=final_text,
+            cited_refs=cited_refs,
+            fhir_refs=cited_refs,
+            record_matches=record_matches,
+            grounding_gate="UNLOCKED",
+            chaos_offline=False,
+            provider_kid=service.gate.kid,
+        )
+    finally:
+        current_turn.reset(token)

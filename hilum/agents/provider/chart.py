@@ -37,6 +37,41 @@ def med_status(resource):
     return "absent"
 
 
+def _concept_text(concept):
+    if not isinstance(concept, dict):
+        return ""
+    if concept.get("text"):
+        return str(concept["text"]).strip()
+    for coding in concept.get("coding", []):
+        if isinstance(coding, dict) and coding.get("display"):
+            return str(coding["display"]).strip()
+    return ""
+
+
+def _invalidated(resource):
+    if not isinstance(resource, dict) or resource.get("status") == "entered-in-error":
+        return True
+    ver = resource.get("verificationStatus")
+    if isinstance(ver, dict):
+        codes = {str(c.get("code", "")).strip().lower() for c in ver.get("coding", []) if isinstance(c, dict)}
+        if isinstance(ver.get("text"), str):
+            codes.add(ver["text"].strip().lower())
+        return bool(codes & {"entered-in-error", "refuted"})
+    if isinstance(ver, str):
+        return ver.strip().lower() in {"entered-in-error", "refuted"}
+    return False
+
+
+def _iso_date(raw):
+    value = str(raw or "")[:10]
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            return None
+    return None
+
+
 class Chart:
     def __init__(self, http, base, patient, allow_seed, proposals):
         require(re.fullmatch(r"Patient/[A-Za-z0-9.-]{1,64}", patient), "Invalid patient reference")
@@ -193,6 +228,8 @@ class Chart:
                 reason = order["reasonCode"][0]["text"][:cap]
                 add("a-order-reason", "quoted_field.order_reason", [ORDER], {"reason": reason},
                     display=order["code"]["text"], reason=reason, date=order["authoredOn"][:10])
+        else:
+            await self._multi_patient_claims(claims, add)
 
         if include_absence:
             status, refs = await self.absence()
@@ -205,3 +242,268 @@ class Chart:
                 claims.append(dict(claim_id="a-no-anticoagulant", template="absence_search.anticoagulant",
                                    status=status, fhir_refs=refs))
         return claims
+
+    async def patient_resources(self, kind):
+        pid = self.patient.split("/")[1]
+        rows = []
+        if not self.offline:
+            try:
+                url = self.base + kind
+                params = {"patient": pid}
+                seen = set()
+                while url:
+                    require(url not in seen, "FHIR pagination cycle")
+                    seen.add(url)
+                    reply = await self.http.get(url, params=params)
+                    reply.raise_for_status()
+                    page = reply.json()
+                    require(page.get("resourceType") == "Bundle" and page.get("type") == "searchset",
+                            "Invalid FHIR search")
+                    for entry in page.get("entry", []):
+                        r = entry.get("resource")
+                        if isinstance(r, dict):
+                            rows.append(r)
+                    links = [link["url"] for link in page.get("link", []) if link.get("relation") == "next"]
+                    require(len(links) <= 1, "Ambiguous FHIR pagination")
+                    require(not links or isinstance(links[0], str) and links[0], "Empty next page")
+                    url = urljoin(str(reply.url), links[0]) if links else None
+                    if url:
+                        parsed, base = urlsplit(url), urlsplit(self.base)
+                        in_fhir_path = parsed.path == base.path.rstrip("/") or parsed.path.startswith(base.path)
+                        require((parsed.scheme, parsed.netloc) == (base.scheme, base.netloc)
+                                and in_fhir_path and not parsed.fragment, "Untrusted FHIR page")
+                    params = None
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                if not self.allow_seed or self.patient not in SEED:
+                    raise
+                self.offline = True
+        if self.offline:
+            rows = [
+                r for ref, r in SEED.items()
+                if "/_history/" not in ref and isinstance(r, dict) and r.get("resourceType") == kind
+            ]
+        seen_ids = set()
+        verified = []
+        for r in rows:
+            rid = r.get("id")
+            owner = (r.get("subject") or r.get("patient") or {}).get("reference")
+            if (r.get("resourceType") != kind or not isinstance(rid, str) or not rid
+                    or rid in seen_ids or owner != self.patient or _invalidated(r)):
+                continue
+            seen_ids.add(rid)
+            ref = f"{kind}/{rid}"
+            try:
+                verified.append(await self.read(ref))
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 404:
+                    raise
+        return verified
+
+    async def _multi_patient_claims(self, claims, add):
+        cap = COPY["quoted_field_max_chars"]
+        kinds = ("Condition", "Procedure", "MedicationRequest", "AllergyIntolerance", "Observation", "ServiceRequest")
+        grouped = dict(zip(kinds, await asyncio.gather(*(self.patient_resources(k) for k in kinds)), strict=True))
+
+        active_orders = [
+            sr for sr in grouped["ServiceRequest"]
+            if sr.get("intent") != "proposal" and sr.get("status") != "draft"
+        ]
+        ref_date, ref_order_ref = None, None
+        for sr in active_orders:
+            dt = _iso_date(sr.get("authoredOn"))
+            if dt and (ref_date is None or dt >= ref_date):
+                ref_date, ref_order_ref = dt, f"ServiceRequest/{sr['id']}"
+        if ref_date is None:
+            for obs in grouped["Observation"]:
+                dt = _iso_date(obs.get("effectiveDateTime") or obs.get("issued"))
+                if dt and (ref_date is None or dt >= ref_date):
+                    ref_date = dt
+
+        for obs in grouped["Observation"]:
+            if obs.get("status") not in {"final", "amended", "corrected"}:
+                continue
+            ref = f"Observation/{obs['id']}"
+            display = _concept_text(obs.get("code"))
+            if not display:
+                continue
+            obs_date = str(obs.get("effectiveDateTime") or obs.get("issued") or "")[:10] or "recorded"
+            q = obs.get("valueQuantity")
+            if isinstance(q, dict) and type(q.get("value")) in (float, int) and bool(q.get("unit")):
+                slots = dict(display=display, value=q["value"], unit=q["unit"], date=obs_date, status=obs["status"])
+                template = "observation_quantity"
+                for interval in obs.get("referenceRange", []):
+                    high = interval.get("high") or {}
+                    if (high.get("unit") == q["unit"] and type(high.get("value")) in (float, int)
+                            and q["value"] > high["value"]):
+                        template += ".above_range_high"
+                        slots.update(high=high["value"], high_unit=high["unit"])
+                        break
+                add(f"obs-{obs['id']}", template, [ref], dict(slots), **slots)
+                continue
+            comps = obs.get("component") or []
+            sys_q = next((c.get("valueQuantity") for c in comps if coded(c.get("code", {}), "http://loinc.org", "8480-6")), None)
+            dia_q = next((c.get("valueQuantity") for c in comps if coded(c.get("code", {}), "http://loinc.org", "8462-4")), None)
+            if (isinstance(sys_q, dict) and isinstance(dia_q, dict)
+                    and type(sys_q.get("value")) in (float, int) and type(dia_q.get("value")) in (float, int)):
+                unit = sys_q.get("unit") or dia_q.get("unit") or "mmHg"
+                slots = dict(display=display, value=f"{sys_q['value']}/{dia_q['value']}",
+                             unit=unit, date=obs_date, status=obs["status"])
+                add(f"obs-{obs['id']}", "observation_quantity", [ref], dict(slots), **slots)
+                continue
+            text_val = obs.get("valueString") or _concept_text(obs.get("valueCodeableConcept"))
+            if text_val:
+                claims.append(dict(
+                    claim_id=f"obs-{obs['id']}",
+                    template="observation_recorded",
+                    label="Record match",
+                    status="verified",
+                    text=f"{display}: {str(text_val)[:cap]} on {obs_date} (status {obs['status']}).",
+                    fhir_refs=[ref],
+                    fields=dict(display=display, value=str(text_val)[:cap], date=obs_date, status=obs["status"]),
+                ))
+
+        for proc in grouped["Procedure"]:
+            if proc.get("status") != "completed":
+                continue
+            ref = f"Procedure/{proc['id']}"
+            display = _concept_text(proc.get("code"))
+            if not display:
+                continue
+            perf_raw = str(
+                proc.get("performedDateTime")
+                or (proc.get("performedPeriod") or {}).get("end")
+                or (proc.get("performedPeriod") or {}).get("start")
+                or ""
+            )[:10]
+            perf_dt = _iso_date(perf_raw)
+            if perf_dt and ref_date is not None:
+                days = max(0, (ref_date - perf_dt).days)
+                refs = [ref, ref_order_ref] if ref_order_ref else [ref]
+                slots = dict(display=display, status=proc["status"], date=perf_dt.isoformat(), days=days)
+                add(f"proc-{proc['id']}", "procedure_performed", refs, dict(slots), **slots)
+            else:
+                claims.append(dict(
+                    claim_id=f"proc-{proc['id']}",
+                    template="procedure_recorded",
+                    label="Record match",
+                    status="verified",
+                    text=f"{display} performed {perf_raw or 'previously'} (status {proc['status']}).",
+                    fhir_refs=[ref],
+                    fields=dict(display=display, status=proc["status"], date=perf_raw or "recorded"),
+                ))
+
+        for med in grouped["MedicationRequest"]:
+            if med.get("intent") == "proposal" or med.get("status") == "draft":
+                continue
+            ref = f"MedicationRequest/{med['id']}"
+            display = _concept_text(med.get("medicationCodeableConcept"))
+            if not display:
+                continue
+            authored = str(med.get("authoredOn") or "")[:10] or "recorded"
+            status = med.get("status", "unknown")
+            slots = dict(display=display, status=status, date=authored)
+            add(f"med-{med['id']}", "medication_order_status", [ref], dict(slots), **slots)
+            reason_text = (med.get("statusReason") or {}).get("text")
+            if status in {"stopped", "on-hold"} and reason_text:
+                reason = str(reason_text)[:cap]
+                end = str(
+                    (((med.get("dosageInstruction") or [{}])[0].get("timing") or {}).get("repeat") or {})
+                    .get("boundsPeriod", {})
+                    .get("end", "")
+                )[:10] or authored
+                reason_slots = dict(display=display, status=status, date=end, status_reason=reason)
+                fields = dict(reason_slots, statusReason=reason)
+                add(f"med-reason-{med['id']}", "quoted_field.status_reason", [ref], fields, **reason_slots)
+
+        for allergy in grouped["AllergyIntolerance"]:
+            ver_codes = [
+                c.get("code") for c in (allergy.get("verificationStatus") or {}).get("coding", [])
+                if isinstance(c, dict)
+            ]
+            if ver_codes and "confirmed" not in ver_codes:
+                continue
+            ref = f"AllergyIntolerance/{allergy['id']}"
+            display = _concept_text(allergy.get("code"))
+            if not display:
+                continue
+            clin_status = (
+                next((c.get("code") for c in (allergy.get("clinicalStatus") or {}).get("coding", []) if c.get("code")), None)
+                or (allergy.get("clinicalStatus") or {}).get("text")
+                or "active"
+            )
+            reactions = [
+                _concept_text(m)
+                for r in allergy.get("reaction", [])
+                for m in r.get("manifestation", [])
+                if _concept_text(m)
+            ]
+            reaction_text = ", ".join(reactions) or "documented reaction"
+            severity = ((allergy.get("reaction") or [{}])[0]).get("severity", "")
+            rec_date = str(allergy.get("recordedDate") or allergy.get("onsetDateTime") or "")[:10] or "date unavailable"
+            slots = dict(display=display, clinical_status=clin_status, reaction=reaction_text, date=rec_date)
+            fields = dict(slots, substance=allergy.get("code", {}), severity=severity)
+            add(f"allergy-{allergy['id']}", "allergy_recorded", [ref], fields, **slots)
+
+        for sr in active_orders:
+            ref = f"ServiceRequest/{sr['id']}"
+            display = _concept_text(sr.get("code"))
+            if not display:
+                continue
+            sr_date = str(sr.get("authoredOn") or "")[:10] or "recorded"
+            reason = _concept_text((sr.get("reasonCode") or [{}])[0])[:cap] if sr.get("reasonCode") else ""
+            if reason:
+                slots = dict(display=display, reason=reason, date=sr_date)
+                add(f"order-{sr['id']}", "quoted_field.order_reason", [ref], dict(slots), **slots)
+            else:
+                claims.append(dict(
+                    claim_id=f"order-{sr['id']}",
+                    template="service_request",
+                    label="Record match",
+                    status="verified",
+                    text=f"Imaging order: {display} (status {sr.get('status', 'completed')}).",
+                    fhir_refs=[ref],
+                    fields=dict(display=display, status=sr.get("status", "completed"), date=sr_date),
+                ))
+
+        for cond in grouped["Condition"]:
+            ref = f"Condition/{cond['id']}"
+            display = _concept_text(cond.get("code"))
+            if not display:
+                continue
+            clin_status = (
+                next((c.get("code") for c in (cond.get("clinicalStatus") or {}).get("coding", []) if c.get("code")), None)
+                or (cond.get("clinicalStatus") or {}).get("text")
+                or "active"
+            )
+            onset = str(cond.get("onsetDateTime") or cond.get("recordedDate") or "")[:10]
+            notes = " ".join(n.get("text", "").strip() for n in cond.get("note", []) if n.get("text")).strip()
+            suffix = f", onset {onset}" if onset else ""
+            note_part = f" {notes[:cap]}" if notes else ""
+            claims.append(dict(
+                claim_id=f"cond-{cond['id']}",
+                template="condition_recorded",
+                label="Record match",
+                status="verified",
+                text=f"Condition: {display} (status {clin_status}{suffix}).{note_part}",
+                fhir_refs=[ref],
+                fields=dict(display=display, clinical_status=clin_status, date=onset),
+            ))
+
+        if not claims:
+            studies = await self.patient_resources("ImagingStudy")
+            for study in studies:
+                ref = f"ImagingStudy/{study['id']}"
+                desc = str(study.get("description") or "Imaging study").strip()
+                started = str(study.get("started") or "")[:10]
+                notes = " ".join(n.get("text", "").strip() for n in study.get("note", []) if n.get("text")).strip()
+                date_part = f" on {started}" if started else ""
+                note_part = f" ({notes[:cap]})" if notes else ""
+                claims.append(dict(
+                    claim_id=f"study-{study['id']}",
+                    template="imaging_study_recorded",
+                    label="Record match",
+                    status="verified",
+                    text=f"Study on record: {desc}{date_part}{note_part}.",
+                    fhir_refs=[ref],
+                    fields=dict(display=desc, date=started),
+                ))

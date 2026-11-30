@@ -102,6 +102,7 @@ def relay():
 @pytest.fixture
 def service(tmp_path, monkeypatch, relay):
     monkeypatch.delenv("LLM_CHAOS_OFFLINE", raising=False)
+    monkeypatch.delenv("PROVIDER_AGENT_URL", raising=False)
     monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "ollama")
     monkeypatch.setenv("DEMO_MODE", "live")
     monkeypatch.setenv("LIVE_LLM_PROVIDER", "openai")
