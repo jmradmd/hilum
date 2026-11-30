@@ -60,8 +60,6 @@ def generate(root, config_dir):
     for filename in ("siim.env", "claude-api.env"):
         config = config_dir / filename
         if config.is_file():
-            if filename == "claude-api.env":
-                values["OPENPACS_PHI_EGRESS_ALLOW"] = "openai,anthropic,gemini,ollama,vllm,mlx"
             for name, value in assignments(config.read_text()).items():
                 if (filename == "siim.env" and name.startswith("SIIM_")) or (
                     filename == "claude-api.env" and name == "ANTHROPIC_API_KEY"

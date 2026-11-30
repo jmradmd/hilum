@@ -158,6 +158,21 @@ def test_env_backfills_without_rotating_or_printing_secrets(repo_root, tmp_path)
     assert envfile.read_bytes() == updated
     assert not any(value in output for value in [*original.values(), values["HILUM_DB_PASSWORD"]])
 
+    # Presence of claude-api.env must NEVER implicitly widen OPENPACS_PHI_EGRESS_ALLOW.
+    cfg_dir = tmp_path / "cfg-with-claude"
+    cfg_dir.mkdir()
+    (cfg_dir / "claude-api.env").write_text("")
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    shutil.copyfile(repo_root / ".env.example", fresh / ".env.example")
+    subprocess.run(
+        [sys.executable, "-B", str(repo_root / "scripts/gen_env.py"), "--root", str(fresh), "--config-dir", str(cfg_dir)],
+        env=env, capture_output=True, text=True, check=True,
+    )
+    fresh_vals = dict(line.split("=", 1) for line in (fresh / ".env").read_text().splitlines()
+                      if line and not line.startswith("#") and "=" in line)
+    assert fresh_vals["OPENPACS_PHI_EGRESS_ALLOW"] == "ollama,vllm,mlx"
+
 
 def test_seed_sample_blank_env_and_fetch_assets_fallback(repo_root, monkeypatch):
     monkeypatch.syspath_prepend(str(repo_root / "scripts"))
