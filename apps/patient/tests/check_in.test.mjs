@@ -262,16 +262,42 @@ test("companion drawer mutes on server circuit_breaker_open or chaos_offline", a
   assert.equal(midSessionChaosWithBreaker.$("#question"), null);
 });
 
-test("bare home route renders Patient Care Portal 2x3 tiles, updates feed and Cures-aligned results notice", async t => {
-  const phone = handset(t, { route: "/" });
+test("bare home route places urgent banner above 2x3 tiles, opens symptom check in 1 tap, and reveals manual code link on demand", async t => {
+  const phone = handset(t, { route: "/", handler: (path, _body, _doc, init) => {
+    if (path === "/p/v1/demo/active-checkin" && init.method === "POST") {
+      return { json: { ok: true, token: "demo-active", verified: true, authenticated: true,
+        discloses_result: false, ems_facts: CASE_A_FACTS, messages: [] } };
+    }
+  } });
   await until(() => phone.$(".tile-grid"));
   assert.equal(phone.doc.querySelectorAll(".portal-tile").length, 6);
   const bodyText = phone.text();
   assert.ok(bodyText.includes("Patient Care Portal"));
-  assert.ok(bodyText.includes("Powered by Hilum"));
+  assert.ok(bodyText.includes("Urgent message from your care team"));
+  assert.ok(bodyText.includes("Please tell us how you are feeling right now."));
   assert.ok(bodyText.includes("Your Updates"));
-  assert.ok(bodyText.includes("Your care team sent a quick symptom check-in"));
   assert.ok(bodyText.includes("New imaging results are under care team review"));
-  assert.ok(phone.button("Open Check-In"));
-  assert.ok(phone.$("#check-code"));
+  assert.equal(phone.$(".hilum-pill"), null);
+  assert.equal(phone.$(".hilum-chip"), null);
+
+  const urgentBanner = phone.$(".urgent-alert");
+  const tileGrid = phone.$(".tile-grid");
+  assert.ok(urgentBanner && tileGrid);
+  assert.ok(urgentBanner.compareDocumentPosition(tileGrid) & 4, "Urgent alert must appear above tile-grid");
+
+  // Manual code entry stays tucked behind the subtle bottom disclosure link by default.
+  assert.equal(phone.$("#check-code"), null);
+  const codeLink = phone.button("Have a text-message code?");
+  assert.ok(codeLink);
+  codeLink.click();
+  await until(() => phone.$("#check-code"));
+
+  // Clicking Start Urgent Symptom Check calls /p/v1/demo/active-checkin and opens the checklist in 1 tap.
+  const cta = phone.button("Start Urgent Symptom Check");
+  assert.ok(cta);
+  cta.click();
+  await until(() => phone.doc.querySelectorAll("[type=checkbox]").length === 6);
+  assert.equal(phone.$("#dob-input"), null);
+  assert.equal(phone.window.location.pathname, "/l/demo-active");
+  assert.ok(phone.calls.some(c => c.path === "/p/v1/demo/active-checkin" && c.init.method === "POST"));
 });
