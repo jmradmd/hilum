@@ -13,9 +13,8 @@ from tempfile import NamedTemporaryFile
 from uuid import UUID
 
 import httpx
-import yaml
 import psycopg
-from psycopg.types.json import Jsonb
+import yaml
 from websockets.exceptions import WebSocketException
 
 from hilum.llm.signatures import verify_envelope
@@ -265,10 +264,11 @@ class RoleWorker:
         rows = [r["envelope"] for r in (await client.list_messages(tid))["messages"]]
         pending = await self.delivery.pending(tid)
         if pending:
-            if not any(m["message_id"] == pending["message_id"] for m in rows):
-                if await self.submit(client, pending):
-                    rows.append(pending)
-            await self.delivery.delivered(tid)
+            if any(m["message_id"] == pending["message_id"] for m in rows):
+                await self.delivery.delivered(tid)
+            elif await self.submit(client, pending):
+                rows.append(pending)
+                await self.delivery.delivered(tid)
         return rows
 
     async def submit(self, client, envelope):
