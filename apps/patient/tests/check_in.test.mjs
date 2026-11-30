@@ -273,10 +273,12 @@ test("bare home route places urgent banner above 2x3 tiles, opens symptom check 
   assert.equal(phone.doc.querySelectorAll(".portal-tile").length, 6);
   const bodyText = phone.text();
   assert.ok(bodyText.includes("Patient Care Portal"));
-  assert.ok(bodyText.includes("Urgent message from your care team"));
+  assert.ok(bodyText.includes("Hi, Maribel"));
+  assert.ok(bodyText.includes("Urgent care team message"));
   assert.ok(bodyText.includes("Please tell us how you are feeling right now."));
   assert.ok(bodyText.includes("Your Updates"));
   assert.ok(bodyText.includes("New imaging results are under care team review"));
+  assert.ok(!bodyText.includes("Powered by Hilum"));
   assert.equal(phone.$(".hilum-pill"), null);
   assert.equal(phone.$(".hilum-chip"), null);
 
@@ -287,7 +289,7 @@ test("bare home route places urgent banner above 2x3 tiles, opens symptom check 
 
   // Manual code entry stays tucked behind the subtle bottom disclosure link by default.
   assert.equal(phone.$("#check-code"), null);
-  const codeLink = phone.button("Have a text-message code?");
+  const codeLink = phone.button("Have a code?");
   assert.ok(codeLink);
   codeLink.click();
   await until(() => phone.$("#check-code"));

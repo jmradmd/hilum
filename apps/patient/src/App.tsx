@@ -23,10 +23,12 @@ type OpenCheckIn = (token: string, initialData?: CheckInData) => void;
 
 type Tile = { id: string; label: string; badge?: number; icon: string; target: "checkin" | "results" | "info" };
 
+const RESULTS_ICON = "M7 4h10v16H7zM10 9h4M10 13h4";
+
 const TILES: readonly Tile[] = [
   { id: "appointments", label: "Appointments", icon: "M7 3v3m10-3v3M4 9h16M5 6h14a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z", target: "info" },
   { id: "messages", label: "Messages", badge: 1, icon: "M4 6h16v10H8l-4 3V6z", target: "checkin" },
-  { id: "results", label: "Test Results", icon: "M7 4h10v16H7zM10 9h4M10 13h4", target: "results" },
+  { id: "results", label: "Test Results", icon: RESULTS_ICON, target: "results" },
   { id: "medications", label: "Medications", icon: "M8 12l4-4a3 3 0 0 1 4 4l-4 4a3 3 0 0 1-4-4zm2-2l4 4", target: "info" },
   { id: "checkin", label: "Care Check-In", badge: 1, icon: "M9 12l2 2 4-4m5 2a8 8 0 1 1-16 0 8 8 0 0 1 16 0z", target: "checkin" },
   { id: "companion", label: "Care Companion", icon: "M12 4a8 8 0 0 1 7 11.8L20 20l-4.2-1A8 8 0 1 1 12 4z", target: "checkin" },
@@ -38,30 +40,30 @@ const STAGE_KEYS = ["1", "2", "3", "0"];
 const STAGE_CODES: Record<string, string> = { Digit1: "1", Digit2: "2", Digit3: "3", Digit0: "0" };
 
 function HeaderMark() {
-  return <svg className="brand-mark" aria-hidden="true" focusable="false" viewBox="0 0 96 96" width="18" height="18">
-    <path fill="#F8FAFC" d={HILUM_F1_PATH} />
+  return <svg className="brand-mark" aria-hidden="true" focusable="false" viewBox="0 0 96 96" width="20" height="20">
+    <path fill="#FFFFFF" d={HILUM_F1_PATH} />
   </svg>;
 }
 
-function StatusBar({ checkIn }: { checkIn: boolean }) {
-  return <div className={checkIn ? "status-bar checkin" : "status-bar"} aria-hidden="true">
+function StatusBar() {
+  return <div className="status-bar" aria-hidden="true">
     <span className="status-time">9:41</span>
     <span className="status-icons">
-      <svg viewBox="0 0 18 12" width="18" height="12" fill="currentColor">
-        <rect x="0" y="8" width="3" height="4" rx="1" />
-        <rect x="5" y="5.5" width="3" height="6.5" rx="1" />
-        <rect x="10" y="3" width="3" height="9" rx="1" />
-        <rect x="15" y="0" width="3" height="12" rx="1" />
+      <svg viewBox="0 0 15 11" width="15" height="11" fill="currentColor">
+        <rect x="0" y="7" width="2.5" height="4" rx="0.7" />
+        <rect x="4" y="5" width="2.5" height="6" rx="0.7" />
+        <rect x="8" y="2.5" width="2.5" height="8.5" rx="0.7" />
+        <rect x="12" y="0" width="2.5" height="11" rx="0.7" />
       </svg>
-      <svg viewBox="0 0 16 12" width="16" height="12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-        <path d="M1.5 4.2a9.5 9.5 0 0 1 13 0" />
-        <path d="M4 6.9a6 6 0 0 1 8 0" />
-        <circle cx="8" cy="10" r="1.2" fill="currentColor" stroke="none" />
+      <svg viewBox="0 0 16 12" width="14" height="11" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+        <path d="M1.5 4.2C5.2 1.1 10.8 1.1 14.5 4.2" />
+        <path d="M4.1 7C6.3 5.1 9.7 5.1 11.9 7" />
+        <circle cx="8" cy="10" r="1.1" fill="currentColor" stroke="none" />
       </svg>
-      <svg viewBox="0 0 27 12" width="27" height="12" fill="none">
-        <rect x=".75" y=".75" width="22" height="10.5" rx="3" stroke="currentColor" strokeWidth="1.2" opacity=".55" />
-        <rect x="2.5" y="2.5" width="18.5" height="7" rx="1.6" fill="currentColor" />
-        <path d="M24.8 4.2v3.6a1.9 1.9 0 0 0 0-3.6z" fill="currentColor" opacity=".55" />
+      <svg viewBox="0 0 24 12" width="22" height="11" fill="none">
+        <rect x="0.75" y="1.25" width="19.5" height="9.5" rx="2.5" stroke="currentColor" strokeWidth="1.4" />
+        <rect x="2.6" y="3.1" width="15.8" height="5.8" rx="1.2" fill="currentColor" />
+        <path d="M21.8 4.2V7.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
       </svg>
     </span>
   </div>;
@@ -123,62 +125,59 @@ function PortalHome({ onOpen }: { onOpen: OpenCheckIn }) {
     onOpen(value);
   }
 
-  return <>
+  return <div className="home">
+    <h1 className="greeting">Hi, Maribel</h1>
+
     <section className="urgent-alert" aria-labelledby="urgent-heading">
-      <span className="urgent-stripe" aria-hidden="true" />
-      <div className="urgent-body">
-        <div className="urgent-title">
-          <svg className="urgent-icon" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"
-            stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 3.5 2.8 19.5h18.4L12 3.5z" />
-            <path d="M12 10v4.2M12 17.2v.1" />
-          </svg>
-          <h2 id="urgent-heading">Urgent message from your care team</h2>
-        </div>
-        <p className="urgent-prompt">Please tell us how you are feeling right now.</p>
-        <button type="button" className="urgent-cta" disabled={opening} aria-busy={opening} onClick={openActiveCheckIn}>
-          {opening ? "Opening check-in..." : "Start Urgent Symptom Check"}
-        </button>
+      <div className="urgent-title">
+        <svg className="urgent-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="18" height="18"
+          fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7.5v5M12 16.2v.1" />
+        </svg>
+        <h2 id="urgent-heading">Urgent care team message</h2>
       </div>
+      <p className="urgent-prompt">Please tell us how you are feeling right now.</p>
+      <button type="button" className="urgent-cta" disabled={opening} aria-busy={opening} onClick={openActiveCheckIn}>
+        {opening ? "Opening check-in..." : "Start Urgent Symptom Check"}
+      </button>
     </section>
 
-    <section className="portal-band" aria-label="Portal shortcuts">
-      <div className="tile-grid">
-        {TILES.map(tile => <button type="button" key={tile.id} className="portal-tile"
-          disabled={opening && tile.target === "checkin"} onClick={() => {
-            if (tile.target === "checkin") void openActiveCheckIn();
-            else if (tile.target === "results") setNotice("New imaging results are under care team review.");
-            else setNotice(`${tile.label} details are available after opening your check-in.`);
-          }}>
-          <span className="tile-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <path d={tile.icon} />
-            </svg>
-            {tile.badge ? <span className="tile-badge" aria-label={`${tile.badge} unread`}>{tile.badge}</span> : null}
-          </span>
-          <span className="tile-label">{tile.label}</span>
-        </button>)}
-      </div>
+    <section className="tile-grid" aria-label="Portal shortcuts">
+      {TILES.map(tile => <button type="button" key={tile.id} className="portal-tile"
+        disabled={opening && tile.target === "checkin"} onClick={() => {
+          if (tile.target === "checkin") void openActiveCheckIn();
+          else if (tile.target === "results") setNotice("New imaging results are under care team review.");
+          else setNotice(`${tile.label} details are available after opening your check-in.`);
+        }}>
+        <span className="tile-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d={tile.icon} />
+          </svg>
+          {tile.badge ? <span className="tile-badge" aria-label={`${tile.badge} unread`}>{tile.badge}</span> : null}
+        </span>
+        <span className="tile-label">{tile.label}</span>
+      </button>)}
     </section>
 
     <section className="updates-feed" aria-labelledby="updates-heading">
       <h2 id="updates-heading" className="feed-title">Your Updates</h2>
       {notice && <p className="portal-notice" role="status">{notice}</p>}
-
       <article className="portal-card">
-        <div className="card-header">
-          <span className="avatar results" aria-hidden="true">TR</span>
-          <div>
-            <p className="card-sender">Test Results</p>
-            <p className="card-meta">Status update</p>
-          </div>
+        <span className="card-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d={RESULTS_ICON} />
+          </svg>
+        </span>
+        <div className="card-text">
+          <p className="card-sender">Test Results</p>
+          <p className="card-note">New imaging results are under care team review</p>
         </div>
-        <p className="card-note">New imaging results are under care team review</p>
       </article>
     </section>
 
     <section className="code-area" aria-label="Check-in code">
-      {!showCode && <button type="button" className="code-link" onClick={() => revealCode()}>Have a text-message code?</button>}
+      {!showCode && <button type="button" className="code-link" onClick={() => revealCode()}>Have a code?</button>}
       {showCode && <form className="code-entry" onSubmit={submitCode}>
         <label htmlFor="check-code">Check-in code</label>
         {codeMessage && <p id="check-code-message" className="code-message" role="alert">{codeMessage}</p>}
@@ -188,9 +187,7 @@ function PortalHome({ onOpen }: { onOpen: OpenCheckIn }) {
         <button className="secondary">Continue</button>
       </form>}
     </section>
-
-    <footer className="portal-footer"><p>Powered by Hilum</p></footer>
-  </>;
+  </div>;
 }
 
 function Enrollment({ token, initialData, config, onReplay }: { token: string; initialData?: CheckInData; config: Config; onReplay: () => void }) {
@@ -378,40 +375,37 @@ export default function App() {
   };
 
   const toggleLarge = () => { document.documentElement.classList.toggle("large-print", !large); setLarge(!large); };
-  const fontToggle = <button type="button" className="font-toggle" aria-label={large ? "Use standard print" : "Use large print"}
-    aria-pressed={large} onClick={toggleLarge}>Aa</button>;
 
   return <main data-testid="page-shell" className={isEmbedded ? "embedded-shell" : "phone-shell"}>
-    <StatusBar checkIn={!!token} />
-    <header className="portal-header">
-      {token ? <div className="app-bar sub-bar">
-        <button type="button" className="bar-pill" onClick={goHome}>Back</button>
-        <div className="bar-center">
-          <span className="avatar patient-avatar" aria-hidden="true">M</span>
-          <span className="bar-title">Care Check-In</span>
-        </div>
-        <div className="bar-actions">
-          {fontToggle}
-          <button type="button" className="bar-pill" onClick={goHome}>Close</button>
-        </div>
-      </div> : <div className="app-bar">
-        <div className="identity">
-          <span className="avatar patient-avatar" aria-hidden="true">M</span>
-          <span className="brand">
-            <HeaderMark />
-            <span className="bar-title">Patient Care Portal</span>
-          </span>
-        </div>
-        {fontToggle}
-      </div>}
+    <StatusBar />
+    <header className="app-bar portal-header">
+      <div className="bar-lead">
+        {token
+          ? <button type="button" className="bar-back" onClick={goHome}>
+              <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="18" height="18" fill="none"
+                stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M15 18l-6-6 6-6" />
+              </svg>
+              <span className="bar-back-label">Back</span>
+            </button>
+          : <HeaderMark />}
+        <span className="bar-title">{token ? "Care Check-In" : "Patient Care Portal"}</span>
+      </div>
+      <div className="bar-actions">
+        <button type="button" className="font-toggle" aria-label={large ? "Use standard print" : "Use large print"}
+          aria-pressed={large} onClick={toggleLarge}>Aa</button>
+        <span className="avatar patient-avatar" aria-hidden="true">M</span>
+      </div>
     </header>
     <div className="phone-scroll" ref={scrollArea}>
-      <div className="subhead">
-        <h1>{token ? "Patient check-in" : "Welcome, Maribel"}</h1>
-        {token && <p className="emergency-strip">Call 911 if you have an emergency.</p>}
-      </div>
       {token
-        ? <Enrollment key={token} token={token} initialData={initialData} config={config} onReplay={onReplay} />
+        ? <>
+            <div className="subhead">
+              <h1>Patient check-in</h1>
+              <p className="emergency-strip">Call 911 if you have an emergency.</p>
+            </div>
+            <Enrollment key={token} token={token} initialData={initialData} config={config} onReplay={onReplay} />
+          </>
         : <PortalHome onOpen={openCheckIn} />}
       <footer className="app-footer">
         <span className="badge synthetic">{SYNTHETIC_BADGE}</span>
