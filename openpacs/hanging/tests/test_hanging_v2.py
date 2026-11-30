@@ -79,6 +79,20 @@ def test_numeric_hu_guard_on_build_and_execution():
     assert vars(build.value) == vars(execute.value) == US_ERROR
 
 
+@pytest.mark.parametrize("preset", WINDOWS)
+def test_mri_rejects_named_ct_windows(preset):
+    with pytest.raises(ViewerCommandError) as caught:
+        resolve_window_preset(preset, modality="mr")
+    error = {"code": "INVALID_PARAMS", "message": "CT windows are unavailable on MRI", "retryable": False}
+    assert vars(caught.value) == error
+    assert interpret_utterance(f"{preset} window", "MR") == make_command_failure("setWindowPreset", **error)
+
+
+def test_mri_retains_series_and_numeric_voi():
+    assert resolve_window_preset("series_default", "MR", window_width=415, window_center=207) == (415, 207)
+    assert resolve_window_preset({"window_width": 90, "window_center": 30}, "MR") == (90, 30)
+
+
 @pytest.mark.parametrize(
     ("key", "rows", "columns", "scroll", "slots"),
     [
@@ -225,6 +239,7 @@ def test_prior_strictly_earlier_matching_and_patient_guard():
         ("pull up PE layout", None, "cta-pe", False),
         ("CTA PE", None, "cta-pe", False),
         ("abdominal CT with prior linked", "CT", "abdomen-ct-prior", True),
+        ("compare abdominal CT with prior", None, "abdomen-ct-prior", False),
         ("abdomen CT with prior unlinked", "CT", "abdomen-ct-prior", False),
         ("hang liver MRI multiphasic with prior", None, "liver-mri-multiphasic-prior", False),
         ("prior compare, VOI sync", "MR", "liver-mri-multiphasic-prior", True),
@@ -243,6 +258,13 @@ def test_interpreter_hanging_requests(text, modality, key, linked):
     [
         ("2 by 2", "setLayout", {"rows": 2, "columns": 2}),
         ("one by two", "setLayout", {"rows": 1, "columns": 2}),
+        ("2x2 layout", "setLayout", {"rows": 2, "columns": 2}),
+        ("layout 2x2", "setLayout", {"rows": 2, "columns": 2}),
+        ("1x2 layout", "setLayout", {"rows": 1, "columns": 2}),
+        ("side by side", "setLayout", {"rows": 1, "columns": 2}),
+        ("single view", "setLayout", {"rows": 1, "columns": 1}),
+        ("reset layout", "setLayout", {"rows": 1, "columns": 1}),
+        ("1x1 layout", "setLayout", {"rows": 1, "columns": 1}),
         ('Save hanging protocol as "My Layout"', "saveHangingProtocol",
          {"name": "My Layout", "scope": "user", "overwrite": False}),
     ],
@@ -264,6 +286,122 @@ def test_undo_and_unrecognized_utterances():
     validate_viewer_command(failure)
     assert failure["error"]["code"] == "INVALID_PARAMS"
     assert interpret_utterance("compare with prior", "US") is None
+
+
+@pytest.mark.parametrize(("phrase", "preset", "modality"), [
+    ("switch to lung window", "lung", "CT"), ("switch to lung", "lung", "CT"),
+    ("mediastinal window", "mediastinum", "CT"), ("soft tissue", "soft_tissue", "CT"),
+    ("reset window", "default", "MR"), ("default window", "default", "US"),
+])
+def test_natural_window_request(phrase, preset, modality):
+    command = interpret_utterance(phrase, modality)
+    assert command["command"] == "setWindowPreset"
+    assert command["params"] == {"preset": preset}
+
+
+@pytest.mark.parametrize("phrase", ["show prior comparison", "compare with prior", "prior compare"])
+def test_comparison_uses_modality_and_abdomen_context(phrase):
+    abdomen = [series(2, "Abdomen/pelvis with contrast", modality="CT")]
+    chest = [series(1, "CTPA axial 1 mm", modality="CT")]
+    assert interpret_utterance(phrase, "MR")["params"]["protocol"] == get_canonical_preset("liver-mri-multiphasic-prior")
+    ct = interpret_utterance(phrase, "CT", series_catalog=abdomen)
+    assert ct["params"]["protocol"] == get_canonical_preset("abdomen-ct-prior")
+    assert interpret_utterance(phrase, "CT", series_catalog=chest) is None
+    assert interpret_utterance(phrase, "CT") is None
+
+
+@pytest.fixture
+def a001():
+    return [
+        series(4, "R popliteal vein, compression"),
+        {"number": "2", "uid": "2.25.293490652033384329016656309892594439006",
+         "description": "R great saphenous junction, compression"},
+        series(1, "R common femoral vein, compression"),
+        series(3, "R femoral vein mid thigh, compression"),
+    ]
+
+
+@pytest.mark.parametrize(("phrase", "uid"), [
+    ("Open the R GSV images", "2.25.293490652033384329016656309892594439006"),
+    ("show gsv", "2.25.293490652033384329016656309892594439006"),
+    ("rt greater saphenous vein", "2.25.293490652033384329016656309892594439006"),
+    ("series 2", "2.25.293490652033384329016656309892594439006"),
+    ("Open the series 2", "2.25.293490652033384329016656309892594439006"),
+    ("Show right popliteal vein", "2.25.4"), ("pull up popliteal doppler", "2.25.4"),
+    ("show pop", "2.25.4"), ("Open mid thigh femoral vein", "2.25.3"),
+    ("show common femoral", "2.25.1"), ("show CFV", "2.25.1"),
+    ("show SFV", "2.25.3"), ("show FV", "2.25.3"),
+])
+def test_a001_selects_by_metadata_not_position(a001, phrase, uid):
+    for catalog in (a001, a001[::-1]):
+        command = interpret_utterance(phrase, "US", series_catalog=catalog)
+        assert command["command"] == "selectSeries"
+        assert command["params"] == {"series_instance_uid": uid}
+
+
+@pytest.mark.parametrize("phrase", [
+    "show left GSV", "lt pop", "bilat CFV", "SSV", "series 2 left GSV", "series 12", "show femoral vein",
+])
+def test_a001_declines_missing_contradictory_or_ambiguous_series(a001, phrase):
+    assert interpret_utterance(phrase, "US", series_catalog=a001) is None
+
+
+def test_gsv_requires_a_unique_side_and_series_number(a001):
+    catalog = [*a001, series(2, "LT GSV trunk")]
+    for phrase in ("show gsv", "series 2"):
+        assert interpret_utterance(phrase, series_catalog=catalog) is None
+    assert interpret_utterance("left greater saphenous", series_catalog=catalog)["params"] == {
+        "series_instance_uid": "2.25.2",
+    }
+
+
+def test_femoral_shorthand_does_not_select_an_artery():
+    catalog = [series(1, "R common femoral artery"), series(2, "R common femoral")]
+    assert interpret_utterance("show CFV", series_catalog=catalog)["params"] == {"series_instance_uid": "2.25.2"}
+    assert interpret_utterance("show FV", series_catalog=catalog) is None
+
+
+@pytest.mark.parametrize(("phrase", "description"), [
+    ("bil ssv", "Bilat small saphenous vein"), ("open pulmonary angiogram", "CTPA axial 1 mm"),
+    ("show CTPA", "CT pulmonary angiogram"),
+])
+def test_shorthand_matches_in_either_direction(phrase, description):
+    command = interpret_utterance(phrase, series_catalog=[series(12, description)])
+    assert command["params"] == {"series_instance_uid": "2.25.12"}
+
+
+@pytest.mark.parametrize(("phrase", "number"), [
+    ("show arterial phase", 7), ("portal phase", 8), ("delayed phase", 9),
+    ("series 2", 2), ("HASTE T2", None), ("TIRM", None), ("T1 FLASH", None), ("precontrast", None),
+])
+def test_d002_phase_selection_and_sequence_ambiguity(phrase, number):
+    catalog = [
+        series(5, "HASTE T2 (5)"), series(1, "HASTE T2 (1)"), series(2, "T1 FLASH (2)"),
+        series(3, "TIRM (fat-suppressed T2) (3)"), series(4, "TIRM (fat-suppressed T2) (4)"),
+        series(6, "T1 FLASH (6)"), series(9, "T1 FLASH delayed"), series(8, "T1 FLASH portal"),
+        series(7, "T1 FLASH arterial"), series(10, "T1 FLASH (10)"),
+    ]
+    command = interpret_utterance(phrase, "MR", series_catalog=catalog)
+    if number is None:
+        assert command is None
+    else:
+        assert command["command"] == "selectSeries"
+        assert command["params"] == {"series_instance_uid": f"2.25.{number}"}
+
+
+@pytest.mark.parametrize("phrase", ["HASTE T2", "T1 FLASH", "TIRM"])
+def test_unique_sequence_can_be_selected(phrase):
+    command = interpret_utterance(phrase, "MR", series_catalog=[series(5, f"{phrase} axial")])
+    assert command["command"] == "selectSeries"
+    assert command["params"] == {"series_instance_uid": "2.25.5"}
+
+
+@pytest.mark.parametrize("phrase", [
+    "show GSV?", "show clinical history", "anticoagulation", "allergy", "creatinine", "eGFR", "D-dimer",
+    "what is the lung window", "why was liver MRI ordered",
+])
+def test_chart_question_does_not_dispatch_even_with_matching_metadata(phrase):
+    assert interpret_utterance(phrase, series_catalog=[series(1, phrase)]) is None
 
 
 @pytest.mark.parametrize("use_file", [False, True])

@@ -149,6 +149,8 @@ def resolve_window_preset(
         if modality and modality.upper() == "US":
             raise ViewerCommandError("INVALID_PARAMS", _WINDOW_ERROR)
         if isinstance(preset, str):
+            if modality and modality.upper() == "MR":
+                raise ViewerCommandError("INVALID_PARAMS", "CT windows are unavailable on MRI", retryable=False)
             return CT_WINDOW_PRESETS[preset]
         width = _number(preset.get("window_width"))
         center = _number(preset.get("window_center"))
