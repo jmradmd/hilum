@@ -235,9 +235,21 @@ async def test_tampered_session_with_valid_relay_kid(world):
     assert result.status_code == 403
 
 
-async def test_peer_dicom_citation_in_replay_with_pending_preset(world):
+async def test_peer_dicom_citation_in_replay_with_pending_preset(world, tmp_path):
+    (tmp_path / "manifest.json").write_text(
+        json.dumps(
+            {
+                "version": "1.0.0",
+                "cassettes": [
+                    {"path": "cassettes/hero.dvt-pe.medication.json", "status": "pending", "sha256": None},
+                    {"path": "cassettes/hero.dvt-pe.imaging.json", "status": "pending", "sha256": None},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
     w = world
-    w.service.router = LLMRouter(mode="replay")
+    w.service.router = LLMRouter(mode="replay", replay_dir=tmp_path)
     w.image_citation = {"sop_instance_uid": "2.25.1111", "frame": 4}
     meds = await ask(w, COPY["judge_presets"]["Medication"])
     assert meds.status_code == 200 and meds.json()["cited_refs"] == MED_REFS
