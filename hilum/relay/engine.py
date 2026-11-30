@@ -170,7 +170,7 @@ class Engine:
             (self.tid, pid, audience, obj["sequence"]),
         )
         self.c.execute("INSERT INTO message_nonces VALUES (%s,%s)", (self.tid, obj["nonce"]))
-        return {"message_id": mid, "relay_seq": number, "audit_hash": stamp, "duplicate": False}
+        return {"thread_id": self.tid, "message_id": mid, "relay_seq": number, "audit_hash": stamp, "duplicate": False}
 
     def submit(self, obj):
         validate("thread-message", obj)
@@ -399,10 +399,15 @@ class Engine:
         self.open_gate(kind, target, digest)
 
     def approve(self, body):
+        allowed = (
+            ("OPEN", "APPROVED")
+            if body["gate_type"] == "order_draft" and body["decision"] == "approved"
+            else ("OPEN",)
+        )
         gate = self.c.execute(
             """SELECT * FROM open_gates WHERE thread_id=%s AND gate_type=%s
-                                 AND target_id=%s AND status='OPEN' AND subject_hash=%s""",
-            (self.tid, body["gate_type"], body["target_id"], body["subject_hash"]),
+                                 AND target_id=%s AND status=ANY(%s) AND subject_hash=%s""",
+            (self.tid, body["gate_type"], body["target_id"], list(allowed), body["subject_hash"]),
         ).fetchone()
         if not gate:
             subject_changed()
@@ -414,11 +419,12 @@ class Engine:
                 "fhir_version_ref" in body and body["fhir_version_ref"] != draft["body"].get("fhir_draft_ref")
             ):
                 subject_changed()
-        self.c.execute(
-            "UPDATE open_gates SET status=%s,updated_at=now() WHERE gate_id=%s",
-            (body["decision"].upper(), gate["gate_id"]),
-        )
-        self.log("gate_resolved", note=gate["gate_id"])
+        if gate["status"] == "OPEN":
+            self.c.execute(
+                "UPDATE open_gates SET status=%s,updated_at=now() WHERE gate_id=%s",
+                (body["decision"].upper(), gate["gate_id"]),
+            )
+            self.log("gate_resolved", note=gate["gate_id"])
 
     def check_instruction(self, body):
         digest = subject_hash({k: v for k, v in body.items() if k != "subject_hash"})
