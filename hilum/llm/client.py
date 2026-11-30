@@ -39,14 +39,22 @@ class LLMRouter:
         self._observed = {}
         self._client = http_client
         self._local = (os.getenv("LOCAL_LLM_PROVIDER", "ollama"), os.getenv("LOCAL_LLM_MODEL", "qwen2.5:3b"))
-        self._live = (os.getenv("LIVE_LLM_PROVIDER", "openai"), os.getenv("LIVE_LLM_MODEL", "gpt-6.2-astra"))
+        env_prov = os.getenv("LIVE_LLM_PROVIDER", "").strip()
+        env_model = os.getenv("LIVE_LLM_MODEL", "").strip()
+        if not env_prov and not os.getenv("OPENAI_API_KEY", "").strip() and os.getenv("ANTHROPIC_API_KEY", "").strip():
+            default_prov, default_model = "anthropic", "claude-sonnet-4-6"
+        else:
+            default_prov = env_prov or "openai"
+            default_model = "claude-sonnet-4-6" if default_prov == "anthropic" else "gpt-6.2-sol"
+        self._live = (default_prov, env_model or default_model)
         self.provider, self.model = self._local if self.mode == "local" else self._live
         self.reasoning_effort = os.getenv("LLM_REASONING_EFFORT", "low")
-        self.service_tier = os.getenv("LLM_SERVICE_TIER", "ultrafast")
+        self.service_tier = os.getenv("LLM_SERVICE_TIER", "default")
 
     def list_models(self):
         choices = dict.fromkeys([self._live, self._local, ("openai", "gpt-6.2-sol"),
-                                 ("openai", "gpt-6.2-astra"), (self.provider, self.model)])
+                                 ("openai", "gpt-6.2-astra"), ("anthropic", "claude-sonnet-4-6"),
+                                 (self.provider, self.model)])
         allowed = parse_allowed_providers()
         return [{"provider": p, "model": m, "mode": self.mode,
                  "selected": (p, m) == (self.provider, self.model),

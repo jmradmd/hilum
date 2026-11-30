@@ -77,7 +77,7 @@ async def test_provider_tool_round_trip(provider, google_alias, monkeypatch):
             data = {"model": "actual-version", "content": [part if first else {"type": "text", "text": "done"}]}
         else:
             if provider == "openai":
-                assert payload["reasoning_effort"] == "low" and payload["service_tier"] == "ultrafast"
+                assert payload["reasoning_effort"] == "low" and payload["service_tier"] == "default"
             else:
                 assert "service_tier" not in payload and "reasoning_effort" not in payload
             part = {"id": CALL_ID, "type": "function", "function": {"name": "chart", "arguments": '{"n": 1}'}}
@@ -212,4 +212,22 @@ async def test_served_tier_and_model_are_provider_metadata(monkeypatch):
         await router.complete(LLMRequest([Message("user", "synthetic")]))
         selected = next(m for m in router.list_models() if m["selected"])
         assert selected["served_model"] == "served-version" and selected["service_tier"] == "default"
-        assert selected["requested_service_tier"] == "ultrafast"
+        assert selected["requested_service_tier"] == "default"
+
+
+def test_default_live_model_is_gpt_6_2_sol_low_standard_and_auto_selects_sonnet_when_only_anthropic_key(monkeypatch):
+    for key in ("LIVE_LLM_PROVIDER", "LIVE_LLM_MODEL", "LLM_REASONING_EFFORT", "LLM_SERVICE_TIER",
+                "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    router = LLMRouter(mode="live")
+    assert (router.provider, router.model) == ("openai", "gpt-6.2-sol")
+    assert router.reasoning_effort == "low"
+    assert router.service_tier == "default"
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-synthetic")
+    auto_ant = LLMRouter(mode="live")
+    assert (auto_ant.provider, auto_ant.model) == ("anthropic", "claude-sonnet-4-6")
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-proj-synthetic")
+    auto_oai = LLMRouter(mode="live")
+    assert (auto_oai.provider, auto_oai.model) == ("openai", "gpt-6.2-sol")
