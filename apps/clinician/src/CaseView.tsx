@@ -39,6 +39,8 @@ import { ReadbackCard } from "./ReadbackCard";
 import { Questions } from "./Questions";
 import { useFeed, useThreadSocket } from "./sync";
 
+type CaseTab = "all" | "alert" | "assistant" | "action";
+
 function VerifiedReceipt({
   id,
   ack,
@@ -144,6 +146,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
   const feed = useFeed(load),
     chart = useFeed(loadContext);
   useThreadSocket(token, id, feed.refresh);
+  const [tab, setTab] = useState<CaseTab>("all");
   const [drawer, setDrawer] = useState<{ ref: string; detail?: string }>();
   const [processing, setProcessing] = useState(""),
     [error, setError] = useState("");
@@ -304,8 +307,14 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
       </section>
     );
   const name = hero ? "Maribel" : patientName(context?.patient?.name);
+  const dob = hero ? "1958-03-14" : (context?.patient?.dob ?? "Unavailable");
+  const mrn = hero ? "SYN-MRN-000001" : (context?.patient?.mrn ?? "Unavailable");
+  const showAlert = tab === "all" || tab === "alert";
+  const showAssistant = tab === "all" || tab === "assistant";
+  const showAction = tab === "all" || tab === "action";
+  const showReceipt = active && (showAlert || showAction);
   return (
-    <div className="case">
+    <div className="case" data-confirmed={confirmed ? "true" : "false"}>
       {feed.error && (
         <p className="error" role="alert">
           Case update unavailable. {feed.error}
@@ -316,12 +325,13 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
           No pending clinician tasks
         </div>
       )}
-      <section className="panel summary">
-        <div>
+      <section className="panel patient-context-card">
+        {active && <span className={"urgency-bar cat" + cat} aria-hidden="true" />}
+        <div className="patient-context-body">
           <div className="spread">
-            <h2>
+            <h2 className="patient-name">
               {name}
-              {hero && <small>68F</small>}
+              {hero && <small> · 68F</small>}
             </h2>
             {active && (
               <span className={"category cat" + cat}>
@@ -333,30 +343,65 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
             {hero ? "Maribel Rivera | Synthetic" : `${name} | Synthetic`}
             {thread.updated_at ? " · " + thread.updated_at.slice(11, 19) + " UTC" : ""}
           </p>
-          <dl className="demographics">
-            <dt>DOB</dt>
-            <dd>{hero ? "1958-03-14" : (context?.patient?.dob ?? "Unavailable")}</dd>
-            <dt>MRN</dt>
-            <dd>{hero ? "SYN-MRN-000001" : (context?.patient?.mrn ?? "Unavailable")}</dd>
-            <dt>Accession</dt>
-            <dd>{thread.accession}</dd>
-          </dl>
-          {finding?.body.summary && <h3>{readable(finding.body.summary)}</h3>}
-          {emergency && symptoms.length > 0 && (
-            <p className="symptoms">Reported symptoms · {symptoms.join(", ")}</p>
+          <p className="demographics-line">
+            <span>DOB {dob}</span>
+            <span aria-hidden="true">·</span>
+            <span>MRN {mrn}</span>
+            <span aria-hidden="true">·</span>
+            <span>{thread.accession}</span>
+          </p>
+          {!active && <p className="muted">Waiting on radiology. Nothing for you to do yet.</p>}
+          {thread.participants.some((p) => p.role === "patient") && link && (
+            <details className="qr-expander">
+              <summary>Patient QR &amp; check-in link</summary>
+              <div className="qr-expander-body">{link}</div>
+            </details>
           )}
-          {active ? (
+        </div>
+      </section>
+      {active && (
+        <div className="segmented-tabs" role="tablist" aria-label="Case sections">
+          {(
+            [
+              ["all", "All"],
+              ["alert", "Alert"],
+              ["assistant", "Assistant"],
+              ["action", "Action"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              className={"seg-tab" + (tab === key ? " active" : "")}
+              onClick={() => setTab(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {active && showAlert && (
+        <section className="panel alert-banner-card">
+          <span className={"urgency-bar cat" + cat} aria-hidden="true" />
+          <div className="alert-banner-body">
+            {finding?.body.summary ? (
+              <h3>{readable(finding.body.summary)}</h3>
+            ) : (
+              <h3>Critical clinical alert</h3>
+            )}
+            {emergency && symptoms.length > 0 && (
+              <p className="symptoms">Reported symptoms · {symptoms.join(", ")}</p>
+            )}
             <p className="muted">
               Escalation status · {timer}
               {needsAck && context?.due_at && " · Due " + context.due_at}
             </p>
-          ) : (
-            <p>Waiting on radiology. Nothing for you to do yet.</p>
-          )}
-        </div>
-        {thread.participants.some((p) => p.role === "patient") && link}
-      </section>
-      {active && (
+          </div>
+        </section>
+      )}
+      {showReceipt && (
         <section className="panel">
           <h2>Accountable receipt</h2>
           {needsAck && (
@@ -407,7 +452,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
           {error}
         </p>
       )}
-      {active && (
+      {active && showAssistant && (
         <Questions
           id={id}
           token={token}
@@ -417,7 +462,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
           open={(ref, detail) => setDrawer({ ref, detail })}
         />
       )}
-      {pe && (
+      {showAction && pe && (
         <div className="approval-grid">
           <section className="panel" data-testid={instructionId}>
             <h2>Emergency department instruction</h2>
@@ -484,10 +529,17 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
           </section>
         </div>
       )}
+      {tab === "action" && active && !pe && (
+        <section className="panel">
+          <p className="muted">No pending orders or patient instructions for this case.</p>
+        </section>
+      )}
       {processing && <p role="status">Submitting…</p>}
-      <button className="trace-trigger" onClick={() => setDrawer({ ref: "" })}>
-        Agent activity &amp; verification
-      </button>
+      {(tab === "all" || tab === "action") && (
+        <button className="trace-trigger" onClick={() => setDrawer({ ref: "" })}>
+          Agent activity &amp; verification
+        </button>
+      )}
       {drawer && (
         <AgentTraceDrawer
           id={id}

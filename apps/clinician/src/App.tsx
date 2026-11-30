@@ -17,6 +17,8 @@ import {
 import { CaseView } from "./CaseView";
 import { DirectoryView } from "./DirectoryView";
 import { NavigatorView } from "./NavigatorView";
+import { StageView } from "./StageView";
+import { PhoneStatusBar } from "./StatusBar";
 import { readable } from "./evidence";
 import { useFeed } from "./sync";
 
@@ -35,7 +37,8 @@ function Inbox({
 }) {
   const params = new URLSearchParams(location.search),
     accession = params.get("accession"),
-    requested = params.get("thread_id");
+    requested = params.get("thread_id"),
+    embedded = params.get("embed") === "1";
   const [selected, select] = useState(requested ?? ""),
     [creating, setCreating] = useState(false),
     [err, setErr] = useState("");
@@ -100,9 +103,12 @@ function Inbox({
     <>
       {accession && (
         <form className="lookup" action="/">
+          {embedded && <input type="hidden" name="embed" value="1" />}
           <label htmlFor="accession">Accession {readable(accession)}</label>
-          <input name="accession" id="accession" required defaultValue={accession} />
-          <button>Look up</button>
+          <div className="lookup-row">
+            <input name="accession" id="accession" required defaultValue={accession} />
+            <button className="primary">Look up</button>
+          </div>
         </form>
       )}
       {feed.error && (
@@ -119,7 +125,7 @@ function Inbox({
               : "Waiting on radiology. Nothing for you to do yet."}
           </p>
           {accession === heroAccession && !requested && canReceive(persona) && (
-            <button disabled={creating} onClick={openCase}>
+            <button className="primary" disabled={creating} onClick={openCase}>
               Open case
             </button>
           )}
@@ -149,14 +155,19 @@ function Inbox({
                   className={"inbox-card" + (current ? " active" : "")}
                   onClick={() => select(t.thread_id)}
                 >
-                  <span className="spread">
-                    <strong>{isHero(t) ? "Maribel Rivera | Synthetic" : `${t.accession} | Synthetic`}</strong>
-                    <span className={"category cat" + t.category}>
-                      Cat {t.category} · {t.category === 1 ? "Critical" : t.category === 2 ? "Urgent" : "Follow-up"}
+                  <span className={"urgency-bar cat" + t.category} aria-hidden="true" />
+                  <span className="inbox-card-body">
+                    <span className="spread">
+                      <strong className="inbox-patient">
+                        {isHero(t) ? "Maribel Rivera | Synthetic" : `${t.accession} | Synthetic`}
+                      </strong>
+                      <span className={"category cat" + t.category}>
+                        Cat {t.category} · {t.category === 1 ? "Critical" : t.category === 2 ? "Urgent" : "Follow-up"}
+                      </span>
                     </span>
-                  </span>
-                  <span className="metadata">
-                    {t.accession} · {t.updated_at ? t.updated_at.slice(11, 19) + " UTC" : "Active"}
+                    <span className="metadata">
+                      {t.accession} · {t.updated_at ? t.updated_at.slice(11, 19) + " UTC" : "Active"}
+                    </span>
                   </span>
                 </button>
               );
@@ -183,27 +194,27 @@ function Inbox({
 function NavIcon({ kind }: { kind: string }) {
   if (kind === "inbox")
     return (
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
         <path d="M4 5h16v14H4z" />
         <path d="M4 13h5l2 3h2l2-3h5" />
       </svg>
     );
   if (kind === "lookup")
     return (
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
         <circle cx="11" cy="11" r="7" />
         <path d="M20 20l-3.5-3.5" />
       </svg>
     );
   if (kind === "navigator")
     return (
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
         <path d="M9 11l3 3L22 4" />
         <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
       </svg>
     );
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
       <circle cx="9" cy="7" r="3" />
       <circle cx="17" cy="9" r="2.5" />
       <path d="M3 19c0-3 3-5 6-5s6 2 6 5" />
@@ -212,7 +223,15 @@ function NavIcon({ kind }: { kind: string }) {
   );
 }
 
-function Session({ persona, change }: { persona: Persona; change: (id: string) => void }) {
+function Session({
+  persona,
+  change,
+  embedded,
+}: {
+  persona: Persona;
+  change: (id: string) => void;
+  embedded: boolean;
+}) {
   const [token, setToken] = useState(""),
     [error, setError] = useState(""),
     [retry, setRetry] = useState(0);
@@ -247,21 +266,26 @@ function Session({ persona, change }: { persona: Persona; change: (id: string) =
       });
     return () => ctl.abort();
   }, [persona, retry]);
-  const view = new URLSearchParams(location.search).get("view");
-  const lookup = new URLSearchParams(location.search).has("accession");
+  const params = new URLSearchParams(location.search);
+  const view = params.get("view");
+  const lookup = params.has("accession");
   const title =
     view === "directory"
       ? "Agent Directory"
       : view === "navigator"
-        ? "Care Navigator Queue"
+        ? "Navigator"
         : lookup
-          ? "Level 0 Accession Lookup"
-          : "Clinician Inbox";
+          ? "Accession Lookup"
+          : "Clinical Inbox";
+  const withEmbed = (url: string) => {
+    if (!embedded) return url;
+    return url.includes("?") ? `${url}&embed=1` : `${url}?embed=1`;
+  };
   const nav: [string, string, string, string][] = [
-    ["Inbox", "/", "inbox", "Clinician Inbox"],
-    ["Level 0 Lookup", "/?accession=" + heroAccession, "lookup", "Level 0 Accession Lookup"],
-    ["Navigator", "/?view=navigator", "navigator", "Care Navigator Queue"],
-    ["Agents", "/?view=directory", "agents", "Agent Directory"],
+    ["Inbox", withEmbed("/"), "inbox", "Clinical Inbox"],
+    ["Level 0 Lookup", withEmbed("/?accession=" + heroAccession), "lookup", "Accession Lookup"],
+    ["Navigator", withEmbed("/?view=navigator"), "navigator", "Navigator"],
+    ["Agents", withEmbed("/?view=directory"), "agents", "Agent Directory"],
   ];
   const modeLoad = useCallback(
     async (signal: AbortSignal) => {
@@ -285,36 +309,25 @@ function Session({ persona, change }: { persona: Persona; change: (id: string) =
   const activeMode = chaos.data?.mode ?? config.DEMO_MODE;
   const chaosOffline = Boolean(chaos.data?.chaos || fallback);
   return (
-    <div data-testid="page-shell" className="shell">
-      <div
-        aria-label={[
-          SYNTHETIC_BADGE,
-          REGULATORY_NOTICE,
-          activeMode === "replay" ? REPLAY_BADGE : "",
-        ]
-          .filter(Boolean)
-          .join(". ")}
-      >
-        <RegulatoryBar
-          demoMode={activeMode}
-          chaosOffline={chaosOffline}
-          activeModel={model}
-        />
-      </div>
+    <div data-testid="page-shell" className={"shell" + (embedded ? " embedded" : "")}>
+      <PhoneStatusBar tone="teal" />
       <header className="mast">
-        <div className="brand">
-          <img src="/mark.svg" alt="" />
-          Clinician Inbox <span className="hilum-pill">Powered by Hilum Protocol</span>
+        <div className="mast-top">
+          <div className="brand">
+            <img src="/mark.svg" alt="" />
+            <h1 className="mast-title">{title}</h1>
+          </div>
         </div>
-        <label className="identity">
+        <div className="identity">
           <span>
-            Signed-in clinician:{" "}
+            Signed-in:{" "}
             <strong>
               {persona.name}
               {persona.credential ? ", " + persona.credential : ""}
             </strong>
           </span>
           <select
+            className="persona-select"
             aria-label="Clinical persona"
             value={persona.participant_id}
             onChange={(e) => change(e.target.value)}
@@ -326,21 +339,23 @@ function Session({ persona, change }: { persona: Persona; change: (id: string) =
               </option>
             ))}
           </select>
-        </label>
+        </div>
       </header>
-      <nav aria-label="Workspace">
-        {nav.map(([label, url, icon, pageTitle]) => (
-          <a href={url} key={label} aria-current={pageTitle === title ? "page" : undefined}>
-            <NavIcon kind={icon} />
-            <span>{label}</span>
-            {icon === "inbox" && unread > 0 && <b className="nav-count">{unread}</b>}
-          </a>
-        ))}
-      </nav>
-      <main>
-        <h1>{title}</h1>
+      <div
+        className="reg-wrap"
+        aria-label={[
+          SYNTHETIC_BADGE,
+          REGULATORY_NOTICE,
+          activeMode === "replay" ? REPLAY_BADGE : "",
+        ]
+          .filter(Boolean)
+          .join(". ")}
+      >
+        <RegulatoryBar demoMode={activeMode} chaosOffline={chaosOffline} activeModel={model} />
+      </div>
+      <main className="phone-main">
         {error && (
-          <p role="alert">
+          <p className="error" role="alert">
             {error} <button onClick={() => setRetry((n) => n + 1)}>Retry sign-in</button>
           </p>
         )}
@@ -359,19 +374,36 @@ function Session({ persona, change }: { persona: Persona; change: (id: string) =
               onUnreadCount={setUnread}
             />
           ))}
+        <footer className="quiet-footer">Hilum v1.1</footer>
       </main>
+      <nav aria-label="Workspace" className="bottom-nav">
+        {nav.map(([label, url, icon, pageTitle]) => (
+          <a href={url} key={label} aria-current={pageTitle === title ? "page" : undefined}>
+            <span className="nav-icon-wrap">
+              <NavIcon kind={icon} />
+              {icon === "inbox" && unread > 0 && <b className="nav-count">{unread}</b>}
+            </span>
+            <span className="nav-label">{label}</span>
+          </a>
+        ))}
+      </nav>
     </div>
   );
 }
 export default function App() {
+  const params = new URLSearchParams(location.search);
+  const isStage = location.pathname.startsWith("/stage") || params.get("view") === "stage";
+  const embedded = params.get("embed") === "1";
   const [id, setId] = useState(
     () => sessionStorage.getItem("daylight.persona") ?? personas[0].participant_id,
   );
+  if (isStage) return <StageView />;
   const active = personas.find((p) => p.participant_id === id) ?? personas[0];
   return (
     <Session
       key={id}
       persona={active}
+      embedded={embedded}
       change={(next) => {
         sessionStorage.setItem("daylight.persona", next);
         setId(next);
