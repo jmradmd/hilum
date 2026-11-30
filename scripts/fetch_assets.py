@@ -18,9 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CACHE = ROOT / ".cache"
 DICOM_CACHE = CACHE / "dicom-prepared"
 SEED_DIR = ROOT / "data" / "seed"
-DEFAULT_DICOM_SRC = Path(
-    "/Users/user/Desktop/Work/Projects/OpenPACS/pre-rsna-full-build/data/prepared"
-)
+SAMPLE_DIR = ROOT / "data" / "sample-study"
 CASE_D_STUDIES = {"d/mri-current", "d/mri-prior"}
 PHASE_LABELS = {7: "T1 FLASH arterial", 8: "T1 FLASH portal", 9: "T1 FLASH delayed"}
 WHISPER_CACHE = CACHE / "whisper"
@@ -196,8 +194,8 @@ def main() -> int:
         ),
     )
     parser.add_argument(
-        "--dicom-src", type=Path,
-        default=os.environ.get("OPENPACS_PREPARED_DICOM_SRC") or DEFAULT_DICOM_SRC,
+        "--dicom-src", type=Path, default=None,
+        help="Optional directory with prepared DICOM studies (or set OPENPACS_PREPARED_DICOM_SRC)",
     )
     parser.add_argument("--force", action="store_true", help="Re-copy existing DICOM files")
     parser.add_argument("--skip-dicom", action="store_true")
@@ -207,12 +205,25 @@ def main() -> int:
     dicom_status = whisper_status = "skipped"
     exit_code = 0
     if not args.skip_dicom:
-        try:
-            count, curated = fetch_dicom(args.dicom_src, args.force)
-            dicom_status = f"{count} instances, {curated} Case D phase-labeled"
-        except (OSError, ValueError) as exc:
+        env_src = os.environ.get("OPENPACS_PREPARED_DICOM_SRC", "").strip()
+        dicom_src = args.dicom_src or (Path(env_src) if env_src else None)
+        if dicom_src is not None:
+            try:
+                count, curated = fetch_dicom(dicom_src, args.force)
+                dicom_status = f"{count} instances, {curated} Case D phase-labeled"
+            except (OSError, ValueError) as exc:
+                dicom_status = "failed"
+                print(f"DICOM fetch failed: {exc}", file=sys.stderr)
+                exit_code = 1
+        elif DICOM_CACHE.is_dir() and any(DICOM_CACHE.rglob("*.dcm")):
+            cached = sum(1 for _ in DICOM_CACHE.rglob("*.dcm"))
+            dicom_status = f"cached ({cached} instances in .cache/dicom-prepared)"
+        elif SAMPLE_DIR.is_dir():
+            sample_count = len(dicom_files(SAMPLE_DIR.parent, SAMPLE_DIR.name))
+            dicom_status = f"bundled sample-study fallback ({sample_count} instances; set OPENPACS_PREPARED_DICOM_SRC for full cohort)"
+        else:
             dicom_status = "failed"
-            print(f"DICOM fetch failed: {exc}", file=sys.stderr)
+            print(f"No DICOM source configured and bundled {SAMPLE_DIR} is missing.", file=sys.stderr)
             exit_code = 1
     if not args.skip_whisper:
         try:
