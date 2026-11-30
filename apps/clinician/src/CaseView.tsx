@@ -13,6 +13,7 @@ import {
   keys,
   messages,
   part,
+  patientName,
   providerPath,
   reason,
   threadPath,
@@ -302,7 +303,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
         <p>{feed.error || "Waiting on radiology. Nothing for you to do yet."}</p>
       </section>
     );
-  const name = hero ? "Maribel" : readable(context?.patient?.name ?? "Patient");
+  const name = hero ? "Maribel" : patientName(context?.patient?.name);
   return (
     <div className="case">
       {feed.error && (
@@ -328,6 +329,10 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
               </span>
             )}
           </div>
+          <p className="context-strip">
+            {hero ? "Maribel Rivera | Synthetic" : `${name} | Synthetic`}
+            {thread.updated_at ? " · " + thread.updated_at.slice(11, 19) + " UTC" : ""}
+          </p>
           <dl className="demographics">
             <dt>DOB</dt>
             <dd>{hero ? "1958-03-14" : (context?.patient?.dob ?? "Unavailable")}</dd>

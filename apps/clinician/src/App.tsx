@@ -6,6 +6,7 @@ import {
   config,
   createHero,
   heroAccession,
+  isHero,
   list,
   part,
   personas,
@@ -14,76 +15,23 @@ import {
   type Thread,
 } from "./api";
 import { CaseView } from "./CaseView";
+import { DirectoryView } from "./DirectoryView";
+import { NavigatorView } from "./NavigatorView";
 import { readable } from "./evidence";
 import { useFeed } from "./sync";
 
-function OtherView({ directory, token }: { directory: boolean; token: string }) {
-  const load = useCallback(
-    async (signal: AbortSignal) => {
-      type Row = {
-        role?: string;
-        kid?: string;
-        agent_id?: string;
-        accession?: string;
-        thread_id?: string;
-        status?: string;
-      };
-      const result = await api<unknown>(
-        directory ? "/v1/directory/agents" : "/nav/v1/queue",
-        token,
-        undefined,
-        signal,
-      );
-      return list<Row>(result, directory ? "agents" : "queue", "items");
-    },
-    [directory, token],
-  );
-  const { data, error } = useFeed(load, 7000);
-  if (error)
-    return (
-      <section className="panel" role="status">
-        {directory ? "Agent directory unavailable." : "Care Navigator Queue is offline."}
-      </section>
-    );
-  if (!data) return <p role="status">Loading…</p>;
-  if (!data.length)
-    return (
-      <section className="panel">
-        {directory ? "No registered agents." : "No cases awaiting navigation."}
-      </section>
-    );
-  return (
-    <div className="cards">
-      {data.map((r, i) => (
-        <article className="panel" key={r.agent_id ?? r.thread_id ?? i}>
-          {directory ? (
-            <>
-              <h2>{readable((r.role ?? "Care team").replaceAll("_", " "))}</h2>
-              <p>Ed25519 key</p>
-              <code>{r.kid ?? "Unavailable"}</code>
-            </>
-          ) : (
-            <>
-              <h2>{readable(r.accession ?? "Case")}</h2>
-              <p>{readable(r.status ?? "")}</p>
-              {r.thread_id && <a href={"/?thread_id=" + part(r.thread_id)}>View case</a>}
-            </>
-          )}
-        </article>
-      ))}
-    </div>
-  );
-}
 function Inbox({
   token,
   persona,
   offline,
   onProvenance,
+  onUnreadCount,
 }: {
   token: string;
   persona: Persona;
   offline: boolean;
   onProvenance: (model?: string, fallback?: boolean) => void;
+  onUnreadCount: (count: number) => void;
 }) {
   const params = new URLSearchParams(location.search),
     accession = params.get("accession"),
@@ -126,6 +74,10 @@ function Inbox({
   const feed = useFeed(load);
   const threads = feed.data ?? [],
     thread = threads.find((t) => t.thread_id === selected) ?? threads[0];
+  useEffect(() => {
+    const actionable = threads.filter((t) => t.state !== "CLOSED").length;
+    onUnreadCount(actionable);
+  }, [threads, onUnreadCount]);
   async function openCase() {
     setCreating(true);
     setErr("");
@@ -175,16 +127,42 @@ function Inbox({
         </section>
       )}
       {threads.length > 1 && (
-        <label className="case-picker">
-          Case{" "}
-          <select value={thread?.thread_id} onChange={(e) => select(e.target.value)}>
-            {threads.map((t) => (
-              <option key={t.thread_id} value={t.thread_id}>
-                {t.accession} · Category {t.category} · {t.thread_id.slice(0, 8)}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="inbox-switcher">
+          <label className="case-picker">
+            Case{" "}
+            <select value={thread?.thread_id} onChange={(e) => select(e.target.value)}>
+              {threads.map((t) => (
+                <option key={t.thread_id} value={t.thread_id}>
+                  {t.accession} · Category {t.category} · {t.thread_id.slice(0, 8)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="inbasket-list" role="list" aria-label="Active clinical messages">
+            {threads.slice(0, 4).map((t) => {
+              const current = t.thread_id === thread?.thread_id;
+              return (
+                <button
+                  key={t.thread_id}
+                  type="button"
+                  role="listitem"
+                  className={"inbasket-card" + (current ? " active" : "")}
+                  onClick={() => select(t.thread_id)}
+                >
+                  <span className="spread">
+                    <strong>{isHero(t) ? "Maribel Rivera | Synthetic" : `${t.accession} | Synthetic`}</strong>
+                    <span className={"category cat" + t.category}>
+                      Cat {t.category} · {t.category === 1 ? "Critical" : t.category === 2 ? "Urgent" : "Follow-up"}
+                    </span>
+                  </span>
+                  <span className="metadata">
+                    {t.accession} · {t.updated_at ? t.updated_at.slice(11, 19) + " UTC" : "Active"}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
       )}
       {thread && (
         <CaseView
@@ -201,12 +179,46 @@ function Inbox({
     </>
   );
 }
+
+function NavIcon({ kind }: { kind: string }) {
+  if (kind === "inbox")
+    return (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+        <path d="M4 5h16v14H4z" />
+        <path d="M4 13h5l2 3h2l2-3h5" />
+      </svg>
+    );
+  if (kind === "lookup")
+    return (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+        <circle cx="11" cy="11" r="7" />
+        <path d="M20 20l-3.5-3.5" />
+      </svg>
+    );
+  if (kind === "navigator")
+    return (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+        <path d="M9 11l3 3L22 4" />
+        <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+      </svg>
+    );
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <circle cx="9" cy="7" r="3" />
+      <circle cx="17" cy="9" r="2.5" />
+      <path d="M3 19c0-3 3-5 6-5s6 2 6 5" />
+      <path d="M15 19c0-2 2-3.5 4.5-3.5S22 17 22 19" />
+    </svg>
+  );
+}
+
 function Session({ persona, change }: { persona: Persona; change: (id: string) => void }) {
   const [token, setToken] = useState(""),
     [error, setError] = useState(""),
     [retry, setRetry] = useState(0);
   const [model, setModel] = useState("");
   const [fallback, setFallback] = useState(false);
+  const [unread, setUnread] = useState(0);
   const reportProvenance = useCallback((name?: string, deterministic?: boolean) => {
     if (name) setModel(readable(name));
     if (deterministic !== undefined) setFallback(deterministic);
@@ -244,12 +256,12 @@ function Session({ persona, change }: { persona: Persona; change: (id: string) =
         ? "Care Navigator Queue"
         : lookup
           ? "Level 0 Accession Lookup"
-          : "Provider Inbox";
-  const nav = [
-    ["Provider Inbox", "/"],
-    ["Level 0 Accession Lookup", "/?accession=" + heroAccession],
-    ["Care Navigator Queue", "/?view=navigator"],
-    ["Agent Directory", "/?view=directory"],
+          : "Clinician In Basket";
+  const nav: [string, string, string, string][] = [
+    ["In Basket", "/", "inbox", "Clinician In Basket"],
+    ["Level 0 Lookup", "/?accession=" + heroAccession, "lookup", "Level 0 Accession Lookup"],
+    ["Navigator", "/?view=navigator", "navigator", "Care Navigator Queue"],
+    ["Agents", "/?view=directory", "agents", "Agent Directory"],
   ];
   const modeLoad = useCallback(
     async (signal: AbortSignal) => {
@@ -292,7 +304,7 @@ function Session({ persona, change }: { persona: Persona; change: (id: string) =
       <header className="mast">
         <div className="brand">
           <img src="/mark.svg" alt="" />
-          Daylight <span>Clinician workspace</span>
+          Clinician In Basket <span className="hilum-pill">Powered by Hilum Protocol</span>
         </div>
         <label className="identity">
           <span>
@@ -317,9 +329,11 @@ function Session({ persona, change }: { persona: Persona; change: (id: string) =
         </label>
       </header>
       <nav aria-label="Workspace">
-        {nav.map(([label, url]) => (
-          <a href={url} key={label} aria-current={label === title ? "page" : undefined}>
-            {label}
+        {nav.map(([label, url, icon, pageTitle]) => (
+          <a href={url} key={label} aria-current={pageTitle === title ? "page" : undefined}>
+            <NavIcon kind={icon} />
+            <span>{label}</span>
+            {icon === "inbox" && unread > 0 && <b className="nav-count">{unread}</b>}
           </a>
         ))}
       </nav>
@@ -332,14 +346,17 @@ function Session({ persona, change }: { persona: Persona; change: (id: string) =
         )}
         {!token && !error && <p role="status">Signing in...</p>}
         {token &&
-          (view === "navigator" || view === "directory" ? (
-            <OtherView directory={view === "directory"} token={token} />
+          (view === "navigator" ? (
+            <NavigatorView token={token} persona={persona} onSwitchPersona={change} />
+          ) : view === "directory" ? (
+            <DirectoryView token={token} persona={persona} />
           ) : (
             <Inbox
               token={token}
               persona={persona}
               offline={chaosOffline}
               onProvenance={reportProvenance}
+              onUnreadCount={setUnread}
             />
           ))}
       </main>

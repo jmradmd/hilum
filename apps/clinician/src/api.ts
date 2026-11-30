@@ -1,4 +1,5 @@
 import type { Ed25519PublicJwk, SignedEnvelopeLike } from "../../shared";
+import { readable } from "./evidence";
 
 type Config = { APP_PROFILE: string; DEMO_MODE: string; PUBLIC_PATIENT_BASE_URL: string };
 declare global {
@@ -42,6 +43,12 @@ export const personas: Persona[] = [
     name: "Taylor Brooks",
     may_acknowledge: false,
   },
+  {
+    role: "technologist",
+    participant_id: "demo-technologist",
+    name: "Morgan Diaz",
+    may_acknowledge: false,
+  },
 ];
 export function canReceive(p: Persona) {
   return (
@@ -49,6 +56,24 @@ export function canReceive(p: Persona) {
     ["ordering_provider", "covering_provider"].includes(p.role) &&
     Boolean(p.name && p.credential && ["MD", "DO", "PA", "NP"].includes(p.credential))
   );
+}
+export function patientName(raw: unknown): string {
+  if (typeof raw === "string" && raw.trim()) return readable(raw.trim());
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof first === "string" && first.trim()) return readable(first.trim());
+  if (first && typeof first === "object") {
+    const entry = first as { text?: unknown; given?: unknown; family?: unknown };
+    if (typeof entry.text === "string" && entry.text.trim()) return readable(entry.text.trim());
+    const given = Array.isArray(entry.given)
+      ? entry.given.filter((g): g is string => typeof g === "string" && g.trim().length > 0).join(" ")
+      : typeof entry.given === "string"
+        ? entry.given.trim()
+        : "";
+    const family = typeof entry.family === "string" ? entry.family.trim() : "";
+    const joined = [given, family].filter(Boolean).join(" ");
+    if (joined) return readable(joined);
+  }
+  return "Patient";
 }
 
 export class RequestFailure extends Error {
@@ -139,6 +164,10 @@ export interface Message extends SignedEnvelopeLike {
     category?: 1 | 2 | 3;
     code?: string;
     summary?: string;
+    barriers?: string[];
+    details?: string | Record<string, string | number | boolean>;
+    possible_red_flag?: boolean;
+    to_role?: string;
     selected_option_id?: string;
     selected_option_ids?: string[];
     trigger_message_id?: string;
@@ -169,7 +198,7 @@ export interface EhrOrder {
   subject?: { reference: string };
 }
 export interface Context {
-  patient?: { name?: string; dob?: string; mrn?: string };
+  patient?: { name?: unknown; dob?: string; mrn?: string };
   enrollment_token?: string;
   patient_link?: string;
   llm_chaos_offline?: boolean;
@@ -216,6 +245,40 @@ export const keys = (token: string, signal?: AbortSignal) =>
 export const part = encodeURIComponent;
 export const providerPath = (id: string) => "/pr/v1/threads/" + part(id);
 export const threadPath = (id: string) => "/v1/threads/" + part(id);
+export const milestoneActions = {
+  appointment_booked: "Book appointment",
+  arrived: "Mark arrived",
+  exam_started: "Start exam",
+  exam_completed: "Complete exam",
+  no_show: "Record no-show",
+} as const;
+export type Milestone = keyof typeof milestoneActions;
+export function acceptHandoff(token: string, id: string) {
+  return api("/nav/v1/threads/" + part(id) + "/handoff-accept", token, {
+    idempotency_key: `handoff:${id}:${crypto.randomUUID()}`,
+  });
+}
+export function postMilestone(token: string, id: string, code: Milestone) {
+  return api<{ scan_complete_emitted?: boolean; notice?: { item_id?: string } | null }>(
+    "/nav/v1/threads/" + part(id) + "/status",
+    token,
+    {
+      code,
+      idempotency_key: `status:${id}:${code}:${crypto.randomUUID()}`,
+    },
+  );
+}
+export function navigatorUnavailable(error: unknown) {
+  return error instanceof RequestFailure && [404, 502, 503].includes(error.status);
+}
+export function navigatorReadOffline(error: unknown) {
+  return (
+    navigatorUnavailable(error) ||
+    (error instanceof RequestFailure && error.status === 504) ||
+    error instanceof TypeError ||
+    (error instanceof DOMException && error.name === "TimeoutError")
+  );
+}
 export function list<T>(payload: unknown, ...fields: string[]): T[] {
   if (Array.isArray(payload)) return payload;
   if (payload && typeof payload === "object") {
