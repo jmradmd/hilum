@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { CLINICAL_STRINGS, ORDER_CAUTIONS, SN_EMERGENCY_NOW } from '../../apps/shared/clinical-strings';
 import {
@@ -160,4 +161,61 @@ test('Level 0 separately approves the ED instruction and signs a version-bound C
   });
   expect(JSON.stringify(await json<unknown>(stale, 409))).toMatch(/"SUBJECT_CHANGED"/);
   expect(await readOrder(request, receipt.fhir_version_ref)).toEqual(order);
+});
+
+test('Adapters Gateway exposes fast health probes and 2-row CDS Hooks (<2s, <=140-char summaries)', async ({
+  request,
+}) => {
+  for (const healthPath of ['/health', '/healthz']) {
+    const start = performance.now();
+    const body = await json<{ ok: boolean }>(await request.get(`${env.adaptersUrl}${healthPath}`));
+    expect(body.ok).toBe(true);
+    expect(performance.now() - start).toBeLessThan(100);
+  }
+
+  const discovery = await json<{ services: { id: string; hook: string }[] }>(
+    await request.get(`${env.adaptersUrl}/cds-services`),
+  );
+  const byId = Object.fromEntries(discovery.services.map((svc) => [svc.id, svc]));
+  expect(byId['hilum-patient-view']?.hook).toBe('patient-view');
+  expect(byId['hilum-order-sign']?.hook).toBe('order-sign');
+
+  const pvStart = performance.now();
+  const pv = await json<{ cards: { summary: string }[] }>(
+    await request.post(`${env.adaptersUrl}/cds-services/hilum-patient-view`, {
+      data: { hook: 'patient-view', hookInstance: randomUUID(), context: { patientId: 'syn-patient-casea' } },
+    }),
+  );
+  expect(performance.now() - pvStart).toBeLessThan(2_000);
+  expect(pv.cards.length).toBeGreaterThanOrEqual(1);
+  for (const card of pv.cards) expect(card.summary.length).toBeLessThanOrEqual(140);
+
+  const osStart = performance.now();
+  const orderSign = await json<{ cards: { summary: string }[] }>(
+    await request.post(`${env.adaptersUrl}/cds-services/hilum-order-sign`, {
+      data: {
+        hook: 'order-sign',
+        hookInstance: randomUUID(),
+        context: {
+          patientId: 'syn-patient-casea',
+          draftOrders: {
+            resourceType: 'Bundle',
+            type: 'collection',
+            entry: [{
+              resource: {
+                resourceType: 'ServiceRequest',
+                status: 'draft',
+                intent: 'proposal',
+                code: { coding: [{ system: 'http://loinc.org', code: '79077-4', display: 'CTA Pulmonary Arteries' }] },
+                subject: { reference: CASE_A.patientRef },
+              },
+            }],
+          },
+        },
+      },
+    }),
+  );
+  expect(performance.now() - osStart).toBeLessThan(2_000);
+  expect(orderSign.cards.length).toBeGreaterThanOrEqual(1);
+  for (const card of orderSign.cards) expect(card.summary.length).toBeLessThanOrEqual(140);
 });

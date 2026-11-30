@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test, { beforeEach, after } from "node:test";
 import { Window } from "happy-dom";
-import { OutboxQueue } from "../src/outbox.ts";
+import { optionKey, OutboxQueue, tokenFingerprint } from "../src/outbox.ts";
 
 const answer = { item_id: "pe.symptom_check", selected_option_id: "chest_pain", red_flag: true };
 const next = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -84,12 +85,17 @@ test("lockout suspends retries and rejected answers never acquire a receipt", as
   assert.equal(calls, 2);
 });
 
-test("free-text receipts remove the submitted prose from session storage", async t => {
+test("free-text receipts remove the submitted prose from session storage and hash link tokens", async t => {
   const outbox = queue(t, async () => new Response(null, { status: 204 }));
   const text = "I have a question about my visit";
+  const expectedHash = createHash("sha256").update("synthetic").digest("hex").slice(0, 16);
+  assert.equal(tokenFingerprint("synthetic"), expectedHash);
+  const key = optionKey("synthetic", "pe.symptom_check", "report-1");
+  assert.ok(key.startsWith(`pat:${expectedHash}:`) && !key.includes("synthetic"));
   outbox.start();
   outbox.enqueue({ type: "symptom_report", item_id: "pe.symptom_check", text }, "report-1");
   await next();
   assert.ok(outbox.allConfirmed);
-  assert.ok(!window.sessionStorage.getItem("patient-answers:v1:synthetic").includes(text));
+  assert.equal(window.sessionStorage.getItem("patient-answers:v1:synthetic"), null);
+  assert.ok(!window.sessionStorage.getItem(`patient-answers:v1:${expectedHash}`).includes(text));
 });

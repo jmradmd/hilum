@@ -32,6 +32,27 @@ export function reportedOptions(data: Record<string, unknown>): string[] {
   return [...new Set([...options, ...answers].filter((id): id is string => typeof id === "string"))];
 }
 
+export function pendingConfirmId(data: Record<string, unknown>): string | undefined {
+  let pending: string | undefined;
+  for (const envelope of messages(data)) {
+    const body = record(envelope.body);
+    if (envelope.type === "symptom_report" && body.possible_red_flag === true) {
+      pending = typeof envelope.message_id === "string" ? envelope.message_id : "report";
+    } else if (envelope.type === "question" && body.item_id === "pe.symptom_confirm") {
+      pending = typeof envelope.message_id === "string" ? envelope.message_id : "confirm";
+    } else if (envelope.type === "answer" && body.item_id === "pe.symptom_confirm") {
+      pending = undefined;
+    }
+  }
+  if (pending) return pending;
+  const activeItems = record(data.active_items);
+  const items = record(data.items);
+  if (activeItems["pe.symptom_confirm"] || items["pe.symptom_confirm"] || data.confirm_item) {
+    return "server";
+  }
+  return undefined;
+}
+
 export function deliveredText(value: unknown) {
   const envelope = record(value);
   if (!visibleToPatient(envelope) || envelope.discloses_result === true ||

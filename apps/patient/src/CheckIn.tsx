@@ -3,13 +3,14 @@ import { createPortal, flushSync } from "react-dom";
 import { CLINICAL_STRINGS, COMPANION_BANNERS, EMS_SUMMARY_CARD, PE_SYMPTOM_CHECK, SN_EMERGENCY_NOW } from "../../shared/clinical-strings";
 import { ContactText, SafeTelLink } from "./SafeTelLink";
 import type { Config } from "./config";
-import { buildEmsSummaryLines, CASE_A_FACTS } from "./emsCard";
-import { hasEmergency, notices, readReply, reportedOptions } from "./gateway";
+import { buildEmsSummaryLines, CASE_A_FACTS, record } from "./emsCard";
+import { hasEmergency, notices, pendingConfirmId, readReply, reportedOptions } from "./gateway";
 import { linkPath, optionKey, OutboxQueue } from "./outbox";
 import { isPatientText, screenFreeTextRedFlags } from "./safety";
 
 const confirmItem = CLINICAL_STRINGS.items["pe.symptom_confirm"];
 type Option = typeof PE_SYMPTOM_CHECK.options[number];
+type CompanionEntry = { question: string; answer: string };
 
 export function CheckIn({ token, config, data, onAccess, onEmergency }: {
   token: string; config: Config; data: Record<string, unknown>; onAccess: (status: number) => void; onEmergency: () => void;
@@ -25,7 +26,7 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
   const [expanded, setExpanded] = useState(false);
   const [report, setReport] = useState("");
   const [question, setQuestion] = useState("");
-  const [reply, setReply] = useState("");
+  const [companionHistory, setCompanionHistory] = useState<CompanionEntry[]>([]);
   const [asking, setAsking] = useState(false);
   const [questionError, setQuestionError] = useState("");
   const [networkOffline, setNetworkOffline] = useState(!navigator.onLine);
@@ -42,7 +43,11 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
     return card;
   });
   const emergency = localEmergency || hasEmergency(data);
-  const circuitBreakerOpen = localCircuit || emergency || serverPaused || data.circuit_breaker_open === true;
+  const serverConfirm = !emergency ? pendingConfirmId(data) : undefined;
+  const activeConfirm = emergency ? undefined
+    : confirm ?? (serverConfirm && !outbox.history.some(e => e.after === "server:" + serverConfirm)
+      ? "server:" + serverConfirm : undefined);
+  const circuitBreakerOpen = localCircuit || emergency || serverPaused || Boolean(serverConfirm) || data.circuit_breaker_open === true;
   const chaosOffline = data.chaos_offline === true || data.llm_chaos_offline === true || networkOffline || serverOffline;
   const delivered = notices(data);
   const closed = delivered.includes(CLINICAL_STRINGS.items["notice.thread_closed"].text)
@@ -67,7 +72,7 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
   }, [outbox, onAccess]);
 
   useEffect(() => {
-    if (!canAsk) { activeQuestion.current?.abort(); setReply(""); }
+    if (!canAsk) { activeQuestion.current?.abort(); setCompanionHistory([]); }
     return () => { activeQuestion.current?.abort(); };
   }, [canAsk]);
   useEffect(() => { if (emergency) onEmergency(); }, [emergency, onEmergency]);
@@ -83,7 +88,7 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
     // Prepare the card off-document at verification. The tap only attaches it.
     if (!urgentCard.isConnected) cardSlot.current?.append(urgentCard);
     activeQuestion.current?.abort();
-    flushSync(() => { setLocalEmergency(true); setLocalCircuit(true); setAfterText(""); });
+    flushSync(() => { setLocalEmergency(true); setLocalCircuit(true); setAfterText(""); setCompanionHistory([]); });
     if (!emergency) requestAnimationFrame(() => urgentCard.scrollIntoView({ block: "nearest" }));
   }
 
@@ -113,7 +118,7 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
     const id = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
     if (result.openCompanionCircuit) {
       activeQuestion.current?.abort();
-      flushSync(() => { setLocalCircuit(true); setConfirm(optionKey(token, "pe.symptom_check", id)); });
+      flushSync(() => { setLocalCircuit(true); setCompanionHistory([]); setConfirm(optionKey(token, "pe.symptom_check", id)); });
     }
     const key = outbox.enqueue({ item_id: "pe.symptom_check", type: "symptom_report", text,
       possible_red_flag: result.matched, matched_terms: result.matchedTerms }, id);
@@ -123,11 +128,11 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
   }
 
   function answerConfirm(option: typeof confirmItem.options[number]) {
-    if (!confirm) return;
+    if (!activeConfirm) return;
     if (option.red_flag) openEmergency();
-    const id = confirm.slice(confirm.lastIndexOf(":") + 1) + ":" + option.id;
+    const id = activeConfirm.slice(activeConfirm.lastIndexOf(":") + 1) + ":" + option.id;
     setLastSent(outbox.enqueue({ item_id: "pe.symptom_confirm", selected_option_id: option.id,
-      red_flag: option.red_flag }, id, confirm));
+      red_flag: option.red_flag }, id, activeConfirm));
     setAfterText(option.red_flag ? "" : confirmItem.after_text.no);
     const history = outbox.history;
     setConfirm(history.find(e => e.possible && !history.some(choice => choice.after === e.key))?.key);
@@ -140,18 +145,27 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
     if (screenFreeTextRedFlags(text).matched) { submitReport(text); setQuestion(""); return; }
     const controller = new AbortController();
     activeQuestion.current = controller;
-    setAsking(true); setQuestionError(""); setReply("");
+    setAsking(true); setQuestionError("");
     try {
       const res = await fetch(linkPath(token) + "/companion", { method: "POST", credentials: "include",
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: text }), signal: controller.signal });
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }), signal: controller.signal });
       if ([401, 423].includes(res.status)) return onAccess(res.status);
       const body = await readReply(res);
       if (controller.signal.aborted) return;
-      if (body.circuit_breaker_open === true) { setServerPaused(true); return; }
-      if (body.chaos_offline === true || res.status === 503) { setServerOffline(true); return; }
+      const errCode = record(body.error).code;
+      if (body.emergency === true || body.emergency_now === true) { openEmergency(); setServerPaused(true); setQuestion(""); return; }
+      if (body.circuit_breaker_open === true || body.possible_red_flag === true) {
+        setServerPaused(true); setCompanionHistory([]); setQuestion("");
+        if (body.confirm_item) setConfirm("server:companion");
+        return;
+      }
+      if (body.chaos_offline === true || body.llm_chaos_offline === true || res.status === 503 || errCode === "LLM_CHAOS_OFFLINE") {
+        setServerOffline(true); setCompanionHistory([]); return;
+      }
       if (res.status === 403) return onAccess(403);
-      if (!res.ok || body.discloses_result === true || !isPatientText(body.answer)) throw new Error();
-      setReply(body.answer);
+      const answerText = typeof body.answer === "string" ? body.answer : typeof body.reply === "string" ? body.reply : "";
+      if (!res.ok || body.discloses_result === true || !isPatientText(answerText)) throw new Error();
+      setCompanionHistory(previous => [...previous, { question: text, answer: answerText }]);
       setQuestion("");
     } catch {
       if (!controller.signal.aborted) setQuestionError("Your question could not be answered. Please try again.");
@@ -175,10 +189,10 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
       <button className="summary-toggle" aria-expanded={summary} onClick={() => setSummary(!summary)}>{EMS_SUMMARY_CARD.button_label}</button>
       {summary && <ul data-testid="ems-summary-card">{buildEmsSummaryLines(facts, selectedLabels, receipt).map(line => <li key={line}>{line}</li>)}</ul>}
     </>, urgentCard)}
-    {circuitBreakerOpen || chaosOffline ? <p className="assistant-status" role="status">
+    {circuitBreakerOpen || chaosOffline ? <p className="assistant-status" role="status" data-testid="companion-status">
       {circuitBreakerOpen ? COMPANION_BANNERS.paused_emergency : COMPANION_BANNERS.offline}</p> : null}
     {delivered.map(text => <section className="sheet" key={text}><ContactText text={text} config={config} /></section>)}
-    {confirm && <section className="sheet" aria-labelledby="confirm-prompt">
+    {activeConfirm && <section className="sheet" aria-labelledby="confirm-prompt">
       <h2 id="confirm-prompt">{confirmItem.prompt}</h2>
       {confirmItem.options.map(opt => <button className={opt.red_flag ? "primary" : "secondary"} key={opt.id}
         onClick={() => answerConfirm(opt)}>{opt.label}</button>)}
@@ -198,16 +212,23 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
         <textarea id="report" required value={report} onChange={e => setReport(e.target.value)} />
         <button className="secondary" disabled={!report.trim()}>Send to care team</button>
       </form>}
-      {sent && (afterText || !emergency && !confirm) && <p role="status">{afterText || "Response sent."}</p>}
+      {sent && (afterText || !emergency && !activeConfirm) && <p role="status">{afterText || "Response sent."}</p>}
       {lastSent && !sent && !emergency && <p role="status">Sending your response...</p>}
     </section>}
     {outbox.deliveryDelayed && !outbox.allConfirmed && <p role="status">Waiting for a connection. Keep this page open.</p>}
     {outbox.storageIssue && <p role="status">This browser could not save your check-in. Keep this page open.</p>}
     {outbox.rejected && <p role="alert">Your response could not be sent. <ContactText text={CLINICAL_STRINGS.items["notice.handoff_human"].text} config={config} /></p>}
-    {canAsk && <form className="sheet" onSubmit={ask}><label htmlFor="question">Questions about your visit?</label>
+    {canAsk && <form className="sheet" data-testid="companion-drawer" onSubmit={ask}>
+      <label htmlFor="question">Questions about your visit?</label>
+      <p className="companion-hint">Ask about parking, check-in, or what to expect at your visit. For urgent symptoms, use the checklist above or call 911.</p>
+      {companionHistory.length > 0 && <div className="companion-history" data-testid="companion-answer" role="status">
+        {companionHistory.map((item, idx) => <div className="companion-turn" key={idx}>
+          <p className="companion-q">{item.question}</p>
+          <p className="companion-a"><ContactText text={item.answer} config={config} /></p>
+        </div>)}
+      </div>}
       <textarea id="question" value={question} required onChange={e => setQuestion(e.target.value)} />
-      <button className="secondary" disabled={!question.trim() || asking}>Ask a question</button>
-      {reply && <p role="status"><ContactText text={reply} config={config} /></p>}
+      <button className="secondary" disabled={!question.trim() || asking}>{asking ? "Getting answer..." : "Ask a question"}</button>
       {questionError && <p role="alert">{questionError}</p>}
     </form>}
   </>;

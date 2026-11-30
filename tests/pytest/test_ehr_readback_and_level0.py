@@ -1,5 +1,8 @@
 import json
 import re
+import subprocess
+import sys
+from time import monotonic
 from uuid import uuid4
 
 import pytest
@@ -90,3 +93,74 @@ def test_order_approval_readback(client, sent_finding, service, auth, action, me
 @pytest.mark.live
 def test_level0_accession(expect_clinician_text, hero, core_library):
     expect_clinician_text(f"accession={hero['accession']}", [hero["accession"], core_library["synthetic_badge"]])
+
+
+@pytest.mark.live
+def test_adapters_health_and_cds_hooks_two_rows(client, service, sent_finding):
+    base = service("adapters")
+    for path in ("/health", "/healthz"):
+        start = monotonic()
+        body = json_response(client.get(base + path))
+        elapsed_ms = (monotonic() - start) * 1000
+        assert body["ok"] is True
+        assert elapsed_ms < 100, f"{path} took {elapsed_ms:.1f} ms (>= 100 ms)"
+
+    discovery = json_response(client.get(base + "/cds-services"))
+    service_ids = {s["id"]: s for s in discovery["services"]}
+    assert {"hilum-patient-view", "hilum-order-sign"} <= service_ids.keys()
+    assert service_ids["hilum-patient-view"]["hook"] == "patient-view"
+    assert service_ids["hilum-order-sign"]["hook"] == "order-sign"
+
+    pv_start = monotonic()
+    pv = json_response(client.post(base + "/cds-services/hilum-patient-view", json={
+        "hook": "patient-view",
+        "hookInstance": str(uuid4()),
+        "context": {"patientId": "syn-patient-casea"},
+    }))
+    assert monotonic() - pv_start < 2.0
+    assert isinstance(pv["cards"], list) and len(pv["cards"]) >= 1
+    for card in pv["cards"]:
+        assert len(card["summary"]) <= 140
+
+    os_start = monotonic()
+    os_resp = json_response(client.post(base + "/cds-services/hilum-order-sign", json={
+        "hook": "order-sign",
+        "hookInstance": str(uuid4()),
+        "context": {
+            "patientId": "syn-patient-casea",
+            "draftOrders": {
+                "resourceType": "Bundle",
+                "type": "collection",
+                "entry": [{
+                    "resource": {
+                        "resourceType": "ServiceRequest",
+                        "status": "draft",
+                        "intent": "proposal",
+                        "code": {"coding": [{"system": "http://loinc.org", "code": "79077-4", "display": "CTA Pulmonary Arteries"}]},
+                        "subject": {"reference": "Patient/syn-patient-casea"},
+                    }
+                }],
+            },
+        },
+    }))
+    assert monotonic() - os_start < 2.0
+    assert isinstance(os_resp["cards"], list) and len(os_resp["cards"]) >= 1
+    for card in os_resp["cards"]:
+        assert len(card["summary"]) <= 140
+
+
+@pytest.mark.live
+def test_siim_check_receipt(repo_root, test_env):
+    script = repo_root / "scripts/siim_reseed.py"
+    if not script.is_file():
+        pytest.skip("SIIM reseed script not yet installed")
+    result = subprocess.run([sys.executable, "-B", str(script), "--check"], cwd=repo_root,
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, f"siim_reseed --check failed: {result.stderr or result.stdout}"
+    receipt_path = repo_root / ".siim-reseed-receipt.json"
+    assert receipt_path.is_file(), "Expected .siim-reseed-receipt.json after siim-check"
+    receipt = json.loads(receipt_path.read_text())
+    if test_env.get("SIIM_API_KEY", "").strip():
+        assert receipt["status"] in {"OK", "ALREADY_SEEDED"}
+    else:
+        assert receipt["status"] == "SKIPPED_NO_KEY"
