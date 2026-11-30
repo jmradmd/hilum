@@ -60,7 +60,7 @@ jobs:
             --branch "$BRANCH" --base "$base" --head HEAD --actor "$PR_AUTHOR" "${issue_args[@]}"
       - name: Install project and verify clinical strings
         run: |
-          python3 -m pip install .
+          python3 -m pip install . av
           python3 config/generate_clinical_strings.py --check
       - name: Check Wave 1 and 2 implementations
         if: startsWith(github.head_ref, 'wt/w1-') || startsWith(github.head_ref, 'wt/w2-')
