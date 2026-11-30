@@ -270,7 +270,7 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
     @app.middleware("http")
     async def private_link(request, call_next):
         response = await call_next(request)
-        if request.url.path.startswith("/p/v1/link/"):
+        if request.url.path.startswith(("/p/v1/link/", "/p/v1/demo/")):
             response.headers["Cache-Control"] = "no-store"
             response.headers["Referrer-Policy"] = "no-referrer"
         return response
@@ -338,6 +338,92 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
     async def health():
         return {"ok": True, "service": "patient-gateway", "contract_version": gateway.VERSION,
                 "demo_safe_dial": safe_dial, "app_profile": profile}
+
+    @app.post("/p/v1/demo/active-checkin")
+    async def demo_active_checkin(response: Response):
+        if profile not in {"demo", "test"}:
+            raise PatientError(404, "NOT_FOUND", "Not found")
+        demo_dob = date(1958, 3, 14)
+        if local is not None:
+            token, dob = local.demo_active_enrollment(demo_dob)
+            verified = local.redeem(token, dob)
+            session = verified["token"]
+        else:
+            clinical = await relay.request("POST", "/v1/dev/login", payload={
+                "role": "ordering_provider",
+                "participant_id": "demo-provider",
+                "actor_type": "human",
+                "actor_display": "Dr. Elena Rostova",
+                "actor_credential": "MD",
+            })
+            clinical_session = clinical["token"]
+            listed = await relay.request("GET", "/v1/threads?accession=SYN-ACC-A001", session=clinical_session)
+            candidates = [
+                thread for thread in listed.get("threads", [])
+                if thread.get("state") != "CLOSED" and thread.get("patient_ref") == "Patient/syn-patient-casea"
+            ]
+            candidates.sort(
+                key=lambda t: (t.get("updated_at") or t.get("created_at") or "", t.get("created_at") or ""),
+                reverse=True,
+            )
+            thread = candidates[0] if candidates else None
+            if thread is None:
+                thread = await relay.request("POST", "/v1/threads", session=clinical_session, payload={
+                    "scenario_id": "hero.dvt-pe",
+                    "accession": "SYN-ACC-A001",
+                    "category": 2,
+                    "patient_ref": "Patient/syn-patient-casea",
+                    "participants": [
+                        {"participant_id": "demo-radiologist", "actor_type": "human", "role": "radiologist"},
+                        {"participant_id": "demo-provider", "actor_type": "human", "role": "ordering_provider"},
+                        {"participant_id": "radiologist-agent", "actor_type": "agent", "role": "radiologist"},
+                        {"participant_id": "provider-agent", "actor_type": "agent", "role": "ordering_provider"},
+                        {"participant_id": "demo-navigator", "actor_type": "human", "role": "care_navigator"},
+                        {"participant_id": "navigator-agent", "actor_type": "agent", "role": "care_navigator"},
+                        {"participant_id": "pat-maribel", "actor_type": "human", "role": "patient"},
+                    ],
+                })
+            party_id = next(
+                (
+                    p["participant_id"]
+                    for p in thread.get("participants", [])
+                    if p.get("role") in PATIENT_ROLES and p.get("actor_type") == "human"
+                ),
+                "pat-maribel",
+            )
+            enrolled = await relay.request("POST", "/v1/enrollments", session=clinical_session, payload={
+                "thread_id": thread["thread_id"],
+                "party_id": party_id,
+                "dob": demo_dob.isoformat(),
+            })
+            token = enrolled["token"]
+            verified = await relay.redeem(token, demo_dob)
+            session = verified["token"]
+            if not relay.db_url:
+                with lock:
+                    bindings[digest(session)] = digest(token)
+        context = await get_context(token, session)
+        emergency, alerted, confirm, screened, symptoms, reports = _history(context["messages"])
+        safety = state(context, emergency=emergency, matches=screened)
+        active_items = items(emergency=emergency, confirm=confirm)
+        response.set_cookie(
+            SESSION_COOKIE, session, path=gateway.cookie_path_for_token(token),
+            secure=secure, samesite="lax", httponly=True, max_age=3600,
+        )
+        return {
+            **link_fields(), "ok": True, "token": token, "verified": True, "authenticated": True,
+            "thread_id": context["thread_id"],
+            "items": active_items,
+            "active_items": active_items,
+            "messages": context["messages"],
+            "chaos_offline": is_chaos_offline(context),
+            "circuit_breaker_open": safety["circuit_breaker_open"],
+            "companion_banner": safety["companion_banner"],
+            "emergency_triggered": emergency, "emergency_now": emergency,
+            "care_team_alerted": alerted, "selected_option_ids": sorted(symptoms),
+            "safety_net": {**gateway.get_emergency_item(library), "item_id": gateway.EMERGENCY} if emergency else None,
+            "ems_summary_card": card(context, symptoms, reports, alerted),
+        }
 
     @app.get("/p/v1/link/{token}")
     async def link(token: str, request: Request):

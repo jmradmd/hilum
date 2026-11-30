@@ -42,11 +42,29 @@ class LocalEnrollment:
 
 class LocalStore:
     def __init__(self, enrollments, library):
+        self._records = dict(enrollments)
         self.enrollments = {digest(token): record for token, record in enrollments.items()}
         self.library = library
         self.lock = Lock()
         self.sessions = {}
         self.signer = gateway.GatewaySigner(Ed25519PrivateKey.generate(), "patient-standalone")
+
+    def demo_active_enrollment(self, default_dob=date(1958, 3, 14)):
+        with self.lock:
+            for token, record in self._records.items():
+                if record.failed_attempts < 5:
+                    return token, record.dob
+            token = "demo-active"
+            if token in self._records:
+                token = f"demo-active-{uuid4().hex[:8]}"
+            record = LocalEnrollment(
+                default_dob,
+                patient_ref="Patient/syn-patient-casea",
+                accession="SYN-ACC-A001",
+            )
+            self._records[token] = record
+            self.enrollments[digest(token)] = record
+            return token, record.dob
 
     def redeem(self, token, dob):
         token_hash = digest(token)
