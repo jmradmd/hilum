@@ -99,7 +99,7 @@ def test_relay_private_seed_not_stored_in_relay_meta_and_second_cat1_reopens_gat
     proof1 = client.get(f"/ext/openpacs/v1/threads/{tid}/acknowledgment-identity/{first_ack['message_id']}", headers=provider)
     assert proof1.status_code == 200
 
-    # A 2nd Cat 1 finding reopens cat1_gate_open and invalidates stale prior Cat 1 proofs (#113.2).
+    # A 2nd Cat 1 finding reopens cat1_gate_open, resets state, blocks close, and invalidates stale prior Cat 1 proofs (#113.2/#119).
     ok(
         action(
             client,
@@ -112,3 +112,8 @@ def test_relay_private_seed_not_stored_in_relay_meta_and_second_cat1_reopens_gat
     )
     stale = client.get(f"/ext/openpacs/v1/threads/{tid}/acknowledgment-identity/{first_ack['message_id']}", headers=provider)
     assert stale.status_code == 409
+    error(action(client, tid, provider, type="close", body={"reason": "policy_closes_on_ack"}), 403, "NOT_PERMITTED")
+    # Even while a Cat 1 finding_ack is open, a patient red-flag still emits safety_net (#119).
+    ok(answer(client, tid, patient, "chest_pain"), 202)
+    msgs = ok(client.get(f"/v1/threads/{tid}/messages", headers=provider))["messages"]
+    assert sum(1 for m in msgs if m["envelope"]["type"] == "safety_net") == 2
