@@ -12,6 +12,8 @@ import httpx
 import yaml
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from jsonschema import ValidationError
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictBool
@@ -23,9 +25,9 @@ from hilum.llm.evidence import validator
 from .delivery import DeliveryTraces
 from .hanging import Hanging
 from .relay import Relay, RoleWorker, persistent_key
-from .report import dicom_sr
 from .skills import VettedSkillRegistry
 from .sources import GUIDELINES, ROOT, Sources, choose_image, guideline, identifiers, patient_of, ref_of
+from .sr_export import MeasurementInput, diagnostic_report, dicom_sr, study_context
 from .turns import Turns
 
 Bearer = Annotated[str | None, Header(alias="Authorization")]
@@ -73,6 +75,7 @@ class ReportRequest(Input):
     impression: str = ""
     accession: str | None = None
     include_dicom_sr: StrictBool = False
+    measurements: list[MeasurementInput] = Field(default_factory=list)
 
 
 class Chaos(Input):
@@ -255,10 +258,22 @@ def create_app(
             "guideline_id": gid,
         }
 
+    @app.exception_handler(RequestValidationError)
+    async def report_value_error(request: Request, exc: RequestValidationError):
+        if getattr(request.scope.get("route"), "name", None) == "report" and any(
+            error["loc"][:2] == ("body", "measurements") and error["loc"][-1] in {"value", "accepted"}
+            for error in exc.errors()
+        ):
+            return JSONResponse({"detail": "Measurements require a finite numeric value and boolean acceptance"}, 400)
+        return await request_validation_exception_handler(request, exc)
+
     @app.post("/r/v1/reports/{study_uid}/export")
     async def report(study_uid: StudyUID, req: ReportRequest | None = None, bearer: Bearer = None):
         req = req or ReportRequest()
+        if any(m.origin == "agent_proposed" and m.accepted is not True for m in req.measurements):
+            raise HTTPException(400, "Agent-proposed measurements require explicit human acceptance")
         statement = await state.relay.statement(study_uid, req, bearer, state.sources)
+        study = await study_context(state.sources, study_uid, req.accession, statement)
         result = {
             "study_instance_uid": study_uid,
             "accession": req.accession,
@@ -268,8 +283,9 @@ def create_app(
             "impression": req.impression,
             "communication_statement": statement,
         }
+        result["diagnostic_report"] = diagnostic_report(result, study)
         if req.include_dicom_sr:
-            result["dicom_sr"] = dicom_sr(result)
+            result["dicom_sr"] = dicom_sr(result, req.measurements)
         return result
 
     async def authorize_chaos(bearer: Bearer = None):
