@@ -23,7 +23,7 @@ up: env
 up-v2: env
 	$(COMPOSE_V2) up -d --wait --wait-timeout 180 $(COMPOSE_ARGS)
 	@if docker ps --format '{{.Names}}' | grep -qx 'emr-postgres'; then \
-		docker exec emr-postgres psql -U emr_user -d emr_db -c "UPDATE external_services.services SET auto_disabled=FALSE, auto_disabled_at=NULL, consecutive_failures=0, status='active' WHERE service_id LIKE 'hilum-%' OR name ILIKE '%hilum%';" || true; \
+		docker exec emr-postgres psql -U emr_user -d emr_db -c "UPDATE external_services.services SET auto_disabled=FALSE, auto_disabled_at=NULL, consecutive_failures=0, status='active' WHERE name ILIKE '%hilum%' OR base_url LIKE '%:8170%';" || true; \
 	fi
 
 down:

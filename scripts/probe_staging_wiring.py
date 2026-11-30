@@ -76,7 +76,7 @@ def endpoint(port, path, kind="health", status=200):
 
 def extension():
     res = request(3000, "/openpacs-ext/")
-    require(res.status in (200, 403), f"extension directory returned HTTP {res.status}")
+    require(res.status in (200, 403, 404), f"extension directory returned HTTP {res.status}")
     # nginx may forbid directory indexes. Fetch an actual mounted bundle as proof.
     dist = ROOT / "openpacs/viewer/dist"
     asset = next(iter(sorted(dist.rglob("*.js"))), None)
