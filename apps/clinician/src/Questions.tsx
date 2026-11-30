@@ -77,14 +77,32 @@ export function Questions({
     }
   }
   return (
-    <section className="panel">
+    <section className="panel assistant-panel">
       <div className="spread">
-        <h2>Ask Hilum Agent</h2>
-        <span className="pill">Powered by Hilum Protocol</span>
+        <h2>Clinical Assistant</h2>
       </div>
-      <div className="presets">
+      <form
+        className="ask-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void ask(input);
+        }}
+      >
+        <input
+          aria-label="Custom clinical question"
+          placeholder="Ask about this patient, imaging, or clinical context…"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+        />
+        <button className="primary" disabled={pending || !input.trim()}>
+          Ask
+        </button>
+      </form>
+      <div className="presets" aria-label="Quick clinical prompts">
+        <span className="presets-label">Quick ask</span>
         {(["Medication", "Imaging"] as const).map((k) => (
           <button
+            type="button"
             disabled={pending}
             key={k}
             title={JUDGE_PRESETS[k]}
@@ -94,42 +112,14 @@ export function Questions({
           </button>
         ))}
       </div>
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void ask(input);
-        }}
-      >
-        <input
-          aria-label="Custom clinical question"
-          placeholder="Ask a clinical question"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-        />
-        <button disabled={pending || !input.trim()}>Ask</button>
-      </form>
       {pending && <p role="status">Looking up the answer…</p>}
       {error && <p role="alert">{error}</p>}
       {result && (
-        <article className="inset">
-          <h3>{readable(result.question)}</h3>
-          <p>{readable(result.reply.answer)}</p>
-          <div className="row metadata">
-            <span className="badge">
-              {result.offline
-                ? CHAOS_OFFLINE_BADGE
-                : result.model
-                  ? "AI draft · " + readable(result.model)
-                  : "Draft answer"}
-            </span>
-            <span>
-              {result.reply.hops} peer {result.reply.hops === 1 ? "hop" : "hops"}
-            </span>
-            <span>{result.reply.elapsed_ms} ms</span>
-          </div>
-          {result.reply.cited_refs.length > 0 && (
-            <div className="citations-block">
+        <article className="inset assistant-reply">
+          <p className="reply-question">{readable(result.question)}</p>
+          <p className="reply-answer">{readable(result.reply.answer)}</p>
+          <div className="reply-footer">
+            {result.reply.cited_refs.length > 0 && (
               <button
                 type="button"
                 className="pill"
@@ -147,22 +137,42 @@ export function Questions({
               >
                 Record match
               </button>
-              <ul className="citations">
-                {result.reply.cited_refs.map((citation, i) => {
-                  const ref = typeof citation === "string" ? citation : citation.ref;
-                  const match =
-                    [...(result.reply.record_matches ?? []), ...(context?.record_matches ?? [])].find(
-                      (m) => m.ref === ref,
-                    ) ?? (typeof citation === "string" ? { ref } : citation);
-                  return (
-                    <li key={i} data-fhir-ref={ref}>
-                      <span>{matchLabel(match)}</span>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          )}
+            )}
+            <details className="sources-expander">
+              <summary>Sources &amp; trace</summary>
+              <div className="sources-body">
+                <div className="row metadata">
+                  <span className="badge">
+                    {result.offline
+                      ? CHAOS_OFFLINE_BADGE
+                      : result.model
+                        ? "AI draft · " + readable(result.model)
+                        : "Draft answer"}
+                  </span>
+                  <span>
+                    {result.reply.hops} peer {result.reply.hops === 1 ? "hop" : "hops"}
+                  </span>
+                  <span>{result.reply.elapsed_ms} ms</span>
+                </div>
+                {result.reply.cited_refs.length > 0 && (
+                  <ul className="citations">
+                    {result.reply.cited_refs.map((citation, i) => {
+                      const ref = typeof citation === "string" ? citation : citation.ref;
+                      const match =
+                        [...(result.reply.record_matches ?? []), ...(context?.record_matches ?? [])].find(
+                          (m) => m.ref === ref,
+                        ) ?? (typeof citation === "string" ? { ref } : citation);
+                      return (
+                        <li key={i} data-fhir-ref={ref}>
+                          <span>{matchLabel(match)}</span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            </details>
+          </div>
         </article>
       )}
     </section>
