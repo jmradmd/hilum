@@ -1,0 +1,156 @@
+{
+  "schema_version": 1,
+  "studies": [
+    {
+      "case": "A",
+      "path": "a/duplex",
+      "study_instance_uid": "2.25.106828933299230927860245623211830043018",
+      "patient_id": "SYN-MRN-000001",
+      "accession_number": "SYN-ACC-A001",
+      "modality": "US",
+      "instance_count": 4,
+      "fhir_imaging_study": "ImagingStudy/syn-img-a001"
+    },
+    {
+      "case": "A",
+      "path": "a/ctpa",
+      "study_instance_uid": "2.25.217428250297711885525422321936146339620",
+      "patient_id": "SYN-MRN-000001",
+      "accession_number": "SYN-ACC-A002",
+      "modality": "CT",
+      "instance_count": 189,
+      "fhir_imaging_study": "ImagingStudy/syn-img-a002",
+      "variant": "positive"
+    },
+    {
+      "case": "B",
+      "path": "b/ctpa",
+      "study_instance_uid": "2.25.193699809292390621605462878773911168288",
+      "patient_id": "SYN-MRN-000002",
+      "accession_number": "SYN-ACC-B001",
+      "modality": "CT",
+      "instance_count": 217,
+      "fhir_imaging_study": "ImagingStudy/syn-img-b001"
+    },
+    {
+      "case": "C",
+      "path": "c/ct-abdpelvis",
+      "study_instance_uid": "2.25.32816404978747237876866242326013674973",
+      "patient_id": "SYN-MRN-000003",
+      "accession_number": "SYN-ACC-C001",
+      "modality": "CT",
+      "instance_count": 180,
+      "fhir_imaging_study": "ImagingStudy/syn-img-c001"
+    },
+    {
+      "case": "D",
+      "path": "d/mri-current",
+      "study_instance_uid": "2.25.339812623941248221255554995207735409444",
+      "patient_id": "SYN-MRN-000004",
+      "accession_number": "SYN-ACC-D002",
+      "modality": "MR",
+      "instance_count": 195,
+      "fhir_imaging_study": "ImagingStudy/syn-img-d002"
+    },
+    {
+      "case": "D",
+      "path": "d/mri-prior",
+      "study_instance_uid": "2.25.200915425000762181826725873665946514083",
+      "patient_id": "SYN-MRN-000004",
+      "accession_number": "SYN-ACC-D001",
+      "modality": "MR",
+      "instance_count": 177,
+      "fhir_imaging_study": "ImagingStudy/syn-img-d001"
+    },
+    {
+      "case": "E",
+      "path": "e/ct-abdomen",
+      "study_instance_uid": "2.25.35343279030886602935352097281564743828",
+      "patient_id": "SYN-MRN-000005",
+      "accession_number": "SYN-ACC-E001",
+      "modality": "CT",
+      "instance_count": 54
+    }
+  ],
+  "alternate_studies": [
+    {
+      "case": "A",
+      "path": "a/ctpa-negative",
+      "study_instance_uid": "2.25.207688966528814841837461062334400288249",
+      "patient_id": "SYN-MRN-000001",
+      "accession_number": "SYN-ACC-A002",
+      "modality": "CT",
+      "instance_count": 139,
+      "variant": "negative",
+      "alternate_of": "a/ctpa"
+    }
+  ],
+  "cases": {
+    "A": {
+      "fhir_bundle": "case-a-fhir.json",
+      "required_fhir_resources": [
+        "Organization/syn-org-lakeside",
+        "Location/syn-loc-er-lakeside",
+        "Practitioner/syn-prac-rostova",
+        "Practitioner/syn-prac-chen",
+        "PractitionerRole/syn-pracrole-rostova",
+        "Patient/syn-patient-casea",
+        "Encounter/syn-enc-tka",
+        "Encounter/syn-enc-outpt-us",
+        "Condition/syn-cond-oa",
+        "Condition/syn-cond-hematoma",
+        "Procedure/syn-proc-tka",
+        "MedicationRequest/syn-medreq-enoxaparin",
+        "Observation/syn-obs-hgb-pre",
+        "Observation/syn-obs-hgb-post",
+        "Observation/syn-obs-egfr",
+        "Observation/syn-obs-ddimer",
+        "Observation/syn-obs-creatinine",
+        "Observation/syn-obs-platelets",
+        "Observation/syn-obs-inr",
+        "Observation/syn-obs-vitals-hr",
+        "Observation/syn-obs-vitals-bp",
+        "Observation/syn-obs-vitals-spo2",
+        "AllergyIntolerance/syn-allergy-contrast",
+        "ServiceRequest/syn-sr-duplex",
+        "ImagingStudy/syn-img-a001",
+        "ImagingStudy/syn-img-a002",
+        "CareTeam/syn-careteam-casea"
+      ]
+    },
+    "B": {
+      "fhir_bundle": "case-b-fhir.json",
+      "required_fhir_resources": [
+        "Practitioner/syn-prac-rostova",
+        "Practitioner/syn-prac-chen",
+        "Patient/syn-patient-caseb",
+        "ServiceRequest/syn-sr-b001",
+        "ImagingStudy/syn-img-b001"
+      ]
+    },
+    "C": {
+      "fhir_bundle": "case-c-fhir.json",
+      "required_fhir_resources": [
+        "Practitioner/syn-prac-rostova",
+        "Practitioner/syn-prac-chen",
+        "Patient/syn-patient-casec",
+        "ServiceRequest/syn-sr-c001",
+        "ImagingStudy/syn-img-c001"
+      ]
+    },
+    "D": {
+      "fhir_bundle": "case-d-fhir.json",
+      "required_fhir_resources": [
+        "Practitioner/syn-prac-rostova",
+        "Practitioner/syn-prac-chen",
+        "Patient/syn-patient-cased",
+        "ImagingStudy/syn-img-d002",
+        "ImagingStudy/syn-img-d001"
+      ]
+    },
+    "E": {
+      "fhir_bundle": null,
+      "required_fhir_resources": []
+    }
+  }
+}

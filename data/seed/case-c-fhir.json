@@ -1,0 +1,241 @@
+{
+  "resourceType": "Bundle",
+  "type": "transaction",
+  "entry": [
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Practitioner/syn-prac-rostova",
+      "resource": {
+        "resourceType": "Practitioner",
+        "id": "syn-prac-rostova",
+        "active": true,
+        "identifier": [
+          {
+            "system": "http://hl7.org/fhir/sid/us-npi",
+            "value": "0000000000"
+          }
+        ],
+        "name": [
+          {
+            "given": [
+              "Elena"
+            ],
+            "family": "Rostova",
+            "prefix": [
+              "Dr."
+            ],
+            "suffix": [
+              "MD"
+            ]
+          }
+        ],
+        "qualification": [
+          {
+            "code": {
+              "text": "MD"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Practitioner/syn-prac-rostova"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Practitioner/syn-prac-chen",
+      "resource": {
+        "resourceType": "Practitioner",
+        "id": "syn-prac-chen",
+        "active": true,
+        "identifier": [
+          {
+            "system": "http://hl7.org/fhir/sid/us-npi",
+            "value": "0000000001"
+          }
+        ],
+        "name": [
+          {
+            "given": [
+              "Marcus"
+            ],
+            "family": "Chen",
+            "prefix": [
+              "Dr."
+            ],
+            "suffix": [
+              "MD"
+            ]
+          }
+        ],
+        "qualification": [
+          {
+            "code": {
+              "text": "MD"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Practitioner/syn-prac-chen"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Patient/syn-patient-casec",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "syn-patient-casec",
+        "active": true,
+        "identifier": [
+          {
+            "system": "urn:openpacs:synthetic:mrn",
+            "value": "SYN-MRN-000003",
+            "use": "usual",
+            "type": {
+              "text": "Medical record number",
+              "coding": [
+                {
+                  "system": "http://terminology.hl7.org/CodeSystem/v2-0203",
+                  "code": "MR"
+                }
+              ]
+            }
+          }
+        ],
+        "name": [
+          {
+            "use": "official",
+            "given": [
+              "Corinne"
+            ],
+            "family": "SYNTHETIC-CASEC"
+          }
+        ],
+        "birthDate": "1972-11-02",
+        "gender": "female"
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Patient/syn-patient-casec"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/ServiceRequest/syn-sr-c001",
+      "resource": {
+        "resourceType": "ServiceRequest",
+        "id": "syn-sr-c001",
+        "status": "completed",
+        "intent": "order",
+        "identifier": [
+          {
+            "system": "urn:openpacs:synthetic:accession",
+            "value": "SYN-ACC-C001",
+            "type": {
+              "text": "Accession ID",
+              "coding": [
+                {
+                  "system": "http://terminology.hl7.org/CodeSystem/v2-0203",
+                  "code": "ACSN"
+                }
+              ]
+            }
+          }
+        ],
+        "code": {
+          "text": "CT abdomen and pelvis"
+        },
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "requester": {
+          "reference": "Practitioner/syn-prac-rostova"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "ServiceRequest/syn-sr-c001"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/ImagingStudy/syn-img-c001",
+      "resource": {
+        "resourceType": "ImagingStudy",
+        "id": "syn-img-c001",
+        "status": "available",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "identifier": [
+          {
+            "system": "urn:openpacs:synthetic:accession",
+            "value": "SYN-ACC-C001",
+            "type": {
+              "text": "Accession ID",
+              "coding": [
+                {
+                  "system": "http://terminology.hl7.org/CodeSystem/v2-0203",
+                  "code": "ACSN"
+                }
+              ]
+            }
+          },
+          {
+            "system": "urn:dicom:uid",
+            "value": "urn:oid:2.25.32816404978747237876866242326013674973"
+          }
+        ],
+        "started": "2026-11-17T07:50:00-06:00",
+        "modality": [
+          {
+            "system": "http://dicom.nema.org/resources/ontology/DCM",
+            "code": "CT"
+          }
+        ],
+        "interpreter": [
+          {
+            "reference": "Practitioner/syn-prac-chen"
+          }
+        ],
+        "description": "CT abdomen and pelvis",
+        "numberOfSeries": 2,
+        "numberOfInstances": 180,
+        "series": [
+          {
+            "uid": "2.25.184498925449689289532699521716118209900",
+            "number": 2,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "CT"
+            },
+            "description": "Abdomen/pelvis with contrast",
+            "numberOfInstances": 90
+          },
+          {
+            "uid": "2.25.59753932699446239660276859404384116295",
+            "number": 4,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "CT"
+            },
+            "description": "Abdomen/pelvis delayed",
+            "numberOfInstances": 90
+          }
+        ],
+        "note": [
+          {
+            "text": "indeterminate right adrenal nodule"
+          }
+        ],
+        "basedOn": [
+          {
+            "reference": "ServiceRequest/syn-sr-c001"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "ImagingStudy/syn-img-c001"
+      }
+    }
+  ]
+}
