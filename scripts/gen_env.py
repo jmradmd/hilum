@@ -1,49 +1,114 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Create .env from .env.example if absent and populate blank secrets with random hex.
-Never overwrites values that are already set. Standard library only."""
-
+"""Fill missing local Compose settings without displaying credentials."""
+import argparse
+import fcntl
 import os
 import re
 import secrets
-import shutil
-import sys
+import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-SECRETS = (
-    "POSTGRES_PASSWORD",
-    "ORTHANC_ADMIN_PASSWORD",
-    "ORTHANC_DB_PASSWORD",
+ROOT = Path(__file__).resolve().parents[1]
+SECRETS = ("POSTGRES_PASSWORD", "ORTHANC_ADMIN_PASSWORD", "ORTHANC_DB_PASSWORD",
+           "HILUM_DB_PASSWORD")
+DEFAULTS = {
+    "DEMO_MODE": "live",
+    "APP_PROFILE": "demo",
+    "DEMO_SAFE_DIAL": "1",
+    "OPENPACS_PHI_EGRESS_ALLOW": "openai,anthropic,gemini,ollama,vllm,mlx",
+    "LIVE_LLM_PROVIDER": "openai",
+    "LIVE_LLM_MODEL": "gpt-6.2-astra",
+    "LLM_REASONING_EFFORT": "low",
+    "LLM_SERVICE_TIER": "ultrafast",
+    "AGENT_RUNTIME": "native",
+}
+
+# Consume a complete assignment, including quoted multi-line values. Never evaluate it.
+ASSIGN = re.compile(
+    r"""^[ \t]*(?:export[ \t]+)?(?P<name>[A-Za-z_][A-Za-z_0-9]*)[ \t]*=[ \t]*"""
+    r"""(?P<value>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\n]*)[^\n]*$""", re.M
 )
 
 
-def main() -> int:
-    env_path = ROOT / ".env"
-    example_path = ROOT / ".env.example"
-    created = not env_path.exists()
-    if created:
-        shutil.copy(example_path, env_path)
+def assignments(text):
+    result = {}
+    for match in ASSIGN.finditer(text):
+        raw = match["value"].strip()
+        if not raw.startswith(('"', "'")):
+            raw = re.split(r"(?:^|\s)#", raw, maxsplit=1)[0].rstrip()
+        content = raw[1:-1] if raw[:1] in ('"', "'") and raw[-1:] == raw[:1] else raw
+        if content.strip():
+            result[match["name"]] = raw
+    return result
 
-    text = env_path.read_text(encoding="utf-8")
-    filled: list[str] = []
+
+def generate(root, config_dir):
+    env = root / ".env"
+    template = root / ".env.example"
+    if env.is_symlink():
+        raise SystemExit("Refusing to write a symlinked .env")
+    exists = env.exists()
+    if exists:
+        env.chmod(0o600)
+    original = env.read_text() if exists else (template.read_text() if template.exists() else "")
+    existing = assignments(original) if exists else {}
+    values = dict(DEFAULTS)
     for name in SECRETS:
-        blank = re.compile(rf"^{name}=[ \t]*(#.*)?$", re.MULTILINE)
-        if blank.search(text):
-            text = blank.sub(f"{name}={secrets.token_hex(16)}", text, count=1)
-            filled.append(name)
-        elif not re.search(rf"^{name}=", text, re.MULTILINE):
-            suffix = "" if text.endswith("\n") else "\n"
-            text += f"{suffix}{name}={secrets.token_hex(16)}\n"
-            filled.append(name)
+        if name not in existing:
+            values[name] = secrets.token_hex(16)
+    for filename in ("siim.env", "claude-api.env"):
+        config = config_dir / filename
+        if config.is_file():
+            for name, value in assignments(config.read_text()).items():
+                if (filename == "siim.env" and name.startswith("SIIM_")) or (
+                    filename == "claude-api.env" and name == "ANTHROPIC_API_KEY"
+                ):
+                    values[name] = value
 
-    env_path.write_text(text, encoding="utf-8")
-    os.chmod(env_path, 0o600)
-    if created or filled:
-        action = "created" if created else "updated"
-        print(f".env {action}; generated: {', '.join(filled) or 'none'}")
-    return 0
+    # A later blank duplicate must not mask a previously populated setting.
+    seen = set()
+    def fill(match):
+        key = match["name"]
+        seen.add(key)
+        if key not in values and key not in existing:
+            return match.group()
+        if (exists or key not in values) and assignments(match.group()):
+            return match.group()
+        value = existing[key] if key in existing else values[key]
+        return f"{key}={value}"
+
+    text = ASSIGN.sub(fill, original)
+    missing = [f"{k}={v}\n" for k, v in values.items() if k not in seen]
+    if missing:
+        text += ("" if not text or text.endswith("\n") else "\n") + "".join(missing)
+    if exists and text == original:
+        return
+    with tempfile.NamedTemporaryFile("w", dir=root, prefix=".env.", delete=False) as tmp:
+        try:
+            os.fchmod(tmp.fileno(), 0o600)
+            tmp.write(text)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            os.replace(tmp.name, env)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+    print(".env updated" if exists else ".env created")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--config-dir", type=Path, default=Path.home() / ".config/openpacs")
+    args = parser.parse_args()
+    # Serialize first boot and concurrent refreshes without leaving a lock file.
+    fd = os.open(args.root, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        generate(args.root, args.config_dir)
+    finally:
+        os.close(fd)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

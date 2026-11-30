@@ -3,17 +3,15 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 COMPOSE := docker compose -f docker-compose.yml --env-file .env
-PY := python3
+COMPOSE_V2 := docker compose -f docker-compose.yml -f docker-compose.v2.yml --env-file .env
+PY := $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; elif [ -x ../hilum/.venv/bin/python ]; then echo ../hilum/.venv/bin/python; else echo python3; fi)
 
-.PHONY: help env up down seed smoke scan-secrets
+.PHONY: help env up up-v2 down fetch-assets seed smoke siim-reseed siim-check install-hooks test-unit test-golden-path ui-lint scan-secrets
 
 help:
-	@echo "OpenPACS v0.1.0 targets:"
-	@echo "  make up            Generate .env (if missing) and start Postgres, Orthanc, and OHIF"
-	@echo "  make seed          Idempotently upload the 30-slice synthetic phantom study to Orthanc"
-	@echo "  make smoke         Verify Orthanc (/studies) and OHIF (:3000 + /dicom-web) health"
-	@echo "  make down          Stop and remove the OpenPACS containers"
-	@echo "  make scan-secrets  Run gitleaks secret scan across the repository"
+	@echo "Stack:   env, up (v0.1), up-v2 (staging), down, smoke"
+	@echo "Data:    fetch-assets, seed, siim-reseed, siim-check"
+	@echo "Checks:  install-hooks, test-unit, test-golden-path, ui-lint, scan-secrets"
 
 env:
 	@$(PY) scripts/gen_env.py
@@ -22,12 +20,22 @@ up: env
 	$(COMPOSE) up -d --wait --wait-timeout 90
 	$(COMPOSE) ps
 
+up-v2: env
+	$(COMPOSE_V2) up -d --wait --wait-timeout 180 $(COMPOSE_ARGS)
+	@if docker ps --format '{{.Names}}' | grep -qx 'emr-postgres'; then \
+		docker exec emr-postgres psql -U emr_user -d emr_db -c "UPDATE external_services.services SET auto_disabled=FALSE, auto_disabled_at=NULL, consecutive_failures=0, status='active' WHERE service_id LIKE 'hilum-%' OR name ILIKE '%hilum%';" || true; \
+	fi
+
 down:
 	@if [ -f .env ]; then \
-		$(COMPOSE) down; \
+		$(COMPOSE_V2) --profile wave2 down --remove-orphans; \
 	else \
-		docker compose -f docker-compose.yml down; \
+		POSTGRES_PASSWORD=unused ORTHANC_ADMIN_PASSWORD=unused ORTHANC_DB_PASSWORD=unused HILUM_DB_PASSWORD=unused \
+		docker compose -f docker-compose.yml -f docker-compose.v2.yml --profile wave2 down --remove-orphans; \
 	fi
+
+fetch-assets:
+	$(PY) scripts/fetch_assets.py
 
 seed:
 	@$(PY) scripts/seed_sample.py
@@ -53,5 +61,23 @@ smoke:
 		assert r4.status == 200 and isinstance(qido, list) and len(qido) >= 1, f"DICOMweb QIDO failed: {qido}"; \
 		print(f"SMOKE PASS: Orthanc studies={len(studies)}, OHIF :{vp} HTTP {r2.status}, DICOMweb studies={len(qido)}")'
 
+siim-reseed siim-check:
+	@if [ -f scripts/siim_reseed.py ]; then \
+		$(PY) scripts/siim_reseed.py $(if $(filter siim-check,$@),--check); \
+	else echo "SIIM reseed tooling arrives in Wave 2."; fi
+
+install-hooks:
+	$(PY) scripts/install_hooks.py
+
+test-unit:
+	$(PY) -m pytest -q -m "not live"
+
+test-golden-path:
+	$(PY) -m pytest -q tests/pytest
+	npm --prefix tests/e2e test
+
+ui-lint:
+	node scripts/ui-lint.mjs
+
 scan-secrets:
-	gitleaks dir . --config scripts/gitleaks.toml --redact --no-banner --verbose
+	gitleaks git --config scripts/gitleaks.toml --redact --no-banner && gitleaks dir . --config scripts/gitleaks.toml --redact --no-banner

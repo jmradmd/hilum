@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Idempotently upload the bundled synthetic phantom DICOM series into Orthanc.
-Standard library only."""
+"""Seed synthetic imaging in Orthanc and synthetic chart transactions in HAPI."""
 
+import argparse
 import base64
 import json
 import os
 import sys
-import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from fetch_assets import (
+    CASE_D_STUDIES, DICOM_CACHE, ROOT, SEED_DIR, case_d_phase, curated_dicom,
+    dicom_files, load_manifest, reject_symlinks,
+)
+
 SAMPLE_DIR = ROOT / "data" / "sample-study"
 
 
@@ -46,12 +50,10 @@ def orthanc_request(url: str, auth_header: str, data: bytes | None = None) -> di
         return json.loads(resp.read().decode("utf-8"))
 
 
-def main() -> int:
-    dotenv = load_dotenv(ROOT / ".env")
+def seed_orthanc(dotenv: dict[str, str], sample_only: bool, include_negative: bool) -> None:
     password = get_cfg(dotenv, "ORTHANC_ADMIN_PASSWORD")
     if not password:
-        print("ORTHANC_ADMIN_PASSWORD is not set. Run `make up` first to generate .env.", file=sys.stderr)
-        return 1
+        raise ValueError("ORTHANC_ADMIN_PASSWORD is not set. Configure it in the environment or .env.")
 
     host = get_cfg(dotenv, "OPENPACS_BIND", "127.0.0.1")
     if host == "0.0.0.0":
@@ -59,40 +61,155 @@ def main() -> int:
     port = get_cfg(dotenv, "ORTHANC_HTTP_PORT", "8042")
     username = get_cfg(dotenv, "ORTHANC_USERNAME", "admin")
     base_url = f"http://{host}:{port}"
-    auth_header = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+    auth_header = base64.b64encode(f"{username}:{password}".encode()).decode()
 
-    files = sorted(SAMPLE_DIR.glob("*.dcm"))
-    if not files:
-        print(f"No DICOM files found in {SAMPLE_DIR}", file=sys.stderr)
-        return 1
+    sample = dicom_files(SAMPLE_DIR.parent, SAMPLE_DIR.name)
+    if not sample:
+        raise ValueError(f"No DICOM files found in {SAMPLE_DIR}")
+    files = [(path, False) for path in sample]
+    if not sample_only:
+        reject_symlinks(ROOT, DICOM_CACHE)
+    if not sample_only and DICOM_CACHE.is_dir():
+        manifest = load_manifest()
+        studies = manifest["studies"]
+        if include_negative:
+            studies += manifest["alternate_studies"]
+        for study in studies:
+            directory = study["path"]
+            files.extend(
+                (path, directory in CASE_D_STUDIES) for path in dicom_files(DICOM_CACHE, directory)
+            )
+    elif not sample_only:
+        print("Prepared DICOM cache is absent. Orthanc will receive the bundled sample only.")
 
-    uploaded = 0
-    already_stored = 0
-    study_ids: set[str] = set()
-
-    for dcm_path in files:
+    pydicom = None
+    if any(case_d for _, case_d in files):
         try:
-            result = orthanc_request(f"{base_url}/instances", auth_header, data=dcm_path.read_bytes())
-        except urllib.error.URLError as exc:
-            print(f"Failed uploading {dcm_path.name} to {base_url}/instances: {exc}", file=sys.stderr)
-            return 1
+            import pydicom
+        except ImportError:
+            print("pydicom unavailable. Using Case D phase labels already in the cache.")
 
-        status = result.get("Status")
-        if status == "AlreadyStored":
-            already_stored += 1
-        else:
-            uploaded += 1
-        parent_study = result.get("ParentStudy")
-        if parent_study:
-            study_ids.add(parent_study)
+    def upload(item: tuple[Path, bool]) -> dict:
+        path, case_d = item
+        try:
+            label, description = case_d_phase(path, pydicom) if case_d and pydicom else (None, "")
+            data = (
+                curated_dicom(path, pydicom, label)
+                if label and label != description else path.read_bytes()
+            )
+            result = orthanc_request(f"{base_url}/instances", auth_header, data)
+            if not isinstance(result, dict) or result.get("Status") not in {"Success", "AlreadyStored"}:
+                raise ValueError("Unexpected Orthanc instance response")
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"Failed uploading {path}: {exc}") from exc
+        return result
+
+    uploaded = already_stored = 0
+    study_ids = set()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for result in pool.map(upload, files):
+            if result["Status"] == "AlreadyStored":
+                already_stored += 1
+            else:
+                uploaded += 1
+            if result.get("ParentStudy"):
+                study_ids.add(result["ParentStudy"])
 
     studies = orthanc_request(f"{base_url}/studies", auth_header)
     print(
-        f"Seeded {len(files)} synthetic DICOM instances "
-        f"(uploaded={uploaded}, already_stored={already_stored}); "
-        f"Orthanc reports {len(studies)} study/studies: {', '.join(sorted(study_ids))}"
+        f"Orthanc: {len(files)} synthetic DICOM instances "
+        f"(uploaded={uploaded}, already_stored={already_stored}) across "
+        f"{len(study_ids)} seeded studies. Server reports {len(studies)} studies."
     )
-    return 0
+
+
+def fhir_request(url: str, data: bytes | None = None, *, timeout: int = 30) -> dict:
+    headers = {"Accept": "application/fhir+json", "Cache-Control": "no-cache"}
+    if data is not None:
+        headers["Content-Type"] = "application/fhir+json"
+    request = urllib.request.Request(url, data=data, headers=headers)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        result = json.load(response)
+    if not isinstance(result, dict):
+        raise ValueError(f"Unexpected FHIR response from {url}")
+    return result
+
+
+def seed_fhir(dotenv: dict[str, str], require_hapi: bool) -> None:
+    base = get_cfg(dotenv, "WINTEHR_FHIR_BASE", "http://127.0.0.1:8888/fhir").rstrip("/")
+    try:
+        metadata = fhir_request(f"{base}/metadata", timeout=3)
+    except OSError as exc:
+        message = f"WintEHR HAPI is unavailable at {base}/metadata: {exc}"
+        if require_hapi:
+            raise ValueError(message) from exc
+        print(f"{message}. Skipping FHIR seeding.")
+        return
+    if metadata.get("resourceType") != "CapabilityStatement":
+        raise ValueError(f"WintEHR HAPI at {base}/metadata did not return a CapabilityStatement")
+
+    for case in "abcd":
+        path = SEED_DIR / f"case-{case}-fhir.json"
+        try:
+            data = path.read_bytes()
+            bundle = json.loads(data)
+            response = fhir_request(base, data)
+            entries = response.get("entry", [])
+            if (
+                response.get("resourceType") != "Bundle"
+                or response.get("type") != "transaction-response"
+                or len(entries) != len(bundle["entry"])
+            ):
+                raise ValueError("Unexpected transaction response")
+            for sent, received in zip(bundle["entry"], entries):
+                status = received.get("response", {}).get("status", "").split(" ", 1)[0]
+                if not (len(status) == 3 and status.isdigit() and status.startswith("2")):
+                    raise ValueError(f"{sent['request']['url']} returned status {status or 'missing'}")
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"FHIR transaction {path.name} failed: {exc}") from exc
+        print(f"WintEHR HAPI: seeded {path.name} ({len(entries)} resources).")
+
+    for resource_type, resource_id in (
+        ("Patient", "syn-patient-casea"),
+        ("MedicationRequest", "syn-medreq-enoxaparin"),
+    ):
+        resource = fhir_request(f"{base}/{resource_type}/{resource_id}")
+        if (resource.get("resourceType"), resource.get("id")) != (resource_type, resource_id):
+            raise ValueError(f"FHIR readback did not match {resource_type}/{resource_id}")
+        if resource_type == "MedicationRequest" and resource.get("status") != "stopped":
+            raise ValueError(f"FHIR readback of {resource_id} did not report status 'stopped'")
+    print("WintEHR HAPI: verified Case A patient and stopped enoxaparin.")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--orthanc-only", action="store_true")
+    mode.add_argument("--fhir-only", action="store_true")
+    parser.add_argument("--require-hapi", action="store_true")
+    parser.add_argument("--sample-only", action="store_true", help="Upload only the bundled phantom to Orthanc")
+    parser.add_argument("--include-negative", action="store_true", help="Also upload the alternate Case A CTA")
+    args = parser.parse_args()
+    if args.orthanc_only and args.require_hapi:
+        parser.error("--require-hapi requires FHIR seeding")
+    if args.include_negative and (args.fhir_only or args.sample_only):
+        parser.error("--include-negative requires prepared DICOM seeding")
+
+    dotenv = load_dotenv(ROOT / ".env")
+    exit_code = 0
+    if not args.fhir_only:
+        try:
+            seed_orthanc(dotenv, args.sample_only, args.include_negative)
+        except (OSError, ValueError) as exc:
+            print(f"Orthanc seed failed: {exc}", file=sys.stderr)
+            exit_code = 1
+    if not args.orthanc_only:
+        try:
+            seed_fhir(dotenv, args.require_hapi)
+        except (OSError, ValueError) as exc:
+            print(f"FHIR seed failed: {exc}", file=sys.stderr)
+            exit_code = 1
+    return exit_code
 
 
 if __name__ == "__main__":
