@@ -191,6 +191,7 @@ test('model outage preserves the phone emergency path and named Category 1 recei
       `${env.relayUrl}/v1/threads/${run.threadId}`, { headers: bearer(token) },
     ))).category).toBe(1);
 
+    await expect(clinician.getByText(/Category 1|Cat 1/i).first()).toBeVisible();
     const acknowledge = clinician.getByRole('button', { name: 'Acknowledge Receipt', exact: true });
     await expect(acknowledge).toHaveCount(1);
     await expect(clinician.getByText(CHAOS_OFFLINE_BADGE, { exact: true }).first()).toBeVisible();
