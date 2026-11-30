@@ -20,9 +20,9 @@ x-agent: &agent
   <<: *backend
   AGENT_RUNTIME: ${AGENT_RUNTIME:-native}
   LIVE_LLM_PROVIDER: ${LIVE_LLM_PROVIDER:-openai}
-  LIVE_LLM_MODEL: ${LIVE_LLM_MODEL:-gpt-6.2-astra}
+  LIVE_LLM_MODEL: ${LIVE_LLM_MODEL:-gpt-6.2-sol}
   LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-low}
-  LLM_SERVICE_TIER: ${LLM_SERVICE_TIER:-ultrafast}
+  LLM_SERVICE_TIER: ${LLM_SERVICE_TIER:-default}
   LLM_CHAOS_OFFLINE: ${LLM_CHAOS_OFFLINE:-0}
   LOCAL_LLM_PROVIDER: ${LOCAL_LLM_PROVIDER:-ollama}
   OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
@@ -138,8 +138,7 @@ services:
       context: .
       dockerfile: hilum/agents/patient/Dockerfile
     environment:
-      <<: [*patient, *backend, *ehr]
-      LLM_CHAOS_OFFLINE: ${LLM_CHAOS_OFFLINE:-0}
+      <<: [*patient, *agent, *ehr]
     ports:
       - "${OPENPACS_BIND:-127.0.0.1}:8140:8140"
     depends_on:

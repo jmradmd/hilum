@@ -187,7 +187,7 @@ def _resolve_sub_harness(harness: dict, raw_sub: str | None) -> str | None:
     raise ValueError(f"Unknown {harness['family_id']} sub-harness")
 
 
-async def spawn_sandbox(request: Sandbox, relay=None):
+async def spawn_sandbox(request: Sandbox, relay=None, *, caller: dict | None = None):
     participants, bindings, ids = [], [], set()
     for raw in request.roles:
         if isinstance(raw, str):
@@ -230,6 +230,14 @@ async def spawn_sandbox(request: Sandbox, relay=None):
                 "may_acknowledge": spec.actor_type == "human" and selected["may_acknowledge"],
             }
         )
+    if request.create_on_relay and caller and caller.get("participant_id") not in ids:
+        c_role = caller.get("role")
+        c_type = caller.get("actor_type")
+        if c_role in REGISTRY and REGISTRY[c_role].get(f"{c_type}_actor_allowed"):
+            participants.append(
+                dict(participant_id=caller["participant_id"], role=c_role, actor_type=c_type)
+            )
+            ids.add(caller["participant_id"])
     thread = dict(
         thread_id=str(uuid4()),
         participants=participants,

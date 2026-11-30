@@ -71,6 +71,8 @@ def generate(root, config_dir):
         values["LIVE_LLM_PROVIDER"] = "anthropic"
         if "LIVE_LLM_MODEL" not in existing:
             values["LIVE_LLM_MODEL"] = "claude-sonnet-4-6"
+    elif existing.get("LIVE_LLM_PROVIDER", "").strip("\"'") == "anthropic" and "LIVE_LLM_MODEL" not in existing:
+        values["LIVE_LLM_MODEL"] = "claude-sonnet-4-6"
 
     # A later blank duplicate must not mask a previously populated setting.
     seen = set()

@@ -87,7 +87,7 @@ def _card(summary, indicator, detail, thread=None, study=None):
     clinic = os.getenv("CLINICIAN_URL", "http://localhost:3100").rstrip("/")
     viewer = os.getenv("OPENPACS_VIEWER_URL", "http://localhost:3000").rstrip("/")
     url = clinic + ("/?" + urlencode({"thread_id": thread}) if thread else "/")
-    image = viewer + ("/viewer?" + urlencode({"StudyInstanceUIDs": study}) if study else "/")
+    image = viewer + ("/openpacs?" + urlencode({"StudyInstanceUIDs": study}) if study else "/")
     summary = " ".join(summary.split())
     return {"uuid": str(uuid4()), "summary": summary if len(summary) <= 140 else summary[:137].rstrip() + "...",
             "indicator": indicator, "detail": detail, "source": {"label": "Hilum Clinical Relay", "url": clinic},

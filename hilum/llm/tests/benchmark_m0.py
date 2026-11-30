@@ -48,7 +48,9 @@ def live_target(args):
     check_egress_allowed(provider)
     model = args.model or os.getenv("LIVE_LLM_MODEL")
     if not model and provider == "openai":
-        model = "gpt-6.2-astra"
+        model = "gpt-6.2-sol"
+    elif not model and provider == "anthropic":
+        model = "claude-sonnet-4-6"
     if not model:
         raise ValueError("supply --model for the selected provider")
     return provider, model
