@@ -205,7 +205,9 @@ async def verify_evidence(draft, thread_id, traces, fhir_reader, imaging_reader,
                         for r in matches), "unbound narrative imaging reference")
     claims_no_active_anticoagulant = any(
         re.search(
-            r"\b(?:no\s+active\s+anticoagul\w*|not\s+(?:on|taking)\s+(?:an?\s+)?anticoagul\w*)\b",
+            r"\b(?:no(?:\s+(?:current|active))?\s+anticoagul\w*|"
+            r"not\s+(?:currently\s+|actively\s+)?(?:on|taking|receiving)\s+(?:an?\s+)?anticoagul\w*|"
+            r"(?:off|without)\s+(?:any\s+)?anticoagul\w*)\b",
             text,
             re.I,
         )
