@@ -183,3 +183,20 @@ async def test_pe_provisional_write_is_never_activated_in_live_hapi(world):
     action.pop("target_id")
     denied = await activate(w, action)
     assert denied.status_code == 503 and w.writes == []
+
+
+async def test_activation_accepts_hapi_stripped_based_on_reference_and_rejects_wrong_id(world):
+    from hilum.agents.provider.orders import check_resource
+
+    expected = {
+        "resourceType": "ServiceRequest",
+        "status": "active",
+        "intent": "order",
+        "basedOn": [{"reference": "ServiceRequest/1043/_history/1"}],
+    }
+    stripped = {**expected, "basedOn": [{"reference": "ServiceRequest/1043"}]}
+    wrong = {**expected, "basedOn": [{"reference": "ServiceRequest/9999"}]}
+    check_resource(expected, expected)
+    check_resource(stripped, expected)
+    with pytest.raises(ValueError, match="HAPI order content mismatch"):
+        check_resource(wrong, expected)
