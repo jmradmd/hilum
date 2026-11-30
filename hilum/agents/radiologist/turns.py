@@ -206,11 +206,24 @@ class ClipLookup:
         if self.router is not None and getattr(self.router, "mode", None) in {"live", "local"}:
             try:
                 reply = await self.router.complete(replace(request, tools=[]))
-                if reply.text and not reply.tool_calls:
+                if reply.text and not reply.tool_calls and self._grounded_prose(reply.text, row):
                     return reply
             except (EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError):
                 pass  # DETERMINISTIC_FALLBACK: live LLM unavailable, use verified study metadata summary
         return LLMResponse(fallback_text, [], "deterministic", "metadata-lookup", 0, {})
+
+    @staticmethod
+    def _grounded_prose(text: str, row: dict) -> bool:
+        """Fail closed if live LLM prose cites any unverified series, frame, or clip number."""
+        allowed_series = {str(row.get("number", ""))}
+        for m in re.finditer(r"\bseries\s*#?\s*(\d+)\b", text, re.IGNORECASE):
+            if m.group(1) not in allowed_series:
+                return False
+        max_frames = max((int(inst.get("frames", 1)) for inst in row.get("instances", [])), default=1)
+        for m in re.finditer(r"\b(?:frame|clip|slice)\s*#?\s*(\d+)\b", text, re.IGNORECASE):
+            if not (1 <= int(m.group(1)) <= max_frames):
+                return False
+        return True
 
 
 @dataclass
