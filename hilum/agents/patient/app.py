@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from . import companion, gateway
 from .local import LocalStore, PatientError, digest, unauthenticated
@@ -61,7 +61,7 @@ class Answer(BaseModel):
 class CompanionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    text: str = Field(min_length=1, max_length=4000)
+    text: str = Field(min_length=1, max_length=4000, validation_alias=AliasChoices("text", "question"))
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
 
