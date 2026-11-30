@@ -1,4 +1,20 @@
-# WAVE0A_STUB
-FROM busybox:1.36
+FROM python:3.12-slim
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN pip install --no-cache-dir fastapi 'uvicorn[standard]' pydantic 'psycopg[binary]' cryptography jsonschema pyyaml websockets httpx
+COPY hilum/__init__.py hilum/
+COPY hilum/protocol hilum/protocol
+COPY hilum/sdk hilum/sdk
+COPY hilum/llm hilum/llm
+COPY hilum/agents/runner.py hilum/agents/traces.py hilum/agents/
+COPY hilum/agents/provider hilum/agents/provider
+COPY config config
+COPY apps/shared/clinical-strings.ts apps/shared/
+COPY data/seed data/seed
+COPY data/replay data/replay
+RUN install -d -m 0700 -o 65534 -g 65534 /var/lib/hilum-provider
+ENV PROVIDER_STATE_DIR=/var/lib/hilum-provider
+VOLUME ["/var/lib/hilum-provider"]
+USER 65534:65534
 EXPOSE 8120
-CMD ["sh", "-c", "echo 'provider-agent: Wave 0a contract stub' >&2; exit 78"]
+CMD ["uvicorn", "hilum.agents.provider.app:app", "--host", "0.0.0.0", "--port", "8120"]
