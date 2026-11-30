@@ -1,1 +1,1 @@
-# WAVE0A_STUB
+"""Radiologist workspace, evidence-grounded turns and relay role subscription."""
