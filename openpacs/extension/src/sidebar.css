@@ -26,6 +26,23 @@
     max-width: 440px;
   }
 }
+@media (max-width: 859px) {
+  [data-theme='pacs'] {
+    width: 100%;
+    min-width: 0;
+    padding: 12px;
+    font-size: 13px;
+  }
+  [data-theme='pacs'] .chips {
+    gap: 6px;
+  }
+  #viewerLayoutResizableRightPanel:has([data-theme='pacs']):not([data-panel-size='0']):not(
+      [data-panel-size='0.0']
+    ):not([data-state='collapsed']):not([data-panel-collapsed='true']) {
+    min-width: 280px;
+    max-width: 340px;
+  }
+}
 [data-theme='pacs'] *,
 [data-theme='pacs'] *::before {
   box-sizing: border-box;

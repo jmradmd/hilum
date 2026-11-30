@@ -25,8 +25,10 @@ export default {
             ],
             rightPanelClosed: typeof window !== 'undefined' ? window.innerWidth < 860 : false,
             rightPanelResizable: true,
-            rightPanelInitialExpandedWidth: 420,
-            rightPanelMinimumExpandedWidth: 380,
+            rightPanelInitialExpandedWidth:
+              typeof window !== 'undefined' && window.innerWidth < 860 ? 320 : 420,
+            rightPanelMinimumExpandedWidth:
+              typeof window !== 'undefined' && window.innerWidth < 860 ? 280 : 380,
           },
         },
       })),

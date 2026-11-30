@@ -127,7 +127,7 @@ export default {
     return [
       {
         name: 'cockpit',
-        iconName: 'tab-clinical-trial',
+        iconName: 'tab-patient-info',
         label: 'OpenPACS',
         iconLabel: 'OpenPACS',
         component,
