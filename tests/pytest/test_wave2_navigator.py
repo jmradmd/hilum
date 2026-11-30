@@ -37,7 +37,7 @@ def test_navigator_health_directory_and_arsenal(client, service, auth):
         "roles": ["radiologist", "ordering_provider", "care_navigator", "technologist"],
         "sub_harnesses": {"radiologist": "chest", "technologist": "ct"},
         "category": 2,
-    }))
+    }), 201)
     assert spawned["ok"] is True
     assert spawned.get("sandbox_id")
 
