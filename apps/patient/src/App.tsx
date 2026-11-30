@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { CLINICAL_STRINGS, REGULATORY_NOTICE, REPLAY_BADGE, SN_EMERGENCY_NOW, SYNTHETIC_BADGE } from "../../shared/clinical-strings";
 import { CheckIn } from "./CheckIn";
 import { ContactText, SafeTelLink } from "./SafeTelLink";
@@ -12,18 +12,85 @@ function parseToken() {
   return value && /^[A-Za-z0-9_-]+$/.test(value) ? value : "";
 }
 
-function CodeEntry() {
+type Tile = { id: string; label: string; badge?: number; icon: string; target: "checkin" | "results" | "info" };
+
+const TILES: readonly Tile[] = [
+  { id: "appointments", label: "Appointments", icon: "M7 3v3m10-3v3M4 9h16M5 6h14a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z", target: "info" },
+  { id: "messages", label: "Messages", badge: 1, icon: "M4 6h16v10H8l-4 3V6z", target: "checkin" },
+  { id: "results", label: "Test Results", icon: "M7 4h10v16H7zM10 9h4M10 13h4", target: "results" },
+  { id: "medications", label: "Medications", icon: "M8 12l4-4a3 3 0 0 1 4 4l-4 4a3 3 0 0 1-4-4zm2-2l4 4", target: "info" },
+  { id: "checkin", label: "Care Check-In", badge: 1, icon: "M9 12l2 2 4-4m5 2a8 8 0 1 1-16 0 8 8 0 0 1 16 0z", target: "checkin" },
+  { id: "companion", label: "Care Companion", icon: "M12 4a8 8 0 0 1 7 11.8L20 20l-4.2-1A8 8 0 1 1 12 4z", target: "checkin" },
+];
+
+function PortalHome() {
   const [code, setCode] = useState("");
-  return <form className="sheet" onSubmit={event => {
-    event.preventDefault();
-    window.location.assign("/l/" + encodeURIComponent(code.trim()));
-  }}>
-    <h2>Open your check-in</h2>
-    <label htmlFor="check-code">Check-in code</label>
-    <input id="check-code" value={code} onChange={e => setCode(e.target.value)}
-      pattern="[a-zA-Z0-9_\-]+" autoComplete="off" autoCapitalize="none" required />
-    <button className="primary">Continue</button>
-  </form>;
+  const [showCode, setShowCode] = useState(true);
+  const [notice, setNotice] = useState("");
+  const codeInput = useRef<HTMLInputElement>(null);
+
+  function openCheckInPrompt() {
+    setShowCode(true);
+    setNotice("");
+    requestAnimationFrame(() => codeInput.current?.focus());
+  }
+
+  return <>
+    <section className="portal-band" aria-label="Portal shortcuts">
+      <div className="tile-grid">
+        {TILES.map(tile => <button type="button" key={tile.id} className="portal-tile" onClick={() => {
+          if (tile.target === "checkin") openCheckInPrompt();
+          else if (tile.target === "results") setNotice("New imaging results are under care team review.");
+          else setNotice(`${tile.label} details are available after opening your check-in.`);
+        }}>
+          <span className="tile-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d={tile.icon} />
+            </svg>
+            {tile.badge ? <span className="tile-badge" aria-label={`${tile.badge} unread`}>{tile.badge}</span> : null}
+          </span>
+          <span className="tile-label">{tile.label}</span>
+        </button>)}
+      </div>
+    </section>
+
+    <section className="updates-feed" aria-labelledby="updates-heading">
+      <h2 id="updates-heading" className="feed-title">Your Updates</h2>
+      {notice && <p className="portal-notice" role="status">{notice}</p>}
+
+      <article className="portal-card">
+        <div className="card-header">
+          <span className="avatar clinician" aria-hidden="true">ER</span>
+          <div>
+            <p className="card-sender">Care Team</p>
+            <p className="card-meta">Action requested</p>
+          </div>
+        </div>
+        <p className="speech-bubble">Your care team sent a quick symptom check-in</p>
+        <button type="button" className="primary" onClick={openCheckInPrompt}>Open Check-In</button>
+        {showCode && <form className="code-entry" onSubmit={event => {
+          event.preventDefault();
+          window.location.assign("/l/" + encodeURIComponent(code.trim()));
+        }}>
+          <label htmlFor="check-code">Check-in code</label>
+          <input ref={codeInput} id="check-code" value={code} onChange={e => setCode(e.target.value)}
+            pattern="[a-zA-Z0-9_\-]+" autoComplete="off" autoCapitalize="none" required />
+          <button className="secondary">Continue</button>
+        </form>}
+      </article>
+
+      <article className="portal-card">
+        <div className="card-header">
+          <span className="avatar results" aria-hidden="true">TR</span>
+          <div>
+            <p className="card-sender">Test Results</p>
+            <p className="card-meta">Status update</p>
+          </div>
+        </div>
+        <p className="card-note">New imaging results are under care team review</p>
+      </article>
+    </section>
+  </>;
 }
 
 function Enrollment({ token, config, onReplay }: { token: string; config: Config; onReplay: () => void }) {
@@ -149,16 +216,42 @@ export default function App() {
   const [replay, setReplay] = useState(config.demoMode === "replay");
   const [large, setLarge] = useState(false);
   const onReplay = useCallback(() => setReplay(true), []);
+  const goHome = () => window.location.assign("/");
   return <main data-testid="page-shell">
-    <header>
-      <div className="masthead"><div className="identity"><img width="28" height="28" src="/check-in.svg" alt="" />Patient services</div>
-        <button className="font-toggle" aria-label={large ? "Use standard print" : "Use large print"} aria-pressed={large}
-          onClick={() => { document.documentElement.classList.toggle("large-print", !large); setLarge(!large); }}>Aa</button></div>
-      <h1>Patient check-in</h1>
-      <div className="badges"><span className="badge synthetic">{SYNTHETIC_BADGE}</span>
-        {replay && <span className="badge replay">{REPLAY_BADGE}</span>}</div>
-      <p className="regulatory">{REGULATORY_NOTICE}</p>
+    <header className="portal-header">
+      {token ? <div className="app-bar sub-bar">
+        <button type="button" className="bar-pill" onClick={goHome}>Back</button>
+        <div className="bar-center">
+          <span className="avatar patient-avatar" aria-hidden="true">M</span>
+          <span className="bar-title">Care Check-In</span>
+        </div>
+        <div className="bar-actions">
+          <button type="button" className="font-toggle" aria-label={large ? "Use standard print" : "Use large print"} aria-pressed={large}
+            onClick={() => { document.documentElement.classList.toggle("large-print", !large); setLarge(!large); }}>Aa</button>
+          <button type="button" className="bar-pill" onClick={goHome}>Close</button>
+        </div>
+      </div> : <div className="app-bar">
+        <div className="identity">
+          <span className="avatar patient-avatar" aria-hidden="true">M</span>
+          <div className="brand-stack">
+            <span className="bar-title">Patient Care Portal</span>
+            <span className="hilum-pill">Powered by Hilum</span>
+          </div>
+        </div>
+        <button type="button" className="font-toggle" aria-label={large ? "Use standard print" : "Use large print"} aria-pressed={large}
+          onClick={() => { document.documentElement.classList.toggle("large-print", !large); setLarge(!large); }}>Aa</button>
+      </div>}
+      <div className="subhead">
+        <h1>{token ? "Patient check-in" : "Welcome, Maribel"}</h1>
+        <div className="badges">
+          <span className="badge synthetic">{SYNTHETIC_BADGE}</span>
+          {replay && <span className="badge replay">{REPLAY_BADGE}</span>}
+          {token && <span className="hilum-chip">Powered by Hilum</span>}
+        </div>
+        <p className="regulatory">{REGULATORY_NOTICE}</p>
+        {token && <p className="emergency-strip">Call 911 if you have an emergency.</p>}
+      </div>
     </header>
-    {token ? <Enrollment token={token} config={config} onReplay={onReplay} /> : <CodeEntry />}
+    {token ? <Enrollment token={token} config={config} onReplay={onReplay} /> : <PortalHome />}
   </main>;
 }

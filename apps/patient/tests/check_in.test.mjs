@@ -243,3 +243,17 @@ test("companion drawer mutes on server circuit_breaker_open or chaos_offline", a
   await until(() => offline.text().includes(COMPANION_BANNERS.offline));
   assert.equal(offline.$("#question"), null);
 });
+
+test("bare home route renders Patient Care Portal 2x3 tiles, updates feed and Cures-aligned results notice", async t => {
+  const phone = handset(t, { route: "/" });
+  await until(() => phone.$(".tile-grid"));
+  assert.equal(phone.doc.querySelectorAll(".portal-tile").length, 6);
+  const bodyText = phone.text();
+  assert.ok(bodyText.includes("Patient Care Portal"));
+  assert.ok(bodyText.includes("Powered by Hilum"));
+  assert.ok(bodyText.includes("Your Updates"));
+  assert.ok(bodyText.includes("Your care team sent a quick symptom check-in"));
+  assert.ok(bodyText.includes("New imaging results are under care team review"));
+  assert.ok(phone.button("Open Check-In"));
+  assert.ok(phone.$("#check-code"));
+});
