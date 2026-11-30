@@ -31,7 +31,7 @@ Healthcare institutions are deploying specialized AI tools inside isolated radio
 
 ## 2. Clinical Problem: Closing the Loop on Actionable Findings (`Mashar et al., JACR 2025`)
 
-Critical and actionable imaging findings fail most often *after* image interpretation. In **Mashar et al. (*J Am Coll Radiol.* 2025;22(8):912-916; DOI: `10.1016/j.jacr.2025.04.030`)**, **missing closed-loop communication accounted for `69/302 (22.8%)` of communication errors identified across `285` radiology safety incidents** (alongside ACR Actionable Findings categories in Larson et al., *JACR* 2014 and Joint Commission **NPSG.02.03.01**).
+Even after an image is interpreted accurately, critical and actionable findings still break down in post-report follow-through. In **Mashar et al. (*J Am Coll Radiol.* 2025;22(8):912-916; DOI: `10.1016/j.jacr.2025.04.030`; PMID: `40320190`)**, **lack of closed-loop communication accounted for `69/302 (22.8%)` of communication errors identified across `285` radiology safety incidents** (alongside the ACR Actionable Findings framework in Larson et al., *JACR* 2014;11(6):552-558; DOI: `10.1016/j.jacr.2013.12.016`; PMID: `24485759`, and Joint Commission **NPSG.02.03.01**).
 
 We map the post-report communication loop to four operational failure points *(our engineering design framing; we cite Mashar et al.'s aggregate `69/302 = 22.8%` across `285` incidents figure without claiming per-row sub-counts)*:
 
