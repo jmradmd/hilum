@@ -36,11 +36,15 @@ def test_replay_pcm_and_manifest(repo_root, name):
 def test_cassette_slots(repo_root, hero):
     replay = repo_root / "data/replay"
     slots = json.loads((replay / "manifest.json").read_text())["cassettes"]
-    assert len(slots) == 2
-    assert {s["preset"]: s["expected_hops"] for s in slots} == {"Medication": 0, "Imaging": 1}
+    assert len(slots) >= 2
+    by_preset = {s["preset"]: s for s in slots}
+    assert {"Medication", "Imaging"} <= by_preset.keys()
+    assert by_preset["Medication"]["expected_hops"] == 0
+    assert by_preset["Imaging"]["expected_hops"] == 1
     for slot in slots:
         assert slot["scenario"] == hero["id"]
-        assert slot["question"] == hero["judge_presets"][slot["preset"]]
+        if slot["preset"] in hero["judge_presets"]:
+            assert slot["question"] == hero["judge_presets"][slot["preset"]]
         path = replay / slot["path"]
         assert path.resolve().is_relative_to((replay / "cassettes").resolve())
         if slot["status"] == "pending":

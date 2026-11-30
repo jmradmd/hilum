@@ -373,7 +373,10 @@ async function main() {
 
       const arsenal = await fetchJson(`${URLS.nav}/nav/v1/arsenal/roles`);
       const arsenalText = JSON.stringify(arsenal).toLowerCase();
-      if (arsenalText.includes('chest_rad_protocoling') || (arsenal.families || []).length < 7) {
+      const familyCount = Array.isArray(arsenal.families)
+        ? arsenal.families.length
+        : Object.keys(arsenal.families || {}).length;
+      if (arsenalText.includes('chest_rad_protocoling') || familyCount < 7) {
         throw new Error('Role arsenal taxonomy check failed');
       }
 

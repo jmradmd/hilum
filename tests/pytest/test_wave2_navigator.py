@@ -19,12 +19,14 @@ def test_navigator_health_directory_and_arsenal(client, service, auth):
     assert all(not a.get("agent_card", {}).get("may_acknowledge", False) for a in nav_agents)
 
     arsenal = json_response(client.get(nav + "/nav/v1/arsenal/roles"))
-    families = arsenal.get("families") or arsenal.get("roles") or []
+    families = arsenal.get("families") or {}
     serialized = str(arsenal).lower()
     assert "chest_rad_protocoling" not in serialized
     assert "chest rad protocoling" not in serialized
     assert len(families) >= 7
-    rad = next((f for f in families if (f.get("family") or f.get("role")) == "radiologist"), None)
+    rad = families.get("radiologist") if isinstance(families, dict) else next(
+        (f for f in families if (f.get("family") or f.get("role")) == "radiologist"), None
+    )
     assert rad is not None
     rad_text = str(rad).lower()
     assert "protocol" in rad_text
