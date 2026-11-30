@@ -63,6 +63,11 @@ a { color: var(--primary); }
 .emergency ul { margin: .75rem 0 0; padding-inline-start: 1.2rem; }
 .emergency li + li { margin-top: .3rem; }
 .assistant-status { padding: .75rem 1rem; background: var(--surface-muted); border-radius: .5rem; }
+.companion-hint { margin: .35rem 0 .6rem; font-size: .9rem; color: #4B5563; }
+.companion-history { display: grid; gap: .5rem; margin: .6rem 0; }
+.companion-turn { padding: .6rem .75rem; border-radius: .5rem; background: var(--surface-muted); }
+.companion-q { margin: 0 0 .25rem; font-weight: 600; font-size: .9rem; }
+.companion-a { margin: 0; }
 .inline-phone { display: inline; min-height: auto; font: inherit; color: var(--primary); border: 0;
   background: transparent; padding: 0; text-decoration: underline; }
 .dial-notice { display: block; background: #FEE2E2; color: #7F1D1D; border-radius: .4rem; padding: .6rem; margin-top: .5rem; }

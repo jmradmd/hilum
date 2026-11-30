@@ -8,7 +8,7 @@ declare global {
 }
 
 export function readConfig(raw: RuntimeConfig = {}) {
-  const appProfile = raw.APP_PROFILE ?? "demo";
+  const appProfile = raw.APP_PROFILE ?? "prod";
   const dial = String(raw.DEMO_SAFE_DIAL ?? "0");
   if (dial !== "0" && dial !== "1") throw new Error("Invalid DEMO_SAFE_DIAL");
   const demoSafeDial = dial === "1";

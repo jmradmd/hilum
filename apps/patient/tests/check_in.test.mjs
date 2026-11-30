@@ -4,6 +4,7 @@ import test from "node:test";
 import { Window } from "happy-dom";
 import { CLINICAL_STRINGS, COMPANION_BANNERS, EMS_SUMMARY_CARD, PE_SYMPTOM_CHECK, SN_EMERGENCY_NOW } from "../../shared/clinical-strings.ts";
 import { CASE_A_FACTS } from "../src/emsCard.ts";
+import { optionKey } from "../src/outbox.ts";
 
 const html = readFileSync("dist/index.html", "utf8");
 const bundle = readFileSync("dist" + html.match(/src="(\/assets\/[^"]+\.js)"/)[1], "utf8");
@@ -101,8 +102,10 @@ test("verified handset latches an emergency before either answer returns", async
   await next();
   const answers = phone.calls.filter(c => c.path.endsWith("/answer"));
   assert.deepEqual(answers.map(c => c.body.idempotency_key), [
-    "pat:synthetic:pe.symptom_check:chest_pain", "pat:synthetic:pe.symptom_check:difficulty_breathing"
+    optionKey("synthetic", "pe.symptom_check", "chest_pain"),
+    optionKey("synthetic", "pe.symptom_check", "difficulty_breathing")
   ]);
+  assert.ok(answers.every(c => !c.body.idempotency_key.includes("synthetic")));
   assert.ok(answers.every(c => c.body.red_flag));
 });
 
@@ -205,4 +208,38 @@ test("a returning patient sees approved instructions and an existing emergency o
   await until(() => phone.$('[data-testid="ems-summary-card"]'));
   assert.ok(phone.text().includes("Reporting difficulty breathing"));
   assert.ok(!phone.text().includes("68F"));
+});
+
+test("server-restored pe.symptom_confirm survives reload and pauses the companion", async t => {
+  const messages = [
+    { message_id: "m-rpt-1", type: "symptom_report", visibility: { scope: "all_participants" },
+      body: { item_id: "pe.symptom_check", text: "My chest feels tight", possible_red_flag: true } }
+  ];
+  const phone = handset(t, { initial: { verified: true, messages, active_items: { "pe.symptom_confirm": { prompt: "confirm" } } } });
+  await until(() => phone.$("#confirm-prompt"));
+  assert.equal(phone.$("#question"), null);
+  assert.ok(phone.text().includes(COMPANION_BANNERS.paused_emergency));
+  phone.button("No").click();
+  await until(() => phone.text().includes(CLINICAL_STRINGS.items["pe.symptom_confirm"].after_text.no));
+  const confirmCalls = phone.calls.filter(c => c.body?.item_id === "pe.symptom_confirm");
+  assert.equal(confirmCalls.length, 1);
+  assert.equal(confirmCalls[0].body.selected_option_id, "no");
+});
+
+test("companion drawer mutes on server circuit_breaker_open or chaos_offline", async t => {
+  const paused = handset(t, { initial: { verified: true }, handler: path =>
+    path.endsWith("/companion") ? { json: { circuit_breaker_open: true, discloses_result: false } } : undefined });
+  await until(() => paused.$("#question"));
+  await paused.input("#question", "Where do I park?");
+  paused.button("Ask a question").click();
+  await until(() => paused.text().includes(COMPANION_BANNERS.paused_emergency));
+  assert.equal(paused.$("#question"), null);
+
+  const offline = handset(t, { initial: { verified: true }, handler: path =>
+    path.endsWith("/companion") ? { status: 503, json: { chaos_offline: true } } : undefined });
+  await until(() => offline.$("#question"));
+  await offline.input("#question", "What should I bring?");
+  offline.button("Ask a question").click();
+  await until(() => offline.text().includes(COMPANION_BANNERS.offline));
+  assert.equal(offline.$("#question"), null);
 });

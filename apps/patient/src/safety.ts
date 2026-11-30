@@ -21,7 +21,7 @@ export function resolveTelAction(phone: Phone, config: DialConfig) {
 }
 
 function normalize(value: string) {
-  return value.normalize("NFKC").toLowerCase().replace(/[\u0027\u2018\u2019\u00ad]/gu, "")
+  return value.normalize("NFKC").toLowerCase().replace(/[\u0027\u2018\u2019\u02bc\u00ad]/gu, "")
     .replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s/gu, "");
 }
 

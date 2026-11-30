@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-APP_PROFILE="${APP_PROFILE:-demo}"
+APP_PROFILE="${APP_PROFILE:-prod}"
 DEMO_MODE="${DEMO_MODE:-live}"
 DEMO_SAFE_DIAL="${DEMO_SAFE_DIAL:-0}"
 PUBLIC_PATIENT_BASE_URL="${PUBLIC_PATIENT_BASE_URL:-http://localhost:3200}"

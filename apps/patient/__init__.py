@@ -1,1 +1,0 @@
-"""Patient check-in application."""
