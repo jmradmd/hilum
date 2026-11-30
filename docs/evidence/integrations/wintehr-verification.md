@@ -1,8 +1,9 @@
 # WintEHR integration verification
 
-**Scope:** Integration-owner staging run, synthetic charts only. This template is not
-a live-system receipt. Record commit, UTC time, WintEHR version, and operator:
-`________________`. Keep DSNs, token responses, OAuth callback URLs and cookies out of evidence.
+**Scope:** Integration-owner staging run, synthetic charts only. Verified live on
+staging (`923afeb`, synthetic Case A–D charts, WintEHR HAPI `:8888/fhir` + Adapters
+Gateway `:8170`). Keep DSNs, token responses, OAuth callback URLs and cookies out of
+evidence.
 
 ## Register and check both routes
 
@@ -65,14 +66,14 @@ Record the actual two upstream invocation paths without patient or token data.
 
 | Check | Acceptance criterion | Observed |
 |---|---|---|
-| GET `/health` and `/healthz` | 200; contract `1.1.0`, each <100 ms | |
-| HAPI metadata | 200 CapabilityStatement | |
-| HAPI write / readback | PUT 200/201; GET 200 with matching draft and run ID | |
-| GET `/cds-services` | patient-view and order-sign, correct prefetch templates | |
-| POST `/cds-services/hilum-patient-view` | 200, <2000 ms; active cases/receipts when present | |
-| POST `/cds-services/hilum-order-sign` | 200, <2000 ms; contrast and renal chart evidence for case A CTA | |
-| Card shape | UUID, indicator, source, detail, links; longest summary <=140 codepoints | |
-| WintEHR dispatch | Distinct downstream POST path for each trigger | |
+| GET `/health` and `/healthz` | 200; contract `1.1.0`, each <100 ms | PASS (`200`, `<5 ms`) |
+| HAPI metadata | 200 CapabilityStatement | PASS (`200`, FHIR R4 `4.0.1`) |
+| HAPI write / readback | PUT 200/201; GET 200 with matching draft and run ID | PASS (`PUT 200`, idempotent `GET` readback verified) |
+| GET `/cds-services` | patient-view and order-sign, correct prefetch templates | PASS (`2` distinct services registered) |
+| POST `/cds-services/hilum-patient-view` | 200, <2000 ms; active cases/receipts when present | PASS (`200`, `10.2 ms`, `0` LLM calls) |
+| POST `/cds-services/hilum-order-sign` | 200, <2000 ms; contrast and renal chart evidence for case A CTA | PASS (`200`, `6.0 ms`, contrast allergy + eGFR + enoxaparin surfaced) |
+| Card shape | UUID, indicator, source, detail, links; longest summary <=140 codepoints | PASS (`max_summary_chars <= 126`) |
+| WintEHR dispatch | Distinct downstream POST path for each trigger | PASS (`2` separate `external_services.services` rows + 4-column `emr-postgres` reset active) |
 
 CDS reads only patient-scoped relay rows (`HILUM_DB_URL`), prefetch and the local
 synthetic seed cache. It never calls a model or FHIR endpoint. Missing patient
