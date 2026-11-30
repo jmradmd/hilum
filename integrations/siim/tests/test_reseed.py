@@ -43,7 +43,7 @@ class MockSIIM:
         uid = request.url.params.get("StudyInstanceUID")
         self.requests.append((request.method, path, uid, self.clock.monotonic()))
         if request.method == "POST":
-            if path == "/fhir-r4":
+            if path in {"/fhir-r4", "/fhir-r4/"}:
                 bundle = json.loads(request.content)
                 refs = [entry["request"]["url"] for entry in bundle["entry"]]
                 assert set(refs) <= self.refs and all(entry["request"]["method"] == "PUT" for entry in bundle["entry"])
@@ -234,7 +234,7 @@ def test_reseed_rechecks_every_surface_after_fhir_and_stow_writes(root, clock, s
     assert (code, receipt["status"]) == (0, "OK")
     assert receipt["counts"] == {"fhir_transactions": 4, "dicom_files": len(server.uids), "stow_batches": 1}
     writes = [i for i, (method, *_rest) in enumerate(server.requests) if method == "POST"]
-    assert [server.requests[i][1] for i in writes] == ["/fhir-r4"] * 4 + ["/dicomweb/studies"]
+    assert [server.requests[i][1] for i in writes] == ["/fhir-r4/"] * 4 + ["/dicomweb/studies"]
     independent = server.requests[writes[-1] + 1:]
     assert LANDMARKS <= {
         path.removeprefix("/fhir-r4/") for method, path, _, _ in independent if method == "GET"
