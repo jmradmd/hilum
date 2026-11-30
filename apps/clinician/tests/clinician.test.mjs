@@ -153,6 +153,24 @@ test("a Cat 1 safety net reopens receipt after Cat 2 and requires its own acknow
   assert.deepEqual(receiptGate(escalated, [...events, cat1Ack]), {
     gate: safetyNetGate, pending: false, ack: cat1Ack.message_id,
   });
+
+  const symptomReport = {
+    message_id: "free-text-red-flag",
+    type: "symptom_report",
+    sender: { role: "patient", actor_type: "human" },
+    body: { text: "my chest hurts", possible_red_flag: true },
+  };
+  const symptomConfirm = {
+    message_id: "confirm-prompt",
+    type: "question",
+    in_reply_to: symptomReport.message_id,
+    sender: { role: "patient_gateway", actor_type: "system" },
+    body: { item_id: "pe.symptom_confirm" },
+  };
+  const freeTextEscalated = [finding, symptomReport, symptomConfirm, safetyNet, cat1Ack];
+  assert.deepEqual(receiptGate(escalated, freeTextEscalated), {
+    gate: safetyNetGate, pending: false, ack: cat1Ack.message_id,
+  });
 });
 
 const orderVector = vectors.find(({ id }) => id === "vector-5");

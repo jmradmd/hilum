@@ -138,7 +138,7 @@ function Inbox({
               ))}
             </select>
           </label>
-          <div className="inbasket-list" role="list" aria-label="Active clinical messages">
+          <div className="inbox-list" role="list" aria-label="Active clinical messages">
             {threads.slice(0, 4).map((t) => {
               const current = t.thread_id === thread?.thread_id;
               return (
@@ -146,7 +146,7 @@ function Inbox({
                   key={t.thread_id}
                   type="button"
                   role="listitem"
-                  className={"inbasket-card" + (current ? " active" : "")}
+                  className={"inbox-card" + (current ? " active" : "")}
                   onClick={() => select(t.thread_id)}
                 >
                   <span className="spread">
@@ -256,9 +256,9 @@ function Session({ persona, change }: { persona: Persona; change: (id: string) =
         ? "Care Navigator Queue"
         : lookup
           ? "Level 0 Accession Lookup"
-          : "Clinician In Basket";
+          : "Clinician Inbox";
   const nav: [string, string, string, string][] = [
-    ["In Basket", "/", "inbox", "Clinician In Basket"],
+    ["Inbox", "/", "inbox", "Clinician Inbox"],
     ["Level 0 Lookup", "/?accession=" + heroAccession, "lookup", "Level 0 Accession Lookup"],
     ["Navigator", "/?view=navigator", "navigator", "Care Navigator Queue"],
     ["Agents", "/?view=directory", "agents", "Agent Directory"],
@@ -304,7 +304,7 @@ function Session({ persona, change }: { persona: Persona; change: (id: string) =
       <header className="mast">
         <div className="brand">
           <img src="/mark.svg" alt="" />
-          Clinician In Basket <span className="hilum-pill">Powered by Hilum Protocol</span>
+          Clinician Inbox <span className="hilum-pill">Powered by Hilum Protocol</span>
         </div>
         <label className="identity">
           <span>
