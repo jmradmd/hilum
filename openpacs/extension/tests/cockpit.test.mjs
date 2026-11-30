@@ -399,6 +399,49 @@ test('Case D hangs and captures current and prior arterial and portal series', a
   assert.equal(viewer.undoDepth(), 1);
 });
 
+test('Case D remote QIDO lookup requests 00081030,00080060 includefield for Orthanc compatibility', async (t) => {
+  const { expected, protocol } = caseD();
+  const currentOnly = [expected[0], expected[1]].map((s) => ({ ...s, StudyDescription: 'MRI liver' }));
+  const priorSets = [expected[2], expected[3]].map((s) => ({ ...s, StudyDescription: 'MRI liver (prior)' }));
+  const activeDisplays = [...currentOnly];
+  const seenUrls = [];
+  const viewer = viewerFixture(t, activeDisplays);
+  setTestGlobal(t, 'fetch', async (url) => {
+    seenUrls.push(String(url));
+    assert.ok(String(url).includes('includefield=00081030%2C00080060'), String(url));
+    return Response.json([
+      {
+        '0020000D': { Value: [priorUid] },
+        '00100020': { Value: ['synthetic-1'] },
+        '00080020': { Value: ['20260320'] },
+        '00080030': { Value: ['120000'] },
+        '00081030': { Value: ['MRI liver without and with contrast (prior)'] },
+        '00080060': { Value: ['MR'] },
+      },
+    ]);
+  });
+  extension.onModeEnter({
+    extensionManager: {
+      getActiveDataSource: () => [{
+        retrieve: {
+          series: {
+            async metadata({ StudyInstanceUID }) {
+              if (StudyInstanceUID === priorUid) activeDisplays.push(...priorSets);
+            },
+          },
+        },
+      }],
+    },
+  });
+  const reply = await viewer.execute(
+    request('openpacs.applyHangingProtocol', {
+      protocol: { ...protocol, study_match: { modality: 'MR', description_any_of: ['liver', 'mri'] } },
+    }),
+  );
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.equal(seenUrls.length >= 1, true);
+});
+
 test('Case D rejects mixed patient data and embedded UIDs before changing the layout', async (t) => {
   const { displays, priorPortal, protocol } = caseD();
   priorPortal.PatientID = 'synthetic-2';
