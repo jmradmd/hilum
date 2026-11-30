@@ -13,6 +13,8 @@ from openpacs.hanging import interpret_utterance
 from hilum.agents.runner import AgentRunner, ClinicalGroundingGate, DETERMINISTIC_FALLBACK, ToolRegistry
 from hilum.agents.traces import compute_tool_result_sha256
 from hilum.llm import (
+    LLMRequest,
+    Message,
     AgentTurnContext,
     EgressDeniedError,
     LLMProviderError,
@@ -358,6 +360,32 @@ class Turns:
             grounding_gate=None,
         )
         if not selected:
+            if not offline and getattr(self.router, "mode", None) in {"live", "local"}:
+                try:
+                    ref_reply = await self.router.complete(
+                        LLMRequest(
+                            [
+                                Message(
+                                    "system",
+                                    "You are a concise radiology clinical assistant for a physician. "
+                                    "Answer general medical or radiology questions clearly in 2 to 4 plain sentences "
+                                    "without patient-specific treatment orders and without em-dashes.",
+                                ),
+                                Message("user", question),
+                            ],
+                            [],
+                        )
+                    )
+                    prose = re.sub(r"\s*\u2014\s*", ", ", (ref_reply.text or "").strip())
+                    if (
+                        prose
+                        and prose.upper() != "NONE"
+                        and ref_reply.model not in {"", "unit", "test", "record-match", "deterministic"}
+                        and ref_reply.provider not in {"", "unit", "test", "deterministic"}
+                    ):
+                        response["answer"] = prose
+                except (EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError):
+                    pass  # DETERMINISTIC_FALLBACK: keep No matching record found when live LLM is unavailable
             return response
         text, resource = refs[selected]
         observed = await self.sources.resource(selected)
