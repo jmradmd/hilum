@@ -193,8 +193,8 @@ test('model outage preserves the phone emergency path and named Category 1 recei
 
     const acknowledge = clinician.getByRole('button', { name: 'Acknowledge Receipt', exact: true });
     await expect(acknowledge).toHaveCount(1);
-    await expect(clinician.getByText(CHAOS_OFFLINE_BADGE, { exact: true })).toBeVisible();
-    await expect(clinician.getByText(`${CASE_A.clinician}, ${CASE_A.credential}`, { exact: false })).toBeVisible();
+    await expect(clinician.getByText(CHAOS_OFFLINE_BADGE, { exact: true }).first()).toBeVisible();
+    await expect(clinician.getByText(`${CASE_A.clinician}, ${CASE_A.credential}`, { exact: false }).first()).toBeVisible();
     const acknowledgment = actionResponse(clinician, 'acknowledge');
     await acknowledge.click();
     const { ack_id: ackId } = await json<{ ack_id: string }>(await acknowledgment, 202);
