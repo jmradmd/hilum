@@ -1,1 +1,1 @@
-# WAVE0A_STUB
+"""Local, in-memory audio transcription for OpenPACS."""
