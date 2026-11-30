@@ -3,7 +3,7 @@
 window.__filename = new URL('app-config.js', document.baseURI).href;
 
 window.config = {
-  openpacs: { identityKeyId: 'hilum-relay' },
+  openpacs: { identityKeyId: 'hilum-relay', publicPatientBaseUrl: '' },
   routerBasename: '/',
   showStudyList: true,
   investigationalUseDialog: { option: 'never' },
@@ -55,6 +55,23 @@ window.config = {
     },
   ],
 };
+
+if (typeof fetch === 'function') {
+  fetch('/openpacs-env.json', { cache: 'no-store' })
+    .then(function (r) {
+      return r.ok ? r.json() : null;
+    })
+    .then(function (env) {
+      var configured = env && (env.publicPatientBaseUrl || env.PUBLIC_PATIENT_BASE_URL);
+      if (typeof configured === 'string' && configured.trim()) {
+        window.config.openpacs.publicPatientBaseUrl = configured.trim();
+        window.config.openpacs.PUBLIC_PATIENT_BASE_URL = configured.trim();
+      }
+    })
+    .catch(function () {
+      // DETERMINISTIC_FALLBACK: viewer operates locally when /openpacs-env.json is absent.
+    });
+}
 
 function OpenPACSHeader({ React }) {
   const [status, setStatus] = React.useState({});
