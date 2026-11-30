@@ -30,7 +30,7 @@ async def test_unsearched_anticoagulant_absence_claim_fails_closed():
         "answer",
         {"text": "Patient has no active anticoagulant on file.", "answered_by": "agent_proposed"},
         {"scope": "clinical_only"},
-        ["Patient/syn-patient-casea"],
+        ["Patient/syn-patient-casea", "MedicationRequest/syn-medreq-enoxaparin"],
         [],
         [],
         None,
@@ -41,11 +41,25 @@ async def test_unsearched_anticoagulant_absence_claim_fails_closed():
         "native",
     )
 
-    async def fhir_reader(ref):
+    async def fhir_reader_no_search(ref):
+        if ref.startswith("MedicationRequest/"):
+            return {"resourceType": "MedicationRequest", "id": "syn-medreq-enoxaparin", "status": "stopped"}
         return {"resourceType": "Patient", "id": "syn-patient-casea"}
 
-    with pytest.raises(ValueError, match="verified medication evidence"):
-        await verify_evidence(draft, str(uuid4()), AgentTraceRecorder(None), fhir_reader, None, None)
+    # Even a stopped MedicationRequest alone MUST NOT satisfy an anticoagulant absence claim (#113.3).
+    with pytest.raises(ValueError, match="complete active medication search"):
+        await verify_evidence(draft, str(uuid4()), AgentTraceRecorder(None), fhir_reader_no_search, None, None)
+
+    async def fhir_reader_with_search(ref):
+        if ref.startswith("MedicationRequest/"):
+            return {"resourceType": "MedicationRequest", "id": "syn-medreq-enoxaparin", "status": "stopped"}
+        return {
+            "resource": {"resourceType": "Patient", "id": "syn-patient-casea"},
+            "checks": {"active_med_search_complete": True},
+        }
+
+    refs = await verify_evidence(draft, str(uuid4()), AgentTraceRecorder(None), fhir_reader_with_search, None, None)
+    assert "Patient/syn-patient-casea" in refs
 
 
 def test_scrub_volatile_fields_normalizes_envelope_crypto_and_trace_keys():

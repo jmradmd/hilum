@@ -22,6 +22,9 @@ FHIR_REF = re.compile(r"\b[A-Z][a-z][A-Za-z0-9]*/[A-Za-z0-9.-]{1,64}(?:/_history
 _DICOM_UID = re.compile(r"(?<![.\w])[012](?:\.[0-9]+){2,}(?!\w)")
 _FRAME = re.compile(r"^\s*[,;:(-]?\s*frame\s+(\d+)\b", re.IGNORECASE)
 _GUIDELINES = _PROTOCOL.parents[2] / "config/guidelines"
+ALLOWED_RESOURCE_CHECKS = frozenset(
+    {"laterality", "status", "active_anticoagulant", "active_med_search_complete"}
+)
 
 
 def require(condition, reason):
@@ -81,7 +84,7 @@ def verify_resource(ref, result, *, claims_no_active_anticoagulant=False):
     elif isinstance(ver_status, str):
         require(ver_status.strip().lower() not in {"entered-in-error", "refuted"}, "invalidated verificationStatus")
     checks = result.get("checks", {})
-    require(set(checks) <= {"laterality", "status", "active_anticoagulant"}, "unknown resource check")
+    require(set(checks) <= ALLOWED_RESOURCE_CHECKS, "unknown resource check")
     if "laterality" in checks:
         sites = resource.get("bodySite", [])
         sites = sites if isinstance(sites, list) else [sites]
@@ -203,7 +206,7 @@ async def verify_evidence(draft, thread_id, traces, fhir_reader, imaging_reader,
     claims_no_active_anticoagulant = any(
         re.search(r"\bno\s+active\s+anticoagulant\b", text, re.I) for text in narratives
     )
-    verified_med_resources = 0
+    complete_med_search_verified = False
     for ref in refs["fhir_refs"]:
         require(FHIR_REF.fullmatch(ref), "invalid FHIR reference")
         fetched = await read_verified(fhir_reader, ref)
@@ -212,11 +215,13 @@ async def verify_evidence(draft, thread_id, traces, fhir_reader, imaging_reader,
             fetched,
             claims_no_active_anticoagulant=claims_no_active_anticoagulant,
         )
-        res = fetched.get("resource", fetched) if isinstance(fetched, dict) else {}
-        if res.get("resourceType") in {"MedicationRequest", "MedicationStatement", "MedicationAdministration"}:
-            verified_med_resources += 1
+        if isinstance(fetched, dict) and fetched.get("checks", {}).get("active_med_search_complete") is True:
+            complete_med_search_verified = True
     if claims_no_active_anticoagulant:
-        require(verified_med_resources > 0, "anticoagulant absence requires verified medication evidence")
+        require(
+            complete_med_search_verified,
+            "anticoagulant absence requires verified complete active medication search",
+        )
 
     peer_images = []
     peer = draft.peer_answer_envelope
