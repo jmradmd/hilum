@@ -34,7 +34,7 @@ MEDICATION_OR_TREATMENT_PATTERN = re.compile(
 )
 
 BANNED_COPY_PATTERN = re.compile(
-    r"(?:—|\b(?:"
+    r"(?:\u2014|\b(?:"
     r"flesch|grade[\W_]*level|reading[\W_]*level|6th[\W_]*grade|sixth[\W_]*grade|"
     r"copilot|imaging[\W_]*communication|open[\W_]*review[\W_]*gates|bridge:|"
     r"packet|staged|grounded|relay|diagnosticreport|servicerequest|observation|fhir"
