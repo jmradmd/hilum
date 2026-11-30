@@ -148,7 +148,7 @@ async def summaries(service, thread):
 def create_app(*, service=None):
     http = None
     if service is None:
-        http = httpx.AsyncClient(timeout=3, trust_env=False)
+        http = httpx.AsyncClient(timeout=8, trust_env=False)
         service = Service(http, db_url=os.getenv("HILUM_DB_URL"))
 
     @asynccontextmanager

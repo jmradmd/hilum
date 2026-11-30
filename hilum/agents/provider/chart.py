@@ -72,6 +72,36 @@ def _iso_date(raw):
     return None
 
 
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "host.docker.internal"})
+
+
+def _resolve_next_fhir_url(base_url: str, reply_url: str, page: dict, next_link: str, kind: str) -> str:
+    candidate = urljoin(reply_url, next_link)
+    parsed, base = urlsplit(candidate), urlsplit(base_url)
+    in_fhir_path = parsed.path == base.path.rstrip("/") or parsed.path.startswith(base.path)
+    if (parsed.scheme, parsed.netloc) == (base.scheme, base.netloc) and in_fhir_path and not parsed.fragment:
+        return candidate
+    self_links = [link.get("url") for link in page.get("link", []) if link.get("relation") == "self" and isinstance(link.get("url"), str)]
+    if (
+        not parsed.fragment
+        and base.hostname in _LOOPBACK_HOSTS
+        and parsed.hostname in _LOOPBACK_HOSTS
+        and "_getpages" in parsed.query
+        and self_links
+    ):
+        self_parsed = urlsplit(self_links[0])
+        suffix_kind = "/" + kind
+        self_root = self_parsed.path[:-len(suffix_kind)] if self_parsed.path.endswith(suffix_kind) else self_parsed.path.rstrip("/")
+        if (
+            (self_parsed.scheme, self_parsed.netloc) == (parsed.scheme, parsed.netloc)
+            and self_root
+            and (parsed.path == self_root or parsed.path.startswith(self_root + "/"))
+        ):
+            rel_suffix = parsed.path[len(self_root):]
+            return f"{base_url.rstrip('/')}{rel_suffix}?{parsed.query}"
+    raise ValueError("Untrusted FHIR page")
+
+
 class Chart:
     def __init__(self, http, base, patient, allow_seed, proposals):
         require(re.fullmatch(r"Patient/[A-Za-z0-9.-]{1,64}", patient), "Invalid patient reference")
@@ -243,13 +273,13 @@ class Chart:
                                    status=status, fhir_refs=refs))
         return claims
 
-    async def patient_resources(self, kind):
+    async def patient_resources(self, kind, *, skip_proposals=False):
         pid = self.patient.split("/")[1]
         rows = []
         if not self.offline:
             try:
                 url = self.base + kind
-                params = {"patient": pid}
+                params = {"patient": pid, "_count": "200"}
                 seen = set()
                 while url:
                     require(url not in seen, "FHIR pagination cycle")
@@ -266,12 +296,7 @@ class Chart:
                     links = [link["url"] for link in page.get("link", []) if link.get("relation") == "next"]
                     require(len(links) <= 1, "Ambiguous FHIR pagination")
                     require(not links or isinstance(links[0], str) and links[0], "Empty next page")
-                    url = urljoin(str(reply.url), links[0]) if links else None
-                    if url:
-                        parsed, base = urlsplit(url), urlsplit(self.base)
-                        in_fhir_path = parsed.path == base.path.rstrip("/") or parsed.path.startswith(base.path)
-                        require((parsed.scheme, parsed.netloc) == (base.scheme, base.netloc)
-                                and in_fhir_path and not parsed.fragment, "Untrusted FHIR page")
+                    url = _resolve_next_fhir_url(self.base, str(reply.url), page, links[0], kind) if links else None
                     params = None
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 if not self.allow_seed or self.patient not in SEED:
@@ -283,26 +308,41 @@ class Chart:
                 if "/_history/" not in ref and isinstance(r, dict) and r.get("resourceType") == kind
             ]
         seen_ids = set()
-        verified = []
+        refs_to_read = []
         for r in rows:
             rid = r.get("id")
             owner = (r.get("subject") or r.get("patient") or {}).get("reference")
             if (r.get("resourceType") != kind or not isinstance(rid, str) or not rid
                     or rid in seen_ids or owner != self.patient or _invalidated(r)):
                 continue
+            if skip_proposals and (r.get("intent") == "proposal" or r.get("status") == "draft"):
+                continue
             seen_ids.add(rid)
-            ref = f"{kind}/{rid}"
+            refs_to_read.append(f"{kind}/{rid}")
+
+        async def _read_optional(ref):
             try:
-                verified.append(await self.read(ref))
+                return await self.read(ref)
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code != 404:
                     raise
-        return verified
+                return None
+
+        loaded = await asyncio.gather(*(_read_optional(ref) for ref in refs_to_read))
+        return [item for item in loaded if item is not None]
 
     async def _multi_patient_claims(self, claims, add):
         cap = COPY["quoted_field_max_chars"]
         kinds = ("Condition", "Procedure", "MedicationRequest", "AllergyIntolerance", "Observation", "ServiceRequest")
-        grouped = dict(zip(kinds, await asyncio.gather(*(self.patient_resources(k) for k in kinds)), strict=True))
+        grouped = dict(
+            zip(
+                kinds,
+                await asyncio.gather(
+                    *(self.patient_resources(k, skip_proposals=(k in {"ServiceRequest", "MedicationRequest"})) for k in kinds)
+                ),
+                strict=True,
+            )
+        )
 
         active_orders = [
             sr for sr in grouped["ServiceRequest"]
@@ -444,6 +484,7 @@ class Chart:
             fields = dict(slots, substance=allergy.get("code", {}), severity=severity)
             add(f"allergy-{allergy['id']}", "allergy_recorded", [ref], fields, **slots)
 
+        seen_orders = set()
         for sr in active_orders:
             ref = f"ServiceRequest/{sr['id']}"
             display = _concept_text(sr.get("code"))
@@ -451,6 +492,10 @@ class Chart:
                 continue
             sr_date = str(sr.get("authoredOn") or "")[:10] or "recorded"
             reason = _concept_text((sr.get("reasonCode") or [{}])[0])[:cap] if sr.get("reasonCode") else ""
+            order_sig = (display, sr_date, reason)
+            if order_sig in seen_orders:
+                continue
+            seen_orders.add(order_sig)
             if reason:
                 slots = dict(display=display, reason=reason, date=sr_date)
                 add(f"order-{sr['id']}", "quoted_field.order_reason", [ref], dict(slots), **slots)

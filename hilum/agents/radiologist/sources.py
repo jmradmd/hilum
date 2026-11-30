@@ -112,13 +112,42 @@ class Sources:
                 )
                 if not link:
                     break
-                current = urljoin(current, link)
-                page = urlsplit(current)
-                if (
-                    current in seen
-                    or (page.scheme, page.netloc) != (base.scheme, base.netloc)
-                    or not (page.path + "/").startswith(base.path.rstrip("/") + "/")
-                ):
+                candidate = urljoin(current, link)
+                page = urlsplit(candidate)
+                same_origin = (
+                    (page.scheme, page.netloc) == (base.scheme, base.netloc)
+                    and (page.path + "/").startswith(base.path.rstrip("/") + "/")
+                    and not page.fragment
+                )
+                if same_origin:
+                    current = candidate
+                else:
+                    loopback = {"localhost", "127.0.0.1", "host.docker.internal"}
+                    self_link = next(
+                        (item["url"] for item in result.get("link", []) if item.get("relation") == "self" and isinstance(item.get("url"), str)),
+                        None,
+                    )
+                    self_p = urlsplit(self_link) if self_link else None
+                    suffix_kind = "/" + kind
+                    self_root = (
+                        self_p.path[: -len(suffix_kind)]
+                        if self_p and self_p.path.endswith(suffix_kind)
+                        else (self_p.path.rstrip("/") if self_p else "")
+                    )
+                    if (
+                        self_p
+                        and not page.fragment
+                        and base.hostname in loopback
+                        and page.hostname in loopback
+                        and "_getpages" in page.query
+                        and (self_p.scheme, self_p.netloc) == (page.scheme, page.netloc)
+                        and self_root
+                        and (page.path == self_root or page.path.startswith(self_root + "/"))
+                    ):
+                        current = f"{self.fhir.rstrip('/')}{page.path[len(self_root):]}?{page.query}"
+                    else:
+                        raise ValueError("Invalid FHIR pagination link")
+                if current in seen:
                     raise ValueError("Invalid FHIR pagination link")
                 seen.add(current)
                 result = await self._get(current)
@@ -154,7 +183,7 @@ class Sources:
     async def chart(self, patient):
         if not re.fullmatch(r"Patient/[A-Za-z0-9.-]{1,64}", patient):
             raise ValueError("Invalid patient reference")
-        rows = await asyncio.gather(*(self.search(kind, patient=patient) for kind in RECORD_TYPES))
+        rows = await asyncio.gather(*(self.search(kind, patient=patient, _count="200") for kind in RECORD_TYPES))
         return [r for group in rows for r in group]
 
     async def qido(self, path, **params):

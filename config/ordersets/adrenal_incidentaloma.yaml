@@ -11,10 +11,10 @@ orders:
   intent: proposal
   interval: P12M
 - order_key: plasma_metanephrines
-  display: Plasma metanephrines
+  display: Plasma free metanephrines
   resource_type: ServiceRequest
   system: http://loinc.org
-  code: 48251-3
+  code: 57772-6
   status: draft
   intent: proposal
 - order_key: serum_aldosterone
