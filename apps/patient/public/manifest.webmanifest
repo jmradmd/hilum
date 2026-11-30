@@ -1,0 +1,15 @@
+{
+  "id": "/",
+  "name": "Patient check-in",
+  "short_name": "Check-in",
+  "lang": "en",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F8F9FA",
+  "theme_color": "#F8F9FA",
+  "icons": [
+    { "src": "/check-in.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/check-in-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/check-in-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
