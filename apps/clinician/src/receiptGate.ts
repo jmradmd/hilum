@@ -16,7 +16,7 @@ export function receiptGate(thread: Thread, events: Message[]) {
     } else if (message.type === "safety_net") {
       category = 1;
       for (const [target, prior] of obligations) {
-        if (prior.gate_type === "symptom_ack" || (prior.gate_type === "finding_ack" && prior.category > 1)) {
+        if ((prior.gate_type === "symptom_ack" || prior.gate_type === "finding_ack") && prior.category > 1) {
           obligations.delete(target);
         }
       }
