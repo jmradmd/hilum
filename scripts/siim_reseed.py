@@ -27,6 +27,7 @@ from scripts.fetch_assets import dicom_files, reject_symlinks
 
 CASES = "ABCD"
 SENTINEL = "Patient/syn-patient-casea"
+R5_KNOWN_RESOURCE = "Patient/siimjoe"
 CASE_A_REQUIRED = {
     SENTINEL, "Observation/syn-obs-egfr", "AllergyIntolerance/syn-allergy-contrast",
     "MedicationRequest/syn-medreq-enoxaparin",
@@ -137,6 +138,7 @@ def _dotenv(path: Path) -> dict[str, str]:
         name, sep, value = line.partition("=")
         if not sep or name.strip() not in {
             "SIIM_API_KEY", "SIIM_FHIR_BASE", "SIIM_FHIR_R5_BASE", "SIIM_DICOMWEB_BASE",
+            "SIIM_R5_KNOWN_RESOURCE",
         }:
             continue
         value = value.strip()
@@ -218,7 +220,9 @@ def _read_study(client: SIIMClient, uid: str) -> bool:
     return False
 
 
-def _verify(client: SIIMClient, plan: SeedPlan, *, precheck: bool) -> tuple[bool, dict]:
+def _verify(
+    client: SIIMClient, plan: SeedPlan, *, precheck: bool, r5_known_resource: str = R5_KNOWN_RESOURCE
+) -> tuple[bool, dict]:
     if precheck:
         r4 = {SENTINEL: _read_resource(client, SENTINEL)}
         dicom = {plan.sentinel_uid: _read_study(client, plan.sentinel_uid)}
@@ -234,18 +238,21 @@ def _verify(client: SIIMClient, plan: SeedPlan, *, precheck: bool) -> tuple[bool
             if uid not in dicom:
                 dicom[uid] = _read_study(client, uid)
         metadata = _capability(client.probe_metadata(client.fhir_r5_base), 5)
-        known = _read_resource(client, SENTINEL, r5=True)
+        known = _read_resource(client, r5_known_resource, r5=True)
     summary = {
         "r4": {"expected": len(plan.resources), "checked": len(r4), "verified": sum(r4.values())},
-        "r5": {"checked": reached_full_check, "metadata": metadata, "resource_ref": SENTINEL, "known_resource": known},
+        "r5": {
+            "checked": reached_full_check, "metadata": metadata,
+            "resource_ref": r5_known_resource, "known_resource": known,
+        },
         "dicomweb": {"expected": len(plan.studies), "checked": len(dicom), "verified": sum(dicom.values())},
     }
     return reached_full_check and all(r4.values()) and all(dicom.values()) and metadata and known, summary
 
 
-def _run(client: SIIMClient, root: Path, *, check: bool) -> dict:
+def _run(client: SIIMClient, root: Path, *, check: bool, r5_known_resource: str = R5_KNOWN_RESOURCE) -> dict:
     plan = _read_plan(root)
-    seeded, verified = _verify(client, plan, precheck=True)
+    seeded, verified = _verify(client, plan, precheck=True, r5_known_resource=r5_known_resource)
     if seeded:
         return {"status": "OK" if check else "ALREADY_SEEDED", "verified": verified}
     if check:
@@ -256,7 +263,7 @@ def _run(client: SIIMClient, root: Path, *, check: bool) -> dict:
     for payload in payloads:
         client.post_fhir_bundle(payload)
     batches = client.stow_dicom_files(paths)
-    seeded, verified = _verify(client, plan, precheck=False)
+    seeded, verified = _verify(client, plan, precheck=False, r5_known_resource=r5_known_resource)
     return {
         "status": "OK" if seeded else "VERIFICATION_FAILED",
         "counts": {"fhir_transactions": len(payloads), "dicom_files": len(paths), "stow_batches": batches},
@@ -306,7 +313,12 @@ def main(
                     ):
                         result = {"status": "RESET_TIMEOUT", "reason": "SIIM did not recover before the reset deadline"}
                     else:
-                        result = _run(client, root, check=args.check)
+                        r5_known = (
+                            os.environ.get("SIIM_R5_KNOWN_RESOURCE")
+                            or dotenv.get("SIIM_R5_KNOWN_RESOURCE")
+                            or R5_KNOWN_RESOURCE
+                        ).strip()
+                        result = _run(client, root, check=args.check, r5_known_resource=r5_known)
     except (SIIMError, SIIMInputError, RateLimitDeadline) as exc:
         result = {"status": "ERROR", "reason": str(exc)}
     except (OSError, ValueError):

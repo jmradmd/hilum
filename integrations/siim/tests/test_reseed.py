@@ -10,6 +10,7 @@ from scripts import siim_reseed
 
 KEY = "synthetic-header-for-test"
 SENTINEL = "Patient/syn-patient-casea"
+R5_KNOWN = "Patient/siimjoe"
 LANDMARKS = {
     SENTINEL, "Observation/syn-obs-egfr", "AllergyIntolerance/syn-allergy-contrast",
     "MedicationRequest/syn-medreq-enoxaparin",
@@ -71,8 +72,8 @@ class MockSIIM:
             assert ref in self.refs
             found = ref in self.r4
         else:
-            assert path == f"/fhir/{SENTINEL}"
-            ref = SENTINEL
+            ref = path.removeprefix("/fhir/")
+            assert ref in {R5_KNOWN, "Patient/siimsally"}
             found = self.r5_ready
         if not found:
             return httpx.Response(404, text=KEY)
@@ -90,7 +91,10 @@ def dicom_study(uid):
 
 @pytest.fixture(autouse=True)
 def clear_siim_environment(monkeypatch):
-    for var in ("SIIM_API_KEY", "SIIM_FHIR_BASE", "SIIM_FHIR_R5_BASE", "SIIM_DICOMWEB_BASE"):
+    for var in (
+        "SIIM_API_KEY", "SIIM_FHIR_BASE", "SIIM_FHIR_R5_BASE", "SIIM_DICOMWEB_BASE",
+        "SIIM_R5_KNOWN_RESOURCE",
+    ):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -198,7 +202,7 @@ def test_fully_seeded_manifest_never_posts_and_verifies_r5_separately(root, cloc
     assert {path.removeprefix("/fhir-r4/") for _, path, _, _ in server.requests if path.startswith("/fhir-r4/")} == server.refs
     assert {uid for _, path, uid, _ in server.requests if path == "/dicomweb/studies"} == set(server.uids)
     assert [path for _, path, _, _ in server.requests if path.startswith("/fhir/")] == [
-        "/fhir/metadata", f"/fhir/{SENTINEL}",
+        "/fhir/metadata", f"/fhir/{R5_KNOWN}",
     ]
     assert all(method == "GET" for method, *_ in server.requests)
     assert receipt["verified"]["r4"]["verified"] == len(server.refs)
@@ -237,9 +241,19 @@ def test_reseed_rechecks_every_surface_after_fhir_and_stow_writes(root, clock, s
     }
     assert {uid for _, path, uid, _ in independent if path == "/dicomweb/studies"} == set(server.uids)
     assert independent[-2][:2] == ("GET", "/fhir/metadata")
-    assert independent[-1][:2] == ("GET", f"/fhir/{SENTINEL}")
+    assert independent[-1][:2] == ("GET", f"/fhir/{R5_KNOWN}")
+    assert receipt["verified"]["r5"]["resource_ref"] == R5_KNOWN
     assert receipt["verified"]["r5"]["known_resource"] is True
     assert KEY not in json.dumps(receipt)
+
+
+def test_r5_known_resource_env_override(root, clock, server, monkeypatch):
+    monkeypatch.setenv("SIIM_R5_KNOWN_RESOURCE", "Patient/siimsally")
+    server.seed()
+    code, receipt = run(root, clock, server.transport, "--check")
+    assert (code, receipt["status"]) == (0, "OK")
+    assert receipt["verified"]["r5"]["resource_ref"] == "Patient/siimsally"
+    assert ("GET", "/fhir/Patient/siimsally", None) in [r[:3] for r in server.requests]
 
 
 def test_accepted_upload_without_qido_readback_does_not_report_success(root, clock, server):
