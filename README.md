@@ -1,4 +1,4 @@
-# Hilum + OpenPACS
+# <img src="docs/assets/hilum-mark.svg" width="36" height="36" align="absmiddle" alt="Hilum logo" /> Hilum + OpenPACS
 
 **DICOM for images. FHIR for records. Hilum for clinical AI agents. OpenPACS demonstrates the protocol end-to-end by closing the critical-results loop — even with every AI model switched off.**
 
