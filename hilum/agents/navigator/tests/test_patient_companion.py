@@ -141,6 +141,7 @@ async def test_companion_respects_llm_chaos_offline_with_zero_calls(monkeypatch)
         "Your scan was normal with no fracture.",
         "The imaging looks clear and unremarkable with no hemorrhage.",
         "The X-ray found two fractures.",
+        "Your doctor will call to discuss the scan showing a broken hip.",
     ],
 )
 async def test_companion_post_guard_blocks_result_disclosure_dosing_and_jargon(unsafe_model_output):
