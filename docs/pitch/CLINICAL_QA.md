@@ -1,0 +1,225 @@
+# Clinical and Regulatory Q&A Playbook (RSNA Finals)
+
+Synthetic, research and evaluation use only.
+
+Companion to [`JUDGE_QA_ARSENAL.md`](JUDGE_QA_ARSENAL.md). That file covers the product and the build. This file covers the questions a radiology chair, a CMIO or a risk officer asks in the 2-minute Q&A.
+
+How to use it: say the **20-second answer** out loud. Reach for the **backup** bullets only if the judge pushes. Every patient and clinician named here is synthetic: Maribel Rivera (patient, 68, five days after a right knee replacement), Dr. Marcus Chen (radiologist), Dr. Patel (ordering clinician).
+
+Citation rule: every source below was checked to exist and say what we say. Repo facts point to files in this repo. Nothing here is legal advice.
+
+---
+
+## A. Joint Commission and closed-loop accountability
+
+### Q1. How does this help a hospital meet the Joint Commission critical results requirement?
+
+**20-second answer**
+
+> "The Joint Commission asks every hospital to define its critical results, who reports them to whom, how fast, and then to measure that timing. Hilum turns each of those into enforced settings on the wire. The hospital writes the list and the clocks, the system runs the clocks, and every acknowledgment is timestamped and signed. The timeliness report is a query, not a chart review."
+
+**Backup**
+
+- Since January 1, 2026, hospital accreditation uses National Performance Goals. Critical results now sit under **NPG.01.02.01** (formerly **NPSG.02.03.01**). The elements are the same: written procedures defining critical results, by whom and to whom they are reported, the acceptable time, and evaluation of timeliness.
+- Category definitions, recipients and timers live in hospital-owned config (`config/guidelines/acr-actionable-findings-2014.yaml`, `config/institution.yaml`), not in vendor code.
+- Each acknowledgment is an Ed25519-signed envelope in a hash-chained audit log, so the timeliness evidence is tamper-evident.
+
+### Q2. Read-back is the gold standard for critical results. Who can actually close the loop here?
+
+**20-second answer**
+
+> "Only a named, licensed ordering or covering clinician: an MD, DO, NP or PA. When Dr. Chen phones Dr. Patel, that call is logged as result communicated, which does not close anything. Closure happens when Dr. Patel acknowledges under his own credential. A navigator, a scheduler or the AI can never close a critical result, and a new Category 1 always needs its own acknowledgment."
+
+**Backup**
+
+- `may_acknowledge: true` only for the MD/DO and NP/PA role families (`config/roles/arsenal/`). Radiologist, technologist, scheduler, navigator and patient are all `false`.
+- Radiologist read-back is recorded as `result_communicated`, a non-closing status (`hilum/protocol/v1/`).
+- The report sentence names the acknowledging clinician, credential, role, time and verification ID.
+
+### Q3. It is 2 a.m. and the ordering clinician does not answer. Now what?
+
+**20-second answer**
+
+> "The clock does not care whether anyone is awake. If Dr. Patel does not acknowledge in time, the system steps to the covering clinician, then to the department on-call, on server-side timers. Every step is logged. Nobody has to remember to call again, and the radiologist can see exactly where the result is sitting."
+
+**Backup**
+
+- Backup chain for Categories 1 and 2: ordering, then covering, then department on-call (`config/guidelines/acr-actionable-findings-2014.yaml`).
+- Production timers in that file: Category 1 acknowledgment window 30 minutes with 15-minute escalation steps. The hospital changes them; we do not.
+- Timers run on the server, so a dead phone battery or a closed app does not stop escalation.
+
+---
+
+## B. ACR actionable findings
+
+### Q4. Walk me through Categories 1, 2 and 3. What are your clocks?
+
+**20-second answer**
+
+> "We use the ACR Actionable Reporting Work Group categories as published: Category 1 within minutes, Category 2 within hours, Category 3 within days. The radiologist picks the category. Hilum turns it into a clock, a recipient list and an escalation path, and Category 3 only closes when the follow-up actually happens, not when someone clicks read."
+
+**Backup**
+
+- Source: Larson PA et al., *J Am Coll Radiol* 2014;11(6):552-558, report of the ACR Actionable Reporting Work Group.
+- Default production timers in `config/guidelines/acr-actionable-findings-2014.yaml`: Category 1 acknowledgment 30 minutes; Category 2 6 hours; Category 3 3 days to acknowledge and 90 days to act. All are hospital-editable.
+- Categories 1 and 2 close on acknowledgment. Category 3 closes on action (`closure: actioned`).
+
+### Q5. Who decides the category? Can the AI upgrade or downgrade it?
+
+**20-second answer**
+
+> "The radiologist decides. The guideline file is set so it does not assign categories on its own; the agent can draft a suggestion with the evidence, but Dr. Chen confirms it. If the patient's symptoms get worse, the system can escalate a Category 2 to a Category 1, never the other way. Downgrades are a human decision."
+
+**Backup**
+
+- `assigns_category: false` and `needs_clinician_confirmation: true` on every category in the ACR guideline config.
+- Escalation from Category 2 to Category 1 is one atomic database transaction that also cancels the Category 2 timer.
+- A prior Category 2 acknowledgment never clears a new Category 1.
+
+### Q6. Category 3 incidentals are where patients get lost. Who owns follow-up?
+
+**20-second answer**
+
+> "That is exactly where the loop breaks, so we made ownership explicit. Dr. Patel acknowledges and orders the follow-up. The navigator then tracks it to completion, books it, and clears barriers like transport. The item stays open until the follow-up exam is done, and if the patient no-shows, it comes back to a human."
+
+**Backup**
+
+- Published improvement is real but incomplete: in the ACR Learning Network pulmonary nodule collaborative, recommended follow-up imaging rose from 41.4% to 61.1% (Wandtke et al., *J Am Coll Radiol* 2025;22(9):1071-1081). Even after that work, a large share still slipped.
+- Navigator harness: `followup.track`, barrier tools, `no_show` status; `may_acknowledge: false` (`config/roles/arsenal/navigator/`).
+- Category 3 backup chain includes the covering clinician and the care navigator.
+
+---
+
+## C. 21st Century Cures Act and patient access
+
+### Q7. The patient app has `discloses_result: false`. Isn't that information blocking?
+
+**20-second answer**
+
+> "No. The result still goes to the patient portal on the hospital's normal schedule. Hilum does not hold anything back. The flag only means our symptom check-in agent will not be the one to announce a diagnosis. Maribel can read her released report any time. What she will not get is an AI telling her she has a clot before her doctor has seen it."
+
+**Backup**
+
+- Information blocking rules (45 CFR Part 171) target practices that interfere with access. ONC guidance says blanket delays on routine results do not qualify for the Preventing Harm exception. We do not delay release; the portal is unchanged.
+- The patient harness shows released results in the care team's approved wording only (`config/roles/arsenal/patient/`).
+- Patients can still ask to delay their own results, and some states (for example California) set their own rules for certain results. Those stay hospital policy, outside the wire.
+
+### Q8. Maribel is doing a symptom check-in and asks, "What did my scan show?" What does the agent say?
+
+**20-second answer**
+
+> "It tells her the truth about the process, not the diagnosis. Something like: your care team has your results and will go over them with you; would you like me to message them now? If she mentions chest pain or trouble breathing in the same sentence, the 911 screen fires first, before any AI reply."
+
+**Backup**
+
+- Patient copy comes from approved strings only (`apps/shared/clinical-strings.ts`, generated from `config/question-library/core.v1.yaml`).
+- Agent answers to treatment questions return: "That's a clinician decision; here are the relevant facts."
+- Reading level target is grade 6 to 8, with no technical status terms.
+
+---
+
+## D. Liability and deterministic safety rails
+
+### Q9. If the agent mislabels or misses something, who is liable?
+
+**20-second answer**
+
+> "The same people who are liable today, because the agent never signs anything. It drafts. A radiologist signs the report, a licensed clinician signs the order, and the patient instructions are approved separately. What changes is the evidence: every step has a signed, timestamped record of who saw what and when, which protects the clinician who did the right thing."
+
+**Backup**
+
+- Runtime output is an unsigned draft. Only the verifier holds the signing key, and it re-checks cited evidence before signing; unverifiable evidence fails closed.
+- Order signature and patient instruction approval are two separate human actions, each bound to the exact versioned item.
+- Communication gaps are a known risk area: Mashar et al., *J Am Coll Radiol* 2025 (Beth Israel Deaconess) found 302 communication errors across 285 radiology incidents, with lack of closed-loop communication in 69 (22.8%).
+
+### Q10. Why should I trust a "no-LLM" 911 breaker?
+
+**20-second answer**
+
+> "Because there is nothing clever in it. It is a fixed list of red-flag terms, checked on the phone in under 10 milliseconds, before any AI sees the message. If it matches, the screen says call 911 and the AI stays off. No model, no network, no guessing. It is the same idea as a hard-wired interlock on a scanner."
+
+**Backup**
+
+- 34-term normalized red-flag screen with negation suppression off (so "no chest pain" still trips it; we accept false alarms over misses).
+- The patient gateway code is kept free of LLM and outbound HTTP imports by rule (`AGENTS.md`).
+- A match opens the companion circuit breaker immediately.
+
+### Q11. What if the AI or the network dies in the middle of a critical result?
+
+**20-second answer**
+
+> "The loop still closes. We demo that on purpose: we turn the AI off across every worker and the critical result still escalates, still gets acknowledged, still gets documented. The clocks are on the server, messages queue and retry, and the 911 screen lives on the phone. AI makes it faster. It is never what keeps the patient safe."
+
+**Backup**
+
+- `LLM_CHAOS_OFFLINE=1` forces every worker offline; the UI shows an "AI offline, deterministic" badge.
+- Offline outbox with idempotent retry; acknowledgment timers keep running server-side.
+- Category 2 to Category 1 escalation is a single atomic transaction.
+
+---
+
+## E. Adoption
+
+### Q12. Radiologists and clinicians already drown in alerts. Isn't this more noise?
+
+**20-second answer**
+
+> "It should be less. Today a critical result is a phone call, a page, an inbox message and a sticky note, and nobody knows which one counted. Here there is one thread per finding, one owner, one acknowledgment. Only the named clinician gets the alert, it stops the moment they acknowledge, and the hospital tunes every clock."
+
+**Backup**
+
+- Role isolation: technologists, schedulers and navigators never see results, so they never get result alerts.
+- Clinicians mostly agree with radiology follow-up recommendations (88.6% of 9,406 in one academic series); the most common reason for disagreement was that the recommendation was not clinically relevant (Flash et al., *J Am Coll Radiol* 2025;22(4):407-416). Fewer, clearer, better-targeted recommendations are the fix, which is what the categories and named recipients enforce.
+- Reminder intervals are config, not code.
+
+### Q13. Why would a busy ordering clinician actually use this?
+
+**20-second answer**
+
+> "Because it does the paperwork they hate. Dr. Patel gets the finding, the key images, and a drafted order and patient instructions, already filled in. He reviews and signs. One tap acknowledges, and the documentation sentence is written for him. We are taking work off his plate, not adding a new portal."
+
+**Backup**
+
+- MD/DO and NP/PA harnesses draft orders and patient instructions; humans sign (`config/roles/arsenal/md-do/`, `config/roles/arsenal/np-pa/`).
+- Messages arrive through the hospital's existing channels (HL7v2, CDS Hooks, FHIR), not a separate app.
+- Follow-up tracking hands off to the navigator, so the clinician does not have to remember it.
+
+### Q14. Why would a PACS or EHR vendor, or a hospital, adopt an open protocol instead of its own walled garden?
+
+**20-second answer**
+
+> "Because the patient's critical result crosses three vendors: the PACS, the EHR and the patient's phone. No single walled garden owns the whole loop. An open wire lets each vendor keep its product and plug in, and lets the hospital own the rules and pick its own AI, cloud or local. Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them."
+
+**Backup**
+
+- Standards in and out: DICOMweb, FHIR R4/R5, HL7v2, CDS Hooks, signed envelopes.
+- OpenPACS is the reference: a viewer that never had AI orchestration plugs in without rewriting its core.
+- Open source means a hospital can audit the safety rails itself instead of trusting a vendor's claim. See [`docs/roles/`](../roles/README.md) for the role catalog.
+
+---
+
+## F. Generalization
+
+### Q15. Your demo is outpatient DVT to PE. Does this work anywhere else?
+
+**20-second answer**
+
+> "DVT to PE is just the hardest version of the loop: outpatient, after hours, patient at home. The same wire runs a saddle PE on an ED CT, an incidental adrenal nodule on a hospitalist's discharge, a subdural on a neuro read, or a BI-RADS recall. We ship seven role families and twenty specialty harnesses so a hospital can switch them on one service at a time."
+
+**Backup**
+
+- Three shipped scenarios: `hero.dvt-pe`, `critical.two-party`, `followup.incidental` (`config/scenarios/`).
+- Seven families with 20 sub-harnesses: Radiologist (6 subspecialties), MD/DO and NP/PA (5 specialties each), Technologist (4 modalities), Scheduler, Navigator, Patient (`config/roles/arsenal/index.yaml`).
+- Guidelines are config: Fleischner 2017, ACR incidental adrenal 2017, ACR actionable findings 2014.
+
+---
+
+## Sources
+
+- The Joint Commission. National Performance Goals, Hospital Program, effective January 1, 2026: NPG.01.02.01, report critical results of tests and diagnostic procedures on a timely basis (formerly NPSG.02.03.01).
+- Larson PA, Berland LL, Griffith B, Kahn CE Jr, Liebscher LA. Actionable findings and the role of IT support: report of the ACR Actionable Reporting Work Group. *J Am Coll Radiol* 2014;11(6):552-558.
+- American College of Radiology. ACR Practice Parameter for Communication of Diagnostic Imaging Findings (revised 2020).
+- Mashar M, et al. Radiology communication errors, single-center analysis of 285 incident reports. *J Am Coll Radiol* 2025.
+- Wandtke B, et al. The ACR Learning Network Recommendations Follow-Up Improvement Collaborative: ensuring quality surveillance of pulmonary nodules. *J Am Coll Radiol* 2025;22(9):1071-1081.
+- Flash M, et al. Predictors of physician agreement with radiologist-recommended follow-up imaging. *J Am Coll Radiol* 2025;22(4):407-416.
+- Office of the National Coordinator for Health IT. Information Blocking (45 CFR Part 171), Preventing Harm Exception FAQs.
