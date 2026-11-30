@@ -50,5 +50,10 @@ export default defineConfig({
       testMatch: 'beat5_*.spec.ts',
       dependencies: ['chart-dispatch'],
     },
+    {
+      name: 'wave2',
+      testMatch: 'wave2_*.spec.ts',
+      dependencies: ['ehr-readback', 'audit'],
+    },
   ],
 });
