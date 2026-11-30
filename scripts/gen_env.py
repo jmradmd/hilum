@@ -18,9 +18,9 @@ DEFAULTS = {
     "DEMO_SAFE_DIAL": "1",
     "OPENPACS_PHI_EGRESS_ALLOW": "ollama,vllm,mlx",
     "LIVE_LLM_PROVIDER": "openai",
-    "LIVE_LLM_MODEL": "gpt-6.2-astra",
+    "LIVE_LLM_MODEL": "gpt-6.2-sol",
     "LLM_REASONING_EFFORT": "low",
-    "LLM_SERVICE_TIER": "ultrafast",
+    "LLM_SERVICE_TIER": "default",
     "AGENT_RUNTIME": "native",
 }
 
@@ -57,14 +57,20 @@ def generate(root, config_dir):
     for name in SECRETS:
         if name not in existing:
             values[name] = secrets.token_hex(16)
-    for filename in ("siim.env", "claude-api.env"):
+    for filename in ("siim.env", "claude-api.env", "openai.env"):
         config = config_dir / filename
         if config.is_file():
             for name, value in assignments(config.read_text()).items():
                 if (filename == "siim.env" and name.startswith("SIIM_")) or (
                     filename == "claude-api.env" and name == "ANTHROPIC_API_KEY"
-                ):
+                ) or (filename == "openai.env" and name == "OPENAI_API_KEY"):
                     values[name] = value
+    has_openai = bool(existing.get("OPENAI_API_KEY") or values.get("OPENAI_API_KEY"))
+    has_anthropic = bool(existing.get("ANTHROPIC_API_KEY") or values.get("ANTHROPIC_API_KEY"))
+    if has_anthropic and not has_openai and "LIVE_LLM_PROVIDER" not in existing:
+        values["LIVE_LLM_PROVIDER"] = "anthropic"
+        if "LIVE_LLM_MODEL" not in existing:
+            values["LIVE_LLM_MODEL"] = "claude-sonnet-4-6"
 
     # A later blank duplicate must not mask a previously populated setting.
     seen = set()
