@@ -111,12 +111,14 @@ export class Imaging {
     );
   }
   dataset(uid) {
+    if (!uid || typeof uid !== 'string') return undefined;
     return (
       this.services.displaySetService?.getDisplaySetByUID?.(uid) ??
       this.displays.find((d) => d.displaySetInstanceUID === uid)
     );
   }
   live(id) {
+    if (!id || typeof id !== 'string') return undefined;
     return this.services.cornerstoneViewportService?.getCornerstoneViewport?.(id);
   }
   pane(id?: string) {
@@ -162,14 +164,14 @@ export class Imaging {
               windowCenter: (range.upper + range.lower) / 2,
             };
           const sg = this.services.syncGroupService;
-          if (sg?.getSynchronizersForViewport) {
-            pane.syncGroups = sg
-              .getSynchronizersForViewport(id)
+          const engineId = vp.renderingEngineId ?? vp.getRenderingEngine?.()?.id;
+          if (sg?.getSynchronizersForViewport && typeof engineId === 'string' && engineId) {
+            pane.syncGroups = (sg.getSynchronizersForViewport(id) ?? [])
               .map((s) => ({
                 id: s.id,
-                type: sg.getSynchronizerType(s),
-                source: s.hasSourceViewport(vp.renderingEngineId, id),
-                target: s.hasTargetViewport(vp.renderingEngineId, id),
+                type: String(sg.getSynchronizerType?.(s) ?? ''),
+                source: Boolean(s.hasSourceViewport?.(engineId, id)),
+                target: Boolean(s.hasTargetViewport?.(engineId, id)),
               }))
               .filter((s) => ['imageslice', 'stackimage', 'voi'].includes(s.type.toLowerCase()));
           }
@@ -340,8 +342,9 @@ export class Imaging {
   }
   sync(v: Pane, groups: Pane['syncGroups']) {
     const sg = this.services.syncGroupService,
-      engine = this.live(v.viewportId)?.renderingEngineId;
-    if (sg && engine) {
+      vp = this.live(v.viewportId),
+      engine = vp?.renderingEngineId ?? vp?.getRenderingEngine?.()?.id;
+    if (sg && typeof engine === 'string' && engine && typeof v.viewportId === 'string' && v.viewportId) {
       for (const g of v.syncGroups) sg.removeViewportFromSyncGroup(v.viewportId, engine, g.id);
       if (groups.length) sg.addViewportToSyncGroup(v.viewportId, engine, groups);
     }
