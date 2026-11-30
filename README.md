@@ -1,78 +1,181 @@
-# OpenPACS `v0.1.0`
+# Hilum + OpenPACS
 
-Minimal, self-contained open-source PACS baseline combining **PostgreSQL 16**, **Orthanc** (DICOM + DICOMweb), and **OHIF Viewer v3**.
+**DICOM for images. FHIR for records. Hilum for clinical AI agents. OpenPACS demonstrates the protocol end-to-end by closing the critical-results loop — even with every AI model switched off.**
 
-> **Regulatory Notice:** Not FDA-cleared — research and evaluation use.
+*DICOM* made medical imaging scanner-agnostic. *FHIR* made medical records EMR-agnostic. **Hilum** makes clinical AI **app-agnostic, LLM-agnostic, and institution-agnostic** — an open-source, infinite-role protocol for generating **role-specific agentic personal assistants** for healthcare, paired with **OpenPACS** as the live end-to-end proof running across Orthanc/OHIF, WintEHR, SIIM, and a real patient phone.
+
+![OpenPACS + Hilum 3-Pane RSNA Demo Cockpit](docs/assets/hilum-openpacs-overview.gif)
+
+> **Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them.**
 >
-> **Synthetic Data Notice:** The bundled DICOM series in `data/sample-study/` is a 30-slice synthetic phantom (`3.9 MB`) with zero real patient data and zero protected health information (PHI). Do not load real PHI into a default local deployment.
+> **Regulatory & Data Notice:** Not FDA-cleared — research and evaluation use. Every clinical chart, accession, patient screen, and scenario in this repository uses **100% synthetic data** (`SYNTHETIC DATA`) paired with public, de-identified Creative Commons medical imaging (`0/1,155` burned-in pixel PHI across all prepared instances; see [`THIRD_PARTY.md`](THIRD_PARTY.md)).
+>
+> **RSNA Chicago Build Transparency:** Compare the minimal `v0.1.0` starter PACS baseline (`0d2ee56`) against the complete RSNA Chicago build at **[`github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0`](https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0)**.
 
-## Architecture
+---
 
-```text
-                    +-------------------------------------+
-                    |  OHIF Viewer v3 (ohif/app:v3.12.17) |
-Browser :3000 ----> |  nginx SPA + /app-config.js         |
-                    |  Basic-Auth proxy: /dicom-web,/wado |
-                    +------------------+------------------+
-                                       | HTTP (internal network)
-                                       v
-                    +-------------------------------------+
-DICOM DIMSE :4242 ->|  Orthanc (orthancteam/orthanc:26.11)|
-REST / API  :8042 ->|  Official unmodified image (GPLv3)  |
-                    |  DICOMweb enabled + local file store|
-                    +------------------+------------------+
-                                       | SQL (orthanc DB)
-                                       v
-                    +-------------------------------------+
-                    |  PostgreSQL 16 (postgres:16-alpine) |
-                    |  Orthanc metadata index             |
-                    +-------------------------------------+
+## 1. Why Both Layers Exist: `Hilum` Protocol + `OpenPACS` Reference Proof
+
+Healthcare institutions are deploying specialized AI tools inside isolated radiology viewers, electronic health records, scheduling queues, and patient portals. Single-role point tools fail in two structural ways:
+1. **Cross-vendor silos:** An ordering clinician's EHR assistant has no imaging tools, while a radiologist's viewer assistant has no longitudinal order-writing tools — and neither can safely negotiate context across vendors without brittle custom glue.
+2. **LLM dependence on life-safety paths:** When models hallucinate citations, time out, or go offline, critical findings stall in hold queues and unverified summaries.
+
+**Hilum (`hilum/`)** solves this at the open protocol layer (`contract_version: "1.1.0"`, closed JSON Schemas):
+- **Asymmetric-tool peer-to-peer A2A:** Each clinical role runs an isolated personal assistant with strictly scoped tools. When an ordering clinician asks *"Which ultrasound clip confirms the DVT?"*, the provider agent (`:8120`, FHIR tools only) sends one Ed25519-signed `question` envelope to the radiologist agent (`:8110`, DICOMweb/viewer tools only) and receives a separately signed, citation-verified `answer` without ever gaining raw PACS tool access.
+- **Verifier-unlocked signing (`ClinicalGroundingGate`):** Language models never hold signing keys; they return an `UnsignedTurnDraft`. Only the deterministic gate holds the clinical signing handle, re-fetching every cited FHIR/DICOM resource before unlocking Ed25519 signature generation.
+- **Zero-LLM life-safety spine:** `hilum/relay` (`:8100`) and `hilum/agents/patient/gateway.py` (`:8140`) contain **zero LLM or outbound HTTP client imports** (AST-enforced). Client-side `<10 ms` `Call 911 now` display, atomic Category 1 escalation, accountable human receipt, and append-only SHA-256 audit verification execute deterministically even when every AI worker is unplugged (`LLM_CHAOS_OFFLINE=1`).
+
+**OpenPACS (`openpacs/`, `apps/`)** proves Hilum is working clinical software today rather than slideware — uniting an agent-native OHIF v3 + Orthanc radiology cockpit (`:3000`), an unbranded mobile-ready Clinician In Basket & Care Navigator workspace (`:3100`), a Patient Care Portal & emergency safety net (`:3200`), local WintEHR / HAPI FHIR R4 (`:3400` / `:8888`), and the SIIM cloud sandbox.
+
+---
+
+## 2. Clinical Problem: Closing the Loop on Actionable Findings (`Mashar et al., JACR 2025`)
+
+Critical and actionable imaging findings fail most often *after* image interpretation. In **Mashar et al. (*J Am Coll Radiol.* 2025;22(8):912-916; DOI: `10.1016/j.jacr.2025.04.030`)**, **missing closed-loop communication accounted for `69/302 (22.8%)` of communication errors identified across `285` radiology safety incidents** (alongside ACR Actionable Findings categories in Larson et al., *JACR* 2014 and Joint Commission **NPSG.02.03.01**).
+
+We map the post-report communication loop to four operational failure points *(our engineering design framing; we cite Mashar et al.'s aggregate `69/302 = 22.8%` across `285` incidents figure without claiming per-row sub-counts)*:
+
+| Clinical Communication Failure Point | Traditional Workflow Failure Mode | Deterministic Hilum Protocol Guarantee |
+| :--- | :--- | :--- |
+| **1. Wrong or unreachable recipient** | Paging the wrong service, unmonitored inboxes, or stalled outpatient handoffs | Thread-pinned role registry (`roles.json`) routes to the named ordering/covering clinician; server-side Category 1-3 timers escalate automatically (`ordering_provider` -> `covering_provider` -> `department_on_call` -> `care_navigator`) and never auto-drop an unacknowledged finding |
+| **2. Acknowledgment never captured** | Voicemails, informal chat messages, or non-LIP intermediaries treated as closure | **Ruling #17 enforcement:** Only the named ordering or covering `MD`, `DO`, `PA`, or `NP` can acknowledge receipt (`may_acknowledge: true`); a new Category 1 gate requires its own acknowledgment, and radiologist phone readbacks (`rad_noted:`) or Care Navigators (`may_acknowledge: false`) never close a gate |
+| **3. Acknowledgment never documented** | Radiologists spending 10+ minutes on hold to manually type who received a critical call | **JWKS-verified report receipt:** Human LIP acknowledgment produces a relay-signed receipt verified in-browser against `/v1/jwks`, auto-populating the frozen Joint Commission / ACR preliminary report sentence (*"Nobody typed it, and no AI wrote it."*) |
+| **4. Patient at home never reached safely** | Discharged outpatients develop acute symptoms before routine clinic follow-up; generic chatbots risk disclosing uncontextualized diagnoses or hallucinating reassurance | Scannable QR/link check-in (`link+dob`), pre-LLM 34-term normalized symptom screen, **`<10 ms` client-side `Call 911 now` display** + 1-tap non-diagnostic **EMS Dispatcher Summary Card** (`discloses_result: false`), state-gated logistics companion with instant circuit breaker, and separate clinician-approved nearest-ER instruction |
+
+---
+
+## 3. Architecture & Cryptographic Safety Spine
+
+```mermaid
+flowchart TB
+  subgraph Surfaces["Powered by Hilum Protocol — Clinical and Patient Surfaces"]
+    PACS[":3000 OpenPACS Cockpit<br/>OHIF v3 + Orthanc + Whisper ASR (:8150) + Bridge (:8130)"]
+    CLIN[":3100 Clinician In Basket and Navigator<br/>Level 0 Lookup · 7-Family Role Directory"]
+    PAT[":3200 Patient Care Portal<br/>DOB Check-In · Sub-10 ms 911 + EMS Card"]
+  end
+
+  subgraph Spine["Deterministic Safety Spine (Zero LLM Imports — AST Enforced)"]
+    RELAY[":8100 Hilum Relay<br/>hilum/protocol/v1 (v1.1.0) · JCS + Ed25519<br/>Timers · Authz Matrix · Append-Only SHA-256 Audit"]
+    PGW[":8140 Patient Gateway (gateway.py)<br/>34-Term Pre-LLM Red-Flag Screen · Circuit Breaker"]
+  end
+
+  subgraph Harnesses["Asymmetric Role Agent Harnesses (UnsignedTurnDraft -> ClinicalGroundingGate)"]
+    RAD[":8110 Radiologist Agent<br/>DICOMweb + Hanging v2 + 3 Guidelines + SR TID-1500"]
+    PROV[":8120 Ordering Provider Agent<br/>FHIR R4 Chart Tools + RxNorm 0.2.0 + Draft Orders"]
+    NAV[":8160 Care Navigator and Tech Agent<br/>Patient Advocate Barriers + Exam Milestones + Role Arsenal"]
+    COMP["State-Gated Companion (companion.py)<br/>discloses_result: false · Muted on Red Flag or Chaos"]
+  end
+
+  subgraph Interop["Hospital EHR, PACS and Standards Interoperability (Levels 0 to 3)"]
+    ADAPT[":8170 and :2575 Adapters Gateway<br/>SMART PKCE · Sub-2 s CDS Hooks · HL7v2 MLLP · FHIRcast · IID"]
+    EHR["WintEHR (:3400 / :8000) + HAPI FHIR R4 (:8888)<br/>and SIIM Sandbox (FHIR R4/R5 + DICOMweb up to 10 req/s)"]
+  end
+
+  PACS <--> RELAY
+  PACS <--> RAD
+  CLIN <--> RELAY
+  CLIN <--> PROV
+  CLIN <--> NAV
+  PAT <--> PGW
+  PGW <--> RELAY
+  PGW -. "blocked when circuit_breaker_open or chaos" .-> COMP
+  RAD <-->|"WS /v1/ws/role (Ed25519 kid_rad)"| RELAY
+  PROV <-->|"WS /v1/ws/role (Ed25519 kid_prov)"| RELAY
+  NAV <-->|"WS /v1/ws/role (Ed25519 kid_nav)"| RELAY
+  PROV <--> EHR
+  ADAPT <--> EHR
+  ADAPT <--> RELAY
 ```
 
-## Quickstart
+### Core Safety & Protocol Invariants
+1. **`ClinicalGroundingGate` Verifier-Unlocked Signing (`hilum/agents/runner.py`):** A lean ~220-LOC Python 3.12 async ReAct tool loop (`max_turns=3`, `max_peer_hops=1`, `14 s` E2E budget) + 1-method `AgentRuntime.run_turn()` seam returns an unsigned draft and holds **no private keys**. `ClinicalGroundingGate` re-fetches every cited FHIR/DICOM reference, rejects `entered-in-error` resources, enforces the fail-closed 16-concept NIH/NLM RxNav anticoagulant value set (`urn:openpacs:valueset:anticoagulants|0.2.0`), records `grounding_gate: UNLOCKED`, and only then signs with Ed25519. Forged or unverifiable evidence fails closed.
+2. **Executor Trace Hash Binding (`tr:<hash32>:<trig16>`):** Private tool-execution receipts (`agent_traces`, streamed to authorized clinicians over SSE and `403` to patients) bind cryptographically to every agent message via `idempotency_key = tr:<sha256(JCS(trace_hashes))[:32]>:<trigger_id[:16]>`, verified end-to-end by `GET /v1/audit/verify` against PostgreSQL triggers that block `UPDATE`, `DELETE`, and `TRUNCATE` on `relay_audit`.
+3. **Zero-LLM Emergency Rail & Cures Act Triage Scoping:** `gateway.py` screens every patient input against a 34-term Unicode-normalized symptom list (`suppress_negation: false`) *before* any companion call. Any red flag displays `Call 911 now` on the handset in `<10 ms`, opens `circuit_breaker_open = True`, and presents a 1-tap **EMS Dispatcher Summary Card** with verified non-diagnostic chart facts only. `discloses_result: false` scopes only emergency check-in/911 triage so acute triage never blurts out an uncontextualized diagnosis; formal patient portal result release follows hospital EHR policy and applicable law.
+4. **Separate Version-Bound Human Approvals & Emergent Allergy Safety (Rulings #5 & #18):** Approving a patient instruction (`instr.go_to_ed_now`) and signing an EHR order (`CTA Pulmonary Arteries`) are separate human actions bound to `sha256(JCS(subject))` and exact FHIR `_history` version (`409 SUBJECT_CHANGED` on stale drafts). For a prior moderate iodinated contrast reaction (diffuse urticaria), the ordering clinician reviews urgency and institutional IV emergency premedication protocol with radiology or considers a V/Q scan alternative before signing — never delaying emergent PE evaluation for a 13-hour oral prednisone regimen.
+5. **Privacy-by-Default Model Agnosticism:** Supports `openai`, `anthropic`, `gemini`, `ollama`, `vllm`, and `mlx` across `DEMO_MODE=live|local|replay` (switchable in `<15 s`). `OPENPACS_PHI_EGRESS_ALLOW` defaults strictly to on-premises `ollama,vllm,mlx` (fail-closed on cloud egress unless a hospital explicitly adds an approved provider).
 
-Prerequisites: Docker (with Compose v2), Python 3, `make`, and optionally `gitleaks` for secret scanning.
+---
+
+## 4. 7-Family Healthcare Role Harness Taxonomy
+
+Hilum is an infinite-role clinical protocol, not a single-condition point app. Roles are data-driven in `hilum/protocol/v1/roles.json` (pinned per thread via `role_registry_hash` at `/.well-known/agent-card.json`) and showcased in the live **Role Harness Arsenal & Ad-Hoc Sandbox** (`:3100/?view=directory`). A hospital can register new subspecialty or service roles via `POST /v1/directory/agents` without changing the frozen `v1.1.0` envelope schema:
+
+| # | Healthcare Role Family | Subspecialty / Modality Harnesses | Protocol Capabilities & Human Gate Boundaries |
+| :-: | :--- | :--- | :--- |
+| **1** | **Radiologist** | `Abdominal`, `Chest`, `Neuro`, `MSK`, `IR`, `Breast` *(study protocoling built into every Radiologist harness)* | Built-in study protocoling, voice/chip Hanging Protocol v2 with 1-click Undo, DICOMweb/guideline grounding, unsigned DICOM SR TID-1500 export, non-closing phone readback (`may_acknowledge: false`) |
+| **2** | **MD / DO (Ordering & Covering Physician)** | `ED`, `Hospitalist`, `Ortho`, `Oncology`, `PCP` | Accountable LIP critical-result receipt (`may_acknowledge: true`), FHIR chart Q&A + 1-hop radiology A2A, separate version-bound instruction & EHR order signing |
+| **3** | **NP / PA (Specialty Clinician)** | `ED`, `Ortho`, `Hospitalist`, `Oncology`, `Primary Care` | Accountable LIP critical-result receipt (`may_acknowledge: true`), specialty clinical follow-up, version-bound order & instruction approvals |
+| **4** | **Radiology Technologist** | `CT`, `US`, `MRI`, `X-Ray/Fluoro` | Modality safety/contrast prep checklist, delegated handoff acceptance, `arrived` -> `exam_started` -> `exam_completed` milestones (`status.scan_complete` emitted only after `exam_completed`; `may_acknowledge: false`) |
+| **5** | **Scheduler** | `Diagnostic Scheduling` | Outpatient and urgent follow-up slot coordination (`appointment_booked`, `no_show`; `may_acknowledge: false`) |
+| **6** | **Patient Care Coordinator / Navigator** | `Care Navigation & Barrier Support` | `:8160` 4th-party harness; wakes on non-emergency patient free text to extract clinician-only **Patient Advocate** barriers (transport, mobility, caregiving, contrast worry; may raise `possible_red_flag`, never clear it; `may_acknowledge: false`) |
+| **7** | **Patient / Patient Proxy** | `Patient`, `Authorized Proxy` | `link+dob` check-in (`discloses_result: false`), `<10 ms` deterministic 911 card + EMS Dispatcher Summary Card, state-gated plain-English logistics companion |
+
+---
+
+## 5. Quickstart & Hospital Deployment Ladder
+
+**Prerequisites:** Docker with Compose v2, Python 3.12+, Node.js 20+, and `make` *(plus optional local WintEHR / HAPI FHIR R4 on `:3400` / `:8888` for live external EHR write/readback; `make seed` also works standalone with bundled synthetic fixtures).*
 
 ```bash
-# 1. Generate local .env secrets and start Postgres + Orthanc + OHIF (< 45 s cold boot)
-make up
+# 1. Cache offline faster-whisper-base.en ASR weights (and prepared DICOM when present)
+make fetch-assets
 
-# 2. Upload the bundled 30-slice synthetic phantom study (idempotent)
-make seed
+# 2. Generate local .env secrets (chmod 600) and start the full OpenPACS + Hilum Wave 2 stack
+make up-v2 COMPOSE_ARGS="--profile wave2"
 
-# 3. Verify Orthanc, OHIF (:3000), and proxied DICOMweb QIDO-RS
-make smoke
+# 3. Seed synthetic studies/FHIR and run live cross-service pytest + 5-Beat Playwright E2E
+make seed && make test-golden-path
 ```
 
-Open [http://localhost:3000](http://localhost:3000) to browse and view the synthetic phantom study in OHIF.
+*(Note: Step 3 chains `make seed` into `make test-golden-path` for a fresh database; once seeded, run `make test-golden-path` alone.)*
 
-To stop the stack or run the secret scan:
+### Progressive Hospital Deployment Ladder (`Level 0 -> Level 3`)
 
-```bash
-make down
-make scan-secrets
-```
-
-## Services & Default Ports
-
-All host ports bind to `127.0.0.1` by default (`OPENPACS_BIND` in `.env.example`).
-
-| Service | Image | Host Port | Purpose |
+| Level | Hospital IT Footprint | Standards & Interfaces | Default PHI Egress Posture |
 | :--- | :--- | :--- | :--- |
-| `viewer` | `ohif/app:v3.12.17` | `3000` | OHIF v3 SPA (`OpenPACS` branding) + read-only `/dicom-web` and `/wado` proxy |
-| `orthanc` | `orthancteam/orthanc:26.11.0` | `8042` / `4242` | Orthanc HTTP/DICOMweb API and DICOM DIMSE SCP (`AET: OPENPACS`) |
-| `postgres` | `postgres:16-alpine` | `5532` | PostgreSQL metadata index (`orthanc` database only) |
+| **Level 0** | **Zero EHR interface work** (runs beside any PACS/EHR tomorrow) | Standalone accession URL (`:3100/?accession=...`) + scannable patient QR code | Local-only (`ollama,vllm,mlx`) |
+| **Level 1** | **Standard HL7v2 feed** | MLLP TCP `:2575` (`ADT^A04` arrival, `ORM^O01`/`OMI^O23` orders, `ORU^R01` reports) | Local-only (`ollama,vllm,mlx`) |
+| **Level 2** | **Embedded EHR launch & advisory cards** | SMART on FHIR OAuth2/PKCE (`S256`) + `<2 s` cached CDS Hooks 2.0 (`hilum-patient-view`, `hilum-order-sign`; `0` sync LLM calls) + HMAC FHIR Subscriptions | Local-only unless hospital sets `OPENPACS_PHI_EGRESS_ALLOW` |
+| **Level 3** | **Real-time context sync & structured reporting** | FHIRcast (`409` `versionId` guard), IHE IID (`RAD-106`), unsigned DICOM SR TID-1500 (`PARTIAL` / `UNVERIFIED`) | Local-only unless hospital sets `OPENPACS_PHI_EGRESS_ALLOW` |
 
-## Configuration
+### Live Cockpit URLs & Service Ports
 
-`make up` runs `scripts/gen_env.py`, which copies `.env.example` to a git-ignored `.env` (`chmod 600`) and fills three random hex secrets if blank:
+| Port | Service | Purpose |
+| :--- | :--- | :--- |
+| **`http://localhost:3000`** | **OpenPACS Viewer** | OHIF v3 (`ohif/app:v3.12.17`, MIT) + OpenPACS dark-slate cockpit extension + Orthanc `26.11.0` DICOMweb proxy |
+| **`http://localhost:3100`** | **Clinician In Basket** | Daylight clinician EHR shell (`In Basket`, `Level 0 Lookup`, `Navigator`, `Agents` 7-family directory) |
+| **`http://localhost:3200`** | **Patient Care Portal** | Mobile check-in (`/l/<token>`, DOB `1958-03-14`), `<10 ms` 911 safety net, EMS card, state-gated companion |
+| `127.0.0.1:8100` | **Hilum Relay** | Signed envelope store, authz matrix, escalation timers, `/v1/jwks`, `/v1/audit/verify` (zero LLM imports) |
+| `127.0.0.1:8110` | **Radiologist Agent** | DICOMweb, Hanging Protocol v2 DSL, 3 trimmed guidelines, unsigned DICOM SR TID-1500 export |
+| `127.0.0.1:8120` | **Provider Agent** | FHIR R4 chart tools, NIH RxNav anticoagulant check, 1-hop peer A2A, versioned order staging |
+| `127.0.0.1:8130` | **Viewer Bridge WS** | *(Wave 2 profile)* Schema-validated `openpacs.viewer/1` WebSocket command bridge |
+| `127.0.0.1:8140` | **Patient Gateway** | AST-enforced zero-LLM `gateway.py` + fenced Wave 2 `companion.py` |
+| `127.0.0.1:8150` | **Whisper ASR Sidecar** | Offline `faster-whisper-base.en` int8 in-RAM radiology dictation (`0` disk writes) |
+| `127.0.0.1:8160` | **Care Navigator Agent** | *(Wave 2 profile)* 4th-party queue, Patient Advocate barrier proposals, exam milestones, 7-family Role Arsenal |
+| `127.0.0.1:8170` / `2575` | **Adapters Gateway** | *(Wave 2 profile)* SMART PKCE, `<2 s` cached CDS Hooks 2.0, HL7v2 MLLP, FHIRcast, IHE IID, RSNA MIRA |
 
-- `POSTGRES_PASSWORD`
-- `ORTHANC_ADMIN_PASSWORD`
-- `ORTHANC_DB_PASSWORD`
+---
 
-Existing values in `.env` are never overwritten.
+## 6. 5-Beat Live Demo Walkthrough (`0:00 -> 4:15`)
 
-## License
+All five beats run continuously on synthetic Hero Case A (**Maribel Rivera**, `SYNTHETIC-CASEA`, 68F, DOB `1958-03-14`, MRN `SYN-MRN-000001`, post-discharge outpatient at home POD5 after right total knee arthroplasty, acute right popliteal vein DVT on `SYN-ACC-A001`):
 
-OpenPACS source, configuration, and scripts in this repository are licensed under the [Apache License 2.0](LICENSE). Orthanc runs as an unmodified official container image (`orthancteam/orthanc:26.11.0`, GPLv3) in its own container boundary, and OHIF runs from the official prebuilt image (`ohif/app:v3.12.17`, MIT).
+1. **Beat 1 (`0:00-0:35`) — 3-Pane Cockpit & Voice Hanging w/ Undo:** Open `:3000` OpenPACS (`SYN-ACC-A001` compression ultrasound), `:3100` Clinician In Basket, and `:3200` Patient Care Portal side-by-side (`1600px+`). Offline Whisper ASR (`:8150`) + data-only Hanging Protocol v2 (`2x2` multiphasic liver MRI prior comparison `SYN-ACC-D002`/`SYN-ACC-D001`) execute with 1-click Undo.
+2. **Beat 2 (`0:35-1:45`) — Category 2 Dispatch & Live Judge-Choice A2A:** Radiologist dispatches a signed Category 2 DVT finding and QR check-in link. Judge chooses **Medication** (*"Why was anticoagulation stopped?"* -> `0` hops, FHIR `MedicationRequest` quoting POD2 surgical-site hematoma stop reason) or **Imaging** (*"Which ultrasound clip confirms the DVT?"* -> `1` signed peer hop `:8120 -> :8110`, two distinct Ed25519 `kid`s, `grounding_gate: UNLOCKED` in `AgentTraceDrawer`).
+3. **Beat 3 (`1:45-2:40`) — `LLM_CHAOS_OFFLINE=1` -> `<10 ms` 911 Circuit Breaker -> Joint Commission Receipt:** Toggle **Chaos on** (`AI offline — deterministic` across all workers). Maribel verifies DOB `1958-03-14` and checks `Chest pain` -> `:3200` displays **`Call 911 now`** in `<10 ms` (`DEMO_SAFE_DIAL=1`), opens the verified non-diagnostic **EMS Dispatcher Summary Card**, and trips the companion circuit breaker. Relay atomically escalates Category 2 -> Category 1. Dr. Elena Rostova, MD clicks **Acknowledge Receipt** with AI 100% off -> `:3000` Report tab auto-populates the JWKS-verified Joint Commission communication sentence.
+4. **Beat 4 (`2:40-3:35`) — Dual Version-Bound Human Approvals, Live WintEHR Readback & 7-Family Arsenal:** Clinician separately approves the paramedic-first nearest-ER instruction (`Lakeside Memorial Emergency Department`) and signs the draft `CTA Pulmonary Arteries` order (IV emergency contrast-allergy protocol / V/Q review), reading back the active `ServiceRequest` live from WintEHR HAPI FHIR (`:8888/fhir`). Showcase **Level 0 Lookup** (`/?accession=SYN-ACC-A001`) and the **7-Family Role Harness Arsenal** (`/?view=directory`).
+5. **Beat 5 (`3:35-4:15`) — Tamper-Evident Audit Chain & Live Wave 2 Capabilities:** Verify `GET /v1/audit/verify` (`ok: true`, `tr:<hash32>:<trig16>` trace-hash binding), `v0.1.0...v0.2.0` Chicago diff, Care Navigator handoff/milestones (`:8160`), WintEHR `<2 s` CDS Hooks (`:8170`), SIIM R4/R5/DICOMweb (`<=10 req/s`), and unsigned DICOM SR TID-1500 export.
+
+---
+
+## 7. Verification, Governance & Licensing
+
+```bash
+make test-unit                                   # Offline + Postgres unit & Spec-TDD suites (625+ tests)
+make ui-lint                                     # Clinical anti-slop & daylight surface check (0 violations)
+python3 config/generate_clinical_strings.py --check  # Verify byte-identical frozen clinical copy
+make scan-secrets                                # gitleaks git + working tree scan (0 leaks)
+```
+
+- **Zero Real PHI & Ethical Sandbox Use:** 100% synthetic patient records (`SYN-MRN-000001`..`000005`) and audited public de-identified imaging: **CC BY 4.0** (`FUMPE`, `ThrombUS+`, `Adrenal-ACC-Ki67-Seg`) and **CC BY 3.0** (`TCGA-LIHC`) via TCIA (`Clark et al., 2013`). Shared SIIM hackathon servers are accessed strictly at `<=10 req/s` and are never scanned or load-tested.
+- **License & Third-Party Notices:** All OpenPACS + Hilum code in this repository is licensed under the **[Apache License 2.0](LICENSE)**. Orthanc runs strictly as an unmodified official container image (`orthancteam/orthanc:26.11.0`, GPLv3 core + AGPLv3 official plugins) in its own process and network boundary; OHIF v3 (`ohif/app:v3.12.17`) and `faster-whisper` run under MIT; WintEHR runs under Apache-2.0. Full dataset citations and attributions are documented in **[`THIRD_PARTY.md`](THIRD_PARTY.md)**.

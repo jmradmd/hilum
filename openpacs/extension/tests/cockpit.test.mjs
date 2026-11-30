@@ -614,3 +614,36 @@ test('Joint Commission receipt requires both valid signatures and matching recei
   responses.set(messagesPath, [{ ...signed(ack), body: { ...ack.body, actor_display: 'Dr. Reed' } }]);
   await assert.rejects(communicationDetail(threadId, ackId), /Acknowledgment could not be verified/);
 });
+
+test('Joint Commission receipt ignores pre-escalation acknowledgments after a new Category 1 safety_net', async (t) => {
+  const { ack, ackId, messagesPath, proof, proofPath, responses, signed, threadId } = receiptFixture(t);
+  const safetyNet = signed({
+    thread_id: threadId,
+    message_id: 'cat1-safety-net',
+    type: 'safety_net',
+    sender: { actor_type: 'human', role: 'patient' },
+    body: { category: 1 },
+  });
+  responses.set(messagesPath, { messages: [{ envelope: signed(ack) }, { envelope: safetyNet }] });
+  assert.deepEqual(await communicationDetail(threadId), { sentence: '', ackId: '' });
+
+  const postSafetyAckId = 'cat1-ack-after-safety-net';
+  const postSafetyAck = signed({
+    ...ack,
+    message_id: postSafetyAckId,
+    body: { ...ack.body, target_message_id: 'cat1-safety-net' },
+  });
+  const postSafetyProof = signed({
+    ...proof,
+    ack_id: postSafetyAckId,
+    message_id: postSafetyAckId,
+    target_message_id: 'cat1-safety-net',
+    report_statement: proof.report_statement.replace(ackId, postSafetyAckId),
+  });
+  responses.set('/ext/openpacs/v1/threads/' + threadId + '/acknowledgment-identity/' + postSafetyAckId, postSafetyProof);
+  responses.set(messagesPath, { messages: [{ envelope: signed(ack) }, { envelope: safetyNet }, { envelope: postSafetyAck }] });
+  assert.deepEqual(await communicationDetail(threadId), {
+    sentence: postSafetyProof.report_statement,
+    ackId: postSafetyAckId,
+  });
+});
