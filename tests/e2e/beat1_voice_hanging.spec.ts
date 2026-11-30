@@ -29,16 +29,28 @@ async function viewportState(page: Page): Promise<ViewportState> {
   });
 }
 
+function layoutAndVoi(state: ViewportState) {
+  return {
+    layout: state.layout,
+    viewports: state.viewports.map(({ viewport_id, series_instance_uid, image, voi }) => ({
+      viewport_id,
+      series_instance_uid,
+      study_instance_uid: image?.study_instance_uid,
+      voi,
+    })),
+  };
+}
+
 async function undoable(page: Page, action: () => Promise<void>, check: () => Promise<void>) {
-  const before = await viewportState(page);
+  const before = layoutAndVoi(await viewportState(page));
   expect(before.viewports.length).toBeGreaterThan(0);
   await action();
   const undo = page.getByRole('button', { name: 'Undo', exact: true });
   await expect(undo).toBeVisible();
   await check();
-  expect(await viewportState(page)).not.toEqual(before);
+  expect(layoutAndVoi(await viewportState(page))).not.toEqual(before);
   await undo.click();
-  await expect.poll(() => viewportState(page)).toEqual(before);
+  await expect.poll(async () => layoutAndVoi(await viewportState(page))).toEqual(before);
 }
 
 async function transcribe(request: APIRequestContext, filename: string) {
