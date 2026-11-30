@@ -162,13 +162,13 @@ async function main() {
     });
 
     await runBeat(beats, 'Beat 1 — Case D Voice Hanging + Undo', async () => {
-      const caseDUid = await findStudyUid('SYN-ACC-D001');
+      const caseDUid = await findStudyUid('SYN-ACC-D002');
       await viewerPage.goto(`${URLS.viewer}/openpacs?StudyInstanceUIDs=${caseDUid}`);
       await viewerPage.waitForSelector(`html[data-openpacs-study-ready="${caseDUid}"]`, { timeout: 20_000 });
       const sidebar = viewerPage.getByTestId('openpacs-sidebar');
       await sidebar.getByRole('tab', { name: 'Assistant' }).click();
       await sidebar.getByRole('button', { name: /liver mri.*prior/i }).click();
-      const undoBtn = sidebar.getByRole('button', { name: /undo/i }).first();
+      const undoBtn = viewerPage.getByRole('button', { name: 'Undo', exact: true });
       await undoBtn.waitFor({ state: 'visible', timeout: 10_000 });
       await undoBtn.click();
       return `Case D study ${caseDUid.slice(0, 18)}... hung 2x2 & undone cleanly`;
