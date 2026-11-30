@@ -62,7 +62,7 @@ export function ReadbackCard({
     r.basedOn?.some((b) => b.reference === draftRef);
   if (!r || !matches || !source)
     return (
-      <section className="inset">
+      <section className="readback">
         <h3>Live EHR Readback</h3>
         <p role="status">
           {failed
@@ -75,7 +75,7 @@ export function ReadbackCard({
       </section>
     );
   return (
-    <section className="inset">
+    <section className="readback">
       <h3>Live EHR Readback</h3>
       <dl>
         <dt>Source</dt>
