@@ -9,10 +9,32 @@ import {
 } from './helpers';
 
 async function expectDobLockout(page: Page, mainPath: string) {
-  if (!env.lockoutPatientUrl) {
-    throw new Error('Set E2E_LOCKOUT_PATIENT_URL to a fresh, separately enrolled synthetic link with DOB 1958-03-14');
+  let lockoutUrl = env.lockoutPatientUrl;
+  if (!lockoutUrl) {
+    const radToken = await devLogin(page.request, env.radiologistParty);
+    const partyId = `pat-lockout-${Date.now()}`;
+    const thread = await json<{ thread_id: string }>(await page.request.post(`${env.relayUrl}/v1/threads`, {
+      headers: bearer(radToken),
+      data: {
+        scenario_id: CASE_A.scenario,
+        accession: CASE_A.accession,
+        category: 2,
+        study_instance_uid: '2.25.106828933299230927860245623211830043018',
+        patient_ref: CASE_A.patientRef,
+        participants: [
+          { participant_id: env.radiologistParty, actor_type: 'human', role: 'radiologist' },
+          { participant_id: env.clinicianParty, actor_type: 'human', role: 'ordering_provider' },
+          { participant_id: partyId, actor_type: 'human', role: 'patient' },
+        ],
+      },
+    }), 201);
+    const enrollment = await json<{ token: string }>(await page.request.post(`${env.relayUrl}/v1/enrollments`, {
+      headers: bearer(radToken),
+      data: { thread_id: thread.thread_id, party_id: partyId, dob: CASE_A.dob },
+    }), 201);
+    lockoutUrl = `${env.patientUrl}/l/${enrollment.token}`;
   }
-  const path = patientPath(env.lockoutPatientUrl);
+  const path = patientPath(lockoutUrl);
   expect(path === mainPath, 'The lockout fixture must use its own enrollment').toBe(false);
   const endpoint = `${env.patientUrl}/p/v1/link/${path.split('/').at(-1)}/verify-dob`;
   for (let attempt = 1; attempt <= 5; attempt++) {
