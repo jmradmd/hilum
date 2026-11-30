@@ -10,14 +10,12 @@ from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 import httpx
-import psycopg
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from psycopg.types.json import Jsonb
 
 from hilum.agents.runner import ClinicalGroundingGate
 from hilum.agents.traces import AgentTraceRecorder, derive_trace_idempotency_key
-from hilum.llm import LLMRouter, UnsignedTurnDraft
+from hilum.llm import LLMRouter, UnsignedTurnDraft, evidence
 from hilum.llm.evidence import require
 from hilum.llm.jcs import sha256_jcs
 from hilum.sdk.py import Ed25519KeyPair, HilumClient, b64url_decode, generate_nonce, verify_envelope_or_raise
@@ -32,7 +30,15 @@ current_turn = ContextVar("provider_turn")
 
 
 async def read_ref(ref):
-    return await current_turn.get().chart.read(ref)
+    chart = current_turn.get().chart
+    resource = await chart.read(ref)
+    if (
+        ref == chart.patient
+        and "active_med_search_complete" in getattr(evidence, "ALLOWED_RESOURCE_CHECKS", ())
+        and (await chart.absence())[0] == "absent"
+    ):
+        return {"resource": resource, "checks": {"active_med_search_complete": True}}
+    return resource
 
 
 async def peer_key(envelope):
