@@ -346,13 +346,20 @@ class Engine:
         if gate["category"] == 2:
             self.c.execute("UPDATE threads SET cat2_ack_id=%s WHERE thread_id=%s", (mid, self.tid))
         elif gate["category"] == 1:
-            if gate["gate_type"] == "safety_net_ack":
+            still_open_cat1 = self.c.execute(
+                """SELECT 1 FROM open_gates WHERE thread_id=%s AND status='OPEN'
+                   AND category=1 AND gate_type=ANY(%s)""",
+                (self.tid, list(ACK_GATES)),
+            ).fetchone()
+            if gate["gate_type"] == "safety_net_ack" or not still_open_cat1:
                 self.c.execute(
-                    "UPDATE threads SET cat1_gate_open=false,cat1_ack_id=%s WHERE thread_id=%s",
-                    (mid, self.tid),
+                    "UPDATE threads SET cat1_gate_open=%s,cat1_ack_id=%s WHERE thread_id=%s",
+                    (bool(still_open_cat1), mid, self.tid),
                 )
+                self.t.update(cat1_gate_open=bool(still_open_cat1), cat1_ack_id=mid)
             elif not self.t["cat1_gate_open"]:
                 self.c.execute("UPDATE threads SET cat1_ack_id=%s WHERE thread_id=%s", (mid, self.tid))
+                self.t["cat1_ack_id"] = mid
         if not self.c.execute(
             """SELECT 1 FROM open_gates WHERE thread_id=%s AND status='OPEN'
                                  AND gate_type=ANY(%s)""",
@@ -457,6 +464,12 @@ class Engine:
             ).fetchone()
             if not initial:
                 self.open_gate("finding_ack", mid)
+                if body["category"] == 1:
+                    self.c.execute(
+                        "UPDATE threads SET cat1_gate_open=true,cat1_ack_id=NULL WHERE thread_id=%s",
+                        (self.tid,),
+                    )
+                    self.t.update(cat1_gate_open=True, cat1_ack_id=None)
             self.transition("delivery_confirmed")
         elif kind == "answer" and actor == "patient_human" and policy.red_flag(body):
             self.escalate_patient(mid)

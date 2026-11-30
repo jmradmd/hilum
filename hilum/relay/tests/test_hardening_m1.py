@@ -73,3 +73,42 @@ def test_patient_instruction_blocked_while_cat1_gate_open_and_rejects_uncurated_
         202,
     )
     ok(action(client, tid, provider, type="patient_instruction", body=inst), 202)
+
+
+def test_relay_private_seed_not_stored_in_relay_meta_and_second_cat1_reopens_gate(client, sessions, tid):
+    from hilum.relay import db
+
+    with db.connect() as c:
+        row = c.execute("SELECT 1 FROM relay_meta WHERE key='relay_seed'").fetchone()
+    assert row is None
+
+    provider = sessions["ordering"]
+    patient = sessions["patient-1"]
+    rad = sessions["reader"]
+    ok(answer(client, tid, patient, "chest_pain"), 202)
+    first_ack = ok(
+        action(
+            client,
+            tid,
+            provider,
+            type="status",
+            body={"code": "acknowledged", "actor_display": "Dr. Rostova", "actor_credential": "MD"},
+        ),
+        202,
+    )
+    proof1 = client.get(f"/ext/openpacs/v1/threads/{tid}/acknowledgment-identity/{first_ack['message_id']}", headers=provider)
+    assert proof1.status_code == 200
+
+    # A 2nd Cat 1 finding reopens cat1_gate_open and invalidates stale prior Cat 1 proofs (#113.2).
+    ok(
+        action(
+            client,
+            tid,
+            rad,
+            type="finding",
+            body={"category": 1, "summary": "New acute bilateral PE", "accession": "SYN-ACC-A001"},
+        ),
+        202,
+    )
+    stale = client.get(f"/ext/openpacs/v1/threads/{tid}/acknowledgment-identity/{first_ack['message_id']}", headers=provider)
+    assert stale.status_code == 409
