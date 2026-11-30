@@ -68,6 +68,18 @@ def verify_resource(ref, result, *, claims_no_active_anticoagulant=False):
     if marker:
         require(resource.get("meta", {}).get("versionId") == version, "FHIR version mismatch")
     require(resource.get("status") != "entered-in-error", "invalidated resource")
+    ver_status = resource.get("verificationStatus")
+    if isinstance(ver_status, dict):
+        ver_codes = {
+            str(c.get("code", "")).strip().lower()
+            for c in ver_status.get("coding", [])
+            if isinstance(c, dict)
+        }
+        if isinstance(ver_status.get("text"), str):
+            ver_codes.add(ver_status["text"].strip().lower())
+        require(not (ver_codes & {"entered-in-error", "refuted"}), "invalidated verificationStatus")
+    elif isinstance(ver_status, str):
+        require(ver_status.strip().lower() not in {"entered-in-error", "refuted"}, "invalidated verificationStatus")
     checks = result.get("checks", {})
     require(set(checks) <= {"laterality", "status", "active_anticoagulant"}, "unknown resource check")
     if "laterality" in checks:
@@ -191,13 +203,20 @@ async def verify_evidence(draft, thread_id, traces, fhir_reader, imaging_reader,
     claims_no_active_anticoagulant = any(
         re.search(r"\bno\s+active\s+anticoagulant\b", text, re.I) for text in narratives
     )
+    verified_med_resources = 0
     for ref in refs["fhir_refs"]:
         require(FHIR_REF.fullmatch(ref), "invalid FHIR reference")
+        fetched = await read_verified(fhir_reader, ref)
         verify_resource(
             ref,
-            await read_verified(fhir_reader, ref),
+            fetched,
             claims_no_active_anticoagulant=claims_no_active_anticoagulant,
         )
+        res = fetched.get("resource", fetched) if isinstance(fetched, dict) else {}
+        if res.get("resourceType") in {"MedicationRequest", "MedicationStatement", "MedicationAdministration"}:
+            verified_med_resources += 1
+    if claims_no_active_anticoagulant:
+        require(verified_med_resources > 0, "anticoagulant absence requires verified medication evidence")
 
     peer_images = []
     peer = draft.peer_answer_envelope

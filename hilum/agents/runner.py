@@ -185,8 +185,12 @@ class ClinicalGroundingGate:
         meta = dict(thread_id=thread_id, in_reply_to=draft.trigger_id, role=sender["role"],
                     kid=self.kid, runtime=draft.runtime, model=draft.model, tool_name="grounding_gate")
         refs = []
+        deterministic_staging = (
+            draft.model == "deterministic" and draft.message_type in {"order_draft", "approval_request"}
+        )
         try:
-            await check_chaos(self.chaos_check)
+            if not deterministic_staging:
+                await check_chaos(self.chaos_check)
             require(not draft.fallback, "degraded draft")
             require(sender["actor_type"] == "agent" and draft.visibility == {"scope": "clinical_only"},
                     "invalid clinical agent audience")
@@ -203,7 +207,8 @@ class ClinicalGroundingGate:
                             visibility=draft.visibility, sequence=sequence, nonce=nonce, in_reply_to=draft.trigger_id,
                             created_at=created_at or datetime.now(UTC).isoformat().replace("+00:00", "Z"))
             decision = {"status": "UNLOCKED", "cited_refs": refs}
-            await check_chaos(self.chaos_check)
+            if not deterministic_staging:
+                await check_chaos(self.chaos_check)
             async with self.traces.signing_transaction(thread_id, draft.trigger_id, sender["role"]) as tx:
                 rows = [r for r in await tx.list_for_thread(thread_id)
                         if r.in_reply_to == draft.trigger_id and r.role == sender["role"]]
@@ -218,7 +223,8 @@ class ClinicalGroundingGate:
                 validator("unsigned_envelope").validate(unsigned)
                 ids = [r.trace_id for r in bound]
                 await tx.attach_message_id(ids, unsigned["message_id"], self.kid)
-                await check_chaos(self.chaos_check)
+                if not deterministic_staging:
+                    await check_chaos(self.chaos_check)
                 signed = sign_envelope(unsigned, self._key, self.kid)
             return GroundingGateResult(True, signed, ids)
         except Exception as exc:

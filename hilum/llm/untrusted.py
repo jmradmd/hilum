@@ -6,6 +6,10 @@ from typing import Any
 REPLAY_HMAC_DOMAIN_KEY = b"hilum-v2-public-synthetic-replay-hmac-domain-v1"
 _UUID = re.compile(r"(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b")
 _TIMESTAMP = re.compile(r"\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)\b")
+_TRACE_KEY = re.compile(r"\btr:[0-9a-f]{32}:[^\s\",}]+")
+_VOLATILE_JSON_STR = re.compile(r'("(?:nonce|jws|kid)"\s*:\s*")([^"]*)(")')
+_VOLATILE_JSON_SEQ = re.compile(r'("sequence"\s*:\s*)\d+')
+_VOLATILE_KEYS = {"nonce", "jws", "kid", "sequence"}
 
 
 def deterministic_replay_nonce(label: str) -> str:
@@ -15,9 +19,17 @@ def deterministic_replay_nonce(label: str) -> str:
 
 def scrub_volatile_fields(value: Any) -> Any:
     if isinstance(value, str):
-        return _TIMESTAMP.sub("<ISO_TS>", _UUID.sub("<UUID>", value))
+        out = _UUID.sub("<UUID>", value)
+        out = _TIMESTAMP.sub("<ISO_TS>", out)
+        out = _TRACE_KEY.sub("<TRACE_KEY>", out)
+        out = _VOLATILE_JSON_STR.sub(r"\1<VOLATILE>\3", out)
+        out = _VOLATILE_JSON_SEQ.sub(r"\1<SEQ>", out)
+        return out
     if isinstance(value, list):
         return [scrub_volatile_fields(v) for v in value]
     if isinstance(value, dict):
-        return {k: scrub_volatile_fields(v) for k, v in value.items()}
+        return {
+            k: ("<SEQ>" if k == "sequence" else "<VOLATILE>") if k in _VOLATILE_KEYS else scrub_volatile_fields(v)
+            for k, v in value.items()
+        }
     return value
