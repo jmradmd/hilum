@@ -37,7 +37,7 @@ RSNA Chicago, Theater 1. Two-minute Q&A. Speaker: Jake Mandel, MD.
 - `discloses_result: false` on `sn.emergency_now`, `status.scan_complete` and the EMS card (`apps/shared/clinical-strings.ts`).
 - EMS card: `discloses_result: false`, `include_imaging_results: false`, `require_verified_facts: true`. Verified fields only: age/sex, recent surgery, reported symptoms, outpatient imaging today, care team alerted, medication stop reason, contrast allergy.
 - Patient screens exclude unreleased diagnoses by contract (`AGENTS.md`, Clinical surfaces); `scripts/ui-lint.mjs` patient-copy rules also block technical status terms on `:3200`.
-- Hilum writes nothing that gates the portal release workflow.
+- Hilum writes nothing that gates the portal release workflow (so it does not rely on a blanket 45 CFR 171.201 Preventing Harm hold under 45 CFR Part 171).
 
 ---
 
@@ -76,12 +76,12 @@ RSNA Chicago, Theater 1. Two-minute Q&A. Speaker: Jake Mandel, MD.
 
 **20-second answer**
 
-> "In Mashar and colleagues, JACR 2025, missing closed-loop communication accounted for 69 of 302 errors, 22.8 percent, across 285 radiology safety incidents. That's our target. The loop breaks in four places: the wrong recipient, no acknowledgment, no documentation, and the patient never reached. Each failure point maps to an enforced control in Hilum, not a reminder."
+> "In Mashar and colleagues, JACR 2025, lack of closed-loop communication accounted for 69 of 302 communication errors, 22.8 percent, across 285 radiology safety incidents. That's our target. The loop breaks in four places: the wrong recipient, no acknowledgment, no documentation, and the patient never reached. Each failure point maps to an enforced control in Hilum, not a reminder."
 
 **Proof**
 
-- Mashar et al., *J Am Coll Radiol*. 2025;22(8):912-916: 69/302 (22.8%) missing closed-loop communication errors across 285 radiology safety incidents.
-- Standards: ACR Actionable Findings (Larson et al., *J Am Coll Radiol*, 2014); Joint Commission NPSG.02.03.01 (timely reporting of critical results).
+- Mashar et al., *J Am Coll Radiol*. 2025;22(8):912-916 (DOI: `10.1016/j.jacr.2025.04.030`, PMID: `40320190`): 69/302 (22.8%) lack of closed-loop communication errors across 285 radiology safety incidents.
+- Frameworks & standards: ACR Actionable Findings (Larson et al., *J Am Coll Radiol*. 2014;11(6):552-558; DOI: `10.1016/j.jacr.2013.12.016`, PMID: `24485759`); Joint Commission NPSG.02.03.01 (timely reporting of critical results).
 
 | Failure point (our mapping) | Hilum control |
 | :--- | :--- |

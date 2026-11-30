@@ -60,10 +60,10 @@ Apps host the agents, the hospital owns the rules, and the Hilum wire enforces t
 
 ## 4. Clinical Problem
 
-Budget: 250 words or fewer (measured: 212 words).
+Budget: 250 words or fewer (measured: 219 words).
 
 ```markdown
-Critical and actionable imaging findings fail most often after the report is signed. In Mashar et al. (J Am Coll Radiol. 2025;22(8):912-916), missing closed-loop communication accounted for 69 of 302 errors (22.8%) across 285 radiology safety incidents. The ACR Actionable Findings work (Larson et al., J Am Coll Radiol, 2014) and Joint Commission NPSG.02.03.01 both require timely, documented communication of critical results.
+Even after an image is interpreted accurately, critical and actionable findings still break down in post-report follow-through. In Mashar et al. (J Am Coll Radiol. 2025;22(8):912-916; DOI: 10.1016/j.jacr.2025.04.030), lack of closed-loop communication accounted for 69 of 302 communication errors (22.8%) across 285 radiology safety incidents. The ACR Actionable Findings framework (Larson et al., J Am Coll Radiol. 2014;11(6):552-558) defines urgency-tiered communication categories, and Joint Commission NPSG.02.03.01 requires timely reporting of critical results.
 
 Today the loop runs on phone calls, hold queues and free-text notes. It breaks when the result reaches the wrong person, when nobody acknowledges it, when the acknowledgment is never documented, or when the patient, already home, is never reached. AI assistants add a new risk: confident, uncited answers.
 
