@@ -280,7 +280,10 @@ class Engine:
             self.log("timer_superseded", note=row["timer_id"])
 
     def escalate_patient(self, mid):
-        if self.t["cat1_gate_open"]:
+        if self.c.execute(
+            "SELECT 1 FROM open_gates WHERE thread_id=%s AND gate_type='safety_net_ack' AND status='OPEN'",
+            (self.tid,),
+        ).fetchone():
             return
         item = policy.ITEMS["sn.emergency_now"]
         safety = self.emit(
@@ -470,6 +473,7 @@ class Engine:
                         (self.tid,),
                     )
                     self.t.update(cat1_gate_open=True, cat1_ack_id=None)
+                    self.set_state("CREATED")
             self.transition("delivery_confirmed")
         elif kind == "answer" and actor == "patient_human" and policy.red_flag(body):
             self.escalate_patient(mid)
@@ -499,6 +503,15 @@ class Engine:
                     self.transition("policy_closes_on_action")
                     self.stop_timers()
         elif kind == "close":
+            open_cat1 = self.c.execute(
+                """SELECT 1 FROM open_gates WHERE thread_id=%s AND status='OPEN'
+                   AND category=1 AND gate_type=ANY(%s)""",
+                (self.tid, list(ACK_GATES)),
+            ).fetchone()
+            require(
+                not self.t["cat1_gate_open"] and not open_cat1,
+                "Acknowledge open Category 1 gate before closing thread",
+            )
             reason = body["reason"]
             if reason == "policy_closes_on_ack":
                 require(self.t["category"] in {1, 2})
