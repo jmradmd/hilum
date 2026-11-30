@@ -1,0 +1,340 @@
+"""Relay identity, durable delivery and deterministic patient-message subscriber."""
+
+import asyncio
+import json
+import logging
+import os
+import stat
+from contextlib import asynccontextmanager, suppress
+from copy import copy
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from uuid import uuid4
+
+import httpx
+import psycopg
+from psycopg.types.json import Jsonb
+from websockets.exceptions import WebSocketException
+
+from hilum.agents.radiologist.delivery import Delivery, DeliveryTraces
+from hilum.agents.runner import ClinicalGroundingGate
+from hilum.agents.traces import AgentTraceRecorder
+from hilum.llm import UnsignedTurnDraft
+from hilum.relay.crypto import session_claims
+from hilum.relay.errors import RelayError
+from hilum.sdk.py import Ed25519KeyPair, HilumClient, generate_nonce, subject_hash, verify_envelope_or_raise
+from .advocate import analyze, flagged, patient_input
+
+LOG = logging.getLogger(__name__)
+SENDER = {"participant_id": "navigator-agent", "role": "care_navigator", "actor_type": "agent"}
+CLINICAL = {"scope": "clinical_only"}
+
+
+def signing_key(db_url, demo):
+    configured = os.getenv("NAVIGATOR_SIGNING_JWK_FILE")
+    if not configured and not demo:
+        raise ValueError("A provisioned navigator signing key is required")
+    if not configured and db_url:
+        with psycopg.connect(db_url, connect_timeout=3) as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(8100,1)")
+            conn.execute("""CREATE TABLE IF NOT EXISTS relay_meta (key text PRIMARY KEY, value_json jsonb
+                         NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())""")
+            row = conn.execute(
+                "SELECT value_json FROM relay_meta WHERE key='navigator_agent_demo_jwk'"
+            ).fetchone()
+            if row:
+                return Ed25519KeyPair.from_private_jwk(row[0])
+            pair = Ed25519KeyPair.generate("navigator-" + uuid4().hex)
+            conn.execute(
+                "INSERT INTO relay_meta(key,value_json) VALUES ('navigator_agent_demo_jwk',%s)",
+                (Jsonb(pair.private_jwk()),),
+            )
+            return pair
+    directory = os.getenv("NAVIGATOR_STATE_DIR")
+    if not configured and not directory:
+        if os.getenv("RELAY_URL"):
+            raise ValueError("Relay registration requires persistent navigator identity")
+        return Ed25519KeyPair.generate("sandbox-" + uuid4().hex)
+    path = Path(configured) if configured else Path(directory) / "signing.jwk"
+    if not configured and not path.exists():
+        with NamedTemporaryFile(mode="w", dir=path.parent) as temp:
+            json.dump(Ed25519KeyPair.generate("navigator-" + uuid4().hex).private_jwk(), temp)
+            temp.flush()
+            os.fsync(temp.fileno())
+            with suppress(FileExistsError):
+                os.link(temp.name, path)
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW)) as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+            raise ValueError("Signing JWK must be a private regular file")
+        return Ed25519KeyPair.from_private_jwk(json.load(handle))
+
+
+async def messages(client, tid):
+    return [entry["envelope"] for entry in (await client.list_messages(tid))["messages"]]
+
+
+async def issuer_key(client):
+    (key,) = [k for k in (await client.get_jwks())["keys"] if k["kid"] == "hilum-relay" and "d" not in k]
+    return key
+
+
+def emergency(message):
+    kind, body = message["type"], message["body"]
+    return (
+        kind == "safety_net"
+        or body.get("item_id") == "pe.symptom_confirm"
+        or (message["sender"]["role"] in {"patient", "patient_proxy"} and flagged(body))
+    )
+
+
+class Service:
+    def __init__(self):
+        self.url = os.getenv("RELAY_URL")
+        self.db_url = os.getenv("HILUM_DB_URL")
+        self.demo = os.getenv("APP_PROFILE", "demo") in {"demo", "test"}
+        self.sender = SENDER
+        self.traces = DeliveryTraces(self.db_url) if self.db_url else AgentTraceRecorder(None)
+        key = signing_key(self.db_url, self.demo)
+        self.public = key.public_jwk()
+        self.gate = ClinicalGroundingGate(key.private_jwk(), key.kid, trace_recorder=self.traces)
+        self.delivery = Delivery(self)
+        self.local = {}
+
+    @asynccontextmanager
+    async def session(self, token):
+        if self.url:
+            async with HilumClient(self.url, token, timeout=5) as client:
+                yield client
+        else:
+            yield None
+
+    async def token(self, env, role, actor):
+        if token := os.getenv(env):
+            return token
+        if not self.demo:
+            raise PermissionError(f"Missing {env}")
+        pid = SENDER["participant_id"] if actor == "agent" else "navigator-bootstrap"
+        async with httpx.AsyncClient(base_url=self.url, timeout=5, trust_env=False) as http:
+            result = await http.post(
+                "/v1/dev/login", json=dict(role=role, participant_id=pid, actor_type=actor)
+            )
+            result.raise_for_status()
+            return result.json()["token"]
+
+    async def register(self, client):
+        card = {**SENDER, "may_acknowledge": False}
+        if any(
+            a["public_jwk"] == self.public
+            and a["agent_card"] == card
+            and all(a[k] == v for k, v in SENDER.items())
+            for a in (await client.list_agents())["agents"]
+        ):
+            return
+        token = await self.token("NAVIGATOR_REGISTRY_TOKEN", "admin", "human")
+        async with self.session(token) as registry:
+            await registry.register_agent(
+                {
+                    **SENDER,
+                    "agent_id": SENDER["participant_id"],
+                    "agent_card": card,
+                    "public_jwk": self.public,
+                }
+            )
+
+    async def paused(self, client, tid):
+        if self.db_url:
+            async with await psycopg.AsyncConnection.connect(self.db_url) as conn:
+                cur = await conn.execute(
+                    "SELECT circuit_breaker_open FROM threads WHERE thread_id=%s", (tid,)
+                )
+                row = await cur.fetchone()
+                if row is None:
+                    raise ValueError("Thread safety state unavailable")
+                return row[0] is not False or await self.traces.is_chaos_offline()
+        # A local test relay may expose the state; the v1 wire projection does not.
+        thread = await client.get_thread(tid)
+        return thread.get("circuit_breaker_open") is not False or await self.traces.is_chaos_offline()
+
+    async def handle(self, client, event, authn):
+        source = event.get("envelope", {})
+        if not patient_input(source) or source["thread_id"] != event["thread_id"] or flagged(source["body"]):
+            return
+        tid = source["thread_id"]
+        async with self.delivery.lock(tid):
+            backlog = await messages(client, tid)
+            if source not in backlog or any(map(emergency, backlog)) or await self.paused(client, tid):
+                return
+            kid = source["signature"]["kid"]
+            if kid == "hilum-relay":
+                key = await issuer_key(client)
+            else:
+                (record,) = [
+                    a
+                    for a in (await client.list_agents())["agents"]
+                    if a["kid"] == kid and all(a[k] == v for k, v in source["sender"].items())
+                ]
+                key = record["public_jwk"]
+            verify_envelope_or_raise(source, key)
+            result = analyze(source["body"]["text"])
+            trigger = source["message_id"]
+            for kind in ("proposal", "status"):
+                if pending := await self.delivery.pending(tid):
+                    if pending not in backlog:
+                        if await self.paused(client, tid):
+                            return
+                        if await self.submit(client, pending):
+                            backlog.append(pending)
+                    await self.delivery.delivered(tid)
+                existing = next(
+                    (
+                        m
+                        for m in backlog
+                        if m["sender"] == SENDER and m["type"] == kind and m.get("in_reply_to") == trigger
+                    ),
+                    None,
+                )
+                if not existing:
+                    if await self.paused(client, tid):
+                        return
+                    if any(
+                        r.message_id
+                        for r in await self.traces.list_for_thread(tid)
+                        if r.role == SENDER["role"] and r.in_reply_to == trigger
+                    ):
+                        LOG.warning("Undelivered navigator binding requires human follow-up")
+                        return
+                    sequence = 1 + max(
+                        (
+                            m["sequence"]
+                            for m in backlog
+                            if m["sender"] == SENDER and m["visibility"] == CLINICAL
+                        ),
+                        default=0,
+                    )
+                    existing = await self.prepare(tid, trigger, kind, result, sequence, authn)
+                    if await self.paused(client, tid):
+                        return
+                    accepted = await self.submit(client, existing)
+                    await self.delivery.delivered(tid)
+                    if not accepted:
+                        return
+                    backlog.append(existing)
+                # Each trigger has exactly one receipt binding. The reminder replies to its proposal.
+                trigger = existing["message_id"]
+
+    async def submit(self, client, envelope):
+        try:
+            await client.send_signed_envelope(envelope["thread_id"], envelope)
+        except httpx.HTTPStatusError as exc:
+            if (
+                exc.response.status_code != 401
+                or exc.response.json().get("error", {}).get("code") != "CLOCK_SKEW"
+            ):
+                raise
+            await self.traces.record(
+                thread_id=envelope["thread_id"],
+                in_reply_to=envelope["in_reply_to"],
+                role=SENDER["role"],
+                runtime="native",
+                model="",
+                tool_name="relay_delivery",
+                result={"error": "CLOCK_SKEW", "message_id": envelope["message_id"]},
+                status="ERROR",
+            )
+            LOG.warning("Navigator message expired before delivery; a new request is required")
+            return False
+        return True
+
+    async def prepare(self, tid, trigger, kind, result, sequence, authn):
+        async def sign(traces):
+            receipt = await traces.record(
+                thread_id=tid,
+                in_reply_to=trigger,
+                role=SENDER["role"],
+                runtime="native",
+                model="",
+                tool_name="navigator_" + kind,
+                result=result,
+            )
+            draft = UnsignedTurnDraft(
+                kind,
+                result[kind],
+                CLINICAL,
+                [],
+                [],
+                [],
+                None,
+                [receipt.tool_result_sha256],
+                trigger,
+                "",
+                "deterministic",
+                "native",
+            )
+            gate = copy(self.gate)
+            gate.traces = traces
+            decision = await gate.verify_and_sign(
+                draft, thread_id=tid, sender=SENDER, authn=authn, sequence=sequence, nonce=generate_nonce()
+            )
+            if not decision.unlocked:
+                raise ValueError("Navigator grounding gate refused publication")
+            return decision.signed_envelope
+
+        if self.delivery.store:
+            async with self.traces.signing_transaction(tid, trigger, SENDER["role"]) as tx:
+                envelope = await sign(tx)
+                await tx.enqueue(envelope)
+        else:
+            envelope = await sign(self.traces)
+            self.delivery.memory[tid] = envelope
+        return envelope
+
+    async def listen(self):
+        delay = 1
+        while True:
+            try:
+                token = await self.token("NAVIGATOR_AGENT_TOKEN", SENDER["role"], "agent")
+                async with self.session(token) as client:
+                    claims = session_claims(token, await issuer_key(client))
+                    if not all(claims[k] == v for k, v in SENDER.items()):
+                        raise PermissionError("Mismatched navigator identity")
+                    authn = dict(
+                        issuer=claims["iss"],
+                        subject_sha256=subject_hash(claims["participant_id"]),
+                        auth_time=datetime.fromtimestamp(claims["iat"], UTC).isoformat(),
+                        method=claims["method"],
+                    )
+                    await self.register(client)
+                    async for event in client.subscribe_role():
+                        delay = 1
+                        if event["type"] == "authenticated":
+                            for thread in (await client.list_threads())["threads"]:
+                                if thread["state"] != "CLOSED":
+                                    for m in await messages(client, thread["thread_id"]):
+                                        await self.dispatch(
+                                            client, {"thread_id": thread["thread_id"], "envelope": m}, authn
+                                        )
+                        else:
+                            await self.dispatch(client, event, authn)
+            except (
+                httpx.HTTPError,
+                WebSocketException,
+                OSError,
+                psycopg.Error,
+                ValueError,
+                RelayError,
+            ) as exc:
+                LOG.warning("Navigator subscription interrupted (%s)", type(exc).__name__)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 20)
+
+    async def dispatch(self, client, event, authn):
+        try:
+            await self.handle(client, event, authn)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 403:
+                raise
+            LOG.info("Navigator event outside authorized membership")
+        except ValueError as exc:
+            LOG.warning("Unverifiable navigator event (%s)", type(exc).__name__)

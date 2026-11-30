@@ -1,0 +1,325 @@
+"""Human-authorized imaging milestones and care coordination on port 8160."""
+
+import asyncio
+from contextlib import asynccontextmanager, suppress
+from typing import Literal
+from uuid import UUID, uuid4
+
+import httpx
+import psycopg
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+
+from hilum.relay.crypto import session_claims
+from hilum.relay.errors import RelayError
+from .advocate import SCAN_COMPLETE, analyze
+from .arsenal import FAMILIES, Sandbox, spawn_sandbox
+from .relay import CLINICAL, SENDER, Service, emergency, issuer_key, messages
+
+PREFIX = "/nav/v1/threads/{id}"
+OPERATORS = {"care_navigator", "technologist"}
+Status = Literal["arrived", "exam_started", "exam_completed", "appointment_booked", "no_show"]
+TRANSITIONS = {
+    "appointment_booked": {"arrived", "exam_started", "exam_completed", "no_show"},
+    "arrived": {"exam_started", "exam_completed"},
+    "exam_started": {"exam_completed"},
+    "no_show": {"appointment_booked", "arrived"},
+    "exam_completed": {"appointment_booked"},
+}
+
+
+class EventRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    event_id: UUID | None = None
+    note: str | None = Field(default=None, max_length=2000)
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
+    client_request_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class Milestone(EventRequest):
+    status: Status = Field(validation_alias=AliasChoices("code", "status"))
+
+
+class AdvocateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=4000)
+    possible_red_flag: bool = False
+
+
+def sender(claims):
+    return {k: claims[k] for k in SENDER}
+
+
+def active_status(backlog):
+    return next(
+        (m for m in reversed(backlog) if m["type"] == "status" and m["body"]["code"] in TRANSITIONS), None
+    )
+
+
+def queue_item(thread, backlog):
+    state = "pending"
+    barriers = []
+    checklist = {}
+    handoff_accepted = False
+    for msg in backlog:
+        body = msg["body"]
+        if msg["type"] == "handoff" and body["to_role"] in OPERATORS:
+            if body.get("status") == "accepted":
+                state = "handoff_accepted"
+                handoff_accepted = True
+            else:
+                state = "handoff_requested"
+        elif msg["type"] == "proposal" and msg["sender"] == SENDER:
+            barriers = body.get("barriers", [])
+            if isinstance(body.get("details"), dict):
+                checklist = body["details"]
+            state = "scheduling_review"
+        elif msg["type"] == "status" and body["code"] in TRANSITIONS:
+            state = body["code"]
+    return dict(
+        thread_id=thread["thread_id"],
+        accession=thread["accession"],
+        patient_ref=thread.get("patient_ref"),
+        category=thread.get("category"),
+        state=thread.get("state", "OPEN"),
+        status=state,
+        handoff_accepted=handoff_accepted,
+        barriers=barriers,
+        checklist=checklist,
+        may_acknowledge=False,
+    )
+
+
+def create_app(*, service=None, authorizer=None):
+    service = service or Service()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        task = asyncio.create_task(service.listen()) if service.url else None
+        try:
+            yield
+        finally:
+            if task:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+
+    app = FastAPI(title="Care Navigator", version="1.1.0", lifespan=lifespan)
+    app.state.navigator = service
+
+    @app.exception_handler(httpx.HTTPError)
+    async def upstream_error(request, exc):
+        code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 503
+        return JSONResponse({"detail": "Relay request failed"}, status_code=code)
+
+    @app.exception_handler(psycopg.Error)
+    async def db_error(request, exc):
+        return JSONResponse({"detail": "Navigator storage unavailable"}, status_code=503)
+
+    async def authorize(request):
+        scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        if not token or scheme.lower() != "bearer":
+            raise HTTPException(401, "Clinical human session required")
+        if authorizer is not None:
+            claims = await authorizer(token)
+        elif service.url:
+            async with service.session(token) as client:
+                try:
+                    claims = session_claims(token, await issuer_key(client))
+                except RelayError as exc:
+                    raise HTTPException(401, "Invalid clinical session") from exc
+        else:
+            raise HTTPException(503, "No clinical session issuer configured")
+        if (
+            not claims
+            or claims.get("actor_type") != "human"
+            or claims.get("side") != "clinical"
+            or not claims.get("role")
+            or not claims.get("participant_id")
+        ):
+            raise HTTPException(403, "Clinical human session required")
+        return token, claims
+
+    async def authorized(request: Request):
+        token, claims = await authorize(request)
+        async with service.session(token) as client:
+            yield client, sender(claims)
+
+    async def thread_context(client, tid, person):
+        if client:
+            thread = await client.get_thread(tid)
+        elif tid in service.local:
+            thread = service.local[tid]["thread"]
+        else:
+            raise HTTPException(404, "Thread not found")
+        if (
+            thread["thread_id"] != tid
+            or person not in thread["participants"]
+            or person["role"] not in OPERATORS
+        ):
+            raise HTTPException(403, "Navigator or technologist membership required")
+        if thread.get("state") == "CLOSED":
+            raise HTTPException(409, "Thread is closed")
+        return await messages(client, tid) if client else service.local[tid]["messages"]
+
+    @app.get("/healthz")
+    async def health():
+        return dict(
+            ok=True,
+            service="navigator-agent",
+            contract_version="1.1.0",
+            role=SENDER["role"],
+            may_acknowledge=False,
+            agent_id=SENDER["participant_id"],
+            kid=service.gate.kid,
+        )
+
+    @app.get("/nav/v1/arsenal/roles")
+    async def roles():
+        return {
+            "families": FAMILIES,
+            "roles": [{"family": name, **spec} for name, spec in FAMILIES.items()],
+        }
+
+    @app.post("/nav/v1/arsenal/spawn-sandbox", status_code=201)
+    async def sandbox(spec: Sandbox, request: Request):
+        authenticated = spec.create_on_relay or "authorization" in request.headers
+        token, claims = await authorize(request) if authenticated else (None, None)
+        if spec.create_on_relay and not service.url:
+            raise HTTPException(503, "Relay unavailable")
+        async with service.session(token) as client:
+            try:
+                manifest = await spawn_sandbox(spec, client)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        # Anonymous manifests are stateless and cannot add work to another clinician's queue.
+        if not service.url and claims and sender(claims) in manifest["thread"]["participants"]:
+            service.local[manifest["thread_id"]] = {"thread": manifest["thread"], "messages": []}
+        return manifest
+
+    @app.get("/nav/v1/queue")
+    async def queue(auth=Depends(authorized)):
+        client, person = auth
+        items = []
+        if client:
+            for thread in (await client.list_threads())["threads"]:
+                if (
+                    person in thread["participants"]
+                    and thread["state"] != "CLOSED"
+                    and any(p["role"] in OPERATORS for p in thread["participants"])
+                ):
+                    items.append(queue_item(thread, await messages(client, thread["thread_id"])))
+        for item in service.local.values():
+            if person in item["thread"]["participants"]:
+                items.append(queue_item(item["thread"], item["messages"]))
+        active = [item for item in items if item["status"] != "exam_completed"]
+        return {"items": active, "queue": active}
+
+    async def transition(tid, auth, code, req):
+        client, person = auth
+        event_id = req.event_id if req else None
+        raw_key = (req.idempotency_key or req.client_request_id) if req else None
+        async with service.delivery.lock(tid):
+            backlog = await thread_context(client, tid, person)
+            handoff = code == "handoff_accepted"
+            kind = "handoff" if handoff else "status"
+            body = (
+                dict(
+                    to_role=person["role"],
+                    status="accepted",
+                    reason="care_coordination",
+                    summary=(req.note.strip() if req and req.note and req.note.strip() else "Accepted follow-up responsibility."),
+                )
+                if handoff
+                else {"code": code}
+            )
+            scope = CLINICAL
+            if code == "exam_completed":
+                # The approved notice travels with the human completion, not as a second exam event.
+                body["note"] = SCAN_COMPLETE["text"]
+                scope = {"scope": "all_participants"}
+            elif not handoff and req and req.note and req.note.strip():
+                body["note"] = req.note.strip()
+            key = raw_key if raw_key and len(raw_key) >= 16 else "nav:" + str(event_id or raw_key or uuid4())
+            existing = next((m for m in backlog if m.get("idempotency_key") == key), None)
+            if existing and (
+                existing["type"] != kind or existing["sender"] != person or existing["body"] != body
+            ):
+                raise HTTPException(409, "Event ID already bound")
+            latest = active_status(backlog)
+            if not existing and not handoff and latest:
+                previous = latest["body"]["code"]
+                if previous == code:
+                    existing = latest
+                elif code not in TRANSITIONS[previous]:
+                    raise HTTPException(409, "Invalid exam status transition")
+            if not existing and handoff:
+                prior = next(
+                    (
+                        m
+                        for m in reversed(backlog)
+                        if m["type"] == "handoff" and m["body"]["to_role"] == person["role"]
+                    ),
+                    None,
+                )
+                if prior and prior["body"].get("status") == "accepted" and prior["sender"] == person:
+                    existing = prior
+            if existing:
+                receipt = {"message_id": existing["message_id"], "duplicate": True}
+            elif client:
+                receipt = await client.human_action(
+                    tid, dict(action="post", type=kind, body=body, visibility=scope, idempotency_key=key)
+                )
+            else:
+                mid = str(uuid4())
+                backlog.append(
+                    dict(
+                        thread_id=tid,
+                        message_id=mid,
+                        sender=person,
+                        type=kind,
+                        body=body,
+                        visibility=scope,
+                        idempotency_key=key,
+                    )
+                )
+                receipt = {"message_id": mid, "duplicate": False}
+            notice = (
+                {"item_id": "status.scan_complete", **SCAN_COMPLETE}
+                if code == "exam_completed" and not receipt["duplicate"]
+                else None
+            )
+            return {
+                "ok": True,
+                "thread_id": tid,
+                "code": code,
+                "status": code,
+                "accepted_by": person["participant_id"] if handoff else None,
+                "role": person["role"],
+                "scan_complete_emitted": notice is not None,
+                "receipt": receipt,
+                "notice": notice,
+                "may_acknowledge": False,
+            }
+
+    @app.post(PREFIX + "/handoff-accept")
+    async def handoff(id: UUID, body: EventRequest | None = None, auth=Depends(authorized)):
+        return await transition(str(id), auth, "handoff_accepted", body)
+
+    @app.post(PREFIX + "/status")
+    async def status(id: UUID, body: Milestone, auth=Depends(authorized)):
+        return await transition(str(id), auth, body.status, body)
+
+    @app.post(PREFIX + "/advocate")
+    async def checklist(id: UUID, body: AdvocateRequest, auth=Depends(authorized)):
+        client, person = auth
+        backlog = await thread_context(client, str(id), person)
+        if any(map(emergency, backlog)) or (client and await service.paused(client, str(id))):
+            raise HTTPException(409, "Non-emergency coordination paused")
+        return {"visibility": CLINICAL, **analyze(body.text, possible_red_flag=body.possible_red_flag)}
+
+    return app
+
+
+app = create_app()

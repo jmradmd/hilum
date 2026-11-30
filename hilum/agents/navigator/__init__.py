@@ -1,1 +1,1 @@
-# WAVE0A_STUB
+"""Care coordination and imaging workflow agent."""
