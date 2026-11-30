@@ -19,7 +19,78 @@ function resolvePatientOrigin() {
   return resolveOrigin(config.PUBLIC_PATIENT_BASE_URL, fallback);
 }
 
-const HERO_CASE_A_STUDY_UID = "2.25.106828933299230927860245623211830043018";
+type CaseId = "a" | "b" | "c" | "d";
+
+interface StageCaseSpec {
+  id: CaseId;
+  label: string;
+  shortLabel: string;
+  accession: string;
+  studyUid: string;
+  scenarioId: string;
+  patientRef: string;
+  category: 1 | 2 | 3;
+  partyId: string;
+  summary: string;
+}
+
+const STAGE_CASES: readonly StageCaseSpec[] = [
+  {
+    id: "a",
+    label: "Case A · Maribel",
+    shortLabel: "Case A",
+    accession: heroAccession,
+    studyUid: "2.25.106828933299230927860245623211830043018",
+    scenarioId: "hero.dvt-pe",
+    patientRef: "Patient/syn-patient-casea",
+    category: 2,
+    partyId: "pat-maribel",
+    summary: "Acute right popliteal vein DVT",
+  },
+  {
+    id: "b",
+    label: "Case B · Desmond",
+    shortLabel: "Case B",
+    accession: "SYN-ACC-B001",
+    studyUid: "2.25.193699809292390621605462878773911168288",
+    scenarioId: "critical.two-party",
+    patientRef: "Patient/syn-patient-caseb",
+    category: 1,
+    partyId: "pat-desmond",
+    summary: "Bilateral central pulmonary embolism with right ventricular strain",
+  },
+  {
+    id: "c",
+    label: "Case C · Corinne",
+    shortLabel: "Case C",
+    accession: "SYN-ACC-C001",
+    studyUid: "2.25.32816404978747237876866242326013674973",
+    scenarioId: "followup.incidental",
+    patientRef: "Patient/syn-patient-casec",
+    category: 3,
+    partyId: "pat-corinne",
+    summary: "Indeterminate right adrenal nodule requiring follow-up",
+  },
+  {
+    id: "d",
+    label: "Case D · Leonard",
+    shortLabel: "Case D",
+    accession: "SYN-ACC-D002",
+    studyUid: "2.25.339812623941248221255554995207735409444",
+    scenarioId: "followup.incidental",
+    patientRef: "Patient/syn-patient-cased",
+    category: 3,
+    partyId: "pat-leonard",
+    summary: "Arterial-phase hyperenhancing hepatic observation on multiphasic liver MRI",
+  },
+];
+
+const CASE_BY_ID: Record<CaseId, StageCaseSpec> = {
+  a: STAGE_CASES[0],
+  b: STAGE_CASES[1],
+  c: STAGE_CASES[2],
+  d: STAGE_CASES[3],
+};
 
 type PaneId = "pacs" | "clinician" | "patient";
 type Visibility = Record<PaneId, boolean>;
@@ -45,15 +116,32 @@ export function StageView() {
   const viewerOrigin = resolveViewerOrigin();
   const patientOrigin = resolvePatientOrigin();
   const clinicianOrigin = location.origin;
-  const heroViewerUrl = `${viewerOrigin}/openpacs?StudyInstanceUIDs=${HERO_CASE_A_STUDY_UID}`;
+  const initialCase = (() => {
+    const raw = (new URLSearchParams(location.search).get("case") || "a").trim().toLowerCase();
+    return raw === "b" || raw === "c" || raw === "d" ? raw : "a";
+  })();
+  const initialSpec = CASE_BY_ID[initialCase];
+  const viewerUrlFor = (spec: StageCaseSpec) => `${viewerOrigin}/openpacs?StudyInstanceUIDs=${spec.studyUid}`;
+  const patientUrlFor = (spec: StageCaseSpec, embed: boolean) => {
+    const qs = new URLSearchParams();
+    if (spec.id !== "a") qs.set("case", spec.id);
+    if (embed) qs.set("embed", "1");
+    const s = qs.toString();
+    return s ? `${patientOrigin}/?${s}` : `${patientOrigin}/`;
+  };
 
+  const [activeCase, setActiveCase] = useState<CaseId>(initialCase);
   const [token, setToken] = useState("");
   const [chaosOffline, setChaosOffline] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
-  const [viewerSrc, setViewerSrc] = useState(heroViewerUrl);
-  const [clinicianSrc, setClinicianSrc] = useState(`${clinicianOrigin}/?embed=1`);
-  const [patientSrc, setPatientSrc] = useState(`${patientOrigin}/?embed=1`);
+  const [viewerSrc, setViewerSrc] = useState(() => viewerUrlFor(initialSpec));
+  const [clinicianSrc, setClinicianSrc] = useState(() =>
+    initialCase === "a"
+      ? `${clinicianOrigin}/?embed=1`
+      : `${clinicianOrigin}/?accession=${part(initialSpec.accession)}&embed=1`,
+  );
+  const [patientSrc, setPatientSrc] = useState(() => patientUrlFor(initialSpec, true));
   const [reloadKey, setReloadKey] = useState(0);
 
   // Pane layout state. Visibility and solo are CSS-only: iframes never unmount or reload.
@@ -222,26 +310,78 @@ export function StageView() {
     }
   }
 
-  async function openCaseA() {
+  async function ensureRadToken() {
+    const login = await api<{ token: string }>("/v1/dev/login", "", {
+      participant_id: "demo-radiologist",
+      role: "radiologist",
+      actor_type: "human",
+      actor_display: "Dr. Marcus Chen",
+      actor_credential: "MD",
+    });
+    if (!login.token) throw new Error("Radiologist sign-in returned no session.");
+    return login.token;
+  }
+
+  async function selectCase(caseId: CaseId, forceReset = false) {
     if (busy) return;
+    const spec = CASE_BY_ID[caseId];
+    setActiveCase(caseId);
     setBusy(true);
     setStatus("");
     try {
       const auth = await ensureToken();
-      const existing = list<Thread>(
-        await api("/v1/threads?accession=" + part(heroAccession), auth),
+      const threads = list<Thread>(
+        await api("/v1/threads?accession=" + part(spec.accession), auth),
         "threads",
-      ).find((t) => t.accession === heroAccession);
-      const thread = existing ?? (await createHero(auth, personas[0]));
-      setViewerSrc(heroViewerUrl);
+      ).filter((t) => t.accession === spec.accession && t.state !== "CLOSED");
+      let thread: Thread | undefined = forceReset ? undefined : threads[0];
+      if (!thread) {
+        if (spec.id === "a" && !forceReset) {
+          thread = await createHero(auth, personas[0]);
+        } else {
+          const radAuth = await ensureRadToken();
+          const threadId = crypto.randomUUID();
+          thread = await api<Thread>("/v1/threads", radAuth, {
+            thread_id: threadId,
+            accession: spec.accession,
+            scenario_id: spec.scenarioId,
+            patient_ref: spec.patientRef,
+            category: spec.category,
+            study_instance_uid: spec.studyUid,
+            participants: [
+              { participant_id: "demo-radiologist", role: "radiologist", actor_type: "human" },
+              { participant_id: "demo-provider", role: "ordering_provider", actor_type: "human" },
+              { participant_id: "radiologist-agent", role: "radiologist", actor_type: "agent" },
+              { participant_id: "provider-agent", role: "ordering_provider", actor_type: "agent" },
+              { participant_id: "demo-navigator", role: "care_navigator", actor_type: "human" },
+              { participant_id: "navigator-agent", role: "care_navigator", actor_type: "agent" },
+              { participant_id: spec.partyId, role: "patient", actor_type: "human" },
+            ],
+          });
+          await api("/v1/human/actions", radAuth, {
+            thread_id: thread.thread_id,
+            action: "post",
+            type: "finding",
+            visibility: { scope: "clinical_only" },
+            idempotency_key: `stage-finding:${thread.thread_id}`,
+            body: {
+              study_instance_uid: spec.studyUid,
+              accession: spec.accession,
+              category: spec.category,
+              summary: spec.summary,
+            },
+          });
+        }
+      }
+      setViewerSrc(viewerUrlFor(spec));
       setClinicianSrc(`${clinicianOrigin}/?thread_id=${part(thread.thread_id)}&embed=1`);
-      setPatientSrc(`${patientOrigin}/?embed=1`);
+      setPatientSrc(patientUrlFor(spec, true));
       setReloadKey((k) => k + 1);
-      setStatus("Case A ready");
+      setStatus(`${spec.shortLabel} ready`);
     } catch (e) {
-      setViewerSrc(heroViewerUrl);
-      setClinicianSrc(`${clinicianOrigin}/?accession=${part(heroAccession)}&embed=1`);
-      setPatientSrc(`${patientOrigin}/?embed=1`);
+      setViewerSrc(viewerUrlFor(spec));
+      setClinicianSrc(`${clinicianOrigin}/?accession=${part(spec.accession)}&embed=1`);
+      setPatientSrc(patientUrlFor(spec, true));
       setReloadKey((k) => k + 1);
       setStatus(reason(e));
     } finally {
@@ -283,8 +423,29 @@ export function StageView() {
           )}
         </div>
         <div className="stage-controls">
-          <button type="button" className="stage-btn" disabled={busy} onClick={() => void openCaseA()}>
-            Open / Reset Case A
+          <div className="stage-cases" role="group" aria-label="Stage case switcher" data-testid="stage-case-switcher">
+            {STAGE_CASES.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                className={"stage-case-pill" + (activeCase === c.id ? " is-active" : "")}
+                data-testid={`stage-case-${c.id}`}
+                aria-pressed={activeCase === c.id}
+                disabled={busy}
+                onClick={() => void selectCase(c.id, false)}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="stage-btn"
+            disabled={busy}
+            title={`Reset ${CASE_BY_ID[activeCase].label}`}
+            onClick={() => void selectCase(activeCase, true)}
+          >
+            Reset
           </button>
           <button
             type="button"
@@ -296,13 +457,13 @@ export function StageView() {
             {chaosOffline ? "Chaos Offline" : "Live AI"}
           </button>
           <div className="stage-links" aria-label="Standalone app links">
-            <a href={heroViewerUrl} target="_blank" rel="noreferrer">
+            <a href={viewerUrlFor(CASE_BY_ID[activeCase])} target="_blank" rel="noreferrer">
               PACS
             </a>
             <a href={`${clinicianOrigin}/`} target="_blank" rel="noreferrer">
               Clinician
             </a>
-            <a href={`${patientOrigin}/`} target="_blank" rel="noreferrer">
+            <a href={patientUrlFor(CASE_BY_ID[activeCase], false)} target="_blank" rel="noreferrer">
               Patient
             </a>
           </div>

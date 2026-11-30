@@ -83,6 +83,7 @@ test('Level 0 separately approves the ED instruction and signs a version-bound C
   await expect(page.getByText(CASE_A.accession, { exact: false }).first()).toBeVisible();
   const caseSelect = page.getByLabel('Case');
   if (await caseSelect.count()) await caseSelect.selectOption(run.threadId);
+  await page.getByRole('tab', { name: 'Action', exact: true }).click();
 
   const instructionCard = page.getByTestId(instructionId);
   await expect(instructionCard).toContainText(instruction);

@@ -220,6 +220,7 @@ async function main() {
       if (opts.mode === 'chaos') {
         await clinicianPage.getByText(CASE_A.chaosBadge, { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
       }
+      await clinicianPage.getByRole('tab', { name: 'Assistant', exact: true }).click();
 
       // Medication preset
       const medAsk = clinicianPage.waitForResponse(
@@ -343,6 +344,7 @@ async function main() {
       await clinicianPage.getByText(CASE_A.accession, { exact: false }).first().waitFor({ state: 'visible', timeout: 10_000 });
       const caseSelect = clinicianPage.getByLabel('Case');
       if (await caseSelect.count()) await caseSelect.selectOption(threadId);
+      await clinicianPage.getByRole('tab', { name: 'Action', exact: true }).click();
 
       // Approve ED instruction separately
       const instrCard = clinicianPage.getByTestId('instr.go_to_ed_now');

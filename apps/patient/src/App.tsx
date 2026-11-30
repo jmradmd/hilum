@@ -10,13 +10,32 @@ const TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/;
 const ACTIVE_CHECKIN_PATH = "/p/v1/demo/active-checkin";
 const CODE_FALLBACK_MESSAGE = "Enter the check-in code from your text message below.";
 
+type CaseKey = "a" | "b" | "c" | "d";
+const CASE_NAMES: Record<CaseKey, { name: string; initial: string }> = {
+  a: { name: "Maribel", initial: "M" },
+  b: { name: "Desmond", initial: "D" },
+  c: { name: "Corinne", initial: "C" },
+  d: { name: "Leonard", initial: "L" },
+};
+
+function parseCaseKey(): CaseKey {
+  const raw = (new URLSearchParams(window.location.search).get("case") || "a").trim().toLowerCase();
+  return raw === "b" || raw === "c" || raw === "d" ? raw : "a";
+}
+
 function parseToken() {
   const { pathname, search } = window.location;
   const value = pathname.match(/^\/l\/([A-Za-z0-9_-]+)\/?$/)?.[1] ?? new URLSearchParams(search).get("token");
   return value && TOKEN_PATTERN.test(value) ? value : "";
 }
 
-const keepEmbed = (path: string, embedded: boolean) => embedded ? path + "?embed=1" : path;
+function keepQuery(path: string, embedded: boolean, caseKey: CaseKey) {
+  const params = new URLSearchParams();
+  if (caseKey !== "a") params.set("case", caseKey);
+  if (embedded) params.set("embed", "1");
+  const qs = params.toString();
+  return qs ? `${path}?${qs}` : path;
+}
 
 type CheckInData = Record<string, unknown>;
 type OpenCheckIn = (token: string, initialData?: CheckInData) => void;
@@ -69,7 +88,7 @@ function StatusBar() {
   </div>;
 }
 
-function PortalHome({ onOpen }: { onOpen: OpenCheckIn }) {
+function PortalHome({ onOpen, caseKey }: { onOpen: OpenCheckIn; caseKey: CaseKey }) {
   const [code, setCode] = useState("");
   const [showCode, setShowCode] = useState(false);
   const [notice, setNotice] = useState("");
@@ -101,7 +120,8 @@ function PortalHome({ onOpen }: { onOpen: OpenCheckIn }) {
     setOpening(true);
     setNotice("");
     try {
-      const response = await fetch(ACTIVE_CHECKIN_PATH, { method: "POST", credentials: "include", cache: "no-store" });
+      const endpoint = caseKey === "a" ? ACTIVE_CHECKIN_PATH : `${ACTIVE_CHECKIN_PATH}?case=${caseKey}`;
+      const response = await fetch(endpoint, { method: "POST", credentials: "include", cache: "no-store" });
       if (!response.ok) throw new Error("Check-in is not available");
       const reply = await readReply(response);
       if (typeof reply.token !== "string" || !TOKEN_PATTERN.test(reply.token)) throw new Error("Check-in is not available");
@@ -126,7 +146,7 @@ function PortalHome({ onOpen }: { onOpen: OpenCheckIn }) {
   }
 
   return <div className="home">
-    <h1 className="greeting">Hi, Maribel</h1>
+    <h1 className="greeting">Hi, {CASE_NAMES[caseKey].name}</h1>
 
     <section className="urgent-alert" aria-labelledby="urgent-heading">
       <div className="urgent-title">
@@ -319,6 +339,7 @@ function Enrollment({ token, initialData, config, onReplay }: { token: string; i
 export default function App() {
   const [config] = useState(() => readConfig(window.__OPENPACS_PATIENT_CONFIG__));
   const [isEmbedded] = useState(() => new URLSearchParams(window.location.search).get("embed") === "1");
+  const [caseKey, setCaseKey] = useState<CaseKey>(parseCaseKey);
   const [token, setToken] = useState(parseToken);
   const [initialData, setInitialData] = useState<CheckInData | undefined>();
   const [replay, setReplay] = useState(config.demoMode === "replay");
@@ -354,6 +375,7 @@ export default function App() {
   useEffect(() => {
     function sync() {
       setInitialData(undefined);
+      setCaseKey(parseCaseKey());
       setToken(parseToken());
     }
     window.addEventListener("popstate", sync);
@@ -361,14 +383,14 @@ export default function App() {
   }, []);
 
   const openCheckIn = useCallback<OpenCheckIn>((next, data) => {
-    window.history.pushState(null, "", keepEmbed("/l/" + encodeURIComponent(next), isEmbedded));
+    window.history.pushState(null, "", keepQuery("/l/" + encodeURIComponent(next), isEmbedded, caseKey));
     setInitialData(data);
     setToken(next);
     resetScroll();
-  }, [isEmbedded, resetScroll]);
+  }, [isEmbedded, caseKey, resetScroll]);
 
   const goHome = () => {
-    window.history.pushState(null, "", keepEmbed("/", isEmbedded));
+    window.history.pushState(null, "", keepQuery("/", isEmbedded, caseKey));
     setInitialData(undefined);
     setToken("");
     resetScroll();
@@ -394,7 +416,7 @@ export default function App() {
       <div className="bar-actions">
         <button type="button" className="font-toggle" aria-label={large ? "Use standard print" : "Use large print"}
           aria-pressed={large} onClick={toggleLarge}>Aa</button>
-        <span className="avatar patient-avatar" aria-hidden="true">M</span>
+        <span className="avatar patient-avatar" aria-hidden="true">{CASE_NAMES[caseKey].initial}</span>
       </div>
     </header>
     <div className="phone-scroll" ref={scrollArea}>
@@ -406,7 +428,7 @@ export default function App() {
             </div>
             <Enrollment key={token} token={token} initialData={initialData} config={config} onReplay={onReplay} />
           </>
-        : <PortalHome onOpen={openCheckIn} />}
+        : <PortalHome onOpen={openCheckIn} caseKey={caseKey} />}
       <footer className="app-footer">
         <span className="badge synthetic">{SYNTHETIC_BADGE}</span>
         {replay && <span className="badge replay">{REPLAY_BADGE}</span>}

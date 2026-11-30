@@ -339,11 +339,21 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
         return {"ok": True, "service": "patient-gateway", "contract_version": gateway.VERSION,
                 "demo_safe_dial": safe_dial, "app_profile": profile}
 
+    DEMO_CASES = {
+        "a": ("SYN-ACC-A001", "Patient/syn-patient-casea", date(1958, 3, 14), "hero.dvt-pe", 2, "pat-maribel"),
+        "b": ("SYN-ACC-B001", "Patient/syn-patient-caseb", date(1965, 3, 24), "critical.two-party", 1, "pat-desmond"),
+        "c": ("SYN-ACC-C001", "Patient/syn-patient-casec", date(1972, 11, 2), "followup.incidental", 3, "pat-corinne"),
+        "d": ("SYN-ACC-D002", "Patient/syn-patient-cased", date(1963, 5, 16), "followup.incidental", 3, "pat-leonard"),
+    }
+
     @app.post("/p/v1/demo/active-checkin")
-    async def demo_active_checkin(response: Response):
+    async def demo_active_checkin(request: Request, response: Response):
         if profile not in {"demo", "test"}:
             raise PatientError(404, "NOT_FOUND", "Not found")
-        demo_dob = date(1958, 3, 14)
+        case_key = (request.query_params.get("case") or "a").strip().lower()
+        if case_key not in DEMO_CASES:
+            case_key = "a"
+        demo_acc, demo_patient, demo_dob, demo_scenario, demo_cat, demo_party = DEMO_CASES[case_key]
         if local is not None:
             token, dob = local.demo_active_enrollment(demo_dob)
             verified = local.redeem(token, dob)
@@ -357,10 +367,10 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
                 "actor_credential": "MD",
             })
             clinical_session = clinical["token"]
-            listed = await relay.request("GET", "/v1/threads?accession=SYN-ACC-A001", session=clinical_session)
+            listed = await relay.request("GET", f"/v1/threads?accession={demo_acc}", session=clinical_session)
             candidates = [
                 thread for thread in listed.get("threads", [])
-                if thread.get("state") != "CLOSED" and thread.get("patient_ref") == "Patient/syn-patient-casea"
+                if thread.get("state") != "CLOSED" and thread.get("patient_ref") == demo_patient
             ]
             candidates.sort(
                 key=lambda t: (t.get("updated_at") or t.get("created_at") or "", t.get("created_at") or ""),
@@ -369,10 +379,10 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
             thread = candidates[0] if candidates else None
             if thread is None:
                 thread = await relay.request("POST", "/v1/threads", session=clinical_session, payload={
-                    "scenario_id": "hero.dvt-pe",
-                    "accession": "SYN-ACC-A001",
-                    "category": 2,
-                    "patient_ref": "Patient/syn-patient-casea",
+                    "scenario_id": demo_scenario,
+                    "accession": demo_acc,
+                    "category": demo_cat,
+                    "patient_ref": demo_patient,
                     "participants": [
                         {"participant_id": "demo-radiologist", "actor_type": "human", "role": "radiologist"},
                         {"participant_id": "demo-provider", "actor_type": "human", "role": "ordering_provider"},
@@ -380,7 +390,7 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
                         {"participant_id": "provider-agent", "actor_type": "agent", "role": "ordering_provider"},
                         {"participant_id": "demo-navigator", "actor_type": "human", "role": "care_navigator"},
                         {"participant_id": "navigator-agent", "actor_type": "agent", "role": "care_navigator"},
-                        {"participant_id": "pat-maribel", "actor_type": "human", "role": "patient"},
+                        {"participant_id": demo_party, "actor_type": "human", "role": "patient"},
                     ],
                 })
             party_id = next(
@@ -389,7 +399,7 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
                     for p in thread.get("participants", [])
                     if p.get("role") in PATIENT_ROLES and p.get("actor_type") == "human"
                 ),
-                "pat-maribel",
+                demo_party,
             )
             enrolled = await relay.request("POST", "/v1/enrollments", session=clinical_session, payload={
                 "thread_id": thread["thread_id"],

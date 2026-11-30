@@ -59,6 +59,7 @@ test('radiologist Send creates a Category 2 check-in and both judge choices run 
   const clinician = await context.newPage();
   await clinician.goto(clinicianThreadUrl(threadId));
   await expect(clinician.getByText(CHAOS_OFFLINE_BADGE, { exact: true })).toBeHidden();
+  await clinician.getByRole('tab', { name: 'Assistant', exact: true }).click();
 
   const medication = await ask(clinician, threadId,
     clinician.getByRole('button', { name: 'Medication', exact: true }), JUDGE_PRESETS.Medication);

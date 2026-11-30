@@ -1256,6 +1256,58 @@ p code {
 
 .stage-controls {
   flex-shrink: 0;
+  min-width: 0;
+}
+
+.stage-cases {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background-color: #1E293B;
+  border: 1px solid rgb(255 255 255 / 0.18);
+  border-radius: 100px;
+}
+
+.stage-case-pill {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: #CBD5E1;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  padding: 2px 8px;
+  border-radius: 100px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.stage-case-pill:hover:not(:disabled) {
+  color: #FFFFFF;
+  background-color: rgb(255 255 255 / 0.08);
+}
+
+.stage-case-pill.is-active {
+  background-color: #FFFFFF;
+  color: #0F172A;
+}
+
+@media (max-width: 1160px) {
+  .stage-bar {
+    gap: 6px;
+    padding: 0 12px;
+  }
+
+  .stage-tag,
+  .stage-status {
+    display: none;
+  }
+
+  .stage-case-pill {
+    font-size: 10.5px;
+    padding: 2px 6px;
+  }
 }
 
 .stage-tag {

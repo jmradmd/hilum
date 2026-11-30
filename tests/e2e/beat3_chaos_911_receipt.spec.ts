@@ -80,6 +80,7 @@ test('model outage preserves the phone emergency path and named Category 1 recei
     expect((await toggle(true)).status()).toBe(200);
     await clinician.goto(clinicianThreadUrl(run.threadId));
     await expect(clinician.getByText(CHAOS_OFFLINE_BADGE, { exact: true })).toBeVisible();
+    await clinician.getByRole('tab', { name: 'Assistant', exact: true }).click();
     const medicationResponse = clinician.waitForResponse((response) =>
       isResponse(response, 'POST', `/pr/v1/threads/${run.threadId}/ask`));
     await clinician.getByRole('button', { name: 'Medication', exact: true }).click();
@@ -191,6 +192,7 @@ test('model outage preserves the phone emergency path and named Category 1 recei
       `${env.relayUrl}/v1/threads/${run.threadId}`, { headers: bearer(token) },
     ))).category).toBe(1);
 
+    await clinician.getByRole('tab', { name: 'Alert', exact: true }).click();
     await expect(clinician.getByText(/Category 1|Cat 1/i).first()).toBeVisible();
     const acknowledge = clinician.getByRole('button', { name: 'Acknowledge Receipt', exact: true });
     await expect(acknowledge).toHaveCount(1);
