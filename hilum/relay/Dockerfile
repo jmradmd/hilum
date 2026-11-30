@@ -1,4 +1,11 @@
-# WAVE0A_STUB
-FROM busybox:1.36
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+RUN pip install --no-cache-dir 'fastapi>=0.115' 'uvicorn[standard]>=0.30' 'pydantic>=2.8' 'psycopg[binary]>=3.2' 'cryptography>=43' 'jsonschema>=4.23' 'pyyaml>=6.0.2' 'websockets>=13'
+COPY hilum/__init__.py hilum/__init__.py
+COPY hilum/protocol hilum/protocol
+COPY hilum/relay hilum/relay
+COPY config/question-library config/question-library
+USER 65534:65534
 EXPOSE 8100
-CMD ["sh", "-c", "echo 'relay: Wave 0a contract stub' >&2; exit 78"]
+CMD ["uvicorn", "hilum.relay.app:app", "--host", "0.0.0.0", "--port", "8100"]

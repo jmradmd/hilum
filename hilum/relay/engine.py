@@ -1,0 +1,531 @@
+"""One locked thread and one database transaction per command and its side effects."""
+
+import re
+import secrets
+from datetime import datetime, timedelta
+from functools import cached_property
+from uuid import uuid4
+
+from psycopg.types.json import Jsonb
+
+from . import audit, crypto, db, policy
+from .errors import RelayError, require
+from .jcs import subject_hash
+from .validator import LOOP, VERSION, validate
+
+SYSTEM = {"participant_id": "hilum-relay", "role": "relay", "actor_type": "system"}
+TRANSITIONS = {(s["from"], s["event"]): s["to"] for s in LOOP["transitions"]}
+ACK_GATES = ("finding_ack", "safety_net_ack", "symptom_ack")
+
+
+def duration(value):
+    match = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?", value)
+    days, hours, minutes, seconds = (int(n or 0) for n in match.groups())
+    return timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
+
+
+def subject_changed():
+    raise RelayError(409, "SUBJECT_CHANGED", "The open gate and versioned subject must match")
+
+
+class Engine:
+    def __init__(self, c, tid, signing):
+        self.c = c
+        self.key, self.jwk = signing
+        self.tid = str(tid)
+
+    @cached_property
+    def t(self):
+        # Authenticate external messages before locking the thread. Every
+        # subsequent state and sequence check observes this same locked row.
+        return db.thread(self.c, self.tid, lock=True)
+
+    @property
+    def clock(self):
+        return self.c.execute(
+            "SELECT now()+make_interval(secs=>%s) AS effective_time", (self.t["clock_offset_seconds"],)
+        ).fetchone()["effective_time"]
+
+    @property
+    def mode(self):
+        return "prod" if db.profile() == "prod" else "demo"
+
+    def set_state(self, state):
+        self.t["state"] = state
+        self.c.execute("UPDATE threads SET state=%s,updated_at=now() WHERE thread_id=%s", (state, self.tid))
+
+    def transition(self, event):
+        new = TRANSITIONS.get((self.t["state"], event))
+        if new:
+            self.set_state(new)
+        return new
+
+    def log(self, kind, **details):
+        return audit.append(self.c, self.tid, kind, details)
+
+    def next_sequence(self, pid, audience):
+        result = self.c.execute(
+            """SELECT last_sequence FROM message_sequences
+                                   WHERE thread_id=%s AND participant_id=%s AND audience=%s""",
+            (self.tid, pid, audience),
+        ).fetchone()
+        return result["last_sequence"] + 1 if result else 1
+
+    def envelope(self, sender, kind, body, visibility, authn=None, **fields):
+        created = db.iso(db.now())
+        obj = {
+            "contract_version": VERSION,
+            "message_id": str(uuid4()),
+            "thread_id": self.tid,
+            "type": kind,
+            "sender": sender,
+            "visibility": visibility,
+            "created_at": created,
+            "nonce": secrets.token_urlsafe(16),
+            "idempotency_key": str(uuid4()),
+            "sequence": self.next_sequence(sender["participant_id"], policy.audience(visibility)),
+            "authn": authn
+            or {
+                "issuer": "hilum-relay",
+                "method": "dev_jwt",
+                "auth_time": created,
+                "subject_sha256": subject_hash(sender),
+            },
+            "body": body,
+            **fields,
+        }
+        return crypto.sign(obj, self.key, self.jwk["kid"])
+
+    def emit(self, kind, body, scope="clinical_only", roles=None, **fields):
+        visibility = {"scope": scope}
+        if roles:
+            visibility["roles"] = roles
+        obj = self.envelope(SYSTEM, kind, body, visibility, **fields)
+        validate("thread-message", obj)
+        policy.authorize(obj, db.role_definition(self.c, "relay"))
+        self.store(obj, "message_emitted")
+        return obj["message_id"]
+
+    def prior(self, pid, idem):
+        return self.c.execute(
+            """SELECT * FROM thread_messages WHERE thread_id=%s AND
+                                 sender_participant_id=%s AND idempotency_key=%s""",
+            (self.tid, pid, idem),
+        ).fetchone()
+
+    def store(self, obj, event):
+        sender = obj["sender"]
+        vis = obj["visibility"]
+        audience = policy.audience(vis)
+        pid, mid = sender["participant_id"], obj["message_id"]
+        digest = subject_hash(obj)
+        prepared = audit.prepare(
+            self.c,
+            self.tid,
+            event,
+            {
+                "message_id": mid,
+                "message_sha256": digest,
+                "actor_type": sender["actor_type"],
+                "actor_role": sender["role"],
+                "idempotency_key": obj["idempotency_key"],
+            },
+        )
+        stamp = prepared["hash"]
+        number = self.c.execute(
+            """SELECT coalesce(max(thread_relay_seq),0)+1 AS n FROM thread_messages
+                                   WHERE thread_id=%s""",
+            (self.tid,),
+        ).fetchone()["n"]
+        self.c.execute(
+            """INSERT INTO thread_messages(thread_id,thread_relay_seq,message_id,type,
+          sender_participant_id,sender_actor_type,sender_role,visibility_scope,visibility_roles,audience,sequence,
+          nonce,idempotency_key,in_reply_to,unsigned_jcs_sha256,message_sha256,envelope_json,audit_hash)
+          VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (
+                self.tid,
+                number,
+                mid,
+                obj["type"],
+                pid,
+                sender["actor_type"],
+                sender["role"],
+                vis["scope"],
+                Jsonb(vis["roles"]) if "roles" in vis else None,
+                audience,
+                obj["sequence"],
+                obj["nonce"],
+                obj["idempotency_key"],
+                obj.get("in_reply_to"),
+                subject_hash(crypto.unsigned(obj)),
+                digest,
+                Jsonb(obj),
+                stamp,
+            ),
+        )
+        audit.insert(self.c, prepared)
+        self.c.execute(
+            """INSERT INTO message_sequences VALUES (%s,%s,%s,%s) ON CONFLICT
+                           (thread_id,participant_id,audience) DO UPDATE SET last_sequence=excluded.last_sequence""",
+            (self.tid, pid, audience, obj["sequence"]),
+        )
+        self.c.execute("INSERT INTO message_nonces VALUES (%s,%s)", (self.tid, obj["nonce"]))
+        return {"message_id": mid, "relay_seq": number, "audit_hash": stamp, "duplicate": False}
+
+    def submit(self, obj):
+        validate("thread-message", obj)
+        if obj["thread_id"] != self.tid:
+            raise RelayError(422, "THREAD_MISMATCH", "Envelope belongs to a different thread")
+        crypto.verify(obj, audit.signing_jwk(self.c, obj, self.jwk))
+        if abs((db.now() - datetime.fromisoformat(obj["created_at"].upper())).total_seconds()) > 300:
+            raise RelayError(401, "CLOCK_SKEW", "Message time outside allowable skew")
+        sender = obj["sender"]
+        actor = policy.authorize(obj, db.role_definition(self.c, policy.canonical_role(sender["role"])))
+        require(actor != "relay", "System messages are generated by relay events")
+        require(
+            policy.member(self.t, sender)
+            or (actor == "clinical_agent" and policy.role_member(self.t, {**sender, "side": "clinical"})),
+            "Sender is outside this thread",
+        )
+        if actor.startswith("patient"):
+            policy.consent_check(self.c, sender["participant_id"], self.tid)
+        kid = obj["signature"]["kid"]
+        if kid != self.jwk["kid"]:
+            # Revocation and submission both take the thread lock before the
+            # directory lock. Recheck after any wait on the thread.
+            registered = self.c.execute(
+                """SELECT agent_card_json FROM agent_directory
+                    WHERE kid=%s AND revoked_at IS NULL FOR SHARE""",
+                (kid,),
+            ).fetchone()
+            if not registered:
+                raise RelayError(401, "BAD_SIGNATURE", "Signing key revoked")
+            if obj["type"] == "status" and obj["body"]["code"] == "acknowledged":
+                card = registered["agent_card_json"]
+                require(
+                    all(card.get(k) == obj["body"].get(k) for k in ("actor_display", "actor_credential")),
+                    "Clinician identity must match the registered key holder",
+                )
+        prior = self.prior(sender["participant_id"], obj["idempotency_key"])
+        if prior:
+            if prior["unsigned_jcs_sha256"] == subject_hash(crypto.unsigned(obj)):
+                return {**prior["receipt_json"], "duplicate": True}
+            raise RelayError(409, "IDEMPOTENCY_CONFLICT", "Key already bound to another message")
+        expected = self.next_sequence(sender["participant_id"], policy.audience(obj["visibility"]))
+        if obj["sequence"] != expected:
+            reason = "sequence_gap" if obj["sequence"] > expected else "sequence_replay"
+            raise RelayError(409, "REPLAY", "Unexpected sequence", reason=reason, expected_sequence=expected)
+        if self.c.execute(
+            "SELECT 1 FROM message_nonces WHERE thread_id=%s AND nonce=%s", (self.tid, obj["nonce"])
+        ).fetchone():
+            raise RelayError(409, "REPLAY", "Nonce already used", reason="nonce_reused")
+        if self.t["state"] == "CLOSED":
+            raise RelayError(409, "THREAD_CLOSED", "Thread is closed")
+        if obj["type"] == "approval":
+            self.approve(obj["body"])
+        if obj["type"] == "patient_instruction":
+            self.check_instruction(obj["body"])
+        receipt = self.store(obj, "message_accepted")
+        self.apply(obj, actor)
+        receipt["thread_state"] = self.t["state"]
+        if obj["type"] == "status" and obj["body"]["code"] == "acknowledged":
+            receipt["ack_id"] = obj["message_id"]
+        self.c.execute(
+            "UPDATE thread_messages SET receipt_json=%s WHERE message_id=%s",
+            (Jsonb(receipt), obj["message_id"]),
+        )
+        self.c.execute("UPDATE threads SET updated_at=now() WHERE thread_id=%s", (self.tid,))
+        return receipt
+
+    def schedule(self, gate, kind, interval, level=0, start=None):
+        timer = str(uuid4())
+        self.c.execute(
+            """INSERT INTO escalation_timers(timer_id,thread_id,gate_id,category,timer_kind,level,
+                          due_at,status) VALUES (%s,%s,%s,%s,%s,%s,%s,'ACTIVE')""",
+            (
+                timer,
+                self.tid,
+                gate["gate_id"],
+                gate["category"],
+                kind,
+                level,
+                (start or self.clock) + duration(interval),
+            ),
+        )
+        self.log("timer_scheduled", note=f"{timer} {kind}")
+
+    def open_gate(self, kind, target, digest=None):
+        gate = self.c.execute(
+            """INSERT INTO open_gates(gate_id,thread_id,gate_type,target_id,category,
+                               subject_hash,status) VALUES (%s,%s,%s,%s,%s,%s,'OPEN') RETURNING *""",
+            (str(uuid4()), self.tid, kind, target, self.t["category"], digest),
+        ).fetchone()
+        self.log("gate_opened", note=f"{kind} {gate['gate_id']}")
+        if kind in ACK_GATES:
+            timers = LOOP["categories"][str(gate["category"])][self.mode]
+            self.schedule(gate, "ack", timers["ack"])
+            if timers["reminder"]:
+                self.schedule(gate, "reminder", timers["reminder"])
+        return gate
+
+    def stop_timers(self, gate=None, lower=False):
+        sql = """UPDATE escalation_timers SET status='SUPERSEDED' WHERE thread_id=%s AND status='ACTIVE'"""
+        args = [self.tid]
+        if lower:
+            sql += " AND category>1"
+        if gate:
+            sql += " AND gate_id=%s"
+            args.append(gate)
+        for row in self.c.execute(sql + " RETURNING timer_id", args).fetchall():
+            self.log("timer_superseded", note=row["timer_id"])
+
+    def escalate_patient(self, mid):
+        if self.t["cat1_gate_open"]:
+            return
+        item = policy.ITEMS["sn.emergency_now"]
+        safety = self.emit(
+            "safety_net",
+            {
+                "item_id": "sn.emergency_now",
+                "title": item["title"],
+                "instruction": item["instruction"],
+                "escalated_to_category": 1,
+                "superseded_category": self.t["category"],
+                "discloses_result": False,
+                "trigger_message_id": mid,
+            },
+            "all_participants",
+            in_reply_to=mid,
+        )
+        self.stop_timers(lower=True)
+        self.c.execute(
+            """UPDATE open_gates SET status='SUPERSEDED',updated_at=now() WHERE thread_id=%s
+                          AND category>1 AND status='OPEN' AND gate_type='finding_ack'""",
+            (self.tid,),
+        )
+        self.c.execute(
+            """UPDATE threads SET category=1,cat1_gate_open=true,circuit_breaker_open=true,escalation_level=0,
+                          cat1_ack_id=NULL WHERE thread_id=%s""",
+            (self.tid,),
+        )
+        self.t.update(category=1, cat1_gate_open=True)
+        # A new receipt obligation has its own lifecycle, even following a Cat 2 receipt.
+        self.set_state("CREATED")
+        self.open_gate("safety_net_ack", safety)
+
+    def acknowledge(self, obj):
+        body = obj["body"]
+        args = [self.tid, list(ACK_GATES)]
+        sql = """SELECT * FROM open_gates WHERE thread_id=%s AND status='OPEN' AND gate_type=ANY(%s)"""
+        target = body.get("target_message_id") or obj.get("in_reply_to")
+        if target:
+            sql += " AND target_id=%s"
+            args.append(target)
+        gates = self.c.execute(sql + " ORDER BY category,created_at,gate_id", args).fetchall()
+        if not target and self.t["cat1_gate_open"]:
+            gates = [g for g in gates if g["gate_type"] == "safety_net_ack"]
+        if len(gates) != 1:
+            raise RelayError(409, "GATE_MISMATCH", "Identify one open receipt obligation")
+        gate = gates[0]
+        mid = obj["message_id"]
+        self.c.execute(
+            """UPDATE open_gates SET status='ACKNOWLEDGED',ack_message_id=%s,ack_actor_display=%s,
+                          ack_actor_credential=%s,ack_actor_role=%s,ack_participant_id=%s,ack_at=now(),updated_at=now()
+                          WHERE gate_id=%s""",
+            (
+                mid,
+                body["actor_display"],
+                body["actor_credential"],
+                policy.canonical_role(obj["sender"]["role"]),
+                obj["sender"]["participant_id"],
+                gate["gate_id"],
+            ),
+        )
+        self.stop_timers(gate["gate_id"])
+        self.log("gate_resolved", message_id=mid, note=gate["gate_id"])
+        if gate["category"] == 2:
+            self.c.execute("UPDATE threads SET cat2_ack_id=%s WHERE thread_id=%s", (mid, self.tid))
+        elif gate["category"] == 1:
+            if gate["gate_type"] == "safety_net_ack":
+                self.c.execute(
+                    "UPDATE threads SET cat1_gate_open=false,cat1_ack_id=%s WHERE thread_id=%s",
+                    (mid, self.tid),
+                )
+            elif not self.t["cat1_gate_open"]:
+                self.c.execute("UPDATE threads SET cat1_ack_id=%s WHERE thread_id=%s", (mid, self.tid))
+        if not self.c.execute(
+            """SELECT 1 FROM open_gates WHERE thread_id=%s AND status='OPEN'
+                                 AND gate_type=ANY(%s)""",
+            (self.tid, list(ACK_GATES)),
+        ).fetchone():
+            self.transition("human_ack")
+            if gate["category"] == 3:
+                self.schedule(gate, "action", LOOP["categories"]["3"][self.mode]["action"])
+
+    def draft(self, target):
+        # A gate can name a draft by logical key, resource ID, versioned ref or
+        # message ID. Always bind it to the latest revision of that logical order.
+        return self.c.execute(
+            """WITH identified AS (
+            SELECT envelope_json->'body'->>'order_key' AS order_key FROM thread_messages
+            WHERE thread_id=%s AND type='order_draft' AND (
+                message_id::text=%s OR envelope_json->'body'->>'order_key'=%s OR
+                envelope_json->'body'->>'fhir_draft_ref'=%s OR
+                split_part(envelope_json->'body'->>'fhir_draft_ref','/',2)=%s)
+            ORDER BY thread_relay_seq DESC LIMIT 1)
+            SELECT envelope_json->'body' AS body FROM thread_messages JOIN identified
+              ON envelope_json->'body'->>'order_key'=identified.order_key
+            WHERE thread_id=%s AND type='order_draft' ORDER BY thread_relay_seq DESC LIMIT 1""",
+            (self.tid, target, target, target, target, self.tid),
+        ).fetchone()
+
+    def subject_gate(self, kind, target, digest):
+        if kind == "order_draft":
+            draft = self.draft(target)
+            if not draft or subject_hash(draft["body"]) != digest:
+                subject_changed()
+        prior = self.c.execute(
+            """SELECT * FROM open_gates WHERE thread_id=%s AND gate_type=%s
+                                  AND target_id=%s AND status IN ('OPEN','APPROVED')""",
+            (self.tid, kind, target),
+        ).fetchall()
+        if any(g["status"] == "OPEN" and g["subject_hash"] == digest for g in prior):
+            return
+        self.c.execute(
+            """UPDATE open_gates SET status='SUPERSEDED',updated_at=now() WHERE thread_id=%s
+                          AND gate_type=%s AND target_id=%s AND status IN ('OPEN','APPROVED')""",
+            (self.tid, kind, target),
+        )
+        self.open_gate(kind, target, digest)
+
+    def approve(self, body):
+        gate = self.c.execute(
+            """SELECT * FROM open_gates WHERE thread_id=%s AND gate_type=%s
+                                 AND target_id=%s AND status='OPEN' AND subject_hash=%s""",
+            (self.tid, body["gate_type"], body["target_id"], body["subject_hash"]),
+        ).fetchone()
+        if not gate:
+            subject_changed()
+        if body["gate_type"] == "order_draft":
+            draft = self.draft(body["target_id"])
+            if not draft or not re.search(r"/_history/[^/]+$", draft["body"].get("fhir_draft_ref", "")):
+                subject_changed()
+            if subject_hash(draft["body"]) != body["subject_hash"] or (
+                "fhir_version_ref" in body and body["fhir_version_ref"] != draft["body"].get("fhir_draft_ref")
+            ):
+                subject_changed()
+        self.c.execute(
+            "UPDATE open_gates SET status=%s,updated_at=now() WHERE gate_id=%s",
+            (body["decision"].upper(), gate["gate_id"]),
+        )
+        self.log("gate_resolved", note=gate["gate_id"])
+
+    def check_instruction(self, body):
+        digest = subject_hash({k: v for k, v in body.items() if k != "subject_hash"})
+        if body["subject_hash"] != digest:
+            subject_changed()
+        require(
+            self.c.execute(
+                """SELECT 1 FROM open_gates WHERE thread_id=%s AND gate_type='patient_instruction'
+                                  AND status='APPROVED' AND subject_hash=%s""",
+                (self.tid, digest),
+            ).fetchone(),
+            "Rendered instruction requires separate human approval",
+        )
+
+    def apply(self, obj, actor):
+        kind, body, mid = obj["type"], obj["body"], obj["message_id"]
+        patient_text = (
+            " ".join(body[k] for k in ("text", "note", "reason", "summary") if isinstance(body.get(k), str))
+            if actor == "patient_human"
+            else ""
+        )
+        matches = policy.screen(patient_text) if patient_text else []
+        if kind == "finding":
+            require(body["category"] == self.t["category"] and body["accession"] == self.t["accession"])
+            initial = self.c.execute(
+                """UPDATE open_gates SET target_id=%s WHERE thread_id=%s AND
+               gate_type='finding_ack' AND status='OPEN' AND target_id=%s RETURNING gate_id""",
+                (mid, self.tid, self.tid),
+            ).fetchone()
+            if not initial:
+                self.open_gate("finding_ack", mid)
+            self.transition("delivery_confirmed")
+        elif kind == "answer" and actor == "patient_human" and policy.red_flag(body):
+            self.escalate_patient(mid)
+        elif kind == "symptom_report" or matches:
+            self.open_gate("symptom_ack", mid)
+            if self.t["state"] in {"ACKNOWLEDGED", "ACTIONED"}:
+                self.set_state("CREATED")
+            if matches:
+                self.c.execute("UPDATE threads SET circuit_breaker_open=true WHERE thread_id=%s", (self.tid,))
+                self.emit(
+                    "question",
+                    policy.question_body("pe.symptom_confirm"),
+                    "all_participants",
+                    in_reply_to=mid,
+                )
+        elif kind == "order_draft":
+            self.subject_gate(kind, body["order_key"], subject_hash(body))
+        elif kind == "approval_request":
+            self.subject_gate(body["gate_type"], body["target_id"], body["subject_hash"])
+        elif kind == "status":
+            if body["code"] == "acknowledged":
+                self.acknowledge(obj)
+            elif body["code"] == "delivery_failed":
+                self.transition("delivery_failed")
+            elif body["code"] in {"order_signed", "appointment_booked"} and self.t["category"] == 3:
+                if self.transition("followup_observed"):
+                    self.transition("policy_closes_on_action")
+                    self.stop_timers()
+        elif kind == "close":
+            reason = body["reason"]
+            if reason == "policy_closes_on_ack":
+                require(self.t["category"] in {1, 2})
+            if reason == "followup_observed":
+                require(self.t["state"] == "ACTIONED", "A completed follow-up is required")
+                reason = "policy_closes_on_action"
+            require(self.transition(reason), "Closure criterion is unsatisfied")
+            self.stop_timers()
+
+    def process_due_timers(self):
+        fired = []
+        # Recurring exhausted notifications coalesce missed intervals; escalation
+        # steps stay anchored to their original deadlines on large clock jumps.
+        while True:
+            timer = self.c.execute(
+                """SELECT * FROM escalation_timers WHERE thread_id=%s AND status='ACTIVE'
+                AND due_at <= now()+make_interval(secs => %s) ORDER BY due_at,timer_id LIMIT 1 FOR UPDATE""",
+                (self.tid, self.t["clock_offset_seconds"]),
+            ).fetchone()
+            if not timer:
+                break
+            self.c.execute(
+                "UPDATE escalation_timers SET status='FIRED',fired_at=%s WHERE timer_id=%s",
+                (self.clock, timer["timer_id"]),
+            )
+            self.log("timer_fired", note=timer["timer_id"])
+            self.emit("status", {"code": "timer_fired", "note": timer["timer_kind"]})
+            fired.append(timer["timer_id"])
+            kind = timer["timer_kind"]
+            settings = LOOP["categories"][str(timer["category"])][self.mode]
+            if kind == "reminder":
+                self.emit("status", {"code": "reminder"})
+            elif kind == "repeat":
+                self.emit("status", {"code": "reminder"}, roles=LOOP["cat1_exhausted"]["notify"])
+                self.schedule(timer, kind, LOOP["cat1_exhausted"][self.mode])
+            elif kind == "action":
+                self.emit("status", {"code": "reminder", "note": "Follow-up action due"})
+                self.schedule(timer, "action", settings["action"])
+            elif timer["level"] < settings["max_level"]:
+                level = timer["level"] + 1
+                if not self.transition("ack_timer_fired"):
+                    self.transition("next_level_exists")
+                self.c.execute("UPDATE threads SET escalation_level=%s WHERE thread_id=%s", (level, self.tid))
+                self.emit("status", {"code": "escalated", "escalation_level": level})
+                self.schedule(timer, "step", settings["step"], level, timer["due_at"])
+            else:
+                self.transition("chain_exhausted")
+                if timer["category"] == 1:
+                    self.schedule(timer, "repeat", LOOP["cat1_exhausted"][self.mode])
+        return fired

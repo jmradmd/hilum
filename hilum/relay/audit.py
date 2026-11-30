@@ -1,0 +1,180 @@
+import re
+from datetime import datetime
+
+from psycopg.types.json import Jsonb
+
+from . import crypto, db, policy
+from .errors import RelayError
+from .jcs import subject_hash
+from .validator import VERSION, validate
+
+GENESIS = "0" * 64
+MESSAGE_EVENTS = {"message_emitted", "message_accepted"}
+
+
+def prepare(c, tid, kind, details):
+    c.execute("SELECT pg_advisory_xact_lock(8100, 42)")
+    tip = c.execute("SELECT seq,hash FROM relay_audit ORDER BY seq DESC LIMIT 1").fetchone()
+    # Explicit transactional numbering avoids nontransactional nextval gaps after rollbacks.
+    event = {
+        "contract_version": VERSION,
+        "seq": tip["seq"] + 1 if tip else 1,
+        "prev_hash": tip["hash"] if tip else GENESIS,
+        "event_type": kind,
+        "thread_id": str(tid),
+        "created_at": db.iso(db.now()),
+        "details": details,
+    }
+    event["hash"] = subject_hash(event)
+    validate("audit-event", event)
+    return event
+
+
+def insert(c, event):
+    c.execute(
+        """INSERT INTO relay_audit(seq,prev_hash,hash,event_type,thread_id,created_at,details,event_json)
+                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (
+            event["seq"],
+            event["prev_hash"],
+            event["hash"],
+            event["event_type"],
+            event["thread_id"],
+            event["created_at"],
+            Jsonb(event["details"]),
+            Jsonb(event),
+        ),
+    )
+    return event["hash"]
+
+
+def append(c, tid, kind, details):
+    return insert(c, prepare(c, tid, kind, details))
+
+
+def signing_jwk(c, envelope, relay_jwk, historical=False):
+    kid = envelope["signature"]["kid"]
+    if kid == relay_jwk["kid"]:
+        return relay_jwk
+    query = "SELECT * FROM agent_directory WHERE kid=%s"
+    key = c.execute(query, (kid,)).fetchone()
+    sender = envelope["sender"]
+    if (
+        not key
+        or (key["revoked_at"] and not historical)
+        or any(key[k] != sender[k] for k in ("participant_id", "actor_type"))
+        or key["role"] != policy.canonical_role(sender["role"])
+    ):
+        raise RelayError(401, "BAD_SIGNATURE", "Unknown, revoked or unbound signing key")
+    return key["jwk_json"]
+
+
+def check_message(c, row, relay_jwk):
+    details = row["details"]
+    m = c.execute("SELECT * FROM thread_messages WHERE message_id=%s", (details["message_id"],)).fetchone()
+    if not m or (m["thread_id"], m["audit_hash"]) != (row["thread_id"], row["hash"]):
+        return "MESSAGE_BINDING_MISMATCH"
+    envelope = m["envelope_json"]
+    if (
+        subject_hash(envelope) != details["message_sha256"]
+        or m["message_sha256"] != details["message_sha256"]
+    ):
+        return "MESSAGE_HASH_MISMATCH"
+    validate("thread-message", envelope)
+    if envelope["message_id"] != details["message_id"] or envelope["thread_id"] != str(row["thread_id"]):
+        return "MESSAGE_BINDING_MISMATCH"
+    crypto.verify(envelope, signing_jwk(c, envelope, relay_jwk, historical=True))
+    if (
+        m["visibility_scope"] != envelope["visibility"]["scope"]
+        or m["visibility_roles"] != envelope["visibility"].get("roles")
+        or m["sender_participant_id"] != envelope["sender"]["participant_id"]
+        or m["sender_actor_type"] != envelope["sender"]["actor_type"]
+        or m["sender_role"] != envelope["sender"]["role"]
+        or m["unsigned_jcs_sha256"] != subject_hash(crypto.unsigned(envelope))
+        or any(m[k] != envelope[k] for k in ("type", "sequence", "nonce", "idempotency_key"))
+    ):
+        return "MESSAGE_BINDING_MISMATCH"
+    key = envelope["idempotency_key"]
+    if envelope["sender"]["actor_type"] == "agent" and key.startswith("tr:"):
+        match = re.fullmatch(r"tr:([0-9a-f]{32}):(.{16})", key)
+        traces = c.execute(
+            """SELECT tool_result_sha256,in_reply_to,role,kid FROM agent_traces
+                              WHERE thread_id=%s AND message_id=%s ORDER BY created_at,trace_id""",
+            (row["thread_id"], m["message_id"]),
+        ).fetchall()
+        if (
+            not match
+            or not traces
+            or subject_hash([t["tool_result_sha256"] for t in traces])[:32] != match[1]
+        ):
+            return "TRACE_HASH_MISMATCH"
+        triggers = {str(t["in_reply_to"]) for t in traces if t["in_reply_to"]}
+        if envelope.get("in_reply_to"):
+            triggers.add(envelope["in_reply_to"])
+        if len(triggers) != 1 or triggers.pop()[:16] != match[2]:
+            return "TRACE_HASH_MISMATCH"
+        if any(
+            t["role"] != envelope["sender"]["role"] or t["kid"] not in (None, envelope["signature"]["kid"])
+            for t in traces
+        ):
+            return "TRACE_HASH_MISMATCH"
+    return None
+
+
+def verify_chain(c, jwk, tid=None, checkpoint_length=None, checkpoint_head_hash=None):
+    # All tables must be seen at the same committed point, even during live writes.
+    c.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+    rows = c.execute("SELECT * FROM relay_audit ORDER BY seq").fetchall()
+    result = {
+        "ok": True,
+        "length": len(rows),
+        "head_hash": rows[-1]["hash"] if rows else None,
+        "thread_id": str(tid) if tid else None,
+        "first_broken_index": None,
+        "reason": None,
+    }
+
+    def broken(seq, reason):
+        return {**result, "ok": False, "first_broken_index": seq, "reason": reason}
+
+    prev = GENESIS
+    seen = set()
+    for seq, row in enumerate(rows, 1):
+        event = row["event_json"]
+        try:
+            validate("audit-event", event)
+            if seq != row["seq"] or event["seq"] != seq:
+                return broken(seq, "SEQUENCE_GAP")
+            if row["prev_hash"] != prev or event["prev_hash"] != prev:
+                return broken(seq, "PREV_HASH_MISMATCH")
+            digest = subject_hash({k: v for k, v in event.items() if k != "hash"})
+            if (
+                digest != row["hash"]
+                or event["hash"] != digest
+                or any(event[k] != row[k] for k in ("event_type", "details"))
+                or (
+                    event["thread_id"] != str(row["thread_id"])
+                    or datetime.fromisoformat(event["created_at"]) != row["created_at"]
+                )
+            ):
+                return broken(seq, "AUDIT_HASH_MISMATCH")
+            if row["event_type"] in MESSAGE_EVENTS:
+                reason = check_message(c, row, jwk)
+                if reason:
+                    return broken(seq, reason)
+                if tid and row["thread_id"] == tid:
+                    seen.add(row["details"]["message_id"])
+        except (RelayError, ValueError, KeyError, TypeError) as exc:
+            return broken(seq, exc.error["code"] if isinstance(exc, RelayError) else "INVALID_EVENT")
+        prev = row["hash"]
+    if tid:
+        messages = c.execute("SELECT message_id FROM thread_messages WHERE thread_id=%s", (tid,))
+        if {str(m["message_id"]) for m in messages} != seen:
+            return broken(len(rows) + 1, "MISSING_AUDIT_EVENT")
+    if checkpoint_length is not None:
+        if len(rows) < checkpoint_length:
+            return broken(len(rows) + 1, "CHECKPOINT_TRUNCATED")
+        head = rows[checkpoint_length - 1]["hash"] if checkpoint_length else GENESIS
+        if head != checkpoint_head_hash:
+            return broken(checkpoint_length, "CHECKPOINT_MISMATCH")
+    return result
