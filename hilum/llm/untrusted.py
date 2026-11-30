@@ -1,0 +1,23 @@
+import base64
+import hmac
+import re
+from typing import Any
+
+REPLAY_HMAC_DOMAIN_KEY = b"hilum-v2-public-synthetic-replay-hmac-domain-v1"
+_UUID = re.compile(r"(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b")
+_TIMESTAMP = re.compile(r"\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)\b")
+
+
+def deterministic_replay_nonce(label: str) -> str:
+    digest = hmac.digest(REPLAY_HMAC_DOMAIN_KEY, label.encode(), "sha256")
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
+def scrub_volatile_fields(value: Any) -> Any:
+    if isinstance(value, str):
+        return _TIMESTAMP.sub("<ISO_TS>", _UUID.sub("<UUID>", value))
+    if isinstance(value, list):
+        return [scrub_volatile_fields(v) for v in value]
+    if isinstance(value, dict):
+        return {k: scrub_volatile_fields(v) for k, v in value.items()}
+    return value

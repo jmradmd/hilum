@@ -1,0 +1,223 @@
+"""Deterministic evidence checks used by the signing gate.
+
+Verifiers are trusted out-of-band readers. A FHIR reader returns a resource, or
+{"resource": resource, "checks": {...}} for claim-specific checks. An imaging
+reader confirms the exact SOP/series/frame tuple. The peer reader looks up a
+relay-accepted answer and returns its sender's pinned public JWK.
+"""
+import asyncio
+import inspect
+import json
+import re
+from functools import cache
+from pathlib import Path
+
+from jsonschema import Draft202012Validator, FormatChecker
+from referencing import Registry, Resource
+
+from .signatures import verify_envelope
+
+_PROTOCOL = Path(__file__).resolve().parents[1] / "protocol/v1"
+FHIR_REF = re.compile(r"\b[A-Z][a-z][A-Za-z0-9]*/[A-Za-z0-9.-]{1,64}(?:/_history/[A-Za-z0-9.-]{1,64})?")
+_DICOM_UID = re.compile(r"(?<![.\w])[012](?:\.[0-9]+){2,}(?!\w)")
+_FRAME = re.compile(r"^\s*[,;:(-]?\s*frame\s+(\d+)\b", re.IGNORECASE)
+_GUIDELINES = _PROTOCOL.parents[2] / "config/guidelines"
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+@cache
+def validator(definition=None):
+    registry = Registry()
+    for filename in ("common.schema.json", "thread-message.schema.json"):
+        schema = json.loads((_PROTOCOL / filename).read_bytes())
+        registry = registry.with_resource(schema["$id"], Resource.from_contents(schema))
+    ref = schema["$id"] + (f"#/$defs/{definition}" if definition else "")
+    return Draft202012Validator({"$ref": ref}, registry=registry, format_checker=FormatChecker())
+
+
+async def read_verified(reader, argument):
+    require(reader is not None, "missing out-of-band verifier")
+    if inspect.iscoroutinefunction(reader):
+        return await reader(argument)
+    value = await asyncio.to_thread(reader, argument)
+    return await value if inspect.isawaitable(value) else value
+
+
+@cache
+def _rxnorm():
+    return json.loads((_PROTOCOL / "rxnorm-anticoagulants.json").read_bytes())
+
+
+def _extract_rxnorm_codes(resource, rx):
+    return {
+        c.get("code")
+        for c in resource.get("medicationCodeableConcept", {}).get("coding", [])
+        if c.get("system") == rx["system"] and c.get("code")
+    }
+
+
+def verify_resource(ref, result, *, claims_no_active_anticoagulant=False):
+    require(isinstance(result, dict), "missing FHIR resource")
+    resource = result.get("resource", result)
+    identity, marker, version = ref.partition("/_history/")
+    require(identity == f"{resource['resourceType']}/{resource['id']}", "FHIR identity mismatch")
+    if marker:
+        require(resource.get("meta", {}).get("versionId") == version, "FHIR version mismatch")
+    require(resource.get("status") != "entered-in-error", "invalidated resource")
+    checks = result.get("checks", {})
+    require(set(checks) <= {"laterality", "status", "active_anticoagulant"}, "unknown resource check")
+    if "laterality" in checks:
+        sites = resource.get("bodySite", [])
+        sites = sites if isinstance(sites, list) else [sites]
+        labels = [resource.get("laterality", "")]
+        for site in sites:
+            labels.append(site.get("text", ""))
+            labels.extend(c.get("display", "") for c in site.get("coding", []))
+        sides = set(re.findall(r"\b(left|right|bilateral)\b", " ".join(labels), re.I))
+        require({s.lower() for s in sides} == {checks["laterality"].lower()}, "laterality mismatch")
+    if "status" in checks:
+        require(bool(checks["status"]) and resource.get("status") == checks["status"], "status mismatch")
+    active_med_statuses = {
+        "MedicationRequest": {"active", "on-hold"},
+        "MedicationStatement": {"active", "intended"},
+        "MedicationAdministration": {"in-progress"},
+    }
+    if "active_anticoagulant" in checks:
+        require(checks["active_anticoagulant"] is True, "absence requires a complete search")
+        require(resource.get("status") in active_med_statuses.get(resource["resourceType"], set()), "inactive medication")
+        rx = _rxnorm()
+        members = {r["rxcui"] for r in rx["members"]}
+        codes = _extract_rxnorm_codes(resource, rx)
+        mappings = rx["scd_sbd_to_ingredient_map"] | rx["related_concept_to_ingredient_map"]
+        require(any(mappings.get(c, c) in members for c in codes), "unverified anticoagulant")
+    elif claims_no_active_anticoagulant and resource.get("status") in active_med_statuses.get(
+        resource["resourceType"], set()
+    ):
+        # CLINICAL_RULES.md §4B: fail closed if any active/on-hold medication is an anticoagulant
+        # OR carries an unmapped/indeterminate RxCUI product code.
+        rx = _rxnorm()
+        members = {r["rxcui"] for r in rx["members"]}
+        mappings = rx["scd_sbd_to_ingredient_map"] | rx["related_concept_to_ingredient_map"]
+        non_members = rx.get("non_members", {})
+        codes = _extract_rxnorm_codes(resource, rx)
+        require(bool(codes), "unmapped medication code blocks anticoagulant absence claim")
+        for code in codes:
+            require(mappings.get(code, code) not in members, "active anticoagulant contradicts absence claim")
+            nm = non_members.get(code)
+            require(nm is not None and "require" not in nm, "unmapped product code blocks anticoagulant absence claim")
+
+
+def citation_lists(body):
+    refs = {"fhir_refs": [], "imaging_refs": [], "guideline_refs": []}
+    context = body.get("context_items", [])
+    require(isinstance(context, list), "invalid citation context")
+    for item in [body, *context]:
+        require(isinstance(item, dict), "invalid citation item")
+        for field in refs:
+            group = item.get(field, [])
+            kind = dict if field == "imaging_refs" else str
+            require(isinstance(group, list) and all(isinstance(r, kind) for r in group),
+                    "invalid citation list")
+            for ref in group:
+                if ref not in refs[field]:
+                    refs[field].append(ref)
+    if ref := body.get("fhir_draft_ref"):
+        refs["fhir_refs"].append(ref)
+    return refs
+
+
+async def verified_peer_images(peer, draft, thread_id, reader, traces, wanted):
+    validator().validate(peer)
+    require(peer["type"] == "answer" and peer["body"].get("answered_by") == "agent_proposed"
+            and peer["sender"]["actor_type"] == "agent" and peer["sender"]["role"] == "radiologist"
+            and peer["visibility"]["scope"] == "clinical_only" and peer["thread_id"] == thread_id
+            and peer.get("in_reply_to") == draft.trigger_id, "unrelated peer answer")
+    jwk = await read_verified(reader, peer)
+    require(verify_envelope(peer, jwk), "unverified peer signature")
+    images = citation_lists(peer["body"])["imaging_refs"]
+    # A text-only clip citation also needs the matching, signed executor receipt.
+    if any(r not in images for r in wanted):
+        from hilum.agents.traces import derive_trace_idempotency_key
+
+        rows = [r for r in await traces.list_for_thread(thread_id) if r.message_id == peer["message_id"]]
+        hashes = [r.tool_result_sha256 for r in rows]
+        if (rows and all(r.kid == jwk["kid"] and r.in_reply_to == draft.trigger_id for r in rows)
+                and peer["idempotency_key"] == derive_trace_idempotency_key(hashes, draft.trigger_id)):
+            for row in rows:
+                for ref in row.cited_refs:
+                    if not isinstance(ref, dict) or not ref.get("sop_instance_uid"):
+                        continue
+                    uid = re.escape(ref["sop_instance_uid"])
+                    frame = ref.get("frame")
+                    pattern = rf"(?<![0-9.]){uid}(?!\.\d|\d)"
+                    if frame is not None:
+                        pattern += rf"\s*[,;:(-]?\s*frame\s+{frame}\b"
+                    if re.search(pattern, peer["body"]["text"], re.I):
+                        images.append(ref)
+    return images
+
+
+async def verify_evidence(draft, thread_id, traces, fhir_reader, imaging_reader, peer_reader):
+    body = draft.body
+    refs = citation_lists(body)
+    for field, listed in (("fhir_refs", draft.cited_fhir_refs), ("imaging_refs", draft.cited_imaging_refs),
+                          ("guideline_refs", draft.cited_guideline_refs)):
+        for ref in listed:
+            if ref not in refs[field]:
+                refs[field].append(ref)
+    narratives = [body.get(k, "") for k in ("text", "summary", "note", "reason")]
+    narratives.extend(item.get("text", "") for item in body.get("context_items", []))
+    for text in narratives:
+        for ref in FHIR_REF.findall(text):
+            ref = ref.rstrip(".")
+            if ref not in refs["fhir_refs"]:
+                refs["fhir_refs"].append(ref)
+        for match in _DICOM_UID.finditer(text):
+            uid = match.group()
+            frame = _FRAME.match(text[match.end():])
+            # Version strings also contain dotted numbers. A registered DICOM
+            # root, clip/frame label, or structured image identifies a UID.
+            if not (uid.startswith(("2.25.", "1.2.840.", "1.3.6.")) or frame or
+                    re.search(r"(?:clip|sop|uid|series)\s*$", text[:match.start()], re.I)):
+                continue
+            matches = [r for r in refs["imaging_refs"] if uid in
+                       (r.get("sop_instance_uid"), r.get("series_instance_uid"))]
+            require(any(not frame or (uid == r.get("sop_instance_uid") and r.get("frame") == int(frame[1]))
+                        for r in matches), "unbound narrative imaging reference")
+    claims_no_active_anticoagulant = any(
+        re.search(r"\bno\s+active\s+anticoagulant\b", text, re.I) for text in narratives
+    )
+    for ref in refs["fhir_refs"]:
+        require(FHIR_REF.fullmatch(ref), "invalid FHIR reference")
+        verify_resource(
+            ref,
+            await read_verified(fhir_reader, ref),
+            claims_no_active_anticoagulant=claims_no_active_anticoagulant,
+        )
+
+    peer_images = []
+    peer = draft.peer_answer_envelope
+    if peer is not None:
+        peer_images = await verified_peer_images(peer, draft, thread_id, peer_reader, traces, refs["imaging_refs"])
+    for ref in refs["imaging_refs"]:
+        validator("key_image").validate(ref)
+        if ref not in peer_images:
+            observed = await read_verified(imaging_reader, ref)
+            require(observed is True or observed == ref, "unverified imaging reference")
+    for ref in refs["guideline_refs"]:
+        require(re.fullmatch(r"[a-z0-9-]+", ref) and (_GUIDELINES / (ref + ".yaml")).is_file(),
+                "unknown guideline or version")
+    all_refs = [r for group in refs.values() for r in group]
+    if draft.message_type == "answer":
+        require(all_refs, "clinical answer without evidence")
+    if any(refs.values()) and draft.message_type in {"answer", "question", "proposal"}:
+        # Preserve labeled context and bind every sidecar citation to the signed body.
+        original = citation_lists(body)
+        missing = {k: [r for r in group if r not in original[k]] for k, group in refs.items()}
+        if any(missing.values()):
+            body.setdefault("context_items", []).append({k: v for k, v in missing.items() if v or k == "fhir_refs"})
+    return all_refs

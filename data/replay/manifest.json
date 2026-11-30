@@ -1,0 +1,37 @@
+{
+  "version": "1.0.0",
+  "wav": [
+    {
+      "path": "wav/prior-compare-hang.wav",
+      "sha256": "e11bfbd43ae09927cad31a4fb2ede6dfb5de9562b01fe48503c2053d40c546a3",
+      "duration_ms": 3026,
+      "transcript": null
+    },
+    {
+      "path": "wav/liver-window.wav",
+      "sha256": "4ab1f1c1610b72ceeb8a591b7944d127312427497ad29b3c363d5a3d30e2c38f",
+      "duration_ms": 1245,
+      "transcript": null
+    }
+  ],
+  "cassettes": [
+    {
+      "scenario": "hero.dvt-pe",
+      "preset": "Medication",
+      "question": "Why was anticoagulation stopped?",
+      "expected_hops": 0,
+      "path": "cassettes/hero.dvt-pe.medication.json",
+      "status": "pending",
+      "sha256": null
+    },
+    {
+      "scenario": "hero.dvt-pe",
+      "preset": "Imaging",
+      "question": "Which ultrasound clip confirms the DVT?",
+      "expected_hops": 1,
+      "path": "cassettes/hero.dvt-pe.imaging.json",
+      "status": "pending",
+      "sha256": null
+    }
+  ]
+}

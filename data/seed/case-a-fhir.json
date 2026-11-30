@@ -1,0 +1,1294 @@
+{
+  "resourceType": "Bundle",
+  "type": "transaction",
+  "entry": [
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Organization/syn-org-lakeside",
+      "resource": {
+        "resourceType": "Organization",
+        "id": "syn-org-lakeside",
+        "active": true,
+        "name": "Lakeside University Medical Center - Synthetic Demo"
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Organization/syn-org-lakeside"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Location/syn-loc-er-lakeside",
+      "resource": {
+        "resourceType": "Location",
+        "id": "syn-loc-er-lakeside",
+        "status": "active",
+        "managingOrganization": {
+          "reference": "Organization/syn-org-lakeside"
+        },
+        "identifier": [
+          {
+            "system": "urn:openpacs:synthetic:location",
+            "value": "er_lakeside_main"
+          }
+        ],
+        "name": "Lakeside Memorial Emergency Department",
+        "address": {
+          "line": [
+            "250 E Superior St"
+          ],
+          "city": "Chicago",
+          "state": "IL",
+          "postalCode": "60611",
+          "country": "US"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Location/syn-loc-er-lakeside"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Practitioner/syn-prac-rostova",
+      "resource": {
+        "resourceType": "Practitioner",
+        "id": "syn-prac-rostova",
+        "active": true,
+        "identifier": [
+          {
+            "system": "http://hl7.org/fhir/sid/us-npi",
+            "value": "0000000000"
+          }
+        ],
+        "name": [
+          {
+            "given": [
+              "Elena"
+            ],
+            "family": "Rostova",
+            "prefix": [
+              "Dr."
+            ],
+            "suffix": [
+              "MD"
+            ]
+          }
+        ],
+        "qualification": [
+          {
+            "code": {
+              "text": "MD"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Practitioner/syn-prac-rostova"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Practitioner/syn-prac-chen",
+      "resource": {
+        "resourceType": "Practitioner",
+        "id": "syn-prac-chen",
+        "active": true,
+        "identifier": [
+          {
+            "system": "http://hl7.org/fhir/sid/us-npi",
+            "value": "0000000001"
+          }
+        ],
+        "name": [
+          {
+            "given": [
+              "Marcus"
+            ],
+            "family": "Chen",
+            "prefix": [
+              "Dr."
+            ],
+            "suffix": [
+              "MD"
+            ]
+          }
+        ],
+        "qualification": [
+          {
+            "code": {
+              "text": "MD"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Practitioner/syn-prac-chen"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/PractitionerRole/syn-pracrole-rostova",
+      "resource": {
+        "resourceType": "PractitionerRole",
+        "id": "syn-pracrole-rostova",
+        "active": true,
+        "practitioner": {
+          "reference": "Practitioner/syn-prac-rostova"
+        },
+        "organization": {
+          "reference": "Organization/syn-org-lakeside"
+        },
+        "code": [
+          {
+            "text": "Ordering provider",
+            "coding": [
+              {
+                "system": "urn:openpacs:synthetic:role",
+                "code": "ordering_provider"
+              }
+            ]
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "PractitionerRole/syn-pracrole-rostova"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Patient/syn-patient-casea",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "syn-patient-casea",
+        "active": true,
+        "identifier": [
+          {
+            "system": "urn:openpacs:synthetic:mrn",
+            "value": "SYN-MRN-000001",
+            "use": "usual",
+            "type": {
+              "text": "Medical record number",
+              "coding": [
+                {
+                  "system": "http://terminology.hl7.org/CodeSystem/v2-0203",
+                  "code": "MR"
+                }
+              ]
+            }
+          }
+        ],
+        "name": [
+          {
+            "use": "official",
+            "given": [
+              "Maribel"
+            ],
+            "family": "SYNTHETIC-CASEA"
+          }
+        ],
+        "birthDate": "1958-03-14",
+        "gender": "female",
+        "managingOrganization": {
+          "reference": "Organization/syn-org-lakeside"
+        },
+        "address": [
+          {
+            "use": "home",
+            "city": "Chicago",
+            "state": "IL",
+            "postalCode": "60611",
+            "country": "US"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Patient/syn-patient-casea"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Encounter/syn-enc-tka",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "syn-enc-tka",
+        "status": "finished",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "serviceProvider": {
+          "reference": "Organization/syn-org-lakeside"
+        },
+        "period": {
+          "start": "2026-11-12",
+          "end": "2026-11-15"
+        },
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "IMP"
+        },
+        "hospitalization": {
+          "dischargeDisposition": {
+            "text": "Home",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/discharge-disposition",
+                "code": "home"
+              }
+            ]
+          }
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Encounter/syn-enc-tka"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Encounter/syn-enc-outpt-us",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "syn-enc-outpt-us",
+        "status": "finished",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "serviceProvider": {
+          "reference": "Organization/syn-org-lakeside"
+        },
+        "period": {
+          "start": "2026-11-17",
+          "end": "2026-11-17"
+        },
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Encounter/syn-enc-outpt-us"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Condition/syn-cond-oa",
+      "resource": {
+        "resourceType": "Condition",
+        "id": "syn-cond-oa",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-tka"
+        },
+        "clinicalStatus": {
+          "text": "Active",
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-clinical",
+              "code": "active"
+            }
+          ]
+        },
+        "code": {
+          "text": "Right knee osteoarthritis",
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "239873007",
+              "display": "Osteoarthritis of knee"
+            }
+          ]
+        },
+        "bodySite": [
+          {
+            "text": "Right knee"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Condition/syn-cond-oa"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Condition/syn-cond-hematoma",
+      "resource": {
+        "resourceType": "Condition",
+        "id": "syn-cond-hematoma",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-tka"
+        },
+        "onsetDateTime": "2026-11-14",
+        "code": {
+          "text": "Postoperative surgical-site hematoma"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Condition/syn-cond-hematoma"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Procedure/syn-proc-tka",
+      "resource": {
+        "resourceType": "Procedure",
+        "id": "syn-proc-tka",
+        "status": "completed",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-tka"
+        },
+        "code": {
+          "text": "Right total knee arthroplasty",
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "609588000",
+              "display": "Total knee replacement"
+            }
+          ]
+        },
+        "performedDateTime": "2026-11-12",
+        "bodySite": [
+          {
+            "text": "Right knee"
+          }
+        ],
+        "reasonReference": [
+          {
+            "reference": "Condition/syn-cond-oa"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Procedure/syn-proc-tka"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/MedicationRequest/syn-medreq-enoxaparin",
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "syn-medreq-enoxaparin",
+        "status": "stopped",
+        "intent": "order",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-tka"
+        },
+        "requester": {
+          "reference": "Practitioner/syn-prac-rostova"
+        },
+        "authoredOn": "2026-11-13",
+        "statusReason": {
+          "text": "Surgical-site hematoma with hemoglobin drop from 12.4 to 9.1 g/dL on POD2 (2026-11-14); prophylactic enoxaparin stopped and not restarted."
+        },
+        "medicationCodeableConcept": {
+          "text": "Enoxaparin 40 mg SC daily",
+          "coding": [
+            {
+              "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+              "code": "854235"
+            },
+            {
+              "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+              "code": "67108",
+              "display": "Enoxaparin 40 mg SC daily"
+            }
+          ]
+        },
+        "reasonCode": [
+          {
+            "text": "VTE prophylaxis after total knee arthroplasty"
+          }
+        ],
+        "dosageInstruction": [
+          {
+            "text": "Enoxaparin 40 mg SC daily",
+            "timing": {
+              "repeat": {
+                "frequency": 1,
+                "period": 1,
+                "periodUnit": "d",
+                "boundsPeriod": {
+                  "start": "2026-11-13",
+                  "end": "2026-11-14"
+                }
+              }
+            },
+            "route": {
+              "text": "Subcutaneous",
+              "coding": [
+                {
+                  "system": "http://snomed.info/sct",
+                  "code": "34206005"
+                }
+              ]
+            },
+            "doseAndRate": [
+              {
+                "doseQuantity": {
+                  "value": 40,
+                  "unit": "mg",
+                  "system": "http://unitsofmeasure.org",
+                  "code": "mg"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "MedicationRequest/syn-medreq-enoxaparin"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-hgb-pre",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-hgb-pre",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-tka"
+        },
+        "effectiveDateTime": "2026-11-12",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Hemoglobin",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "718-7"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 12.4,
+          "unit": "g/dL",
+          "system": "http://unitsofmeasure.org",
+          "code": "g/dL"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-hgb-pre"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-hgb-post",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-hgb-post",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-tka"
+        },
+        "effectiveDateTime": "2026-11-14",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Hemoglobin",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "718-7"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 9.1,
+          "unit": "g/dL",
+          "system": "http://unitsofmeasure.org",
+          "code": "g/dL"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 12.0,
+              "unit": "g/dL",
+              "system": "http://unitsofmeasure.org",
+              "code": "g/dL"
+            },
+            "high": {
+              "value": 16.0,
+              "unit": "g/dL",
+              "system": "http://unitsofmeasure.org",
+              "code": "g/dL"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-hgb-post"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-egfr",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-egfr",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-outpt-us"
+        },
+        "effectiveDateTime": "2026-11-17",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Estimated glomerular filtration rate",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "98979-8"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 54,
+          "unit": "mL/min/1.73m2",
+          "system": "http://unitsofmeasure.org",
+          "code": "mL/min/{1.73_m2}"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-egfr"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-ddimer",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-ddimer",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-outpt-us"
+        },
+        "effectiveDateTime": "2026-11-17",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "D-dimer",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "48066-5"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 2840,
+          "unit": "ng/mL FEU",
+          "system": "http://unitsofmeasure.org",
+          "code": "ng/mL{FEU}"
+        },
+        "referenceRange": [
+          {
+            "high": {
+              "value": 500,
+              "unit": "ng/mL FEU",
+              "system": "http://unitsofmeasure.org",
+              "code": "ng/mL{FEU}"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-ddimer"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-creatinine",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-creatinine",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-outpt-us"
+        },
+        "effectiveDateTime": "2026-11-17",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Creatinine",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "2160-0"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 1.1,
+          "unit": "mg/dL",
+          "system": "http://unitsofmeasure.org",
+          "code": "mg/dL"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-creatinine"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-platelets",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-platelets",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-outpt-us"
+        },
+        "effectiveDateTime": "2026-11-17",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Platelet count",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "777-3"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 237,
+          "unit": "10*3/uL",
+          "system": "http://unitsofmeasure.org",
+          "code": "10*3/uL"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-platelets"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-inr",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-inr",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-outpt-us"
+        },
+        "effectiveDateTime": "2026-11-17",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "INR",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "6301-6"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 1.0,
+          "unit": "INR",
+          "system": "http://unitsofmeasure.org",
+          "code": "1"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-inr"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-vitals-hr",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-vitals-hr",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-outpt-us"
+        },
+        "effectiveDateTime": "2026-11-17",
+        "category": [
+          {
+            "text": "vital-signs",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "vital-signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Heart rate",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "8867-4"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 96,
+          "unit": "beats/min",
+          "system": "http://unitsofmeasure.org",
+          "code": "/min"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-vitals-hr"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-vitals-bp",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-vitals-bp",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-outpt-us"
+        },
+        "effectiveDateTime": "2026-11-17",
+        "category": [
+          {
+            "text": "vital-signs",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "vital-signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Blood pressure",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "85354-9"
+            }
+          ]
+        },
+        "component": [
+          {
+            "code": {
+              "text": "Systolic blood pressure",
+              "coding": [
+                {
+                  "system": "http://loinc.org",
+                  "code": "8480-6"
+                }
+              ]
+            },
+            "valueQuantity": {
+              "value": 128,
+              "unit": "mmHg",
+              "system": "http://unitsofmeasure.org",
+              "code": "mm[Hg]"
+            }
+          },
+          {
+            "code": {
+              "text": "Diastolic blood pressure",
+              "coding": [
+                {
+                  "system": "http://loinc.org",
+                  "code": "8462-4"
+                }
+              ]
+            },
+            "valueQuantity": {
+              "value": 76,
+              "unit": "mmHg",
+              "system": "http://unitsofmeasure.org",
+              "code": "mm[Hg]"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-vitals-bp"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-vitals-spo2",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-vitals-spo2",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-outpt-us"
+        },
+        "effectiveDateTime": "2026-11-17",
+        "category": [
+          {
+            "text": "vital-signs",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "vital-signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Oxygen saturation by pulse oximetry",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "59408-5"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 95,
+          "unit": "%",
+          "system": "http://unitsofmeasure.org",
+          "code": "%"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-vitals-spo2"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/AllergyIntolerance/syn-allergy-contrast",
+      "resource": {
+        "resourceType": "AllergyIntolerance",
+        "id": "syn-allergy-contrast",
+        "patient": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "type": "allergy",
+        "category": [
+          "medication"
+        ],
+        "clinicalStatus": {
+          "text": "Active",
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical",
+              "code": "active"
+            }
+          ]
+        },
+        "verificationStatus": {
+          "text": "Confirmed",
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-verification",
+              "code": "confirmed"
+            }
+          ]
+        },
+        "criticality": "high",
+        "code": {
+          "text": "Iodinated contrast media",
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "426722004"
+            }
+          ]
+        },
+        "onsetDateTime": "2021-06-15",
+        "reaction": [
+          {
+            "manifestation": [
+              {
+                "text": "diffuse urticaria",
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "293637006",
+                    "display": "diffuse urticaria"
+                  }
+                ]
+              }
+            ],
+            "severity": "moderate"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "AllergyIntolerance/syn-allergy-contrast"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/ServiceRequest/syn-sr-duplex",
+      "resource": {
+        "resourceType": "ServiceRequest",
+        "id": "syn-sr-duplex",
+        "status": "completed",
+        "intent": "order",
+        "identifier": [
+          {
+            "system": "urn:openpacs:synthetic:accession",
+            "value": "SYN-ACC-A001",
+            "type": {
+              "text": "Accession ID",
+              "coding": [
+                {
+                  "system": "http://terminology.hl7.org/CodeSystem/v2-0203",
+                  "code": "ACSN"
+                }
+              ]
+            }
+          }
+        ],
+        "code": {
+          "text": "Right lower-extremity venous duplex",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "39443-7"
+            }
+          ]
+        },
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "requester": {
+          "reference": "Practitioner/syn-prac-rostova"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-outpt-us"
+        },
+        "authoredOn": "2026-11-17",
+        "reasonCode": [
+          {
+            "text": "Right calf swelling and pain, POD5 s/p right TKA; evaluate for DVT"
+          }
+        ],
+        "supportingInfo": [
+          {
+            "reference": "Procedure/syn-proc-tka"
+          },
+          {
+            "reference": "Observation/syn-obs-ddimer"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "ServiceRequest/syn-sr-duplex"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/ImagingStudy/syn-img-a001",
+      "resource": {
+        "resourceType": "ImagingStudy",
+        "id": "syn-img-a001",
+        "status": "available",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "identifier": [
+          {
+            "system": "urn:openpacs:synthetic:accession",
+            "value": "SYN-ACC-A001",
+            "type": {
+              "text": "Accession ID",
+              "coding": [
+                {
+                  "system": "http://terminology.hl7.org/CodeSystem/v2-0203",
+                  "code": "ACSN"
+                }
+              ]
+            }
+          },
+          {
+            "system": "urn:dicom:uid",
+            "value": "urn:oid:2.25.106828933299230927860245623211830043018"
+          }
+        ],
+        "started": "2026-11-17T09:30:00-06:00",
+        "modality": [
+          {
+            "system": "http://dicom.nema.org/resources/ontology/DCM",
+            "code": "US"
+          }
+        ],
+        "interpreter": [
+          {
+            "reference": "Practitioner/syn-prac-chen"
+          }
+        ],
+        "description": "Right-leg B-mode compression ultrasound",
+        "numberOfSeries": 4,
+        "numberOfInstances": 4,
+        "series": [
+          {
+            "uid": "2.25.21606783315368826440756906258381676593",
+            "number": 1,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "US"
+            },
+            "description": "R common femoral vein, compression",
+            "numberOfInstances": 1
+          },
+          {
+            "uid": "2.25.293490652033384329016656309892594439006",
+            "number": 2,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "US"
+            },
+            "description": "R great saphenous junction, compression",
+            "numberOfInstances": 1
+          },
+          {
+            "uid": "2.25.261045302567016750137736083455984964808",
+            "number": 3,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "US"
+            },
+            "description": "R femoral vein mid thigh, compression",
+            "numberOfInstances": 1
+          },
+          {
+            "uid": "2.25.293805816332227552931955060229921882078",
+            "number": 4,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "US"
+            },
+            "description": "R popliteal vein, compression",
+            "numberOfInstances": 1
+          }
+        ],
+        "encounter": {
+          "reference": "Encounter/syn-enc-outpt-us"
+        },
+        "note": [
+          {
+            "text": "Acute right popliteal vein DVT on series 4."
+          }
+        ],
+        "basedOn": [
+          {
+            "reference": "ServiceRequest/syn-sr-duplex"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "ImagingStudy/syn-img-a001"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/ImagingStudy/syn-img-a002",
+      "resource": {
+        "resourceType": "ImagingStudy",
+        "id": "syn-img-a002",
+        "status": "available",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "identifier": [
+          {
+            "system": "urn:openpacs:synthetic:accession",
+            "value": "SYN-ACC-A002",
+            "type": {
+              "text": "Accession ID",
+              "coding": [
+                {
+                  "system": "http://terminology.hl7.org/CodeSystem/v2-0203",
+                  "code": "ACSN"
+                }
+              ]
+            }
+          },
+          {
+            "system": "urn:dicom:uid",
+            "value": "urn:oid:2.25.217428250297711885525422321936146339620"
+          }
+        ],
+        "started": "2026-11-17T15:20:00-06:00",
+        "modality": [
+          {
+            "system": "http://dicom.nema.org/resources/ontology/DCM",
+            "code": "CT"
+          }
+        ],
+        "interpreter": [
+          {
+            "reference": "Practitioner/syn-prac-chen"
+          }
+        ],
+        "description": "CTA pulmonary arteries",
+        "numberOfSeries": 1,
+        "numberOfInstances": 189,
+        "series": [
+          {
+            "uid": "2.25.267491877869795784863452963901410585305",
+            "number": 1,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "CT"
+            },
+            "description": "CTPA axial 1 mm",
+            "numberOfInstances": 189
+          }
+        ],
+        "note": [
+          {
+            "text": "Subsequent study: right-sided pulmonary embolism."
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "ImagingStudy/syn-img-a002"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/CareTeam/syn-careteam-casea",
+      "resource": {
+        "resourceType": "CareTeam",
+        "id": "syn-careteam-casea",
+        "status": "active",
+        "subject": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "managingOrganization": [
+          {
+            "reference": "Organization/syn-org-lakeside"
+          }
+        ],
+        "participant": [
+          {
+            "role": [
+              {
+                "text": "Ordering provider"
+              }
+            ],
+            "member": {
+              "reference": "PractitionerRole/syn-pracrole-rostova"
+            }
+          },
+          {
+            "role": [
+              {
+                "text": "Radiologist"
+              }
+            ],
+            "member": {
+              "reference": "Practitioner/syn-prac-chen"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "CareTeam/syn-careteam-casea"
+      }
+    }
+  ]
+}

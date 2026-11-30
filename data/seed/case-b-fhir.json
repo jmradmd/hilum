@@ -1,0 +1,236 @@
+{
+  "resourceType": "Bundle",
+  "type": "transaction",
+  "entry": [
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Practitioner/syn-prac-rostova",
+      "resource": {
+        "resourceType": "Practitioner",
+        "id": "syn-prac-rostova",
+        "active": true,
+        "identifier": [
+          {
+            "system": "http://hl7.org/fhir/sid/us-npi",
+            "value": "0000000000"
+          }
+        ],
+        "name": [
+          {
+            "given": [
+              "Elena"
+            ],
+            "family": "Rostova",
+            "prefix": [
+              "Dr."
+            ],
+            "suffix": [
+              "MD"
+            ]
+          }
+        ],
+        "qualification": [
+          {
+            "code": {
+              "text": "MD"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Practitioner/syn-prac-rostova"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Practitioner/syn-prac-chen",
+      "resource": {
+        "resourceType": "Practitioner",
+        "id": "syn-prac-chen",
+        "active": true,
+        "identifier": [
+          {
+            "system": "http://hl7.org/fhir/sid/us-npi",
+            "value": "0000000001"
+          }
+        ],
+        "name": [
+          {
+            "given": [
+              "Marcus"
+            ],
+            "family": "Chen",
+            "prefix": [
+              "Dr."
+            ],
+            "suffix": [
+              "MD"
+            ]
+          }
+        ],
+        "qualification": [
+          {
+            "code": {
+              "text": "MD"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Practitioner/syn-prac-chen"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Patient/syn-patient-caseb",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "syn-patient-caseb",
+        "active": true,
+        "identifier": [
+          {
+            "system": "urn:openpacs:synthetic:mrn",
+            "value": "SYN-MRN-000002",
+            "use": "usual",
+            "type": {
+              "text": "Medical record number",
+              "coding": [
+                {
+                  "system": "http://terminology.hl7.org/CodeSystem/v2-0203",
+                  "code": "MR"
+                }
+              ]
+            }
+          }
+        ],
+        "name": [
+          {
+            "use": "official",
+            "given": [
+              "Desmond"
+            ],
+            "family": "SYNTHETIC-CASEB"
+          }
+        ],
+        "birthDate": "1965-03-24",
+        "gender": "male"
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Patient/syn-patient-caseb"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/ServiceRequest/syn-sr-b001",
+      "resource": {
+        "resourceType": "ServiceRequest",
+        "id": "syn-sr-b001",
+        "status": "completed",
+        "intent": "order",
+        "identifier": [
+          {
+            "system": "urn:openpacs:synthetic:accession",
+            "value": "SYN-ACC-B001",
+            "type": {
+              "text": "Accession ID",
+              "coding": [
+                {
+                  "system": "http://terminology.hl7.org/CodeSystem/v2-0203",
+                  "code": "ACSN"
+                }
+              ]
+            }
+          }
+        ],
+        "code": {
+          "text": "CTA pulmonary arteries"
+        },
+        "subject": {
+          "reference": "Patient/syn-patient-caseb"
+        },
+        "requester": {
+          "reference": "Practitioner/syn-prac-rostova"
+        },
+        "reasonCode": [
+          {
+            "text": "Shortness of breath"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "ServiceRequest/syn-sr-b001"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/ImagingStudy/syn-img-b001",
+      "resource": {
+        "resourceType": "ImagingStudy",
+        "id": "syn-img-b001",
+        "status": "available",
+        "subject": {
+          "reference": "Patient/syn-patient-caseb"
+        },
+        "identifier": [
+          {
+            "system": "urn:openpacs:synthetic:accession",
+            "value": "SYN-ACC-B001",
+            "type": {
+              "text": "Accession ID",
+              "coding": [
+                {
+                  "system": "http://terminology.hl7.org/CodeSystem/v2-0203",
+                  "code": "ACSN"
+                }
+              ]
+            }
+          },
+          {
+            "system": "urn:dicom:uid",
+            "value": "urn:oid:2.25.193699809292390621605462878773911168288"
+          }
+        ],
+        "started": "2026-11-17T08:05:00-06:00",
+        "modality": [
+          {
+            "system": "http://dicom.nema.org/resources/ontology/DCM",
+            "code": "CT"
+          }
+        ],
+        "interpreter": [
+          {
+            "reference": "Practitioner/syn-prac-chen"
+          }
+        ],
+        "description": "CTA pulmonary arteries",
+        "numberOfSeries": 1,
+        "numberOfInstances": 217,
+        "series": [
+          {
+            "uid": "2.25.66749208393621258538275999060758530706",
+            "number": 1,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "CT"
+            },
+            "description": "CTPA axial 1 mm",
+            "numberOfInstances": 217
+          }
+        ],
+        "note": [
+          {
+            "text": "Bilateral central/saddle-type PE with RV enlargement and strain."
+          }
+        ],
+        "basedOn": [
+          {
+            "reference": "ServiceRequest/syn-sr-b001"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "ImagingStudy/syn-img-b001"
+      }
+    }
+  ]
+}

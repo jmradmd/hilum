@@ -56,6 +56,7 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
+        until pg_isready -h postgres -p 5432 -U openpacs -d postgres >/dev/null 2>&1; do sleep 0.5; done
         exec psql -X -v ON_ERROR_STOP=1 <<'SQL'
         \getenv role_password HILUM_DB_PASSWORD
         SELECT pg_advisory_lock(8100, 1);

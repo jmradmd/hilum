@@ -1,0 +1,425 @@
+{
+  "resourceType": "Bundle",
+  "type": "transaction",
+  "entry": [
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Practitioner/syn-prac-rostova",
+      "resource": {
+        "resourceType": "Practitioner",
+        "id": "syn-prac-rostova",
+        "active": true,
+        "identifier": [
+          {
+            "system": "http://hl7.org/fhir/sid/us-npi",
+            "value": "0000000000"
+          }
+        ],
+        "name": [
+          {
+            "given": [
+              "Elena"
+            ],
+            "family": "Rostova",
+            "prefix": [
+              "Dr."
+            ],
+            "suffix": [
+              "MD"
+            ]
+          }
+        ],
+        "qualification": [
+          {
+            "code": {
+              "text": "MD"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Practitioner/syn-prac-rostova"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Practitioner/syn-prac-chen",
+      "resource": {
+        "resourceType": "Practitioner",
+        "id": "syn-prac-chen",
+        "active": true,
+        "identifier": [
+          {
+            "system": "http://hl7.org/fhir/sid/us-npi",
+            "value": "0000000001"
+          }
+        ],
+        "name": [
+          {
+            "given": [
+              "Marcus"
+            ],
+            "family": "Chen",
+            "prefix": [
+              "Dr."
+            ],
+            "suffix": [
+              "MD"
+            ]
+          }
+        ],
+        "qualification": [
+          {
+            "code": {
+              "text": "MD"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Practitioner/syn-prac-chen"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Patient/syn-patient-cased",
+      "resource": {
+        "resourceType": "Patient",
+        "id": "syn-patient-cased",
+        "active": true,
+        "identifier": [
+          {
+            "system": "urn:openpacs:synthetic:mrn",
+            "value": "SYN-MRN-000004",
+            "use": "usual",
+            "type": {
+              "text": "Medical record number",
+              "coding": [
+                {
+                  "system": "http://terminology.hl7.org/CodeSystem/v2-0203",
+                  "code": "MR"
+                }
+              ]
+            }
+          }
+        ],
+        "name": [
+          {
+            "use": "official",
+            "given": [
+              "Leonard"
+            ],
+            "family": "SYNTHETIC-CASED"
+          }
+        ],
+        "birthDate": "1963-05-16",
+        "gender": "male"
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Patient/syn-patient-cased"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/ImagingStudy/syn-img-d002",
+      "resource": {
+        "resourceType": "ImagingStudy",
+        "id": "syn-img-d002",
+        "status": "available",
+        "subject": {
+          "reference": "Patient/syn-patient-cased"
+        },
+        "identifier": [
+          {
+            "system": "urn:openpacs:synthetic:accession",
+            "value": "SYN-ACC-D002",
+            "type": {
+              "text": "Accession ID",
+              "coding": [
+                {
+                  "system": "http://terminology.hl7.org/CodeSystem/v2-0203",
+                  "code": "ACSN"
+                }
+              ]
+            }
+          },
+          {
+            "system": "urn:dicom:uid",
+            "value": "urn:oid:2.25.339812623941248221255554995207735409444"
+          }
+        ],
+        "started": "2026-11-17T06:40:00-06:00",
+        "modality": [
+          {
+            "system": "http://dicom.nema.org/resources/ontology/DCM",
+            "code": "MR"
+          }
+        ],
+        "interpreter": [
+          {
+            "reference": "Practitioner/syn-prac-chen"
+          }
+        ],
+        "description": "Multiphasic liver MRI",
+        "numberOfSeries": 10,
+        "numberOfInstances": 195,
+        "series": [
+          {
+            "uid": "2.25.91927650339205236738160270040247781747",
+            "number": 1,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "HASTE T2 (1)",
+            "numberOfInstances": 24
+          },
+          {
+            "uid": "2.25.87232526574246340940731167489028651496",
+            "number": 2,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "T1 FLASH (2)",
+            "numberOfInstances": 19
+          },
+          {
+            "uid": "2.25.52454008614483625833337221435255520199",
+            "number": 3,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "TIRM (fat-suppressed T2) (3)",
+            "numberOfInstances": 13
+          },
+          {
+            "uid": "2.25.162369932965890461089827857258729466679",
+            "number": 4,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "TIRM (fat-suppressed T2) (4)",
+            "numberOfInstances": 13
+          },
+          {
+            "uid": "2.25.173349777260394893175511355791334415389",
+            "number": 5,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "HASTE T2 (5)",
+            "numberOfInstances": 26
+          },
+          {
+            "uid": "2.25.48850636605127010995354852547890290732",
+            "number": 6,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "T1 FLASH (6)",
+            "numberOfInstances": 20
+          },
+          {
+            "uid": "2.25.177049711331602065300792774364367749758",
+            "number": 7,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "T1 FLASH arterial",
+            "numberOfInstances": 20
+          },
+          {
+            "uid": "2.25.69852056975875050566302651940506880614",
+            "number": 8,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "T1 FLASH portal",
+            "numberOfInstances": 20
+          },
+          {
+            "uid": "2.25.234702655957289590370036581507290760504",
+            "number": 9,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "T1 FLASH delayed",
+            "numberOfInstances": 20
+          },
+          {
+            "uid": "2.25.249409789686465508645127990400935524759",
+            "number": 10,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "T1 FLASH (10)",
+            "numberOfInstances": 20
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "ImagingStudy/syn-img-d002"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/ImagingStudy/syn-img-d001",
+      "resource": {
+        "resourceType": "ImagingStudy",
+        "id": "syn-img-d001",
+        "status": "available",
+        "subject": {
+          "reference": "Patient/syn-patient-cased"
+        },
+        "identifier": [
+          {
+            "system": "urn:openpacs:synthetic:accession",
+            "value": "SYN-ACC-D001",
+            "type": {
+              "text": "Accession ID",
+              "coding": [
+                {
+                  "system": "http://terminology.hl7.org/CodeSystem/v2-0203",
+                  "code": "ACSN"
+                }
+              ]
+            }
+          },
+          {
+            "system": "urn:dicom:uid",
+            "value": "urn:oid:2.25.200915425000762181826725873665946514083"
+          }
+        ],
+        "started": "2026-04-13T10:15:00-05:00",
+        "modality": [
+          {
+            "system": "http://dicom.nema.org/resources/ontology/DCM",
+            "code": "MR"
+          }
+        ],
+        "interpreter": [
+          {
+            "reference": "Practitioner/syn-prac-chen"
+          }
+        ],
+        "description": "Multiphasic liver MRI (prior)",
+        "numberOfSeries": 10,
+        "numberOfInstances": 177,
+        "series": [
+          {
+            "uid": "2.25.218327384041554741653130121122804804895",
+            "number": 1,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "HASTE T2 (1)",
+            "numberOfInstances": 23
+          },
+          {
+            "uid": "2.25.143627098801507692071423274233944656488",
+            "number": 2,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "T1 FLASH (2)",
+            "numberOfInstances": 19
+          },
+          {
+            "uid": "2.25.58530224442261811425405932489084438873",
+            "number": 3,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "HASTE T2 (3)",
+            "numberOfInstances": 23
+          },
+          {
+            "uid": "2.25.251452832437364932450422015129079858955",
+            "number": 4,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "TIRM (fat-suppressed T2) (4)",
+            "numberOfInstances": 9
+          },
+          {
+            "uid": "2.25.110190875094063217174680613549254052067",
+            "number": 5,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "TIRM (fat-suppressed T2) (5)",
+            "numberOfInstances": 9
+          },
+          {
+            "uid": "2.25.252320565847080180929109742192057363260",
+            "number": 6,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "T1 FLASH (6)",
+            "numberOfInstances": 20
+          },
+          {
+            "uid": "2.25.77954719055390803457265719903241822485",
+            "number": 7,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "T1 FLASH arterial",
+            "numberOfInstances": 18
+          },
+          {
+            "uid": "2.25.255764871463279994088259427583206523138",
+            "number": 8,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "T1 FLASH portal",
+            "numberOfInstances": 18
+          },
+          {
+            "uid": "2.25.300481297170468334128016026237029761953",
+            "number": 9,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "T1 FLASH delayed",
+            "numberOfInstances": 18
+          },
+          {
+            "uid": "2.25.12912248901655271445426419540647000070",
+            "number": 10,
+            "modality": {
+              "system": "http://dicom.nema.org/resources/ontology/DCM",
+              "code": "MR"
+            },
+            "description": "T1 FLASH (10)",
+            "numberOfInstances": 20
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "ImagingStudy/syn-img-d001"
+      }
+    }
+  ]
+}
