@@ -122,8 +122,15 @@ export async function probe(request: APIRequestContext, url: string): Promise<vo
 }
 
 export async function devLogin(request: APIRequestContext, partyId: string): Promise<string> {
+  const isRad = partyId === env.radiologistParty || partyId.includes('rad');
   const response = await request.post(`${env.relayUrl}/v1/dev/login`, {
-    data: { party_id: partyId },
+    data: {
+      participant_id: partyId,
+      role: isRad ? 'radiologist' : 'ordering_provider',
+      actor_type: 'human',
+      actor_display: isRad ? 'Dr. Marcus Chen' : CASE_A.clinician,
+      actor_credential: CASE_A.credential,
+    },
   });
   const { token, access_token } = await json<{ token?: string; access_token?: string }>(response);
   const accessToken = token ?? access_token;
@@ -225,10 +232,11 @@ export async function getMessages(
   token: string,
   threadId: string,
 ): Promise<Envelope[]> {
-  const result = await json<Envelope[] | { messages: Envelope[] }>(
+  const result = await json<(Envelope | { envelope: Envelope })[] | { messages: (Envelope | { envelope: Envelope })[] }>(
     await request.get(`${env.relayUrl}/v1/threads/${threadId}/messages`, { headers: bearer(token) }),
   );
-  return Array.isArray(result) ? result : result.messages;
+  const items = Array.isArray(result) ? result : result.messages;
+  return items.map((item) => ('envelope' in item ? item.envelope : item));
 }
 
 export function expectEd25519(message: Envelope): void {

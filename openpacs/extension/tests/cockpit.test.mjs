@@ -1,0 +1,616 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import test from 'node:test';
+import ts from 'typescript';
+
+const src = new URL('../src/', import.meta.url);
+const clinicalStrings = new URL('../../../apps/shared/clinical-strings.ts', import.meta.url);
+const bundleUrls = new Set(
+  ['../../viewer/dist/extension.js', '../../viewer/dist/mode.js'].map(
+    (path) => new URL(path, import.meta.url).href,
+  ),
+);
+// The browser bundles use ESM even when the parent package defaults to CommonJS.
+const hooks = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (context.parentURL?.startsWith(src.href)) {
+      if (specifier === '../../apps/shared/clinical-strings') {
+        return nextResolve(clinicalStrings.href, context);
+      }
+      if (specifier === './api') return nextResolve(new URL('api.ts', src).href, context);
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (bundleUrls.has(url)) {
+      return { format: 'module', source: readFileSync(new URL(url), 'utf8'), shortCircuit: true };
+    }
+    if (url === clinicalStrings.href || (url.startsWith(src.href) && url.endsWith('.ts'))) {
+      const { outputText } = ts.transpileModule(readFileSync(new URL(url), 'utf8'), {
+        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+      });
+      return { format: 'module', source: outputText, shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
+});
+const { default: extension } = await import('../../viewer/dist/extension.js');
+const { default: openpacsMode } = await import('../../viewer/dist/mode.js');
+const { communicationDetail, verifyDetached } = await import('../src/jcsVerify.ts');
+const { formatCommunicationReceipt } = await import(clinicalStrings.href);
+hooks.deregister();
+
+const studyUid = '2.25.100';
+const priorUid = '2.25.90';
+const frameUid = '2.25.200';
+const viewportId = 'viewport-0';
+const readyAttribute = 'data-openpacs-study-ready';
+const camera = { focalPoint: [1, 2, 3], parallelScale: 160 };
+const initialRange = { lower: 0, upper: 200 };
+
+function displaySet(number, options = {}) {
+  const seriesUid = '2.25.300.' + number;
+  return {
+    displaySetInstanceUID: 'display-' + number,
+    StudyInstanceUID: studyUid,
+    SeriesInstanceUID: seriesUid,
+    FrameOfReferenceUID: frameUid,
+    PatientID: 'synthetic-1',
+    StudyDate: '20260420',
+    StudyTime: '120000',
+    Modality: 'CT',
+    SeriesDescription: 'Portal',
+    ImageOrientationPatient: [1, 0, 0, 0, 1, 0],
+    instances: [1, 2, 3].map((index) => ({
+      SOPInstanceUID: seriesUid + '.' + index,
+      WindowWidth: 200,
+      WindowCenter: 100,
+    })),
+    ...options,
+  };
+}
+
+function setTestGlobal(t, key, value) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+  Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, key, previous);
+    else delete globalThis[key];
+  });
+}
+
+function viewerFixture(t, displays = [displaySet(1)], requestedUid = studyUid) {
+  t.after(() => extension.onModeExit());
+  const location = new URL('https://viewer.example/openpacs?StudyInstanceUIDs=' + requestedUid);
+  const attributes = new Map();
+  const document = {
+    documentElement: {
+      getAttribute: (key) => attributes.get(key) ?? null,
+      setAttribute: (key, value) => attributes.set(key, value),
+      removeAttribute: (key) => attributes.delete(key),
+    },
+    getElementById: (id) => (id === 'openpacs-sidebar-style' ? { id } : null),
+  };
+  const localStorage = { setItem: t.mock.fn(), getItem: () => null };
+  const window = { location };
+  setTestGlobal(t, 'location', location);
+  setTestGlobal(t, 'document', document);
+  setTestGlobal(t, 'window', window);
+  setTestGlobal(t, 'sessionStorage', { getItem: () => null });
+  setTestGlobal(t, 'localStorage', localStorage);
+  setTestGlobal(t, 'WebSocket', undefined);
+  setTestGlobal(t, 'fetch', (url) => assert.fail('Unexpected request: ' + url));
+
+  const grid = {
+    layout: { numRows: 1, numCols: 1 },
+    activeViewportId: viewportId,
+    viewports: new Map([
+      [viewportId, { viewportId, displaySetInstanceUIDs: displays[0] ? [displays[0].displaySetInstanceUID] : [] }],
+    ]),
+  };
+  const live = new Map();
+  const viewport = (id) => {
+    if (!live.has(id)) {
+      let slice = 0;
+      let voiRange = initialRange;
+      live.set(id, {
+        getCamera: () => camera,
+        getCurrentImageIdIndex: () => slice,
+        getProperties: () => ({ voiRange }),
+        async setImageIdIndex(index) {
+          slice = index;
+        },
+        setProperties(properties) {
+          voiRange = properties.voiRange;
+        },
+      });
+    }
+    return live.get(id);
+  };
+  const context = {
+    commandsManager: { runCommand: (name) => assert.fail('Unexpected OHIF command: ' + name) },
+    servicesManager: {
+      services: {
+        viewportGridService: {
+          getState: () => grid,
+          async setLayout({ numRows, numCols, findOrCreateViewport }) {
+            const panes = Array.from({ length: numRows * numCols }, (_, i) =>
+              findOrCreateViewport(i)
+            );
+            grid.viewports = new Map(panes.map((pane) => [pane.viewportId, pane]));
+            grid.layout = { numRows, numCols };
+          },
+          async setDisplaySetsForViewports(panes) {
+            for (const pane of panes) {
+              const current = grid.viewports.get(pane.viewportId);
+              current.displaySetInstanceUIDs = pane.displaySetInstanceUIDs;
+              live.delete(pane.viewportId);
+            }
+          },
+        },
+        displaySetService: {
+          getActiveDisplaySets: () => displays,
+          getDisplaySetByUID(uid) {
+            if (!uid || typeof uid !== 'string') {
+              throw new Error('displaySetInstanceUid must be a string, received ' + String(uid));
+            }
+            return displays.find((d) => d.displaySetInstanceUID === uid);
+          },
+        },
+        cornerstoneViewportService: {
+          getCornerstoneViewport(id) {
+            if (!id || typeof id !== 'string') {
+              throw new Error('viewportId must be a string, received ' + String(id));
+            }
+            return viewport(id);
+          },
+        },
+      },
+    },
+  };
+  const commands = extension.getCommandsModule(context);
+  extension.onModeEnter(context);
+  return {
+    commands,
+    document,
+    localStorage,
+    location,
+    viewport,
+    state: () => commands.definitions.getViewportState.commandFn(),
+    execute: (request) => commands.definitions.execute.commandFn(request),
+    undoDepth: () => window.openpacsViewer.getUndoStackDepth(),
+  };
+}
+
+function request(command, params = {}) {
+  return { contract_version: '1.1.0', protocol: 'openpacs.viewer/1', id: randomUUID(), command, params };
+}
+
+async function succeeds(viewer, command) {
+  const reply = await viewer.execute(command);
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.equal(reply.command, command.command);
+  assert.ok(Number.isFinite(reply.elapsed_ms) && reply.elapsed_ms >= 0);
+  return reply.result;
+}
+
+async function rejectsCommand(viewer, command, code) {
+  const reply = await viewer.execute(command);
+  assert.partialDeepStrictEqual(reply, {
+    ok: false,
+    command: command.command,
+    error: { code, retryable: false },
+  });
+}
+
+test('mode brings the cockpit panel forward and preserves the OHIF extension registry', async () => {
+  const cockpit = 'openpacs-cockpit.panelModule.cockpit';
+  const otherPanel = 'ohif.panelModule.other';
+  const configuration = { custom: true };
+  const base = {
+    extensions: { '@ohif/extension-default': '3.11.0' },
+    routes: [
+      { path: 'viewer', layoutInstance: { props: { rightPanels: [otherPanel, cockpit] } } },
+    ],
+  };
+  const mode = await openpacsMode.modeFactory({
+    modeConfiguration: configuration,
+    async loadModules(ids) {
+      assert.deepEqual(ids, ['@ohif/mode-longitudinal']);
+      return [{
+        modeFactory({ modeConfiguration }) {
+          assert.equal(modeConfiguration, configuration);
+          return base;
+        },
+      }];
+    },
+  });
+  assert.equal(mode.routeName, 'openpacs');
+  assert.equal(mode.routes[0].path, 'viewer');
+  assert.partialDeepStrictEqual(mode.routes[0].layoutInstance.props, {
+    rightPanels: [cockpit, otherPanel],
+    rightPanelInitialExpandedWidth: 420,
+    rightPanelMinimumExpandedWidth: 380,
+  });
+  assert.equal(Object.hasOwn(mode.extensions, 'openpacs-cockpit'), false);
+  assert.deepEqual(mode.extensions, { '@ohif/extension-default': '3.11.0' });
+  assert.deepEqual(base.routes[0].layoutInstance.props.rightPanels, [otherPanel, cockpit]);
+});
+
+test('command state identifies the displayed study and manages the readiness attribute', (t) => {
+  const series = displaySet(1);
+  const viewer = viewerFixture(t, [series], priorUid);
+  const html = viewer.document.documentElement;
+  assert.equal(viewer.commands.defaultContext, 'OPENPACS');
+  assert.equal(html.getAttribute(readyAttribute), null);
+  viewer.location.searchParams.set('StudyInstanceUIDs', studyUid + ',' + priorUid);
+  const state = viewer.state();
+  assert.equal(state.viewports.length, 1);
+  assert.partialDeepStrictEqual(state, {
+    layout: { rows: 1, columns: 1 },
+    viewports: [{
+      viewport_id: viewportId,
+      series_instance_uid: series.SeriesInstanceUID,
+      image: { study_instance_uid: studyUid },
+      voi: { window_width: 200, window_center: 100 },
+    }],
+  });
+  assert.equal(html.getAttribute(readyAttribute), studyUid);
+  extension.onModeExit();
+  assert.equal(html.getAttribute(readyAttribute), null);
+});
+
+test('unhydrated viewport with empty displaySetInstanceUIDs never passes undefined to OHIF services', (t) => {
+  const viewer = viewerFixture(t, []);
+  const state = viewer.state();
+  assert.equal(state.viewports[0].series_instance_uid, null);
+  assert.equal(state.viewports[0].image.study_instance_uid, null);
+  assert.equal(viewer.document.documentElement.getAttribute(readyAttribute), null);
+});
+
+test('liver window applies the CT range and records undo', async (t) => {
+  const viewer = viewerFixture(t);
+  const command = request('setWindowPreset', { preset: 'liver' });
+  assert.equal((await succeeds(viewer, command)).command_id, command.id);
+  assert.deepEqual(viewer.viewport(viewportId).getProperties().voiRange, { lower: -15, upper: 135 });
+  assert.partialDeepStrictEqual(viewer.state().viewports[0].voi, {
+    window_width: 150,
+    window_center: 60,
+  });
+  assert.equal(viewer.undoDepth(), 1);
+});
+
+test('US rejects the liver window without changing state or recording undo', async (t) => {
+  const viewer = viewerFixture(t, [displaySet(1, { Modality: 'US' })]);
+  const original = viewer.state();
+  await rejectsCommand(viewer, request('setWindowPreset', { preset: 'liver' }), 'INVALID_PARAMS');
+  assert.deepEqual(viewer.state(), original);
+  assert.equal(viewer.undoDepth(), 0);
+});
+
+test('layout, series selection and slice navigation update the targeted viewport', async (t) => {
+  const first = displaySet(1);
+  const second = displaySet(2);
+  const viewer = viewerFixture(t, [first, second]);
+  await succeeds(viewer, request('setLayout', { rows: 1, columns: 2 }));
+  const state = viewer.state();
+  assert.deepEqual(state.layout, { rows: 1, columns: 2 });
+  assert.equal(state.viewports.length, 2);
+  assert.equal(state.viewports[1].series_instance_uid, null);
+  const target = state.viewports[1].viewport_id;
+  await succeeds(viewer, request('selectSeries', {
+    viewport_id: target,
+    series_instance_uid: second.SeriesInstanceUID,
+  }));
+  await succeeds(viewer, request('jumpToSlice', {
+    viewport_id: target,
+    sop_instance_uid: second.instances[2].SOPInstanceUID,
+    frame: 1,
+  }));
+  assert.equal(viewer.viewport(target).getCurrentImageIdIndex(), 2);
+  const before = viewer.state();
+  assert.deepEqual(before.viewports.map((pane) => [pane.series_instance_uid, pane.sliceIndex]), [
+    [first.SeriesInstanceUID, 0],
+    [second.SeriesInstanceUID, 2],
+  ]);
+  const key = await succeeds(viewer, request('openpacs.captureKeyImage', { viewport_id: target }));
+  assert.deepEqual(key, {
+    key_image: {
+      series_instance_uid: second.SeriesInstanceUID,
+      sop_instance_uid: second.instances[2].SOPInstanceUID,
+      frame: 1,
+    },
+    voi: { windowWidth: 200, windowCenter: 100 },
+    camera,
+  });
+  for (const slice_index of [-1, second.instances.length]) {
+    await rejectsCommand(viewer, request('jumpToSlice', { viewport_id: target, slice_index }), 'OUT_OF_RANGE');
+  }
+  assert.deepEqual(viewer.state(), before);
+  assert.equal(viewer.undoDepth(), 3);
+});
+
+function caseD() {
+  const mr = (number, phase, options = {}) => displaySet(number, {
+    Modality: 'MR',
+    SeriesDescription: phase,
+    ...options,
+  });
+  const prior = { StudyInstanceUID: priorUid, StudyDate: '20260320' };
+  const currentArterial = mr(1, 'arterial');
+  const currentPortal = mr(2, 'portal');
+  const priorArterial = mr(3, 'arterial', prior);
+  const priorPortal = mr(4, 'portal', prior);
+  const recentIncomplete = mr(5, 'arterial', { StudyInstanceUID: '2.25.95', StudyDate: '20260401' });
+  return {
+    priorPortal,
+    displays: [currentPortal, priorPortal, recentIncomplete, priorArterial, currentArterial],
+    expected: [currentArterial, currentPortal, priorArterial, priorPortal],
+    protocol: {
+      version: 2,
+      name: 'liver-mri-multiphasic-prior',
+      study_match: { modality: 'MR' },
+      prior: { selector: 'most_recent_matching' },
+      sync: { scroll: true, voi: false },
+      layout: { rows: 2, columns: 2 },
+      viewports: ['current', 'prior'].flatMap((study) =>
+        [['arterial'], ['portal', 'venous']].map((tokens) => ({
+          study,
+          match: { modality: 'MR', plane: 'axial', description_tokens: tokens },
+          voi: 'series_default',
+        })),
+      ),
+    },
+  };
+}
+
+test('Case D hangs and captures current and prior arterial and portal series', async (t) => {
+  const { displays, expected, protocol } = caseD();
+  const viewer = viewerFixture(t, displays);
+  const command = request('openpacs.applyHangingProtocol', { protocol });
+  const slots = expected.map((series) => ({
+    quality: 'matched',
+    displaySetInstanceUID: series.displaySetInstanceUID,
+    voi: 'series_default',
+  }));
+  assert.deepEqual(await succeeds(viewer, command), { slots, command_id: command.id });
+  const state = viewer.state();
+  assert.deepEqual(state.layout, { rows: 2, columns: 2 });
+  assert.deepEqual(state.sync, { scroll: true, voi: false });
+  assert.deepEqual(state.viewports.map((pane) => [pane.image.study_instance_uid, pane.series_instance_uid]),
+    expected.map((series) => [series.StudyInstanceUID, series.SeriesInstanceUID]));
+  const captured = await succeeds(viewer, request('openpacs.captureHangingProtocol'));
+  assert.deepEqual(captured, {
+    protocol: {
+      ...protocol,
+      name: 'Current layout',
+      viewports: ['current', 'prior'].flatMap((study) =>
+        ['arterial', 'portal'].map((phase) => ({
+          study,
+          match: { modality: 'MR', plane: 'axial', description_tokens: [phase] },
+          voi: 'series_default',
+        })),
+      ),
+    },
+    slots,
+  });
+  assert.equal(viewer.undoDepth(), 1);
+});
+
+test('Case D remote QIDO lookup requests 00081030,00080060 includefield for Orthanc compatibility', async (t) => {
+  const { expected, protocol } = caseD();
+  const currentOnly = [expected[0], expected[1]].map((s) => ({ ...s, StudyDescription: 'MRI liver' }));
+  const priorSets = [expected[2], expected[3]].map((s) => ({ ...s, StudyDescription: 'MRI liver (prior)' }));
+  const activeDisplays = [...currentOnly];
+  const seenUrls = [];
+  const viewer = viewerFixture(t, activeDisplays);
+  setTestGlobal(t, 'fetch', async (url) => {
+    seenUrls.push(String(url));
+    assert.ok(String(url).includes('includefield=00081030%2C00080060'), String(url));
+    return Response.json([
+      {
+        '0020000D': { Value: [priorUid] },
+        '00100020': { Value: ['synthetic-1'] },
+        '00080020': { Value: ['20260320'] },
+        '00080030': { Value: ['120000'] },
+        '00081030': { Value: ['MRI liver without and with contrast (prior)'] },
+        '00080060': { Value: ['MR'] },
+      },
+    ]);
+  });
+  extension.onModeEnter({
+    extensionManager: {
+      getActiveDataSource: () => [{
+        retrieve: {
+          series: {
+            async metadata({ StudyInstanceUID }) {
+              if (StudyInstanceUID === priorUid) activeDisplays.push(...priorSets);
+            },
+          },
+        },
+      }],
+    },
+  });
+  const reply = await viewer.execute(
+    request('openpacs.applyHangingProtocol', {
+      protocol: { ...protocol, study_match: { modality: 'MR', description_any_of: ['liver', 'mri'] } },
+    }),
+  );
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.equal(seenUrls.length >= 1, true);
+});
+
+test('Case D rejects mixed patient data and embedded UIDs before changing the layout', async (t) => {
+  const { displays, priorPortal, protocol } = caseD();
+  priorPortal.PatientID = 'synthetic-2';
+  const viewer = viewerFixture(t, displays);
+  const initial = viewer.state();
+  await rejectsCommand(viewer, request('openpacs.applyHangingProtocol', { protocol }), 'PATIENT_MISMATCH');
+  priorPortal.PatientID = 'synthetic-1';
+  protocol.viewports[0].match.description_tokens.push(studyUid);
+  await rejectsCommand(viewer, request('openpacs.applyHangingProtocol', { protocol }), 'INVALID_PARAMS');
+  assert.deepEqual(viewer.state(), initial);
+  assert.equal(viewer.undoDepth(), 0);
+});
+
+test('undo keeps the latest 20 changes, restores once and rejects command replays', async (t) => {
+  const viewer = viewerFixture(t);
+  const changes = Array.from({ length: 21 }, (_, index) =>
+    request('setWindowPreset', { window_width: 150 + index, window_center: 60 }),
+  );
+  for (const change of changes) {
+    assert.equal((await succeeds(viewer, change)).command_id, change.id);
+  }
+  assert.equal(viewer.undoDepth(), 20);
+  assert.equal(viewer.state().viewports[0].voi.window_width, 170);
+  await rejectsCommand(viewer, request('openpacs.undo', { command_id: changes[0].id }), 'UNDO_UNAVAILABLE');
+  await rejectsCommand(viewer, changes[0], 'DUPLICATE_COMMAND');
+  assert.equal(viewer.undoDepth(), 20);
+  const lastId = changes.at(-1).id;
+  const undo = request('openpacs.undo', { command_id: lastId });
+  assert.deepEqual(await succeeds(viewer, undo), { restored: lastId });
+  assert.equal(viewer.state().viewports[0].voi.window_width, 169);
+  await rejectsCommand(viewer, request(undo.command, undo.params), 'UNDO_UNAVAILABLE');
+  await rejectsCommand(viewer, undo, 'DUPLICATE_COMMAND');
+  assert.equal(viewer.undoDepth(), 19);
+  assert.equal(viewer.state().viewports[0].voi.window_width, 169);
+});
+
+test('measurement is proposed only for the displayed frame of reference', async (t) => {
+  const viewer = viewerFixture(t);
+  const params = { tool: 'Length', world_points: [[1, 2, 3], [4, 5, 6]], frame_of_reference_uid: frameUid };
+  const command = request('createMeasurement', params);
+  const measurement = { ...params, id: command.id, study: studyUid, origin: 'agent_proposed' };
+  assert.deepEqual(await succeeds(viewer, command), measurement);
+  await rejectsCommand(viewer, request(command.command, { ...params, frame_of_reference_uid: '2.25.201' }),
+    'FRAME_OF_REFERENCE_MISMATCH');
+  assert.deepEqual(await succeeds(viewer, request('getMeasurements')), { measurements: [measurement] });
+  assert.equal(viewer.undoDepth(), 0);
+});
+
+test('declining either confirmation prevents saving or inserting text', { timeout: 2000 }, async (t) => {
+  const viewer = viewerFixture(t);
+  const prompts = [];
+  let report;
+  const dispatch = EventTarget.prototype.dispatchEvent;
+  // The sidebar receives this change event and resolves the approval through the same callback.
+  t.mock.method(EventTarget.prototype, 'dispatchEvent', function (event) {
+    const result = dispatch.call(this, event);
+    if (event.type === 'change' && this.approval) {
+      const { command, params, resolve } = this.approval;
+      prompts.push({ command, params });
+      report = this.report;
+      resolve(false);
+    }
+    return result;
+  });
+  const save = request('saveHangingProtocol', { name: 'My layout', scope: 'user', overwrite: false });
+  const insert = request('openpacs.reportInsert', {
+    section: 'findings',
+    text: 'Synthetic test finding.',
+    source_refs: ['test-reference'],
+  });
+  for (const command of [save, insert]) {
+    await rejectsCommand(viewer, command, 'HUMAN_REQUIRED');
+  }
+  assert.deepEqual(prompts, [save, insert].map(({ command, params }) => ({ command, params })));
+  assert.equal(viewer.localStorage.setItem.mock.callCount(), 0);
+  assert.deepEqual(report, { findings: '', impression: '', communication: '', signed: false });
+  assert.equal(viewer.undoDepth(), 0);
+});
+
+const { vectors } = JSON.parse(readFileSync(
+  new URL('../../../hilum/protocol/v1/test-vectors.json', import.meta.url), 'utf8',
+));
+test('detached verification matches all six golden vectors and detects payload changes', async (t) => {
+  assert.equal(vectors.length, 6);
+  for (const { id, signed_envelope, public_jwk, valid } of vectors) {
+    await t.test(id, async () => {
+      assert.equal(await verifyDetached(signed_envelope, public_jwk), valid);
+    });
+  }
+  const { signed_envelope, public_jwk } = vectors[0];
+  const tampered = { ...signed_envelope, sequence: signed_envelope.sequence + 1 };
+  assert.equal(await verifyDetached(tampered, public_jwk), false);
+});
+
+function receiptFixture(t) {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const kid = 'test-identity';
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid };
+  const encode = (value) => Buffer.from(JSON.stringify(value, (_, item) => {
+    if (!item || item.constructor !== Object) return item;
+    return Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]]));
+  })).toString('base64url');
+  const header = encode({ alg: 'EdDSA', kid });
+  const signed = (value) => ({
+    ...value,
+    signature: {
+      alg: 'EdDSA',
+      kid,
+      jws: header + '..' + sign(null, Buffer.from(header + '.' + encode(value)), privateKey).toString('base64url'),
+    },
+  });
+  const threadId = 'test-thread';
+  const ackId = 'test-ack';
+  const noteId = 'test-note';
+  const actor = { actor_display: 'Dr. Rivera', actor_credential: 'DO' };
+  const ack = {
+    thread_id: threadId, message_id: ackId, type: 'status',
+    sender: { actor_type: 'human', role: 'covering_provider' },
+    authn: { method: 'test-authentication' },
+    body: { code: 'acknowledged', ...actor },
+  };
+  const proof = {
+    thread_id: threadId, ack_id: ackId, message_id: ackId, category: 1,
+    actor_role: 'covering_provider', ...actor,
+    acknowledged_at: '2026-04-20T08:15:30-05:00',
+    report_statement: formatCommunicationReceipt({
+      cat: 1, name: 'Dr. Rivera', credential: 'DO', role: 'covering_provider',
+      time: '13:15:30 UTC', date: '2026-04-20', ack_id: ackId,
+    }),
+  };
+  const path = '/v1/threads/' + threadId;
+  const messagesPath = path + '/messages';
+  const proofPath = '/ext/openpacs' + path + '/acknowledgment-identity/' + ackId;
+  const note = signed({
+    ...ack, message_id: noteId, body: { ...ack.body, note: 'rad_noted: reviewed' },
+  });
+  const responses = new Map([
+    [path, { thread_id: threadId, category: 1 }],
+    [messagesPath, { messages: [{ envelope: signed(ack) }, { envelope: note }] }],
+    [proofPath, signed(proof)],
+    ['/v1/jwks', { keys: [jwk] }],
+  ]);
+  const fetch = t.mock.fn(async (url, options) => {
+    assert.equal(options.method, 'GET');
+    assert.equal(options.headers.Authorization, 'Bearer synthetic-access');
+    assert.ok(responses.has(url), 'Unexpected request: ' + url);
+    return Response.json(responses.get(url));
+  });
+  setTestGlobal(t, 'window', { config: { openpacs: { identityKeyId: kid, getAccessToken: async () => 'synthetic-access' } } });
+  setTestGlobal(t, 'fetch', fetch);
+  return { ack, ackId, fetch, messagesPath, noteId, proof, proofPath, responses, signed, threadId };
+}
+
+test('Joint Commission receipt uses the verified clinician and skips a newer review note', async (t) => {
+  const { ackId, fetch, messagesPath, noteId, proof, threadId } = receiptFixture(t);
+  assert.deepEqual(await communicationDetail(threadId), { sentence: proof.report_statement, ackId });
+  fetch.mock.resetCalls();
+  assert.deepEqual(await communicationDetail(threadId, noteId), { sentence: '', ackId: '' });
+  assert.deepEqual(fetch.mock.calls.map(({ arguments: [url] }) => url).sort(),
+    [messagesPath, '/v1/threads/' + threadId].sort());
+});
+
+test('Joint Commission receipt requires both valid signatures and matching receipt identity', async (t) => {
+  const { ack, ackId, messagesPath, proof, proofPath, responses, signed, threadId } = receiptFixture(t);
+  responses.set(proofPath, { ...signed(proof), actor_credential: 'MD' });
+  await assert.rejects(communicationDetail(threadId, ackId), /Acknowledgment could not be verified/);
+  responses.set(proofPath, signed({ ...proof, message_id: 'another-ack' }));
+  await assert.rejects(communicationDetail(threadId, ackId), /Acknowledgment could not be verified/);
+  responses.set(proofPath, signed(proof));
+  responses.set(messagesPath, [{ ...signed(ack), body: { ...ack.body, actor_display: 'Dr. Reed' } }]);
+  await assert.rejects(communicationDetail(threadId, ackId), /Acknowledgment could not be verified/);
+});

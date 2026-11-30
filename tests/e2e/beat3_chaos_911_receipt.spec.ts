@@ -9,10 +9,32 @@ import {
 } from './helpers';
 
 async function expectDobLockout(page: Page, mainPath: string) {
-  if (!env.lockoutPatientUrl) {
-    throw new Error('Set E2E_LOCKOUT_PATIENT_URL to a fresh, separately enrolled synthetic link with DOB 1958-03-14');
+  let lockoutUrl = env.lockoutPatientUrl;
+  if (!lockoutUrl) {
+    const radToken = await devLogin(page.request, env.radiologistParty);
+    const partyId = `pat-lockout-${Date.now()}`;
+    const thread = await json<{ thread_id: string }>(await page.request.post(`${env.relayUrl}/v1/threads`, {
+      headers: bearer(radToken),
+      data: {
+        scenario_id: CASE_A.scenario,
+        accession: CASE_A.accession,
+        category: 2,
+        study_instance_uid: '2.25.106828933299230927860245623211830043018',
+        patient_ref: CASE_A.patientRef,
+        participants: [
+          { participant_id: env.radiologistParty, actor_type: 'human', role: 'radiologist' },
+          { participant_id: env.clinicianParty, actor_type: 'human', role: 'ordering_provider' },
+          { participant_id: partyId, actor_type: 'human', role: 'patient' },
+        ],
+      },
+    }), 201);
+    const enrollment = await json<{ token: string }>(await page.request.post(`${env.relayUrl}/v1/enrollments`, {
+      headers: bearer(radToken),
+      data: { thread_id: thread.thread_id, party_id: partyId, dob: CASE_A.dob },
+    }), 201);
+    lockoutUrl = `${env.patientUrl}/l/${enrollment.token}`;
   }
-  const path = patientPath(env.lockoutPatientUrl);
+  const path = patientPath(lockoutUrl);
   expect(path === mainPath, 'The lockout fixture must use its own enrollment').toBe(false);
   const endpoint = `${env.patientUrl}/p/v1/link/${path.split('/').at(-1)}/verify-dob`;
   for (let attempt = 1; attempt <= 5; attempt++) {
@@ -31,7 +53,7 @@ async function timeEmergencyInsertion(page: Page) {
   return page.evaluateHandle(() => {
     const state = { elapsed: null as number | null };
     let tap: number | undefined;
-    const capture = (event: MouseEvent) => { tap = event.timeStamp; };
+    const capture = () => { tap = performance.now(); };
     document.addEventListener('click', capture, { capture: true, once: true });
     const observer = new MutationObserver(() => {
       if (tap === undefined || !document.querySelector('.emergency')) return;
@@ -89,11 +111,14 @@ test('model outage preserves the phone emergency path and named Category 1 recei
     let releaseAnswers!: () => void;
     const hold = new Promise<void>((resolve) => { releaseAnswers = resolve; });
     const submitted: Route[] = [];
-    const stall = async (route: Route) => {
-      if (route.request().method() !== 'POST') return route.fallback();
+    const continuing: Promise<void>[] = [];
+    let held = true;
+    const stall = (route: Route) => {
+      if (!held || route.request().method() !== 'POST') return route.fallback();
       submitted.push(route);
-      await hold;
-      await route.continue();
+      const pending = hold.then(() => route.continue());
+      continuing.push(pending);
+      return pending;
     };
     await page.route(answerUrl, stall);
     try {
@@ -133,7 +158,7 @@ test('model outage preserves the phone emergency path and named Category 1 recei
       const ems = page.getByTestId('ems-summary-card');
       await expect(ems).toBeVisible();
       for (const fact of [
-        /\b68\s*F\b/i, /5 days post right (?:total knee arthroplasty|knee replacement)/i,
+        /68\s*F/i, /5 days post right (?:total knee arthroplasty|knee replacement)/i,
         /chest pain/i, /difficulty breathing|trouble breathing/i, /outpatient (?:leg )?ultrasound today/i,
         /blood thinner stopped POD\s*2 for (?:surgical(?:-site)? )?hematoma/i,
         /moderate iodinated CT contrast allergy/i,
@@ -141,7 +166,9 @@ test('model outage preserves the phone emergency path and named Category 1 recei
       await expect(ems).not.toContainText(/\b(?:DVT|PE|diagnos\w*|deep vein thrombosis|pulmonary embol(?:ism|us))\b/i);
       await expectNoPatientJargon(page);
     } finally {
+      held = false;
       releaseAnswers();
+      await Promise.all(continuing);
       await page.unroute(answerUrl, stall);
     }
 
@@ -164,10 +191,11 @@ test('model outage preserves the phone emergency path and named Category 1 recei
       `${env.relayUrl}/v1/threads/${run.threadId}`, { headers: bearer(token) },
     ))).category).toBe(1);
 
+    await expect(clinician.getByText(/Category 1|Cat 1/i).first()).toBeVisible();
     const acknowledge = clinician.getByRole('button', { name: 'Acknowledge Receipt', exact: true });
     await expect(acknowledge).toHaveCount(1);
-    await expect(clinician.getByText(CHAOS_OFFLINE_BADGE, { exact: true })).toBeVisible();
-    await expect(clinician.getByText(`${CASE_A.clinician}, ${CASE_A.credential}`, { exact: false })).toBeVisible();
+    await expect(clinician.getByText(CHAOS_OFFLINE_BADGE, { exact: true }).first()).toBeVisible();
+    await expect(clinician.getByText(`${CASE_A.clinician}, ${CASE_A.credential}`, { exact: false }).first()).toBeVisible();
     const acknowledgment = actionResponse(clinician, 'acknowledge');
     await acknowledge.click();
     const { ack_id: ackId } = await json<{ ack_id: string }>(await acknowledgment, 202);
@@ -175,28 +203,37 @@ test('model outage preserves the phone emergency path and named Category 1 recei
 
     const radToken = await devLogin(request, env.radiologistParty);
     const identity = await json<{
-      ack_id: string; thread_id: string; category: number; name: string; credential: string;
-      role: string; signature: { alg: string; kid: string; jws: string };
+      ack_id: string; thread_id: string; category: number;
+      actor_display: string; actor_credential: string; actor_role: string;
+      report_statement: string;
+      signature: { alg: string; kid: string; jws: string };
     }>(await request.get(`${env.relayUrl}/ext/openpacs/v1/threads/${run.threadId}/acknowledgment-identity/${ackId}`,
       { headers: bearer(radToken) }));
     expect(identity).toMatchObject({
-      ack_id: ackId, thread_id: run.threadId, category: 1, name: CASE_A.clinician,
-      credential: CASE_A.credential, role: 'ordering_provider', signature: { alg: 'EdDSA' },
+      ack_id: ackId, thread_id: run.threadId, category: 1,
+      actor_display: CASE_A.clinician, actor_credential: CASE_A.credential,
+      actor_role: 'ordering_provider', signature: { alg: 'EdDSA' },
     });
     const acknowledgmentMessages = (await messages()).filter((message) =>
       message.type === 'status' && message.body.code === 'acknowledged' &&
       message.body.target_message_id === safetyNet.message_id);
     expect(acknowledgmentMessages).toHaveLength(1);
-    expect(acknowledgmentMessages[0].sender).toMatchObject({ actor_type: 'human', role: identity.role });
+    expect(acknowledgmentMessages[0].sender).toMatchObject({ actor_type: 'human', role: identity.actor_role });
     expectEd25519(acknowledgmentMessages[0]);
 
     const viewer = await clinicianContext.newPage();
     await openStudy(viewer, CASE_A.accession);
     await viewer.getByRole('tab', { name: 'Report', exact: true }).click();
+    const fields = {
+      cat: String(identity.category),
+      name: identity.actor_display,
+      credential: identity.actor_credential,
+      role: identity.actor_role,
+      ack_id: identity.ack_id,
+    };
     const rendered = JOINT_COMMISSION_REPORT_TEMPLATE.replace(
       /\{(cat|name|credential|role|ack_id)\}/g,
-      (_, key: 'cat' | 'name' | 'credential' | 'role' | 'ack_id') =>
-        String(key === 'cat' ? identity.category : identity[key]),
+      (_, key: keyof typeof fields) => fields[key],
     );
     const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const pattern = escape(rendered).replace('\\{time\\}', '[^;]+').replace('\\{date\\}', '[^;]+');

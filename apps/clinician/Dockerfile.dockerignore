@@ -1,0 +1,9 @@
+**
+!apps/
+!apps/shared/
+!apps/shared/**
+!apps/clinician/
+!apps/clinician/**
+**/node_modules/
+**/dist/
+**/.env*

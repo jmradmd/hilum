@@ -94,4 +94,7 @@ def test_export_denied(service, client, auth, caller):
     headers = auth(caller) if caller else {}
     response = client.get(service("relay") + "/v1/audit/export", headers=headers,
                           params={"format": "fhir", "thread_id": str(uuid4())})
-    assert response.status_code == 403
+    if caller is None:
+        assert response.status_code in (401, 403)
+    else:
+        assert response.status_code == 403

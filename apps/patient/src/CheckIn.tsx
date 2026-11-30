@@ -1,0 +1,214 @@
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEvent } from "react";
+import { createPortal, flushSync } from "react-dom";
+import { CLINICAL_STRINGS, COMPANION_BANNERS, EMS_SUMMARY_CARD, PE_SYMPTOM_CHECK, SN_EMERGENCY_NOW } from "../../shared/clinical-strings";
+import { ContactText, SafeTelLink } from "./SafeTelLink";
+import type { Config } from "./config";
+import { buildEmsSummaryLines, CASE_A_FACTS } from "./emsCard";
+import { hasEmergency, notices, readReply, reportedOptions } from "./gateway";
+import { linkPath, optionKey, OutboxQueue } from "./outbox";
+import { isPatientText, screenFreeTextRedFlags } from "./safety";
+
+const confirmItem = CLINICAL_STRINGS.items["pe.symptom_confirm"];
+type Option = typeof PE_SYMPTOM_CHECK.options[number];
+
+export function CheckIn({ token, config, data, onAccess, onEmergency }: {
+  token: string; config: Config; data: Record<string, unknown>; onAccess: (status: number) => void; onEmergency: () => void;
+}) {
+  const [outbox] = useState(() => new OutboxQueue(token));
+  const [, redraw] = useReducer(n => n + 1, 0);
+  const [selected, setSelected] = useState<string[]>(() => [...new Set([...reportedOptions(data), ...outbox.history
+    .filter(e => e.item === "pe.symptom_check" && e.option).map(e => e.option!)])]);
+  const [localEmergency, setLocalEmergency] = useState(() => outbox.history.some(e => e.urgent));
+  const [localCircuit, setLocalCircuit] = useState(() => outbox.historyUnknown || outbox.history.some(e => e.urgent || e.possible));
+  const [confirm, setConfirm] = useState(() => outbox.history.filter(e => e.possible && !outbox.history.some(choice => choice.after === e.key)).at(-1)?.key);
+  const [summary, setSummary] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [report, setReport] = useState("");
+  const [question, setQuestion] = useState("");
+  const [reply, setReply] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [questionError, setQuestionError] = useState("");
+  const [networkOffline, setNetworkOffline] = useState(!navigator.onLine);
+  const [serverOffline, setServerOffline] = useState(false);
+  const [serverPaused, setServerPaused] = useState(false);
+  const [lastSent, setLastSent] = useState("");
+  const [afterText, setAfterText] = useState("");
+  const activeQuestion = useRef<AbortController | null>(null);
+  const cardSlot = useRef<HTMLDivElement>(null);
+  const [urgentCard] = useState(() => {
+    const card = document.createElement("section");
+    card.className = "emergency";
+    card.setAttribute("aria-labelledby", "urgent-title");
+    return card;
+  });
+  const emergency = localEmergency || hasEmergency(data);
+  const circuitBreakerOpen = localCircuit || emergency || serverPaused || data.circuit_breaker_open === true;
+  const chaosOffline = data.chaos_offline === true || data.llm_chaos_offline === true || networkOffline || serverOffline;
+  const delivered = notices(data);
+  const closed = delivered.includes(CLINICAL_STRINGS.items["notice.thread_closed"].text)
+    || delivered.includes(CLINICAL_STRINGS.items["notice.handoff_human"].text);
+  const canAsk = !circuitBreakerOpen && !chaosOffline && !closed && data.companion_enabled !== false;
+
+  useEffect(() => {
+    const unsubscribe = outbox.subscribe(() => {
+      if (outbox.accessStatus) onAccess(outbox.accessStatus);
+      else redraw();
+    });
+    outbox.start();
+    const connection = () => setNetworkOffline(!navigator.onLine);
+    window.addEventListener("online", connection);
+    window.addEventListener("offline", connection);
+    return () => {
+      unsubscribe();
+      outbox.stop();
+      window.removeEventListener("online", connection);
+      window.removeEventListener("offline", connection);
+    };
+  }, [outbox, onAccess]);
+
+  useEffect(() => {
+    if (!canAsk) { activeQuestion.current?.abort(); setReply(""); }
+    return () => { activeQuestion.current?.abort(); };
+  }, [canAsk]);
+  useEffect(() => { if (emergency) onEmergency(); }, [emergency, onEmergency]);
+  useEffect(() => { if (data.chaos_offline === false || data.llm_chaos_offline === false) setServerOffline(false); }, [data]);
+
+  useLayoutEffect(() => {
+    if (!emergency) return;
+    if (!urgentCard.isConnected) cardSlot.current?.append(urgentCard);
+    return () => urgentCard.remove();
+  }, [emergency, urgentCard]);
+
+  function openEmergency() {
+    // Prepare the card off-document at verification. The tap only attaches it.
+    if (!urgentCard.isConnected) cardSlot.current?.append(urgentCard);
+    activeQuestion.current?.abort();
+    flushSync(() => { setLocalEmergency(true); setLocalCircuit(true); setAfterText(""); });
+    if (!emergency) requestAnimationFrame(() => urgentCard.scrollIntoView({ block: "nearest" }));
+  }
+
+  function choose(option: Option, checked: boolean) {
+    if (!checked) {
+      setSelected(previous => previous.filter(id => id !== option.id));
+      return;
+    }
+    if (option.red_flag) openEmergency();
+    setSelected(previous => option.red_flag ? [...new Set([...previous.filter(id => id !== "none"), option.id])] : ["none"]);
+    if (option.red_flag) {
+      outbox.enqueue({ item_id: "pe.symptom_check", selected_option_id: option.id, red_flag: true }, option.id);
+    }
+  }
+
+  function submitSelection() {
+    for (const option of PE_SYMPTOM_CHECK.options.filter(opt => selected.includes(opt.id))) {
+      const key = outbox.enqueue({ item_id: "pe.symptom_check", selected_option_id: option.id, red_flag: option.red_flag }, option.id);
+      if (!option.red_flag) { setLastSent(key); setAfterText(PE_SYMPTOM_CHECK.after_text.none); }
+    }
+    outbox.retry();
+  }
+
+  function submitReport(text: string) {
+    const result = screenFreeTextRedFlags(text);
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    const id = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+    if (result.openCompanionCircuit) {
+      activeQuestion.current?.abort();
+      flushSync(() => { setLocalCircuit(true); setConfirm(optionKey(token, "pe.symptom_check", id)); });
+    }
+    const key = outbox.enqueue({ item_id: "pe.symptom_check", type: "symptom_report", text,
+      possible_red_flag: result.matched, matched_terms: result.matchedTerms }, id);
+    setLastSent(key);
+    setAfterText("");
+    setReport("");
+  }
+
+  function answerConfirm(option: typeof confirmItem.options[number]) {
+    if (!confirm) return;
+    if (option.red_flag) openEmergency();
+    const id = confirm.slice(confirm.lastIndexOf(":") + 1) + ":" + option.id;
+    setLastSent(outbox.enqueue({ item_id: "pe.symptom_confirm", selected_option_id: option.id,
+      red_flag: option.red_flag }, id, confirm));
+    setAfterText(option.red_flag ? "" : confirmItem.after_text.no);
+    const history = outbox.history;
+    setConfirm(history.find(e => e.possible && !history.some(choice => choice.after === e.key))?.key);
+  }
+
+  async function ask(event: FormEvent) {
+    event.preventDefault();
+    const text = question.trim();
+    if (!text || !canAsk || activeQuestion.current) return;
+    if (screenFreeTextRedFlags(text).matched) { submitReport(text); setQuestion(""); return; }
+    const controller = new AbortController();
+    activeQuestion.current = controller;
+    setAsking(true); setQuestionError(""); setReply("");
+    try {
+      const res = await fetch(linkPath(token) + "/companion", { method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: text }), signal: controller.signal });
+      if ([401, 423].includes(res.status)) return onAccess(res.status);
+      const body = await readReply(res);
+      if (controller.signal.aborted) return;
+      if (body.circuit_breaker_open === true) { setServerPaused(true); return; }
+      if (body.chaos_offline === true || res.status === 503) { setServerOffline(true); return; }
+      if (res.status === 403) return onAccess(403);
+      if (!res.ok || body.discloses_result === true || !isPatientText(body.answer)) throw new Error();
+      setReply(body.answer);
+      setQuestion("");
+    } catch {
+      if (!controller.signal.aborted) setQuestionError("Your question could not be answered. Please try again.");
+    } finally { activeQuestion.current = null; setAsking(false); }
+  }
+
+  const receipt = outbox.allConfirmed && outbox.history.some(e => e.urgent) ||
+    data.care_team_alerted === true && outbox.history.every(e => !e.body);
+  const reported = new Set([...selected, ...reportedOptions(data)]);
+  const selectedLabels = PE_SYMPTOM_CHECK.options.filter(opt => reported.has(opt.id)).map(opt => opt.label);
+  const rawEms = data.ems_facts ?? data.ems_summary_card ?? data.ems_card ?? data.verified_facts;
+  const facts = rawEms === undefined && config.standalone ? CASE_A_FACTS : rawEms;
+  const sent = lastSent && outbox.history.some(e => e.key === lastSent && !e.body);
+  return <>
+    <div ref={cardSlot} />
+    {createPortal(<>
+      <h2 id="urgent-title" role="alert">{SN_EMERGENCY_NOW.title}</h2>
+      <p>{SN_EMERGENCY_NOW.instruction}</p>
+      <SafeTelLink phone="911" label={SN_EMERGENCY_NOW.button_label} config={config} className="dial" />
+      <p className="receipt" role="status">{receipt ? SN_EMERGENCY_NOW.status_confirmed : SN_EMERGENCY_NOW.status_sending}</p>
+      <button className="summary-toggle" aria-expanded={summary} onClick={() => setSummary(!summary)}>{EMS_SUMMARY_CARD.button_label}</button>
+      {summary && <ul data-testid="ems-summary-card">{buildEmsSummaryLines(facts, selectedLabels, receipt).map(line => <li key={line}>{line}</li>)}</ul>}
+    </>, urgentCard)}
+    {circuitBreakerOpen || chaosOffline ? <p className="assistant-status" role="status">
+      {circuitBreakerOpen ? COMPANION_BANNERS.paused_emergency : COMPANION_BANNERS.offline}</p> : null}
+    {delivered.map(text => <section className="sheet" key={text}><ContactText text={text} config={config} /></section>)}
+    {confirm && <section className="sheet" aria-labelledby="confirm-prompt">
+      <h2 id="confirm-prompt">{confirmItem.prompt}</h2>
+      {confirmItem.options.map(opt => <button className={opt.red_flag ? "primary" : "secondary"} key={opt.id}
+        onClick={() => answerConfirm(opt)}>{opt.label}</button>)}
+    </section>}
+    {!closed && <section className="sheet">
+      <fieldset><legend>{PE_SYMPTOM_CHECK.prompt}</legend>
+        <div className="options">{PE_SYMPTOM_CHECK.options.map(option => <label className="option" key={option.id}>
+          <input type="checkbox" checked={selected.includes(option.id)} onChange={e => choose(option, e.target.checked)} />
+          {option.label}</label>)}</div>
+      </fieldset>
+      <button className="primary" onClick={submitSelection} disabled={!selected.length}>Send response</button>
+      <a className="explain" href="#own-words" aria-expanded={expanded} onClick={event => {
+        event.preventDefault(); setExpanded(!expanded);
+      }}>{PE_SYMPTOM_CHECK.free_text_link.label}</a>
+      {expanded && <form id="own-words" onSubmit={e => { e.preventDefault(); if (report.trim()) submitReport(report.trim()); }}>
+        <label htmlFor="report">{PE_SYMPTOM_CHECK.free_text_link.prompt}</label>
+        <textarea id="report" required value={report} onChange={e => setReport(e.target.value)} />
+        <button className="secondary" disabled={!report.trim()}>Send to care team</button>
+      </form>}
+      {sent && (afterText || !emergency && !confirm) && <p role="status">{afterText || "Response sent."}</p>}
+      {lastSent && !sent && !emergency && <p role="status">Sending your response...</p>}
+    </section>}
+    {outbox.deliveryDelayed && !outbox.allConfirmed && <p role="status">Waiting for a connection. Keep this page open.</p>}
+    {outbox.storageIssue && <p role="status">This browser could not save your check-in. Keep this page open.</p>}
+    {outbox.rejected && <p role="alert">Your response could not be sent. <ContactText text={CLINICAL_STRINGS.items["notice.handoff_human"].text} config={config} /></p>}
+    {canAsk && <form className="sheet" onSubmit={ask}><label htmlFor="question">Questions about your visit?</label>
+      <textarea id="question" value={question} required onChange={e => setQuestion(e.target.value)} />
+      <button className="secondary" disabled={!question.trim() || asking}>Ask a question</button>
+      {reply && <p role="status"><ContactText text={reply} config={config} /></p>}
+      {questionError && <p role="alert">{questionError}</p>}
+    </form>}
+  </>;
+}

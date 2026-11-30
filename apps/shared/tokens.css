@@ -1,0 +1,125 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Daylight clinical tokens for Clinician (:3100) and Patient (:3200) PWAs */
+:root,
+html,
+body {
+  color-scheme: light;
+  --bg: #F8F9FA;
+  --surface: #FFFFFF;
+  --surface-muted: #F3F4F6;
+  --ink: #111827;
+  --ink-muted: #4B5563;
+  --border: #D1D5DB;
+  --border-subtle: #E5E7EB;
+  --primary: #1D4ED8;
+  --primary-hover: #1E40AF;
+  --primary-soft: #EFF6FF;
+  --critical: #B91C1C;
+  --critical-soft: #FEF2F2;
+  --warning: #B45309;
+  --warning-soft: #FFFBEB;
+  --success: #15803D;
+  --success-soft: #F0FDF4;
+  --emergency-bg: #8B1026;
+  --emergency-ink: #FFFFFF;
+  --emergency-focus: #FFDC62;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid var(--border);
+  background-color: var(--surface-muted);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.badge.synthetic {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background-color: #EEF2FF;
+  border-color: #C7D2FE;
+  color: #1E3A8A;
+}
+
+.badge.replay {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background-color: var(--warning-soft);
+  border-color: #FCD34D;
+  color: var(--warning);
+}
+
+.badge.chaos {
+  background-color: var(--critical-soft);
+  border-color: #FECACA;
+  color: var(--critical);
+}
+
+.badge.provenance {
+  background-color: var(--primary-soft);
+  border-color: #BFDBFE;
+  color: var(--primary);
+}
+
+.regulatory-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 16px;
+  background-color: var(--surface);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.regulatory-bar-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.emergency {
+  background-color: var(--emergency-bg);
+  color: var(--emergency-ink);
+  border: 2px solid var(--emergency-ink);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+}
+
+.emergency a:focus-visible,
+.emergency button:focus-visible {
+  outline: 2px solid var(--emergency-focus);
+  outline-offset: 2px;
+}

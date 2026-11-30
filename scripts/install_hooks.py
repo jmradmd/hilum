@@ -12,6 +12,8 @@ cd "$(git rev-parse --show-toplevel)"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 py=python3
+common_root="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)"
+[[ ! -x "$common_root/.venv/bin/python" ]] || py="$common_root/.venv/bin/python"
 [[ ! -x .venv/bin/python ]] || py=.venv/bin/python
 while read -r local_ref local_sha remote_ref remote_sha; do
     branch=${remote_ref#refs/heads/}

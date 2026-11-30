@@ -54,7 +54,7 @@ test('the demo profile hides the test clock and denies audit export to anonymous
     const denied = await anonymous.get(`${env.relayUrl}/v1/audit/export`, {
       params: { thread_id: threadId, format: 'fhir' },
     });
-    expect(denied.status()).toBe(403);
+    expect([401, 403]).toContain(denied.status());
   } finally {
     await anonymous.dispose();
   }

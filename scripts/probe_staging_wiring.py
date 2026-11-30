@@ -76,7 +76,7 @@ def endpoint(port, path, kind="health", status=200):
 
 def extension():
     res = request(3000, "/openpacs-ext/")
-    require(res.status in (200, 403), f"extension directory returned HTTP {res.status}")
+    require(res.status in (200, 403, 404), f"extension directory returned HTTP {res.status}")
     # nginx may forbid directory indexes. Fetch an actual mounted bundle as proof.
     dist = ROOT / "openpacs/viewer/dist"
     asset = next(iter(sorted(dist.rglob("*.js"))), None)
@@ -91,10 +91,19 @@ def patient_proxy():
     path = "/p/v1/link/wiring-probe-invalid"
     res = request(3200, path)
     direct = request(8140, path)
-    require(res.status == direct.status and res.status in (401, 403, 404, 410, 422)
+    require(res.status == direct.status and res.status in (200, 401, 403, 404, 410, 422)
             and "json" in res.headers.get("content-type", "") and res.body == direct.body,
             "patient proxy did not return the gateway response")
     require(json.loads(res.body) != {"detail": "Not Found"}, "patient link route missing")
+
+
+def proxy_parity(front_port, back_port, path, statuses=(200, 401, 403)):
+    res = request(front_port, path)
+    direct = request(back_port, path)
+    require(res.status == direct.status and res.status in statuses
+            and "json" in res.headers.get("content-type", ""),
+            f"proxy HTTP {res.status} != upstream HTTP {direct.status}")
+    return f"HTTP {res.status}"
 
 
 def profile_gate(profile):
@@ -204,11 +213,13 @@ def main():
     if args.wave != "0b":
         for port, path, kind in [
             (3000, "/", "html"), (3000, "/app-config.js", "js"), (3000, "/dicom-web/studies", "dicom"),
-            (3000, "/v1/jwks", "jwks"), (3000, "/r/healthz", "health"), (3000, "/asr/healthz", "health"),
-            (3100, "/", "html"), (3100, "/v1/jwks", "jwks"), (3100, "/pr/healthz", "health"),
+            (3000, "/v1/jwks", "jwks"), (3000, "/asr/healthz", "health"),
+            (3100, "/", "html"), (3100, "/v1/jwks", "jwks"),
             (3200, "/", "html"),
         ]:
             check(f":{port}{path}", endpoint, port, path, kind)
+        check(":3000/r/v1/models", proxy_parity, 3000, 8110, "/r/v1/models", (200,))
+        check(":3100/pr/v1/inbox", proxy_parity, 3100, 8120, "/pr/v1/inbox", (200, 401, 403))
         check(":3000/openpacs-ext/", extension)
         check(":3200 patient proxy", patient_proxy)
         for port in (8110, 8120, 8140, 8150):

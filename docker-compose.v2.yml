@@ -100,6 +100,8 @@ services:
     environment:
       <<: [*agent, *ehr]
       ORTHANC_URL: ${ORTHANC_URL:-http://orthanc:8042}
+      ORTHANC_USERNAME: ${ORTHANC_USERNAME:-admin}
+      ORTHANC_ADMIN_PASSWORD: ${ORTHANC_ADMIN_PASSWORD:?}
       ASR_URL: ${ASR_URL:-http://asr:8150}
     ports:
       - "${OPENPACS_BIND:-127.0.0.1}:8110:8110"
@@ -185,6 +187,9 @@ services:
     environment: *agent
     ports:
       - "${OPENPACS_BIND:-127.0.0.1}:8160:8160"
+    depends_on:
+      hilum-db-init:
+        condition: service_completed_successfully
 
   adapters-gateway:
     <<: *host
@@ -195,6 +200,8 @@ services:
     environment:
       <<: [*backend, *ehr]
       ORTHANC_URL: ${ORTHANC_URL:-http://orthanc:8042}
+      ORTHANC_USERNAME: ${ORTHANC_USERNAME:-admin}
+      ORTHANC_ADMIN_PASSWORD: ${ORTHANC_ADMIN_PASSWORD:?}
       SIIM_API_KEY: ${SIIM_API_KEY:-}
       SIIM_FHIR_BASE: ${SIIM_FHIR_BASE:-https://hackathon.siim.org/fhir-r4}
       SIIM_FHIR_R5_BASE: ${SIIM_FHIR_R5_BASE:-https://hackathon.siim.org/fhir}
@@ -202,3 +209,6 @@ services:
     ports:
       - "${OPENPACS_BIND:-127.0.0.1}:8170:8170"
       - "${OPENPACS_BIND:-127.0.0.1}:2575:2575"
+    depends_on:
+      hilum-db-init:
+        condition: service_completed_successfully

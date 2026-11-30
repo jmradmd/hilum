@@ -78,8 +78,10 @@ test('Level 0 separately approves the ED instruction and signs a version-bound C
   const messages = () => getMessages(request, token, run.threadId);
   await page.goto(level0);
   await expect(page).toHaveURL(level0);
-  await expect(page.getByText('Maribel', { exact: false })).toBeVisible();
-  await expect(page.getByText(CASE_A.accession, { exact: false })).toBeVisible();
+  await expect(page.getByText('Maribel', { exact: false }).first()).toBeVisible();
+  await expect(page.getByText(CASE_A.accession, { exact: false }).first()).toBeVisible();
+  const caseSelect = page.getByLabel('Case');
+  if (await caseSelect.count()) await caseSelect.selectOption(run.threadId);
 
   const instructionCard = page.getByTestId(instructionId);
   await expect(instructionCard).toContainText(instruction);
@@ -91,6 +93,7 @@ test('Level 0 separately approves the ED instruction and signs a version-bound C
   expect(instructionAction).toMatchObject({
     thread_id: run.threadId, gate_type: 'patient_instruction', subject_hash: expect.stringMatching(SHA256),
   });
+  await expect(instructionCard.getByText('Instruction sent')).toBeVisible();
   const afterInstruction = await messages();
   expect(afterInstruction).toEqual(expect.arrayContaining([
     expect.objectContaining({
@@ -124,11 +127,13 @@ test('Level 0 separately approves the ED instruction and signs a version-bound C
   expect(signedAction.subject_hash).not.toBe(instructionAction.subject_hash);
 
   const order = await readOrder(request, receipt.fhir_version_ref);
+  const draftRef = draft!.body.fhir_draft_ref;
+  const logicalDraftRef = draftRef.split('/_history/')[0];
   expect(order).toMatchObject({
     resourceType: 'ServiceRequest', status: 'active', intent: 'order', subject: { reference: CASE_A.patientRef },
-    basedOn: expect.arrayContaining([expect.objectContaining({ reference: draft!.body.fhir_draft_ref })]),
     code: { coding: expect.arrayContaining([{ system: 'http://loinc.org', code: '79077-4' }]) },
   });
+  expect(order.basedOn?.some(({ reference }) => reference === draftRef || reference === logicalDraftRef)).toBe(true);
   const notes = order.note?.map(({ text }) => text).join(' ');
   expect(notes).toContain(ORDER_CAUTIONS.contrast_premedication);
   expect(notes).not.toMatch(forbiddenPremedication);

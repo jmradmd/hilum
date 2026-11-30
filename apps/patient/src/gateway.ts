@@ -1,0 +1,69 @@
+import { CLINICAL_STRINGS, formatClinicalString } from "../../shared/clinical-strings";
+import { record } from "./emsCard";
+import { isPatientText } from "./safety";
+
+export async function readReply(response: Response) {
+  const text = await response.text();
+  return text ? record(JSON.parse(text)) : {};
+}
+
+function visibleToPatient(envelope: Record<string, unknown>) {
+  if (envelope.visibility === undefined) return envelope.audience !== "clinical_only";
+  const visibility = record(envelope.visibility);
+  return visibility.scope === "all_participants" &&
+    (visibility.roles === undefined || Array.isArray(visibility.roles) && visibility.roles.includes("patient"));
+}
+
+function messages(data: Record<string, unknown>) {
+  return Array.isArray(data.messages) ? data.messages.map(record).filter(visibleToPatient) : [];
+}
+
+export function hasEmergency(data: Record<string, unknown>) {
+  const safetyNet = data.safety_net;
+  const active = record(safetyNet);
+  return data.emergency_now === true || safetyNet === "sn.emergency_now" || active.item_id === "sn.emergency_now" ||
+    messages(data).some(m => m.type === "safety_net" && record(m.body).item_id === "sn.emergency_now");
+}
+
+export function reportedOptions(data: Record<string, unknown>): string[] {
+  const options = Array.isArray(data.selected_option_ids) ? data.selected_option_ids : [];
+  const answers = messages(data).filter(m => m.type === "answer").map(m => record(m.body))
+    .filter(body => body.item_id === "pe.symptom_check").map(body => body.selected_option_id);
+  return [...new Set([...options, ...answers].filter((id): id is string => typeof id === "string"))];
+}
+
+export function deliveredText(value: unknown) {
+  const envelope = record(value);
+  if (!visibleToPatient(envelope) || envelope.discloses_result === true ||
+      envelope.status === "draft" || envelope.approved === false) return;
+  const message = "body" in envelope ? record(envelope.body) : envelope;
+  if (message.discloses_result === true || message.approved === false || message.status === "draft") return;
+  if (envelope.type !== undefined && !["patient_instruction", "status", "notice"].includes(String(envelope.type))) return;
+  if (envelope.type === "status" && message.code === "exam_completed") return CLINICAL_STRINGS.items["status.scan_complete"].text;
+  const id = typeof value === "string" ? value : message.item_id;
+  const items = CLINICAL_STRINGS.items;
+  switch (id) {
+    case "notice.handoff_human":
+    case "notice.thread_closed":
+    case "status.scan_complete":
+      return items[id].text;
+    case "instr.go_to_ed_now":
+    case "instr.go_for_imaging_now": {
+      const slots = record(message.slots);
+      const template = items[id].instruction;
+      const values: Record<string, string> = {};
+      for (const [, name] of template.matchAll(/\{(\w+)\}/g)) {
+        const slot = slots[name];
+        if (!isPatientText(slot)) return;
+        values[name] = slot;
+      }
+      return formatClinicalString(template, values);
+    }
+  }
+}
+
+export function notices(data: Record<string, unknown>) {
+  const items = [data.patient_instruction, data.status, data.notice,
+    ...messages(data), ...(Array.isArray(data.instructions) ? data.instructions : [])];
+  return [...new Set(items.map(deliveredText).filter((text): text is string => !!text))];
+}

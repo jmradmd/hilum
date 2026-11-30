@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { Window } from "happy-dom";
+import { CLINICAL_STRINGS, COMPANION_BANNERS, EMS_SUMMARY_CARD, PE_SYMPTOM_CHECK, SN_EMERGENCY_NOW } from "../../shared/clinical-strings.ts";
+import { CASE_A_FACTS } from "../src/emsCard.ts";
+
+const html = readFileSync("dist/index.html", "utf8");
+const bundle = readFileSync("dist" + html.match(/src="(\/assets\/[^"]+\.js)"/)[1], "utf8");
+const css = readFileSync("dist" + html.match(/href="(\/assets\/[^"]+\.css)"/)[1], "utf8");
+const next = () => new Promise(resolve => setTimeout(resolve, 5));
+async function until(predicate) {
+  const start = performance.now();
+  while (!predicate()) {
+    if (performance.now() - start > 1500) assert.fail("Timed out waiting for " + predicate);
+    await next();
+  }
+}
+
+function handset(t, { route = "/l/synthetic", profile = "demo", dial = "1", handler, initial = {} } = {}) {
+  const window = new Window({ url: "https://clinic.example" + route, width: 390, height: 844,
+    settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true, disableCSSFileLoading: true, disableJavaScriptFileLoading: true } });
+  t.after(() => window.happyDOM.abort());
+  const doc = window.document;
+  doc.body.innerHTML = '<div id="root"></div>';
+  const style = doc.createElement("style");
+  style.textContent = css;
+  doc.head.appendChild(style);
+  window.__OPENPACS_PATIENT_CONFIG__ = { APP_PROFILE: profile, DEMO_SAFE_DIAL: dial };
+  const calls = [];
+  window.fetch = async (path, init = {}) => {
+    assert.equal(init.credentials, "include");
+    const body = init.body && JSON.parse(init.body);
+    calls.push({ path, body, init });
+    const result = await handler?.(path, body, doc, init);
+    return Response.json(result?.json ?? initial, { status: result?.status ?? 200 });
+  };
+  window.eval(bundle);
+  const text = () => doc.body.textContent;
+  const $ = selector => doc.querySelector(selector);
+  const button = label => [...doc.querySelectorAll("button")].find(b => b.textContent === label);
+  async function input(selector, value) {
+    const el = $(selector);
+    // Use the native setter as a user edit, before React's input event.
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value").set.call(el, value);
+    el.dispatchEvent(new window.Event(el.tagName === "TEXTAREA" ? "input" : "change", { bubbles: true }));
+    await next();
+  }
+  return { window, doc, calls, $, button, text, input };
+}
+
+test("verified handset latches an emergency before either answer returns", async t => {
+  const deliveries = [];
+  const phone = handset(t, { initial: { verified: true, ems_facts: CASE_A_FACTS, demo_mode: "replay", chaos_offline: true },
+    handler: async (path, body, doc) => {
+      if (!path.endsWith("/answer")) return;
+      assert.ok(doc.querySelector(".emergency"));
+      assert.ok(doc.body.textContent.includes(COMPANION_BANNERS.paused_emergency));
+      await new Promise(resolve => deliveries.push(resolve));
+    } });
+  await until(() => phone.doc.querySelectorAll("[type=checkbox]").length === 6);
+  assert.ok(phone.$(".badge.replay"));
+  assert.ok(phone.text().includes(COMPANION_BANNERS.offline));
+  assert.ok(!phone.$(".emergency") && !phone.$("#question"));
+  const [first, second] = phone.doc.querySelectorAll("[type=checkbox]");
+  let tapAt, insertedAt;
+  const append = phone.window.Element.prototype.append;
+  phone.window.Element.prototype.append = function (...nodes) {
+    const result = append.apply(this, nodes);
+    if (insertedAt === undefined && nodes.some(node => node.className === "emergency" && node.isConnected)) {
+      insertedAt = performance.now();
+    }
+    return result;
+  };
+  phone.doc.addEventListener("click", () => { tapAt = performance.now(); }, { capture: true, once: true });
+  first.click();
+  phone.window.Element.prototype.append = append;
+  const insertion = insertedAt - tapAt;
+  t.diagnostic("Simulated DOM event capture to connected emergency card: " + insertion.toFixed(2) + " ms");
+  assert.ok(insertion >= 0 && insertion < 2, "Card insertion took " + insertion + " ms");
+  assert.ok(phone.$(".emergency"));
+  second.click();
+  await until(() => deliveries.length === 2);
+  assert.ok(phone.text().includes(SN_EMERGENCY_NOW.status_sending));
+  assert.equal(phone.$('[href^="tel:"]'), null);
+  assert.equal(phone.$('[data-testid="safe-dial-notice"]'), null);
+  phone.button(SN_EMERGENCY_NOW.button_label).click();
+  phone.button(EMS_SUMMARY_CARD.button_label).click();
+  await until(() => phone.$('[data-testid="safe-dial-notice"]') && phone.$('[data-testid="ems-summary-card"]'));
+  assert.ok(phone.text().includes("911 call intercepted for stage demonstration."));
+  assert.ok(phone.text().includes("Reporting chest pain, difficulty breathing"));
+  assert.ok(!phone.text().includes(EMS_SUMMARY_CARD.field_templates.care_team_alert_receipt));
+  deliveries[1]();
+  await next();
+  assert.ok(phone.text().includes(SN_EMERGENCY_NOW.status_sending));
+  deliveries[0]();
+  await until(() => phone.text().includes(SN_EMERGENCY_NOW.status_confirmed));
+  assert.ok(phone.text().includes(EMS_SUMMARY_CARD.field_templates.care_team_alert_receipt));
+  phone.button("Send response").click();
+  phone.window.dispatchEvent(new phone.window.Event("online"));
+  await next();
+  const answers = phone.calls.filter(c => c.path.endsWith("/answer"));
+  assert.deepEqual(answers.map(c => c.body.idempotency_key), [
+    "pat:synthetic:pe.symptom_check:chest_pain", "pat:synthetic:pe.symptom_check:difficulty_breathing"
+  ]);
+  assert.ok(answers.every(c => c.body.red_flag));
+});
+
+test("DOB is required before the checklist and lockout guards both clinic and emergency numbers", async t => {
+  const phone = handset(t, { route: "/?token=code", handler: path =>
+    path.endsWith("/verify-dob") ? { status: 423 } : { json: { verified: false } } });
+  await until(() => phone.$("#dob-input"));
+  assert.equal(phone.$("[type=checkbox]"), null);
+  await phone.input("#dob-input", "1958-03-14");
+  phone.button("Continue").click();
+  await until(() => phone.text().includes(CLINICAL_STRINGS.items["notice.handoff_human"].text));
+  assert.equal(phone.$('[href^="tel:"]'), null);
+  phone.button("555-0100").click();
+  await until(() => phone.text().includes("555-0100 call intercepted"));
+  assert.deepEqual(phone.calls.at(-1).body, { dob: "1958-03-14" });
+  assert.ok(phone.calls.every(c => c.path.startsWith("/p/v1/link/code")));
+});
+
+test("an urgent logistics question takes the symptom report path before any companion call", async t => {
+  let receipt;
+  const phone = handset(t, { initial: { verified: true }, handler: async (path, body, doc) => {
+    if (body?.type === "symptom_report") {
+      assert.ok(doc.body.textContent.includes(CLINICAL_STRINGS.items["pe.symptom_confirm"].prompt));
+      assert.equal(doc.querySelector("#question"), null);
+      await new Promise(resolve => { receipt = resolve; });
+    }
+  } });
+  await until(() => phone.$("#question"));
+  await phone.input("#question", "I feel faint");
+  phone.button("Ask a question").click();
+  await until(() => receipt);
+  assert.ok(!phone.calls.some(c => c.path.endsWith("/companion")));
+  const yes = CLINICAL_STRINGS.items["pe.symptom_confirm"].options[0];
+  phone.button(yes.label).click();
+  assert.ok(phone.$(".emergency"));
+  assert.equal(phone.calls.filter(c => c.body?.selected_option_id === "yes").length, 1);
+  receipt();
+  await until(() => phone.text().includes(SN_EMERGENCY_NOW.status_confirmed));
+  assert.deepEqual(phone.calls.filter(c => c.body).map(c => c.body.type ?? c.body.selected_option_id), ["symptom_report", "yes"]);
+});
+
+test("negative confirmation preserves the report and circuit while displaying the signed response", async t => {
+  const phone = handset(t, { initial: { verified: true } });
+  await until(() => phone.$(".explain"));
+  phone.$(".explain").click();
+  await until(() => phone.$("#report"));
+  await phone.input("#report", "My chest hurts");
+  phone.button("Send to care team").click();
+  await until(() => phone.button("No"));
+  phone.button("No").click();
+  await until(() => phone.text().includes(CLINICAL_STRINGS.items["pe.symptom_confirm"].after_text.no));
+  assert.equal(phone.$(".emergency"), null);
+  assert.equal(phone.$("#question"), null);
+  const [report, reply] = phone.calls.filter(c => c.body).map(c => c.body);
+  assert.equal(report.possible_red_flag, true);
+  assert.equal(report.text, "My chest hurts");
+  assert.deepEqual(report.matched_terms, ["chest hurts"]);
+  assert.equal(reply.selected_option_id, "no");
+});
+
+test("ordinary answers and logistics questions complete through the DOB flow", async t => {
+  let verified = false;
+  const phone = handset(t, { dial: "0", handler: (path, body) => {
+    if (path.endsWith("verify-dob")) verified = body.dob === "1958-03-14";
+    if (path.endsWith("companion")) return { json: { answer: "Use the main entrance.", discloses_result: false } };
+    return { json: { verified, notice: "status.scan_complete" } };
+  } });
+  await until(() => phone.$("#dob-input"));
+  phone.$(".font-toggle").click();
+  assert.ok(phone.doc.documentElement.classList.contains("large-print"));
+  await phone.input("#dob-input", "1958-03-14");
+  phone.button("Continue").click();
+  await until(() => phone.$("#question"));
+  assert.equal(phone.$("a.inline-phone").getAttribute("href"), "tel:555-0100");
+  await phone.input("#question", "Where is the entrance?");
+  phone.button("Ask a question").click();
+  await until(() => phone.text().includes("Use the main entrance."));
+  phone.doc.querySelectorAll("[type=checkbox]")[5].click();
+  await next();
+  phone.button("Send response").click();
+  await until(() => phone.text().includes(PE_SYMPTOM_CHECK.after_text.none));
+  assert.equal(phone.$(".emergency"), null);
+});
+
+test("a returning patient sees approved instructions and an existing emergency only after verification", async t => {
+  const messages = [
+    { type: "safety_net", visibility: { scope: "all_participants" }, body: { item_id: "sn.emergency_now" } },
+    { type: "answer", body: { item_id: "pe.symptom_check", selected_option_id: "difficulty_breathing" } },
+    { type: "patient_instruction", body: { item_id: "instr.go_to_ed_now", slots: {
+      nearest_er_name: "Lakeside Memorial Emergency Department", nearest_er_address: "250 E Superior St"
+    } } },
+    { type: "status", visibility: { scope: "clinical_only" }, body: { code: "exam_completed" } }
+  ];
+  const phone = handset(t, { profile: "prod", dial: "0", initial: { verified: true, messages, care_team_alerted: true } });
+  await until(() => phone.$(".emergency"));
+  assert.equal(phone.$(".dial").getAttribute("href"), "tel:911");
+  assert.ok(phone.text().includes("250 E Superior St"));
+  assert.ok(!phone.text().includes(CLINICAL_STRINGS.items["status.scan_complete"].text));
+  phone.button(EMS_SUMMARY_CARD.button_label).click();
+  await until(() => phone.$('[data-testid="ems-summary-card"]'));
+  assert.ok(phone.text().includes("Reporting difficulty breathing"));
+  assert.ok(!phone.text().includes("68F"));
+});
