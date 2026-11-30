@@ -1,0 +1,256 @@
+import json
+from datetime import date
+from hashlib import sha256
+from uuid import uuid4
+
+import httpx
+import psycopg
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
+
+from hilum.agents.patient import gateway
+from hilum.agents.patient.app import SESSION_COOKIE, create_app
+from hilum.agents.patient.local import LocalEnrollment
+from hilum.relay import crypto, validator
+
+TOKEN = "patient-link-a"
+LINK = f"/p/v1/link/{TOKEN}"
+DOB = {"dob": "1958-03-14"}
+CHECK = gateway.SYMPTOM_CHECK
+CONFIRM = gateway.CONFIRM
+LIBRARY = gateway.load_question_library()
+
+
+@pytest.fixture(autouse=True)
+def patient_env(monkeypatch):
+    monkeypatch.setenv("APP_PROFILE", "demo")
+    for name in ("RELAY_URL", "HILUM_DB_URL", "DEMO_SAFE_DIAL", "LLM_CHAOS_OFFLINE", "PUBLIC_PATIENT_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def enrollment():
+    return LocalEnrollment(date.fromisoformat(DOB["dob"]), patient_ref="Patient/syn-patient-casea",
+                           accession="SYN-ACC-A001")
+
+
+@pytest.fixture
+def patient():
+    with TestClient(create_app(local_enrollments={TOKEN: enrollment(), "other-link": enrollment()})) as client:
+        yield client
+
+
+def messages(client):
+    return [message["envelope"] for message in client.get(LINK).json()["messages"]]
+
+
+def test_lockout_after_five_wrong_dates_even_if_next_attempt_is_correct(patient):
+    assert patient.get(LINK).json()["authenticated"] is False
+    assert patient.post(LINK + "/answer", json={"item_id": CHECK, "selected_option_id": "chest_pain"}).status_code == 401
+    for _ in range(4):
+        response = patient.post(LINK + "/verify-dob", json={"dob": "1900-01-01"})
+        assert response.status_code == 401
+        assert response.json()["error"]["code"] == "UNAUTHENTICATED"
+    for submitted in ({"dob": "1900-01-01"}, DOB):
+        response = patient.post(LINK + "/verify-dob", json=submitted)
+        assert response.status_code == 423
+        assert response.json() == {"error": {"code": "LOCKED", "message": "Enrollment locked"}}
+        assert "set-cookie" not in response.headers
+
+
+@pytest.mark.parametrize("profile", ["prod", "test", "staging"])
+@pytest.mark.parametrize("setting", ["1", "true"])
+def test_safe_dial_refuses_startup_outside_demo(profile, setting, monkeypatch):
+    monkeypatch.setenv("APP_PROFILE", profile)
+    monkeypatch.setenv("DEMO_SAFE_DIAL", setting)
+    with pytest.raises(RuntimeError, match="DEMO_SAFE_DIAL=1 is forbidden outside APP_PROFILE=demo"):
+        create_app()
+
+
+@pytest.mark.parametrize(("profile", "setting", "href"), [("demo", "1", None), ("prod", "0", "tel:911")])
+def test_health_and_dial_mode(profile, setting, href, monkeypatch):
+    monkeypatch.setenv("APP_PROFILE", profile)
+    monkeypatch.setenv("DEMO_SAFE_DIAL", setting)
+    with TestClient(create_app()) as client:
+        assert client.get("/healthz").json() == {
+            "ok": True, "service": "patient-gateway", "contract_version": "1.1.0",
+            "app_profile": profile, "demo_safe_dial": setting == "1",
+        }
+        link = client.get(LINK).json()
+        assert link["emergency_dial_href"] == href
+        assert link["active_items"] == {CHECK: LIBRARY["items"][CHECK]}
+
+
+@pytest.mark.parametrize(("scheme", "secure"), [("http", False), ("https", True)])
+def test_cookie_scope_flags_and_explicit_token_binding(scheme, secure, monkeypatch):
+    base = f"{scheme}://patient.example"
+    monkeypatch.setenv("PUBLIC_PATIENT_BASE_URL", base)
+    with TestClient(create_app(local_enrollments={TOKEN: enrollment(), "other-link": enrollment()}),
+                    base_url=base) as client:
+        response = client.post(LINK + "/verify-dob", json=DOB)
+        assert response.status_code == 200
+        assert response.json()["discloses_result"] is False
+        attributes = response.headers["set-cookie"].split("; ")
+        assert {"HttpOnly", "SameSite=lax", f"Path={LINK}"} <= set(attributes)
+        assert ("Secure" in attributes) is secure
+        assert response.headers["cache-control"] == "no-store"
+        session = response.cookies.get(SESSION_COOKIE)
+        assert client.get(LINK).json()["authenticated"] is True
+        client.cookies.clear()
+        headers = {"Authorization": f"Bearer {session}"}
+        assert client.get(LINK, headers=headers).json()["authenticated"] is True
+        assert client.get("/p/v1/link/other-link", headers=headers).json()["authenticated"] is False
+        assert client.post("/p/v1/link/other-link/answer", headers=headers,
+                           json={"type": "question", "text": "When should I call?"}).status_code == 401
+
+
+def test_multiselect_retries_record_each_option_and_one_cat1_safety_net(patient):
+    assert patient.post(LINK + "/verify-dob", json=DOB).status_code == 200
+    submission = {"item_id": CHECK, "selected_option_ids": ["chest_pain", "difficulty_breathing", "chest_pain"],
+                  "idempotency_key": "patient-submit-1"}
+    first = patient.post(LINK + "/answer", json=submission)
+    assert first.status_code == 202
+    assert first.json()["emergency"] and first.json()["circuit_breaker_open"]
+    assert first.json()["safety_net"] == LIBRARY["items"][gateway.EMERGENCY]
+    assert first.json()["companion_banner"] == LIBRARY["companion_banners"]["paused_emergency"]
+    assert first.json()["ems_summary_card"]["care_team_alert_receipt"] == "Care team alerted"
+    assert first.json()["ems_summary_card"]["patient_reported_symptoms"] == "Reporting chest pain, difficulty breathing"
+    duplicate = patient.post(LINK + "/answer", json=submission).json()
+    assert len(duplicate["receipts"]) == 2
+    assert all(receipt["duplicate"] for receipt in duplicate["receipts"])
+    row = messages(patient)
+    answers = [message for message in row if message["type"] == "answer"]
+    assert [message["idempotency_key"] for message in answers] == [
+        "patient-submit-1:chest_pain", "patient-submit-1:difficulty_breathing",
+    ]
+    safety, = [message for message in row if message["type"] == "safety_net"]
+    assert safety["body"]["trigger_message_id"] == answers[0]["message_id"]
+    assert safety["body"]["superseded_category"] == 2
+    assert patient.get(LINK).json()["emergency_triggered"] is True
+    for message in row:
+        validator.validate("thread-message", message)
+
+
+@pytest.mark.parametrize("kind", ["question", "symptom_report"])
+def test_free_text_pauses_and_negative_confirm_retains_review(patient, kind):
+    patient.post(LINK + "/verify-dob", json=DOB)
+    response = patient.post(LINK + "/answer", json={"type": kind, "text": "I do NOT have ｃｈｅｓｔ — PAIN."})
+    assert response.status_code == 202
+    result = response.json()
+    assert result["circuit_breaker_open"] is True
+    assert result["emergency"] is False
+    assert result["matched_terms"] == ["chest pain"]
+    assert result["confirm_item"] == LIBRARY["items"][CONFIRM]
+    assert patient.get(LINK).json()["active_items"][CONFIRM] == LIBRARY["items"][CONFIRM]
+    followup = patient.post(LINK + "/answer", json={"item_id": CONFIRM, "selected_option_id": "no"})
+    assert followup.json()["after_text"] == LIBRARY["items"][CONFIRM]["after_text"]["no"]
+    assert followup.json()["keep_clinician_review_timer"] is True
+    assert followup.json()["circuit_breaker_open"] is True
+    assert CONFIRM not in patient.get(LINK).json()["active_items"]
+    assert [message["type"] for message in messages(patient)] == ["symptom_report", "question", "answer"]
+
+
+def test_positive_confirmation_escalates(patient):
+    patient.post(LINK + "/verify-dob", json=DOB)
+    patient.post(LINK + "/answer", json={"type": "question", "text": "Gasping"})
+    result = patient.post(LINK + "/answer", json={"item_id": CONFIRM, "selected_option_id": "yes"}).json()
+    assert result["emergency"] is True
+
+
+def test_chaos_offline_can_clear_without_clearing_an_emergency(patient, monkeypatch):
+    patient.post(LINK + "/verify-dob", json=DOB)
+    monkeypatch.setenv("LLM_CHAOS_OFFLINE", "1")
+    offline = patient.get(LINK).json()
+    assert offline["circuit_breaker_open"] is True
+    assert offline["companion_banner"] == LIBRARY["companion_banners"]["offline"]
+    report = patient.post(LINK + "/answer", json={"type": "symptom_report", "text": "My toe is sore."})
+    assert report.json()["possible_red_flag"] is False
+    assert report.json()["companion_banner"] == LIBRARY["companion_banners"]["offline"]
+    assert messages(patient)[0]["body"] == {"text": "My toe is sore.", "possible_red_flag": False}
+    monkeypatch.setenv("LLM_CHAOS_OFFLINE", "0")
+    assert patient.get(LINK).json()["circuit_breaker_open"] is False
+    assert patient.post(LINK + "/answer", json={"item_id": CHECK, "selected_option_id": "fainting"}).status_code == 202
+    assert patient.get(LINK).json()["circuit_breaker_open"] is True
+
+
+def test_production_relay_adapter_uses_verified_session_and_screened_actions(monkeypatch):
+    thread_id = str(uuid4())
+    enrollment_id = str(uuid4())
+    jwt = crypto.issue_session(Ed25519PrivateKey.generate(), "relay-test", {
+        "side": "patient", "role": "patient", "method": "link+dob", "actor_type": "human",
+        "participant_id": "pat-a", "enrollment_id": enrollment_id, "thread_id": thread_id,
+    })
+    actions = []
+    database = {"opened": False, "offline": True, "writes": 0}
+
+    class SafetyConnection:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def execute(self, query, parameters):
+            if "UPDATE threads" in query:
+                assert parameters == (thread_id,)
+                database["opened"] = True
+                database["writes"] += 1
+            else:
+                assert "FROM enrollments" in query and "llm_chaos_offline" in query
+                eid, tid, participant, token_hash = parameters
+                assert (str(tid), str(eid), participant) == (thread_id, enrollment_id, "pat-a")
+                self.matched = token_hash == sha256(TOKEN.encode()).hexdigest()
+            return self
+
+        async def fetchone(self):
+            return (database["opened"], database["offline"]) if self.matched else None
+
+    async def connect(_dsn, *, connect_timeout):
+        assert connect_timeout == 3
+        return SafetyConnection()
+
+    def relay(request):
+        path = request.url.path
+        if path == "/v1/enrollments/session":
+            assert request.content == b'{"token":"patient-link-a","dob":"1958-03-14"}'
+            return httpx.Response(200, json={"token": jwt, "thread_id": thread_id})
+        assert request.headers["authorization"] == f"Bearer {jwt}"
+        if path == f"/v1/threads/{thread_id}":
+            return httpx.Response(200, json={"thread_id": thread_id, "patient_ref": "Patient/syn-patient-casea",
+                                            "accession": "SYN-ACC-A001"})
+        if path == f"/v1/threads/{thread_id}/messages":
+            assert request.url.params["view"] == "patient"
+            return httpx.Response(200, json={"messages": []})
+        assert path == "/v1/human/actions"
+        action = json.loads(request.content)
+        if action["body"].get("possible_red_flag") or action["body"].get("red_flag"):
+            assert database["opened"], "The shared breaker must open before the relay POST"
+        actions.append(action)
+        return httpx.Response(202, json={"message_id": str(uuid4())})
+
+    monkeypatch.setenv("APP_PROFILE", "prod")
+    monkeypatch.setenv("HILUM_DB_URL", "postgresql:///test")
+    monkeypatch.setattr(psycopg.AsyncConnection, "connect", connect)
+    with TestClient(create_app(relay_transport=httpx.MockTransport(relay))) as client:
+        assert client.post(LINK + "/verify-dob", json=DOB).status_code == 200
+        assert client.get(LINK).json()["companion_banner"] == LIBRARY["companion_banners"]["offline"]
+        assert client.get("/p/v1/link/other-link", headers={
+            "Authorization": f"Bearer {jwt}",
+        }).json()["authenticated"] is False
+        for submission in (
+            {"type": "question", "text": "Do I need a ride?"},
+            {"type": "question", "text": "I am not gasping"},
+            {"type": "symptom_report", "text": "My toe is sore"},
+            {"item_id": CHECK, "selected_option_ids": ["fainting", "racing_heart"], "idempotency_key": "patient-submit-2"},
+        ):
+            assert client.post(LINK + "/answer", json=submission).status_code == 202
+    assert database["writes"] == 2
+
+    assert [action["type"] for action in actions] == ["question", "symptom_report", "symptom_report", "answer", "answer"]
+    assert actions[1]["body"] == {"text": "I am not gasping", "possible_red_flag": True, "matched_terms": ["gasping"]}
+    assert actions[2]["body"] == {"text": "My toe is sore", "possible_red_flag": False}
+    assert [action["idempotency_key"] for action in actions[-2:]] == [
+        "patient-submit-2:fainting", "patient-submit-2:racing_heart",
+    ]
+    assert all(action["thread_id"] == thread_id and action["action"] == "post" and
+               action["visibility"] == {"scope": "all_participants"} for action in actions)

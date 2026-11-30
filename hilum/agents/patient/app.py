@@ -1,0 +1,427 @@
+"""HTTP adapter for the deterministic patient gateway."""
+
+import base64
+import json
+import logging
+import os
+from contextlib import asynccontextmanager
+from datetime import date, datetime
+from threading import Lock
+from typing import Literal
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+import httpx
+import psycopg
+import yaml
+from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from . import gateway
+from .local import LocalStore, PatientError, digest, unauthenticated
+
+LOGGER = logging.getLogger(__name__)
+SESSION_COOKIE = "hilum_patient_session"
+PATIENT_ROLES = {"patient", "patient_proxy", "caregiver"}
+
+
+class VerifyDOB(BaseModel):
+    dob: date
+
+    @field_validator("dob", mode="before")
+    @classmethod
+    def calendar_date(cls, value):
+        if not isinstance(value, str) or len(value) != 10:
+            raise ValueError("Expected YYYY-MM-DD")
+        parsed = date.fromisoformat(value)
+        if value != parsed.isoformat():
+            raise ValueError("Expected YYYY-MM-DD")
+        return parsed
+
+
+class Answer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["answer", "symptom_report", "question"] | None = None
+    item_id: str | None = None
+    selected_option_id: str | None = None
+    selected_option_ids: list[str] | None = Field(default=None, min_length=1, max_length=6)
+    text: str | None = Field(default=None, max_length=10000)
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
+    # Client-side hints from apps/patient OutboxQueue; server-side gateway remains authoritative.
+    red_flag: bool | None = None
+    possible_red_flag: bool | None = None
+    matched_terms: list[str] | None = None
+
+
+class Relay:
+    def __init__(self, base_url, db_url, transport):
+        self.base_url = base_url
+        self.db_url = db_url
+        self.transport = transport
+
+    @asynccontextmanager
+    async def lifespan(self, _app):
+        async with httpx.AsyncClient(
+            base_url=self.base_url or "http://relay:8100", timeout=5, transport=self.transport, trust_env=False,
+        ) as client:
+            self.client = client
+            yield
+
+    async def request(self, method, path, *, session=None, payload=None):
+        if not self.base_url and self.transport is None:
+            raise PatientError(503, "UNAVAILABLE", "Enrollment service unavailable")
+        headers = {"Authorization": f"Bearer {session}"} if session else None
+        try:
+            response = await self.client.request(method, path, headers=headers, json=payload)
+            if response.is_success:
+                return response.json()
+            if response.status_code == 423:
+                raise PatientError(423, "LOCKED", "Enrollment locked")
+            if response.status_code in (401, 403):
+                raise unauthenticated()
+            if response.status_code in (404, 409, 422):
+                error = response.json()["error"]
+                raise PatientError(response.status_code, error["code"], error["message"])
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, UnicodeError) as exc:
+            raise PatientError(503, "UNAVAILABLE", "Care team service unavailable") from exc
+        raise PatientError(503, "UNAVAILABLE", "Care team service unavailable")
+
+    async def redeem(self, token, dob):
+        return await self.request("POST", "/v1/enrollments/session", payload={"token": token, "dob": dob.isoformat()})
+
+    @staticmethod
+    def _claims(session):
+        try:
+            _, payload, _ = session.split(".")
+            claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+            if (
+                claims["side"] == "patient" and claims["method"] == "link+dob"
+                and claims["actor_type"] == "human" and claims["role"] in PATIENT_ROLES
+            ):
+                return UUID(claims["thread_id"]), UUID(claims["enrollment_id"]), claims["participant_id"]
+        except (ValueError, TypeError, KeyError, AttributeError):
+            raise unauthenticated() from None
+        raise unauthenticated()
+
+    async def _binding(self, token, tid, eid, participant):
+        try:
+            async with await psycopg.AsyncConnection.connect(self.db_url, connect_timeout=3) as connection:
+                cursor = await connection.execute(
+                    """SELECT t.circuit_breaker_open,
+                              (SELECT value_json FROM relay_meta WHERE key='llm_chaos_offline')
+                       FROM enrollments e JOIN threads t ON t.thread_id=e.thread_id
+                       WHERE e.enrollment_id=%s AND e.thread_id=%s AND e.party_id=%s
+                         AND e.token_hash=%s AND NOT e.locked AND e.status='active'""",
+                    (eid, tid, participant, digest(token)),
+                )
+                row = await cursor.fetchone()
+        except psycopg.Error as exc:
+            raise PatientError(503, "UNAVAILABLE", "Patient safety state unavailable") from exc
+        if row is None:
+            raise unauthenticated()
+        return row[0], row[1] is True
+
+    async def context(self, token, session):
+        # Relay validates the JWT and consent. The enrollment lookup additionally
+        # binds the verified session to this exact link capability.
+        tid, eid, participant = self._claims(session)
+        thread = await self.request("GET", f"/v1/threads/{tid}", session=session)
+        opened, offline = await self._binding(token, tid, eid, participant) if self.db_url else (False, False)
+        return {**thread, "circuit_breaker_open": opened, "offline": offline}
+
+    async def messages(self, thread_id, session):
+        result = await self.request("GET", f"/v1/threads/{thread_id}/messages?view=patient", session=session)
+        return result["messages"]
+
+    async def open_breaker(self, thread_id):
+        if not self.db_url:
+            return
+        try:
+            async with await psycopg.AsyncConnection.connect(self.db_url, connect_timeout=3) as connection:
+                await connection.execute(
+                    "UPDATE threads SET circuit_breaker_open=true WHERE thread_id=%s AND NOT circuit_breaker_open",
+                    (thread_id,),
+                )
+        except psycopg.Error:
+            LOGGER.warning("Unable to persist patient circuit breaker before submitting to relay", exc_info=False)
+            # The local breaker stays open and the relay still gets a chance to deliver the report.
+
+    async def post(self, thread_id, session, submission):
+        return await self.request("POST", "/v1/human/actions", session=session, payload={
+            "thread_id": thread_id, "action": "post", "type": submission.kind,
+            "visibility": {"scope": "all_participants"}, "body": submission.body,
+            "idempotency_key": submission.key,
+        })
+
+
+def _credential(request):
+    header = request.headers.get("Authorization")
+    if header is not None:
+        scheme, _, token = header.partition(" ")
+        return token if scheme.lower() == "bearer" else None
+    return request.cookies.get(SESSION_COOKIE)
+
+
+def _visible(messages):
+    visible = []
+    for message in messages:
+        envelope = message["envelope"]
+        if (
+            envelope["visibility"]["scope"] == "all_participants"
+            and envelope["type"] not in {"finding", "proposal", "order_draft", "approval_request", "approval"}
+            and envelope["body"].get("discloses_result") is not True
+        ):
+            visible.append({**envelope, "relay_seq": message.get("relay_seq"), "envelope": envelope})
+    return visible
+
+
+def _history(messages):
+    emergency = alerted = confirm = screened = False
+    symptoms = set()
+    reports = set()
+    for message in messages:
+        envelope = message["envelope"]
+        body = envelope["body"]
+        kind = envelope["type"]
+        if envelope["sender"]["role"] in PATIENT_ROLES:
+            if kind == "answer" and body.get("item_id") == gateway.SYMPTOM_CHECK:
+                symptoms.update(body.get("selected_option_ids", []))
+                if body.get("selected_option_id"):
+                    symptoms.add(body["selected_option_id"])
+            if kind == "answer" and body.get("item_id") == gateway.CONFIRM:
+                confirm = False
+            if kind == "symptom_report":
+                alerted = True
+                reports.add(body["text"])
+                if body.get("possible_red_flag"):
+                    screened = confirm = True
+        if kind == "question" and body.get("item_id") == gateway.CONFIRM:
+            screened = confirm = True
+        if kind == "safety_net" and body.get("item_id") == gateway.EMERGENCY:
+            emergency = alerted = True
+    return emergency, alerted, confirm, screened, symptoms, reports
+
+
+def create_app(*, local_enrollments=None, relay_transport=None):
+    profile = os.getenv("APP_PROFILE", "prod")
+    safe_dial = gateway.validate_safe_dial_config(profile, os.getenv("DEMO_SAFE_DIAL", "0"))
+    if local_enrollments is not None and profile not in {"demo", "test"}:
+        raise RuntimeError("Standalone patient enrollments require APP_PROFILE=demo or test")
+    library = gateway.load_question_library()
+    bundle = gateway.load_seed_bundle()
+    institution = yaml.safe_load((gateway.ROOT / "config/institution.yaml").read_text(encoding="utf-8"))
+    timezone = ZoneInfo(institution["timezone"])
+    dial_href = None if safe_dial else f"tel:{institution['emergency_number']}"
+    secure = gateway.cookie_secure_flag(os.getenv("PUBLIC_PATIENT_BASE_URL", ""))
+    relay = Relay(os.getenv("RELAY_URL"), os.getenv("HILUM_DB_URL"), relay_transport)
+    local = LocalStore(local_enrollments, library) if local_enrollments is not None else None
+    bindings = {}
+    opened_threads = set()
+    lock = Lock()
+    app = FastAPI(title="Patient Gateway", version=gateway.VERSION, lifespan=relay.lifespan)
+
+    @app.exception_handler(PatientError)
+    async def patient_error(request, exc):
+        return JSONResponse(status_code=exc.status, content={"error": exc.error})
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request, exc):
+        return JSONResponse(status_code=422, content={"error": {
+            "code": "INVALID_REQUEST", "message": "Invalid patient request",
+        }})
+
+    @app.middleware("http")
+    async def private_link(request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/p/v1/link/"):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    def state(context=None, **overrides):
+        if context:
+            with lock:
+                locally_open = context["thread_id"] in opened_threads
+        else:
+            locally_open = False
+        return gateway.evaluate_circuit_breaker(
+            library,
+            already_open=locally_open or bool(context and context["circuit_breaker_open"]),
+            offline=gateway.enabled(os.getenv("LLM_CHAOS_OFFLINE", "0")) or bool(context and context["offline"]),
+            **overrides,
+        )
+
+    async def get_context(token, session, *, include_messages=True):
+        if not session:
+            raise unauthenticated()
+        if local is not None:
+            context = local.context(token, session)
+        else:
+            if not relay.db_url:
+                with lock:
+                    bound = bindings.get(digest(session))
+                if bound != digest(token):
+                    raise unauthenticated()
+            context = await relay.context(token, session)
+            if include_messages:
+                context["messages"] = await relay.messages(context["thread_id"], session)
+        if include_messages:
+            context["messages"] = _visible(context["messages"])
+        return context
+
+    def card(context, symptoms, reports, alerted):
+        chart = gateway.chart_facts(
+            bundle, context["patient_ref"], context["accession"], datetime.now(timezone).date(),
+            replay_study_day=profile in {"demo", "test"},
+        )
+        return gateway.build_ems_summary_card(
+            chart, symptom_ids=symptoms, symptom_reports=reports, alerted=alerted, library=library,
+        )
+
+    def items(*, emergency=False, confirm=False):
+        active = {gateway.SYMPTOM_CHECK: gateway.get_symptom_check_item(library)}
+        if emergency:
+            active[gateway.EMERGENCY] = gateway.get_emergency_item(library)
+        if confirm:
+            active[gateway.CONFIRM] = gateway.get_confirm_item(library)
+        return active
+
+    def link_fields():
+        return {
+            "discloses_result": False,
+            "demo_safe_dial": safe_dial,
+            "emergency_dial_href": dial_href,
+            "demo_mode": os.getenv("DEMO_MODE", "live"),
+        }
+
+    def is_chaos_offline(context=None):
+        return gateway.enabled(os.getenv("LLM_CHAOS_OFFLINE", "0")) or bool(context and context["offline"])
+
+    @app.get("/healthz")
+    async def health():
+        return {"ok": True, "service": "patient-gateway", "contract_version": gateway.VERSION,
+                "demo_safe_dial": safe_dial, "app_profile": profile}
+
+    @app.get("/p/v1/link/{token}")
+    async def link(token: str, request: Request):
+        try:
+            context = await get_context(token, _credential(request))
+        except PatientError as exc:
+            if exc.status != 401:
+                raise
+            safety = state()
+            return {**link_fields(), "authenticated": False, "verified": False, "active_items": items(),
+                    "chaos_offline": is_chaos_offline(),
+                    "circuit_breaker_open": safety["circuit_breaker_open"],
+                    "companion_banner": safety["companion_banner"]}
+        emergency, alerted, confirm, screened, symptoms, reports = _history(context["messages"])
+        safety = state(context, emergency=emergency, matches=screened)
+        return {
+            **link_fields(), "authenticated": True, "verified": True,
+            "active_items": items(emergency=emergency, confirm=confirm),
+            "chaos_offline": is_chaos_offline(context),
+            "circuit_breaker_open": safety["circuit_breaker_open"], "companion_banner": safety["companion_banner"],
+            "thread_id": context["thread_id"], "messages": context["messages"],
+            "emergency_triggered": emergency, "emergency_now": emergency,
+            "care_team_alerted": alerted, "selected_option_ids": sorted(symptoms),
+            "safety_net": {**gateway.get_emergency_item(library), "item_id": gateway.EMERGENCY} if emergency else None,
+            "ems_summary_card": card(context, symptoms, reports, alerted),
+        }
+
+    @app.post("/p/v1/link/{token}/verify-dob")
+    async def verify_dob(token: str, body: VerifyDOB, response: Response):
+        verified = local.redeem(token, body.dob) if local is not None else await relay.redeem(token, body.dob)
+        session = verified["token"]
+        if local is None and not relay.db_url:
+            with lock:
+                bindings[digest(session)] = digest(token)
+        context = await get_context(token, session)
+        emergency, alerted, confirm, screened, symptoms, reports = _history(context["messages"])
+        safety = state(context, emergency=emergency, matches=screened)
+        response.set_cookie(SESSION_COOKIE, session, path=gateway.cookie_path_for_token(token),
+                            secure=secure, samesite="lax", httponly=True, max_age=3600)
+        return {
+            **link_fields(), "verified": True, "authenticated": True, "thread_id": context["thread_id"],
+            "items": items(emergency=emergency, confirm=confirm),
+            "messages": context["messages"],
+            "chaos_offline": is_chaos_offline(context),
+            "circuit_breaker_open": safety["circuit_breaker_open"], "companion_banner": safety["companion_banner"],
+            "emergency_triggered": emergency, "emergency_now": emergency,
+            "care_team_alerted": alerted, "selected_option_ids": sorted(symptoms),
+            "safety_net": {**gateway.get_emergency_item(library), "item_id": gateway.EMERGENCY} if emergency else None,
+            "ems_summary_card": card(context, symptoms, reports, alerted),
+        }
+
+    @app.post("/p/v1/link/{token}/answer", status_code=202)
+    async def answer(token: str, body: Answer, request: Request):
+        matches = gateway.screen_free_text(body.text, library) if body.text is not None else []
+        session = _credential(request)
+        context = await get_context(token, session, include_messages=False)
+        thread_id = context["thread_id"]
+        try:
+            if body.selected_option_ids is not None and body.selected_option_id is not None:
+                raise ValueError("Use one selection field")
+            selected = body.selected_option_ids or ([body.selected_option_id] if body.selected_option_id is not None else [])
+            submissions = gateway.prepare_submissions(
+                library, kind=body.type, text=body.text, matches=matches, item_id=body.item_id,
+                selected=selected, base_key=body.idempotency_key,
+            )
+        except ValueError as exc:
+            raise PatientError(422, "INVALID_REQUEST", str(exc)) from exc
+
+        red_option = any(submission.body.get("red_flag") for submission in submissions)
+        negative = body.item_id == gateway.CONFIRM and selected == ["no"]
+        if red_option or matches:
+            with lock:
+                opened_threads.add(thread_id)
+            if local is None:
+                await relay.open_breaker(thread_id)
+        receipts = []
+        for submission in submissions:
+            receipt = local.post(token, session, submission) if local is not None else await relay.post(
+                thread_id, session, submission,
+            )
+            receipts.append(receipt)
+
+        if local is not None:
+            messages = local.context(token, session)["messages"]
+        else:
+            try:
+                messages = await relay.messages(thread_id, session)
+            except PatientError as exc:
+                if exc.status != 503:
+                    raise
+                LOGGER.warning("Patient message history unavailable after receipt")
+                messages = []
+        emergency, alerted, confirm, screened, symptoms, reports = _history(_visible(messages))
+        for submission in submissions:
+            if submission.kind == "symptom_report" or submission.body.get("red_flag"):
+                alerted = True
+            if submission.kind == "symptom_report":
+                reports.add(submission.body["text"])
+            if submission.body.get("item_id") == gateway.SYMPTOM_CHECK and submission.kind == "answer":
+                symptoms.add(submission.body["selected_option_id"])
+        emergency = emergency or red_option
+        safety = state(
+            context, emergency=emergency, matches=matches or screened, negative_confirmation=negative,
+        )
+        if body.item_id == gateway.SYMPTOM_CHECK and selected == ["none"]:
+            safety["after_text"] = gateway.get_symptom_check_item(library)["after_text"]["none"]
+        return {
+            **link_fields(), **safety, "ok": True, "receipts": receipts,
+            "emergency": emergency, "emergency_now": emergency,
+            "care_team_alerted": alerted, "selected_option_ids": sorted(symptoms),
+            "chaos_offline": is_chaos_offline(context),
+            "possible_red_flag": bool(matches), "matched_terms": matches,
+            "safety_net": gateway.get_emergency_item(library) if emergency else None,
+            "confirm_item": gateway.get_confirm_item(library) if (matches or confirm) and not emergency else None,
+            "ems_summary_card": card(context, symptoms, reports, alerted),
+        }
+
+    return app
+
+
+app = create_app()
