@@ -1,0 +1,19 @@
+id: critical_pe
+human_signature_required: true
+orders:
+- order_key: pert_consult
+  display: Pulmonary embolism response team consultation
+  resource_type: ServiceRequest
+  system: http://snomed.info/sct
+  code: '308470006'
+  priority: stat
+  status: draft
+  intent: proposal
+- order_key: tte_rv_strain
+  display: Transthoracic echocardiogram for RV strain
+  resource_type: ServiceRequest
+  system: http://loinc.org
+  code: 42148-7
+  priority: stat
+  status: draft
+  intent: proposal

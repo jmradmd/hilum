@@ -1,0 +1,40 @@
+id: pe
+human_signature_required: true
+orders:
+- order_key: cta_pe
+  display: CTA Pulmonary Arteries
+  resource_type: ServiceRequest
+  system: http://loinc.org
+  code: 79077-4
+  priority: stat
+  status: draft
+  intent: proposal
+  cautions:
+  - 'ED handoff: Proposed for clinician review on ED arrival. Review iodinated contrast allergy and premedicate per ED protocol
+    (or consider V/Q alternative).'
+  - Active moderate iodinated contrast allergy on chart (diffuse urticaria, SNOMED 293637006). For emergent ED CTA PE, follow
+    institutional IV emergency contrast-allergy premedication protocol (e.g., IV hydrocortisone/methylprednisolone + diphenhydramine)
+    OR consider V/Q scan alternative before signing.
+  prerequisite_claims:
+  - a-no-anticoagulant
+  - a-egfr
+  - a-contrast-allergy
+  - a-postop-day5
+- order_key: anticoagulation_consult
+  display: Anticoagulation consultation
+  resource_type: ServiceRequest
+  intent: proposal
+  status: draft
+  cautions:
+  - 'HIGH BLEEDING RISK: POD5 total knee arthroplasty. Confirm orthopedic surgical hemostasis and renal function (eGFR) before
+    activating anticoagulation.'
+notes:
+- order_key: contrast_premedication
+  text: Active moderate iodinated contrast allergy on chart (diffuse urticaria, SNOMED 293637006). For emergent ED CTA PE,
+    follow institutional IV emergency contrast-allergy premedication protocol (e.g., IV hydrocortisone/methylprednisolone
+    + diphenhydramine) OR consider V/Q scan alternative before signing.
+instruction:
+  item_id: instr.go_to_ed_now
+  slots_from: pre_resolved_nearest_er
+  requires_separate_human_approval: true
+  requires_ack_if_safety_net_fired: true

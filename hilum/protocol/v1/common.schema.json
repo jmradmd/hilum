@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.openpacs.example/hilum/v1/common.schema.json",
+  "$defs": {
+    "contract_version": {
+      "const": "1.1.0"
+    },
+    "role_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{1,47}$"
+    },
+    "actor_type": {
+      "enum": [
+        "human",
+        "agent",
+        "system"
+      ]
+    },
+    "category": {
+      "enum": [
+        1,
+        2,
+        3
+      ]
+    },
+    "gate_type": {
+      "enum": [
+        "order_draft",
+        "patient_instruction",
+        "disclosure",
+        "handoff",
+        "contact_plan"
+      ]
+    },
+    "uuid": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "dicom_uid": {
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]+)+$",
+      "maxLength": 64
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{16,128}$"
+    },
+    "sender": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "participant_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actor_type": {
+          "$ref": "#/$defs/actor_type"
+        },
+        "role": {
+          "$ref": "#/$defs/role_id"
+        }
+      },
+      "required": [
+        "participant_id",
+        "actor_type",
+        "role"
+      ]
+    },
+    "authn": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "issuer": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subject_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "auth_time": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "method": {
+          "enum": [
+            "oidc",
+            "dev_jwt",
+            "smart_pkce",
+            "link+dob"
+          ]
+        }
+      },
+      "required": [
+        "issuer",
+        "subject_sha256",
+        "auth_time",
+        "method"
+      ]
+    },
+    "visibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "enum": [
+            "clinical_only",
+            "all_participants"
+          ]
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/role_id"
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        }
+      },
+      "required": [
+        "scope"
+      ]
+    },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "alg": {
+          "const": "EdDSA"
+        },
+        "kid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "jws": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+\\.\\.[A-Za-z0-9_-]+$"
+        }
+      },
+      "required": [
+        "alg",
+        "kid",
+        "jws"
+      ]
+    }
+  }
+}

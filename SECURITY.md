@@ -2,17 +2,13 @@
 
 ## Supported Versions
 
-OpenPACS `v0.1.0` accepts security reports against the latest commit on `main`.
-Include the commit revision, affected service (`postgres`, `orthanc`, or `viewer`),
-and minimal reproduction steps using the bundled synthetic phantom dataset.
+OpenPACS + Hilum v0.1.0 / v0.2.0 accept security reports. Include the affected
+version, commit revision, service and minimal steps using synthetic data.
 
 ## Reporting a Vulnerability
 
-Report security issues privately to the repository maintainers rather than opening a
-public issue. Replace this placeholder contact with your team's private security inbox
-before publishing:
-
-- `security@example.invalid`
+Report vulnerabilities privately through
+[GitHub Security Advisories](https://github.com/jmradmd/hilum/security/advisories/new).
 
 Never attach real patient data, protected health information (PHI), or real credentials
 to a vulnerability report.

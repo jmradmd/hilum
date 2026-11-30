@@ -1,0 +1,153 @@
+{
+  "contract_version": "1.1.0",
+  "registry_version": "2.0.0-nparty",
+  "roles": [
+    {
+      "role": "relay",
+      "description": "Enforces message, consent and escalation policies.",
+      "side": "system",
+      "human_actor_allowed": false,
+      "agent_actor_allowed": false,
+      "may_approve": [],
+      "may_acknowledge": false,
+      "fhir_resource_types": []
+    },
+    {
+      "role": "radiologist",
+      "description": "Communicates imaging findings and records readback.",
+      "side": "clinical",
+      "human_actor_allowed": true,
+      "agent_actor_allowed": true,
+      "may_approve": [
+        "patient_instruction",
+        "disclosure",
+        "handoff"
+      ],
+      "may_acknowledge": false,
+      "fhir_resource_types": [
+        "Practitioner",
+        "PractitionerRole"
+      ]
+    },
+    {
+      "role": "ordering_provider",
+      "description": "Receives findings and authorizes clinical actions.",
+      "side": "clinical",
+      "human_actor_allowed": true,
+      "agent_actor_allowed": true,
+      "may_approve": [
+        "order_draft",
+        "patient_instruction",
+        "disclosure",
+        "handoff",
+        "contact_plan"
+      ],
+      "may_acknowledge": true,
+      "fhir_resource_types": [
+        "Practitioner",
+        "PractitionerRole"
+      ]
+    },
+    {
+      "role": "covering_provider",
+      "description": "Accepts accountability on behalf of the ordering clinician.",
+      "side": "clinical",
+      "human_actor_allowed": true,
+      "agent_actor_allowed": true,
+      "may_approve": [
+        "order_draft",
+        "patient_instruction",
+        "disclosure",
+        "handoff",
+        "contact_plan"
+      ],
+      "may_acknowledge": true,
+      "fhir_resource_types": [
+        "Practitioner",
+        "PractitionerRole"
+      ]
+    },
+    {
+      "role": "department_on_call",
+      "description": "Routes escalation to the accountable on-call service.",
+      "side": "clinical",
+      "human_actor_allowed": true,
+      "agent_actor_allowed": true,
+      "may_approve": [
+        "handoff",
+        "contact_plan"
+      ],
+      "may_acknowledge": true,
+      "fhir_resource_types": [
+        "PractitionerRole",
+        "CareTeam"
+      ]
+    },
+    {
+      "role": "care_navigator",
+      "description": "Coordinates follow-up, scheduling and barriers to care.",
+      "side": "clinical",
+      "human_actor_allowed": true,
+      "agent_actor_allowed": true,
+      "may_approve": [
+        "handoff"
+      ],
+      "may_acknowledge": false,
+      "fhir_resource_types": [
+        "PractitionerRole",
+        "CareTeam"
+      ]
+    },
+    {
+      "role": "technologist",
+      "description": "Coordinates imaging preparation and exam milestones.",
+      "side": "clinical",
+      "human_actor_allowed": true,
+      "agent_actor_allowed": true,
+      "may_approve": [
+        "handoff"
+      ],
+      "may_acknowledge": false,
+      "fhir_resource_types": [
+        "Practitioner",
+        "PractitionerRole"
+      ]
+    },
+    {
+      "role": "patient",
+      "description": "Reports symptoms and responds to care-team instructions.",
+      "side": "patient",
+      "human_actor_allowed": true,
+      "agent_actor_allowed": false,
+      "may_approve": [],
+      "may_acknowledge": false,
+      "fhir_resource_types": [
+        "Patient"
+      ]
+    },
+    {
+      "role": "patient_proxy",
+      "description": "Acts under delegated patient consent.",
+      "side": "patient",
+      "human_actor_allowed": true,
+      "agent_actor_allowed": false,
+      "may_approve": [],
+      "may_acknowledge": false,
+      "fhir_resource_types": [
+        "RelatedPerson"
+      ]
+    },
+    {
+      "role": "caregiver",
+      "description": "Assists the patient within granted consent.",
+      "side": "patient",
+      "human_actor_allowed": true,
+      "agent_actor_allowed": false,
+      "may_approve": [],
+      "may_acknowledge": false,
+      "fhir_resource_types": [
+        "RelatedPerson"
+      ]
+    }
+  ]
+}

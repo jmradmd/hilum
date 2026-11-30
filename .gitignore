@@ -14,3 +14,15 @@ __pycache__/
 
 # OS metadata
 .DS_Store
+
+.orchestration/
+.cache/
+.siim-reseed-receipt.json
+*.sqlite
+*.sqlite3
+*.sqlite*
+node_modules/
+dist/
+!openpacs/viewer/dist/
+playwright-report/
+test-results/

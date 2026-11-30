@@ -1,0 +1,707 @@
+{
+  "contract_version": "1.1.0",
+  "seed_derivation": "TEST ONLY: SHA-256 of ASCII kid, all 32 bytes. Never trust these published fixture keys.",
+  "vectors": [
+    {
+      "id": "vector-1",
+      "description": "Cat 2 outpatient finding with a human-reviewed draft.",
+      "valid": true,
+      "public_jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "kid": "TEST_ONLY_VECTOR_KEY_1",
+        "x": "UGK-pcCsJa0tD4xQLUqhkW4IdUfrIjhxt3SZomiteus"
+      },
+      "private_jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "kid": "TEST_ONLY_VECTOR_KEY_1",
+        "x": "UGK-pcCsJa0tD4xQLUqhkW4IdUfrIjhxt3SZomiteus",
+        "d": "Ua79eZ4H7cdBWEf5_OikPYXd9bjtRlT_lV0jfSAYVak"
+      },
+      "private_seed_hex": "51aefd799e07edc7415847f9fce8a43d85ddf5b8ed4654ff955d237d201855a9",
+      "unsigned_envelope": {
+        "contract_version": "1.1.0",
+        "message_id": "9deb880b-43bd-46f4-a5a0-afb130aed71b",
+        "thread_id": "178f13ed-f91b-4156-a03c-f2413ba6e064",
+        "type": "finding",
+        "sender": {
+          "participant_id": "synthetic-radiologist-human",
+          "role": "radiologist",
+          "actor_type": "human"
+        },
+        "authn": {
+          "issuer": "urn:hilum:synthetic-issuer",
+          "subject_sha256": "51aefd799e07edc7415847f9fce8a43d85ddf5b8ed4654ff955d237d201855a9",
+          "auth_time": "2026-11-17T14:00:01Z",
+          "method": "dev_jwt"
+        },
+        "visibility": {
+          "scope": "clinical_only"
+        },
+        "idempotency_key": "test:0000000000001",
+        "created_at": "2026-11-17T14:00:01Z",
+        "sequence": 1,
+        "nonce": "IGl-hELy5tYmiz1PkY346A",
+        "body": {
+          "category": 2,
+          "summary": "Acute right popliteal vein DVT on outpatient compression ultrasound.",
+          "accession": "SYN-ACC-A001",
+          "study_instance_uid": "2.25.10001",
+          "key_image": {
+            "sop_instance_uid": "2.25.10001001",
+            "series_instance_uid": "2.25.1000100",
+            "frame": 1
+          }
+        },
+        "provenance": {
+          "kind": "agent_draft",
+          "source_message_id": "2dcce884-07e5-454b-8367-55d31df159a2"
+        },
+        "ack": {
+          "required": true,
+          "accountable_roles": [
+            "ordering_provider",
+            "covering_provider"
+          ],
+          "timer": {
+            "source": "escalation_policy_category",
+            "id": "2"
+          }
+        }
+      },
+      "canonical_jcs_utf8": "{\"ack\":{\"accountable_roles\":[\"ordering_provider\",\"covering_provider\"],\"required\":true,\"timer\":{\"id\":\"2\",\"source\":\"escalation_policy_category\"}},\"authn\":{\"auth_time\":\"2026-11-17T14:00:01Z\",\"issuer\":\"urn:hilum:synthetic-issuer\",\"method\":\"dev_jwt\",\"subject_sha256\":\"51aefd799e07edc7415847f9fce8a43d85ddf5b8ed4654ff955d237d201855a9\"},\"body\":{\"accession\":\"SYN-ACC-A001\",\"category\":2,\"key_image\":{\"frame\":1,\"series_instance_uid\":\"2.25.1000100\",\"sop_instance_uid\":\"2.25.10001001\"},\"study_instance_uid\":\"2.25.10001\",\"summary\":\"Acute right popliteal vein DVT on outpatient compression ultrasound.\"},\"contract_version\":\"1.1.0\",\"created_at\":\"2026-11-17T14:00:01Z\",\"idempotency_key\":\"test:0000000000001\",\"message_id\":\"9deb880b-43bd-46f4-a5a0-afb130aed71b\",\"nonce\":\"IGl-hELy5tYmiz1PkY346A\",\"provenance\":{\"kind\":\"agent_draft\",\"source_message_id\":\"2dcce884-07e5-454b-8367-55d31df159a2\"},\"sender\":{\"actor_type\":\"human\",\"participant_id\":\"synthetic-radiologist-human\",\"role\":\"radiologist\"},\"sequence\":1,\"thread_id\":\"178f13ed-f91b-4156-a03c-f2413ba6e064\",\"type\":\"finding\",\"visibility\":{\"scope\":\"clinical_only\"}}",
+      "canonical_jcs_sha256": "56a43e37a96d92921a89c50bfc52ceee0aa472065fb941b6ca644c2ea991e866",
+      "protected_header": {
+        "alg": "EdDSA",
+        "kid": "TEST_ONLY_VECTOR_KEY_1"
+      },
+      "signing_input_ascii": "eyJhbGciOiJFZERTQSIsImtpZCI6IlRFU1RfT05MWV9WRUNUT1JfS0VZXzEifQ.eyJhY2siOnsiYWNjb3VudGFibGVfcm9sZXMiOlsib3JkZXJpbmdfcHJvdmlkZXIiLCJjb3ZlcmluZ19wcm92aWRlciJdLCJyZXF1aXJlZCI6dHJ1ZSwidGltZXIiOnsiaWQiOiIyIiwic291cmNlIjoiZXNjYWxhdGlvbl9wb2xpY3lfY2F0ZWdvcnkifX0sImF1dGhuIjp7ImF1dGhfdGltZSI6IjIwMjYtMTEtMTdUMTQ6MDA6MDFaIiwiaXNzdWVyIjoidXJuOmhpbHVtOnN5bnRoZXRpYy1pc3N1ZXIiLCJtZXRob2QiOiJkZXZfand0Iiwic3ViamVjdF9zaGEyNTYiOiI1MWFlZmQ3OTllMDdlZGM3NDE1ODQ3ZjlmY2U4YTQzZDg1ZGRmNWI4ZWQ0NjU0ZmY5NTVkMjM3ZDIwMTg1NWE5In0sImJvZHkiOnsiYWNjZXNzaW9uIjoiU1lOLUFDQy1BMDAxIiwiY2F0ZWdvcnkiOjIsImtleV9pbWFnZSI6eyJmcmFtZSI6MSwic2VyaWVzX2luc3RhbmNlX3VpZCI6IjIuMjUuMTAwMDEwMCIsInNvcF9pbnN0YW5jZV91aWQiOiIyLjI1LjEwMDAxMDAxIn0sInN0dWR5X2luc3RhbmNlX3VpZCI6IjIuMjUuMTAwMDEiLCJzdW1tYXJ5IjoiQWN1dGUgcmlnaHQgcG9wbGl0ZWFsIHZlaW4gRFZUIG9uIG91dHBhdGllbnQgY29tcHJlc3Npb24gdWx0cmFzb3VuZC4ifSwiY29udHJhY3RfdmVyc2lvbiI6IjEuMS4wIiwiY3JlYXRlZF9hdCI6IjIwMjYtMTEtMTdUMTQ6MDA6MDFaIiwiaWRlbXBvdGVuY3lfa2V5IjoidGVzdDowMDAwMDAwMDAwMDAxIiwibWVzc2FnZV9pZCI6IjlkZWI4ODBiLTQzYmQtNDZmNC1hNWEwLWFmYjEzMGFlZDcxYiIsIm5vbmNlIjoiSUdsLWhFTHk1dFltaXoxUGtZMzQ2QSIsInByb3ZlbmFuY2UiOnsia2luZCI6ImFnZW50X2RyYWZ0Iiwic291cmNlX21lc3NhZ2VfaWQiOiIyZGNjZTg4NC0wN2U1LTQ1NGItODM2Ny01NWQzMWRmMTU5YTIifSwic2VuZGVyIjp7ImFjdG9yX3R5cGUiOiJodW1hbiIsInBhcnRpY2lwYW50X2lkIjoic3ludGhldGljLXJhZGlvbG9naXN0LWh1bWFuIiwicm9sZSI6InJhZGlvbG9naXN0In0sInNlcXVlbmNlIjoxLCJ0aHJlYWRfaWQiOiIxNzhmMTNlZC1mOTFiLTQxNTYtYTAzYy1mMjQxM2JhNmUwNjQiLCJ0eXBlIjoiZmluZGluZyIsInZpc2liaWxpdHkiOnsic2NvcGUiOiJjbGluaWNhbF9vbmx5In19",
+      "signed_envelope": {
+        "contract_version": "1.1.0",
+        "message_id": "9deb880b-43bd-46f4-a5a0-afb130aed71b",
+        "thread_id": "178f13ed-f91b-4156-a03c-f2413ba6e064",
+        "type": "finding",
+        "sender": {
+          "participant_id": "synthetic-radiologist-human",
+          "role": "radiologist",
+          "actor_type": "human"
+        },
+        "authn": {
+          "issuer": "urn:hilum:synthetic-issuer",
+          "subject_sha256": "51aefd799e07edc7415847f9fce8a43d85ddf5b8ed4654ff955d237d201855a9",
+          "auth_time": "2026-11-17T14:00:01Z",
+          "method": "dev_jwt"
+        },
+        "visibility": {
+          "scope": "clinical_only"
+        },
+        "idempotency_key": "test:0000000000001",
+        "created_at": "2026-11-17T14:00:01Z",
+        "sequence": 1,
+        "nonce": "IGl-hELy5tYmiz1PkY346A",
+        "body": {
+          "category": 2,
+          "summary": "Acute right popliteal vein DVT on outpatient compression ultrasound.",
+          "accession": "SYN-ACC-A001",
+          "study_instance_uid": "2.25.10001",
+          "key_image": {
+            "sop_instance_uid": "2.25.10001001",
+            "series_instance_uid": "2.25.1000100",
+            "frame": 1
+          }
+        },
+        "provenance": {
+          "kind": "agent_draft",
+          "source_message_id": "2dcce884-07e5-454b-8367-55d31df159a2"
+        },
+        "ack": {
+          "required": true,
+          "accountable_roles": [
+            "ordering_provider",
+            "covering_provider"
+          ],
+          "timer": {
+            "source": "escalation_policy_category",
+            "id": "2"
+          }
+        },
+        "signature": {
+          "alg": "EdDSA",
+          "kid": "TEST_ONLY_VECTOR_KEY_1",
+          "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6IlRFU1RfT05MWV9WRUNUT1JfS0VZXzEifQ..TN-RpfX9lQE1K2b2kLMQIE2F1kDMswhXQi0sPZrgMqpdaX0YRzm_C9bQjjtFUbAjsaYoNufx5KGRQaxtVgxCAA"
+        }
+      }
+    },
+    {
+      "id": "vector-2",
+      "description": "Provider delegates the imaging question to radiology.",
+      "valid": true,
+      "public_jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "kid": "TEST_ONLY_VECTOR_KEY_2",
+        "x": "8SFnlwCGCfn6wv_xH6-7nJ_0a7G_46hgi4x1JkoFkno"
+      },
+      "private_jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "kid": "TEST_ONLY_VECTOR_KEY_2",
+        "x": "8SFnlwCGCfn6wv_xH6-7nJ_0a7G_46hgi4x1JkoFkno",
+        "d": "rup55lxd5bhFoqLDy6m-KzAAJqKnNuTm6oaUc-FBgvk"
+      },
+      "private_seed_hex": "aeea79e65c5de5b845a2a2c3cba9be2b300026a2a736e4e6ea869473e14182f9",
+      "unsigned_envelope": {
+        "contract_version": "1.1.0",
+        "message_id": "dd1dbcb3-4570-48e7-820a-2d117a37819e",
+        "thread_id": "178f13ed-f91b-4156-a03c-f2413ba6e064",
+        "type": "question",
+        "sender": {
+          "participant_id": "synthetic-ordering_provider-agent",
+          "role": "ordering_provider",
+          "actor_type": "agent"
+        },
+        "authn": {
+          "issuer": "urn:hilum:synthetic-issuer",
+          "subject_sha256": "aeea79e65c5de5b845a2a2c3cba9be2b300026a2a736e4e6ea869473e14182f9",
+          "auth_time": "2026-11-17T14:00:02Z",
+          "method": "dev_jwt"
+        },
+        "visibility": {
+          "scope": "clinical_only"
+        },
+        "idempotency_key": "tr:746a81b90a243f60db84d4949f91d620:9deb880b-43bd-46",
+        "created_at": "2026-11-17T14:00:02Z",
+        "sequence": 1,
+        "nonce": "h6ggXeHRQFu77akZxqisJg",
+        "body": {
+          "text": "Which ultrasound clip confirms the DVT?",
+          "client_request_id": "synthetic-imaging-001"
+        },
+        "in_reply_to": "9deb880b-43bd-46f4-a5a0-afb130aed71b"
+      },
+      "canonical_jcs_utf8": "{\"authn\":{\"auth_time\":\"2026-11-17T14:00:02Z\",\"issuer\":\"urn:hilum:synthetic-issuer\",\"method\":\"dev_jwt\",\"subject_sha256\":\"aeea79e65c5de5b845a2a2c3cba9be2b300026a2a736e4e6ea869473e14182f9\"},\"body\":{\"client_request_id\":\"synthetic-imaging-001\",\"text\":\"Which ultrasound clip confirms the DVT?\"},\"contract_version\":\"1.1.0\",\"created_at\":\"2026-11-17T14:00:02Z\",\"idempotency_key\":\"tr:746a81b90a243f60db84d4949f91d620:9deb880b-43bd-46\",\"in_reply_to\":\"9deb880b-43bd-46f4-a5a0-afb130aed71b\",\"message_id\":\"dd1dbcb3-4570-48e7-820a-2d117a37819e\",\"nonce\":\"h6ggXeHRQFu77akZxqisJg\",\"sender\":{\"actor_type\":\"agent\",\"participant_id\":\"synthetic-ordering_provider-agent\",\"role\":\"ordering_provider\"},\"sequence\":1,\"thread_id\":\"178f13ed-f91b-4156-a03c-f2413ba6e064\",\"type\":\"question\",\"visibility\":{\"scope\":\"clinical_only\"}}",
+      "canonical_jcs_sha256": "b34a0d062a623b1bc7b863edbce3753fdbb922ff7f3019bc608d88934d490111",
+      "protected_header": {
+        "alg": "EdDSA",
+        "kid": "TEST_ONLY_VECTOR_KEY_2"
+      },
+      "signing_input_ascii": "eyJhbGciOiJFZERTQSIsImtpZCI6IlRFU1RfT05MWV9WRUNUT1JfS0VZXzIifQ.eyJhdXRobiI6eyJhdXRoX3RpbWUiOiIyMDI2LTExLTE3VDE0OjAwOjAyWiIsImlzc3VlciI6InVybjpoaWx1bTpzeW50aGV0aWMtaXNzdWVyIiwibWV0aG9kIjoiZGV2X2p3dCIsInN1YmplY3Rfc2hhMjU2IjoiYWVlYTc5ZTY1YzVkZTViODQ1YTJhMmMzY2JhOWJlMmIzMDAwMjZhMmE3MzZlNGU2ZWE4Njk0NzNlMTQxODJmOSJ9LCJib2R5Ijp7ImNsaWVudF9yZXF1ZXN0X2lkIjoic3ludGhldGljLWltYWdpbmctMDAxIiwidGV4dCI6IldoaWNoIHVsdHJhc291bmQgY2xpcCBjb25maXJtcyB0aGUgRFZUPyJ9LCJjb250cmFjdF92ZXJzaW9uIjoiMS4xLjAiLCJjcmVhdGVkX2F0IjoiMjAyNi0xMS0xN1QxNDowMDowMloiLCJpZGVtcG90ZW5jeV9rZXkiOiJ0cjo3NDZhODFiOTBhMjQzZjYwZGI4NGQ0OTQ5ZjkxZDYyMDo5ZGViODgwYi00M2JkLTQ2IiwiaW5fcmVwbHlfdG8iOiI5ZGViODgwYi00M2JkLTQ2ZjQtYTVhMC1hZmIxMzBhZWQ3MWIiLCJtZXNzYWdlX2lkIjoiZGQxZGJjYjMtNDU3MC00OGU3LTgyMGEtMmQxMTdhMzc4MTllIiwibm9uY2UiOiJoNmdnWGVIUlFGdTc3YWtaeHFpc0pnIiwic2VuZGVyIjp7ImFjdG9yX3R5cGUiOiJhZ2VudCIsInBhcnRpY2lwYW50X2lkIjoic3ludGhldGljLW9yZGVyaW5nX3Byb3ZpZGVyLWFnZW50Iiwicm9sZSI6Im9yZGVyaW5nX3Byb3ZpZGVyIn0sInNlcXVlbmNlIjoxLCJ0aHJlYWRfaWQiOiIxNzhmMTNlZC1mOTFiLTQxNTYtYTAzYy1mMjQxM2JhNmUwNjQiLCJ0eXBlIjoicXVlc3Rpb24iLCJ2aXNpYmlsaXR5Ijp7InNjb3BlIjoiY2xpbmljYWxfb25seSJ9fQ",
+      "signed_envelope": {
+        "contract_version": "1.1.0",
+        "message_id": "dd1dbcb3-4570-48e7-820a-2d117a37819e",
+        "thread_id": "178f13ed-f91b-4156-a03c-f2413ba6e064",
+        "type": "question",
+        "sender": {
+          "participant_id": "synthetic-ordering_provider-agent",
+          "role": "ordering_provider",
+          "actor_type": "agent"
+        },
+        "authn": {
+          "issuer": "urn:hilum:synthetic-issuer",
+          "subject_sha256": "aeea79e65c5de5b845a2a2c3cba9be2b300026a2a736e4e6ea869473e14182f9",
+          "auth_time": "2026-11-17T14:00:02Z",
+          "method": "dev_jwt"
+        },
+        "visibility": {
+          "scope": "clinical_only"
+        },
+        "idempotency_key": "tr:746a81b90a243f60db84d4949f91d620:9deb880b-43bd-46",
+        "created_at": "2026-11-17T14:00:02Z",
+        "sequence": 1,
+        "nonce": "h6ggXeHRQFu77akZxqisJg",
+        "body": {
+          "text": "Which ultrasound clip confirms the DVT?",
+          "client_request_id": "synthetic-imaging-001"
+        },
+        "in_reply_to": "9deb880b-43bd-46f4-a5a0-afb130aed71b",
+        "signature": {
+          "alg": "EdDSA",
+          "kid": "TEST_ONLY_VECTOR_KEY_2",
+          "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6IlRFU1RfT05MWV9WRUNUT1JfS0VZXzIifQ..UK5xQ_kUCzNB77MZBpeEYCz3TfPiMUAQQtp_VLy0TTEQWne-en7Z15mHjGv4HiBqtL5ozpDE1oU-lSnMItZeDw"
+        }
+      },
+      "trace_hashes": [
+        "f7e2090ccd2322763ef760e21530790199aa7517db0690ff7de7159bf64e4abb"
+      ],
+      "trigger_id": "9deb880b-43bd-46f4-a5a0-afb130aed71b"
+    },
+    {
+      "id": "vector-3",
+      "description": "Radiologist cites the signed finding in reply to the provider.",
+      "valid": true,
+      "public_jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "kid": "TEST_ONLY_VECTOR_KEY_3",
+        "x": "sk2k3vdN1TuT49lQGNxWUBIxeSuEQi1TM605YlngJOA"
+      },
+      "private_jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "kid": "TEST_ONLY_VECTOR_KEY_3",
+        "x": "sk2k3vdN1TuT49lQGNxWUBIxeSuEQi1TM605YlngJOA",
+        "d": "T6g3O_BhyKYRC60Z7e9m9dB1gKAib7ysvargiVb36ps"
+      },
+      "private_seed_hex": "4fa8373bf061c8a6110bad19edef66f5d07580a0226fbcacbdaae08956f7ea9b",
+      "unsigned_envelope": {
+        "contract_version": "1.1.0",
+        "message_id": "037346d4-9407-48e2-9ca6-40c33c46a4da",
+        "thread_id": "178f13ed-f91b-4156-a03c-f2413ba6e064",
+        "type": "answer",
+        "sender": {
+          "participant_id": "synthetic-radiologist-agent",
+          "role": "radiologist",
+          "actor_type": "agent"
+        },
+        "authn": {
+          "issuer": "urn:hilum:synthetic-issuer",
+          "subject_sha256": "4fa8373bf061c8a6110bad19edef66f5d07580a0226fbcacbdaae08956f7ea9b",
+          "auth_time": "2026-11-17T14:00:03Z",
+          "method": "dev_jwt"
+        },
+        "visibility": {
+          "scope": "clinical_only"
+        },
+        "idempotency_key": "tr:3a9fbfeee265d190efd65090490c6dfa:dd1dbcb3-4570-48",
+        "created_at": "2026-11-17T14:00:03Z",
+        "sequence": 1,
+        "nonce": "X6liHeG8QlLNlJP4btHJ-A",
+        "body": {
+          "answered_by": "agent_proposed",
+          "text": "The signed finding identifies right popliteal compression clip 2.25.10001001, frame 1.",
+          "context_items": [
+            {
+              "fhir_refs": [
+                "ImagingStudy/syn-us-a001"
+              ],
+              "imaging_refs": [
+                {
+                  "sop_instance_uid": "2.25.10001001",
+                  "series_instance_uid": "2.25.1000100",
+                  "frame": 1
+                }
+              ]
+            }
+          ]
+        },
+        "in_reply_to": "dd1dbcb3-4570-48e7-820a-2d117a37819e"
+      },
+      "canonical_jcs_utf8": "{\"authn\":{\"auth_time\":\"2026-11-17T14:00:03Z\",\"issuer\":\"urn:hilum:synthetic-issuer\",\"method\":\"dev_jwt\",\"subject_sha256\":\"4fa8373bf061c8a6110bad19edef66f5d07580a0226fbcacbdaae08956f7ea9b\"},\"body\":{\"answered_by\":\"agent_proposed\",\"context_items\":[{\"fhir_refs\":[\"ImagingStudy/syn-us-a001\"],\"imaging_refs\":[{\"frame\":1,\"series_instance_uid\":\"2.25.1000100\",\"sop_instance_uid\":\"2.25.10001001\"}]}],\"text\":\"The signed finding identifies right popliteal compression clip 2.25.10001001, frame 1.\"},\"contract_version\":\"1.1.0\",\"created_at\":\"2026-11-17T14:00:03Z\",\"idempotency_key\":\"tr:3a9fbfeee265d190efd65090490c6dfa:dd1dbcb3-4570-48\",\"in_reply_to\":\"dd1dbcb3-4570-48e7-820a-2d117a37819e\",\"message_id\":\"037346d4-9407-48e2-9ca6-40c33c46a4da\",\"nonce\":\"X6liHeG8QlLNlJP4btHJ-A\",\"sender\":{\"actor_type\":\"agent\",\"participant_id\":\"synthetic-radiologist-agent\",\"role\":\"radiologist\"},\"sequence\":1,\"thread_id\":\"178f13ed-f91b-4156-a03c-f2413ba6e064\",\"type\":\"answer\",\"visibility\":{\"scope\":\"clinical_only\"}}",
+      "canonical_jcs_sha256": "91d505b2856b4d8ba3047d89c0cb2b17b5315b2bfa612e753904eba049d6177a",
+      "protected_header": {
+        "alg": "EdDSA",
+        "kid": "TEST_ONLY_VECTOR_KEY_3"
+      },
+      "signing_input_ascii": "eyJhbGciOiJFZERTQSIsImtpZCI6IlRFU1RfT05MWV9WRUNUT1JfS0VZXzMifQ.eyJhdXRobiI6eyJhdXRoX3RpbWUiOiIyMDI2LTExLTE3VDE0OjAwOjAzWiIsImlzc3VlciI6InVybjpoaWx1bTpzeW50aGV0aWMtaXNzdWVyIiwibWV0aG9kIjoiZGV2X2p3dCIsInN1YmplY3Rfc2hhMjU2IjoiNGZhODM3M2JmMDYxYzhhNjExMGJhZDE5ZWRlZjY2ZjVkMDc1ODBhMDIyNmZiY2FjYmRhYWUwODk1NmY3ZWE5YiJ9LCJib2R5Ijp7ImFuc3dlcmVkX2J5IjoiYWdlbnRfcHJvcG9zZWQiLCJjb250ZXh0X2l0ZW1zIjpbeyJmaGlyX3JlZnMiOlsiSW1hZ2luZ1N0dWR5L3N5bi11cy1hMDAxIl0sImltYWdpbmdfcmVmcyI6W3siZnJhbWUiOjEsInNlcmllc19pbnN0YW5jZV91aWQiOiIyLjI1LjEwMDAxMDAiLCJzb3BfaW5zdGFuY2VfdWlkIjoiMi4yNS4xMDAwMTAwMSJ9XX1dLCJ0ZXh0IjoiVGhlIHNpZ25lZCBmaW5kaW5nIGlkZW50aWZpZXMgcmlnaHQgcG9wbGl0ZWFsIGNvbXByZXNzaW9uIGNsaXAgMi4yNS4xMDAwMTAwMSwgZnJhbWUgMS4ifSwiY29udHJhY3RfdmVyc2lvbiI6IjEuMS4wIiwiY3JlYXRlZF9hdCI6IjIwMjYtMTEtMTdUMTQ6MDA6MDNaIiwiaWRlbXBvdGVuY3lfa2V5IjoidHI6M2E5ZmJmZWVlMjY1ZDE5MGVmZDY1MDkwNDkwYzZkZmE6ZGQxZGJjYjMtNDU3MC00OCIsImluX3JlcGx5X3RvIjoiZGQxZGJjYjMtNDU3MC00OGU3LTgyMGEtMmQxMTdhMzc4MTllIiwibWVzc2FnZV9pZCI6IjAzNzM0NmQ0LTk0MDctNDhlMi05Y2E2LTQwYzMzYzQ2YTRkYSIsIm5vbmNlIjoiWDZsaUhlRzhRbExObEpQNGJ0SEotQSIsInNlbmRlciI6eyJhY3Rvcl90eXBlIjoiYWdlbnQiLCJwYXJ0aWNpcGFudF9pZCI6InN5bnRoZXRpYy1yYWRpb2xvZ2lzdC1hZ2VudCIsInJvbGUiOiJyYWRpb2xvZ2lzdCJ9LCJzZXF1ZW5jZSI6MSwidGhyZWFkX2lkIjoiMTc4ZjEzZWQtZjkxYi00MTU2LWEwM2MtZjI0MTNiYTZlMDY0IiwidHlwZSI6ImFuc3dlciIsInZpc2liaWxpdHkiOnsic2NvcGUiOiJjbGluaWNhbF9vbmx5In19",
+      "signed_envelope": {
+        "contract_version": "1.1.0",
+        "message_id": "037346d4-9407-48e2-9ca6-40c33c46a4da",
+        "thread_id": "178f13ed-f91b-4156-a03c-f2413ba6e064",
+        "type": "answer",
+        "sender": {
+          "participant_id": "synthetic-radiologist-agent",
+          "role": "radiologist",
+          "actor_type": "agent"
+        },
+        "authn": {
+          "issuer": "urn:hilum:synthetic-issuer",
+          "subject_sha256": "4fa8373bf061c8a6110bad19edef66f5d07580a0226fbcacbdaae08956f7ea9b",
+          "auth_time": "2026-11-17T14:00:03Z",
+          "method": "dev_jwt"
+        },
+        "visibility": {
+          "scope": "clinical_only"
+        },
+        "idempotency_key": "tr:3a9fbfeee265d190efd65090490c6dfa:dd1dbcb3-4570-48",
+        "created_at": "2026-11-17T14:00:03Z",
+        "sequence": 1,
+        "nonce": "X6liHeG8QlLNlJP4btHJ-A",
+        "body": {
+          "answered_by": "agent_proposed",
+          "text": "The signed finding identifies right popliteal compression clip 2.25.10001001, frame 1.",
+          "context_items": [
+            {
+              "fhir_refs": [
+                "ImagingStudy/syn-us-a001"
+              ],
+              "imaging_refs": [
+                {
+                  "sop_instance_uid": "2.25.10001001",
+                  "series_instance_uid": "2.25.1000100",
+                  "frame": 1
+                }
+              ]
+            }
+          ]
+        },
+        "in_reply_to": "dd1dbcb3-4570-48e7-820a-2d117a37819e",
+        "signature": {
+          "alg": "EdDSA",
+          "kid": "TEST_ONLY_VECTOR_KEY_3",
+          "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6IlRFU1RfT05MWV9WRUNUT1JfS0VZXzMifQ..Xqq0JqBj0aTm6ur3PAL7N7OqWsa70Kff3M_GzK4BGQRPihG_Qo1mGO_r2XEp07x3W3GuaaCxbzCkTJixOta8Cw"
+        }
+      },
+      "trace_hashes": [
+        "f1125fcf62769664613db23226a304c256fa40b324209c655b7df1ea89f05b60"
+      ],
+      "trigger_id": "dd1dbcb3-4570-48e7-820a-2d117a37819e"
+    },
+    {
+      "id": "vector-4",
+      "description": "Gateway-signed patient answer; independent UTF-16 key ordering and binary64 subject fixture.",
+      "valid": true,
+      "public_jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "kid": "TEST_ONLY_VECTOR_KEY_4",
+        "x": "VI0tu9bgPYTIq8bI_yI9t4uJgX_28Wf74jf0AX2-5bY"
+      },
+      "private_jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "kid": "TEST_ONLY_VECTOR_KEY_4",
+        "x": "VI0tu9bgPYTIq8bI_yI9t4uJgX_28Wf74jf0AX2-5bY",
+        "d": "iZx_OZixRYbvCxy1VJWJ-U0IvJ41V8LXFP7dWrn_XCs"
+      },
+      "private_seed_hex": "899c7f3998b14586ef0b1cb5549589f94d08bc9e3557c2d714fedd5ab9ff5c2b",
+      "unsigned_envelope": {
+        "contract_version": "1.1.0",
+        "message_id": "73b26266-9ba2-46ab-898d-240df331c26e",
+        "thread_id": "178f13ed-f91b-4156-a03c-f2413ba6e064",
+        "type": "answer",
+        "sender": {
+          "participant_id": "synthetic-patient-human",
+          "role": "patient",
+          "actor_type": "human"
+        },
+        "authn": {
+          "issuer": "urn:hilum:synthetic-gateway",
+          "subject_sha256": "899c7f3998b14586ef0b1cb5549589f94d08bc9e3557c2d714fedd5ab9ff5c2b",
+          "auth_time": "2026-11-17T14:00:04Z",
+          "method": "link+dob"
+        },
+        "visibility": {
+          "scope": "all_participants"
+        },
+        "idempotency_key": "test:0000000000004",
+        "created_at": "2026-11-17T14:00:04Z",
+        "sequence": 1,
+        "nonce": "7Bs6N76PY3uibT64c-XZ0A",
+        "body": {
+          "item_id": "pe.symptom_check",
+          "selected_option_id": "chest_pain",
+          "red_flag": true
+        }
+      },
+      "canonical_jcs_utf8": "{\"authn\":{\"auth_time\":\"2026-11-17T14:00:04Z\",\"issuer\":\"urn:hilum:synthetic-gateway\",\"method\":\"link+dob\",\"subject_sha256\":\"899c7f3998b14586ef0b1cb5549589f94d08bc9e3557c2d714fedd5ab9ff5c2b\"},\"body\":{\"item_id\":\"pe.symptom_check\",\"red_flag\":true,\"selected_option_id\":\"chest_pain\"},\"contract_version\":\"1.1.0\",\"created_at\":\"2026-11-17T14:00:04Z\",\"idempotency_key\":\"test:0000000000004\",\"message_id\":\"73b26266-9ba2-46ab-898d-240df331c26e\",\"nonce\":\"7Bs6N76PY3uibT64c-XZ0A\",\"sender\":{\"actor_type\":\"human\",\"participant_id\":\"synthetic-patient-human\",\"role\":\"patient\"},\"sequence\":1,\"thread_id\":\"178f13ed-f91b-4156-a03c-f2413ba6e064\",\"type\":\"answer\",\"visibility\":{\"scope\":\"all_participants\"}}",
+      "canonical_jcs_sha256": "4c93e610407db527e23f38ad794b5ff13423331a7e78419d9f99ae61dccd2c21",
+      "protected_header": {
+        "alg": "EdDSA",
+        "kid": "TEST_ONLY_VECTOR_KEY_4"
+      },
+      "signing_input_ascii": "eyJhbGciOiJFZERTQSIsImtpZCI6IlRFU1RfT05MWV9WRUNUT1JfS0VZXzQifQ.eyJhdXRobiI6eyJhdXRoX3RpbWUiOiIyMDI2LTExLTE3VDE0OjAwOjA0WiIsImlzc3VlciI6InVybjpoaWx1bTpzeW50aGV0aWMtZ2F0ZXdheSIsIm1ldGhvZCI6ImxpbmsrZG9iIiwic3ViamVjdF9zaGEyNTYiOiI4OTljN2YzOTk4YjE0NTg2ZWYwYjFjYjU1NDk1ODlmOTRkMDhiYzllMzU1N2MyZDcxNGZlZGQ1YWI5ZmY1YzJiIn0sImJvZHkiOnsiaXRlbV9pZCI6InBlLnN5bXB0b21fY2hlY2siLCJyZWRfZmxhZyI6dHJ1ZSwic2VsZWN0ZWRfb3B0aW9uX2lkIjoiY2hlc3RfcGFpbiJ9LCJjb250cmFjdF92ZXJzaW9uIjoiMS4xLjAiLCJjcmVhdGVkX2F0IjoiMjAyNi0xMS0xN1QxNDowMDowNFoiLCJpZGVtcG90ZW5jeV9rZXkiOiJ0ZXN0OjAwMDAwMDAwMDAwMDQiLCJtZXNzYWdlX2lkIjoiNzNiMjYyNjYtOWJhMi00NmFiLTg5OGQtMjQwZGYzMzFjMjZlIiwibm9uY2UiOiI3QnM2Tjc2UFkzdWliVDY0Yy1YWjBBIiwic2VuZGVyIjp7ImFjdG9yX3R5cGUiOiJodW1hbiIsInBhcnRpY2lwYW50X2lkIjoic3ludGhldGljLXBhdGllbnQtaHVtYW4iLCJyb2xlIjoicGF0aWVudCJ9LCJzZXF1ZW5jZSI6MSwidGhyZWFkX2lkIjoiMTc4ZjEzZWQtZjkxYi00MTU2LWEwM2MtZjI0MTNiYTZlMDY0IiwidHlwZSI6ImFuc3dlciIsInZpc2liaWxpdHkiOnsic2NvcGUiOiJhbGxfcGFydGljaXBhbnRzIn19",
+      "signed_envelope": {
+        "contract_version": "1.1.0",
+        "message_id": "73b26266-9ba2-46ab-898d-240df331c26e",
+        "thread_id": "178f13ed-f91b-4156-a03c-f2413ba6e064",
+        "type": "answer",
+        "sender": {
+          "participant_id": "synthetic-patient-human",
+          "role": "patient",
+          "actor_type": "human"
+        },
+        "authn": {
+          "issuer": "urn:hilum:synthetic-gateway",
+          "subject_sha256": "899c7f3998b14586ef0b1cb5549589f94d08bc9e3557c2d714fedd5ab9ff5c2b",
+          "auth_time": "2026-11-17T14:00:04Z",
+          "method": "link+dob"
+        },
+        "visibility": {
+          "scope": "all_participants"
+        },
+        "idempotency_key": "test:0000000000004",
+        "created_at": "2026-11-17T14:00:04Z",
+        "sequence": 1,
+        "nonce": "7Bs6N76PY3uibT64c-XZ0A",
+        "body": {
+          "item_id": "pe.symptom_check",
+          "selected_option_id": "chest_pain",
+          "red_flag": true
+        },
+        "signature": {
+          "alg": "EdDSA",
+          "kid": "TEST_ONLY_VECTOR_KEY_4",
+          "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6IlRFU1RfT05MWV9WRUNUT1JfS0VZXzQifQ..7hEIXy1ujR-cFQTNpv7rxX5s-cO1u9CMS6xJa1-m09WD1YgGNg_Twv8F1JLqfQY_zE0gR6cxN6RGZANguoVJCA"
+        }
+      },
+      "subject_object": {
+        "10": 1.0,
+        "2": -0.0,
+        "": "last",
+        "😀": "before U+E000",
+        "é": "é",
+        "é": "decomposed",
+        "numbers": [
+          1e-07,
+          1e-06,
+          1e+20,
+          1e+21,
+          333333333.3333333
+        ],
+        "escape": "line\n\t\""
+      },
+      "expected_subject_hash": "caecf5ef080df98073695570287d6b7cc8b4600dee50b673cfc94cc8b34f1b65"
+    },
+    {
+      "id": "vector-5",
+      "description": "Human approval binds a versioned draft and its contrast-allergy cautions.",
+      "valid": true,
+      "public_jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "kid": "TEST_ONLY_VECTOR_KEY_5",
+        "x": "0h4Tc8JN867BefQPEL3h8CzKhkP7_AkQrtHeFq89haE"
+      },
+      "private_jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "kid": "TEST_ONLY_VECTOR_KEY_5",
+        "x": "0h4Tc8JN867BefQPEL3h8CzKhkP7_AkQrtHeFq89haE",
+        "d": "_G3pIoukvjmk-pFyHt4A_SkoWS_xxN7ppIjWRyuFTJA"
+      },
+      "private_seed_hex": "fc6de9228ba4be39a4fa91721ede00fd2928592ff1c4dee9a488d6472b854c90",
+      "unsigned_envelope": {
+        "contract_version": "1.1.0",
+        "message_id": "6d5efa69-40bf-48a0-8056-f410a9745fbc",
+        "thread_id": "178f13ed-f91b-4156-a03c-f2413ba6e064",
+        "type": "approval",
+        "sender": {
+          "participant_id": "synthetic-ordering_provider-human",
+          "role": "ordering_provider",
+          "actor_type": "human"
+        },
+        "authn": {
+          "issuer": "urn:hilum:synthetic-issuer",
+          "subject_sha256": "fc6de9228ba4be39a4fa91721ede00fd2928592ff1c4dee9a488d6472b854c90",
+          "auth_time": "2026-11-17T14:00:05Z",
+          "method": "dev_jwt"
+        },
+        "visibility": {
+          "scope": "clinical_only"
+        },
+        "idempotency_key": "test:0000000000005",
+        "created_at": "2026-11-17T14:00:05Z",
+        "sequence": 1,
+        "nonce": "w37FDj2ccqaZwfA_V1FMmw",
+        "body": {
+          "gate_type": "order_draft",
+          "target_id": "syn-cta-proposal",
+          "decision": "approved",
+          "subject_hash": "bcfa325b31c3f03ce724e5f8a12b0cf8e7a94c123aa2f46773e9e1a1e9f5ff1f",
+          "fhir_version_ref": "ServiceRequest/syn-cta-proposal/_history/1"
+        }
+      },
+      "canonical_jcs_utf8": "{\"authn\":{\"auth_time\":\"2026-11-17T14:00:05Z\",\"issuer\":\"urn:hilum:synthetic-issuer\",\"method\":\"dev_jwt\",\"subject_sha256\":\"fc6de9228ba4be39a4fa91721ede00fd2928592ff1c4dee9a488d6472b854c90\"},\"body\":{\"decision\":\"approved\",\"fhir_version_ref\":\"ServiceRequest/syn-cta-proposal/_history/1\",\"gate_type\":\"order_draft\",\"subject_hash\":\"bcfa325b31c3f03ce724e5f8a12b0cf8e7a94c123aa2f46773e9e1a1e9f5ff1f\",\"target_id\":\"syn-cta-proposal\"},\"contract_version\":\"1.1.0\",\"created_at\":\"2026-11-17T14:00:05Z\",\"idempotency_key\":\"test:0000000000005\",\"message_id\":\"6d5efa69-40bf-48a0-8056-f410a9745fbc\",\"nonce\":\"w37FDj2ccqaZwfA_V1FMmw\",\"sender\":{\"actor_type\":\"human\",\"participant_id\":\"synthetic-ordering_provider-human\",\"role\":\"ordering_provider\"},\"sequence\":1,\"thread_id\":\"178f13ed-f91b-4156-a03c-f2413ba6e064\",\"type\":\"approval\",\"visibility\":{\"scope\":\"clinical_only\"}}",
+      "canonical_jcs_sha256": "6a70ea0b36b0630c4daf0019d4eab0964a480b47535fb00af88e9c9289c97a00",
+      "protected_header": {
+        "alg": "EdDSA",
+        "kid": "TEST_ONLY_VECTOR_KEY_5"
+      },
+      "signing_input_ascii": "eyJhbGciOiJFZERTQSIsImtpZCI6IlRFU1RfT05MWV9WRUNUT1JfS0VZXzUifQ.eyJhdXRobiI6eyJhdXRoX3RpbWUiOiIyMDI2LTExLTE3VDE0OjAwOjA1WiIsImlzc3VlciI6InVybjpoaWx1bTpzeW50aGV0aWMtaXNzdWVyIiwibWV0aG9kIjoiZGV2X2p3dCIsInN1YmplY3Rfc2hhMjU2IjoiZmM2ZGU5MjI4YmE0YmUzOWE0ZmE5MTcyMWVkZTAwZmQyOTI4NTkyZmYxYzRkZWU5YTQ4OGQ2NDcyYjg1NGM5MCJ9LCJib2R5Ijp7ImRlY2lzaW9uIjoiYXBwcm92ZWQiLCJmaGlyX3ZlcnNpb25fcmVmIjoiU2VydmljZVJlcXVlc3Qvc3luLWN0YS1wcm9wb3NhbC9faGlzdG9yeS8xIiwiZ2F0ZV90eXBlIjoib3JkZXJfZHJhZnQiLCJzdWJqZWN0X2hhc2giOiJiY2ZhMzI1YjMxYzNmMDNjZTcyNGU1ZjhhMTJiMGNmOGU3YTk0YzEyM2FhMmY0Njc3M2U5ZTFhMWU5ZjVmZjFmIiwidGFyZ2V0X2lkIjoic3luLWN0YS1wcm9wb3NhbCJ9LCJjb250cmFjdF92ZXJzaW9uIjoiMS4xLjAiLCJjcmVhdGVkX2F0IjoiMjAyNi0xMS0xN1QxNDowMDowNVoiLCJpZGVtcG90ZW5jeV9rZXkiOiJ0ZXN0OjAwMDAwMDAwMDAwMDUiLCJtZXNzYWdlX2lkIjoiNmQ1ZWZhNjktNDBiZi00OGEwLTgwNTYtZjQxMGE5NzQ1ZmJjIiwibm9uY2UiOiJ3MzdGRGoyY2NxYVp3ZkFfVjFGTW13Iiwic2VuZGVyIjp7ImFjdG9yX3R5cGUiOiJodW1hbiIsInBhcnRpY2lwYW50X2lkIjoic3ludGhldGljLW9yZGVyaW5nX3Byb3ZpZGVyLWh1bWFuIiwicm9sZSI6Im9yZGVyaW5nX3Byb3ZpZGVyIn0sInNlcXVlbmNlIjoxLCJ0aHJlYWRfaWQiOiIxNzhmMTNlZC1mOTFiLTQxNTYtYTAzYy1mMjQxM2JhNmUwNjQiLCJ0eXBlIjoiYXBwcm92YWwiLCJ2aXNpYmlsaXR5Ijp7InNjb3BlIjoiY2xpbmljYWxfb25seSJ9fQ",
+      "signed_envelope": {
+        "contract_version": "1.1.0",
+        "message_id": "6d5efa69-40bf-48a0-8056-f410a9745fbc",
+        "thread_id": "178f13ed-f91b-4156-a03c-f2413ba6e064",
+        "type": "approval",
+        "sender": {
+          "participant_id": "synthetic-ordering_provider-human",
+          "role": "ordering_provider",
+          "actor_type": "human"
+        },
+        "authn": {
+          "issuer": "urn:hilum:synthetic-issuer",
+          "subject_sha256": "fc6de9228ba4be39a4fa91721ede00fd2928592ff1c4dee9a488d6472b854c90",
+          "auth_time": "2026-11-17T14:00:05Z",
+          "method": "dev_jwt"
+        },
+        "visibility": {
+          "scope": "clinical_only"
+        },
+        "idempotency_key": "test:0000000000005",
+        "created_at": "2026-11-17T14:00:05Z",
+        "sequence": 1,
+        "nonce": "w37FDj2ccqaZwfA_V1FMmw",
+        "body": {
+          "gate_type": "order_draft",
+          "target_id": "syn-cta-proposal",
+          "decision": "approved",
+          "subject_hash": "bcfa325b31c3f03ce724e5f8a12b0cf8e7a94c123aa2f46773e9e1a1e9f5ff1f",
+          "fhir_version_ref": "ServiceRequest/syn-cta-proposal/_history/1"
+        },
+        "signature": {
+          "alg": "EdDSA",
+          "kid": "TEST_ONLY_VECTOR_KEY_5",
+          "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6IlRFU1RfT05MWV9WRUNUT1JfS0VZXzUifQ..AWfPWRr8KnFbUFhQNfb4Ky6naIC1dOZga-oCBk4emcuEHhk-AHmkXAtVI9HMrwHb7TCHHXf4k6KpyyMTc5-jDA"
+        }
+      },
+      "subject_object": {
+        "order_key": "cta_pe",
+        "resource_type": "ServiceRequest",
+        "code": "79077-4",
+        "system": "http://loinc.org",
+        "display": "CTA Pulmonary Arteries",
+        "priority": "stat",
+        "intent": "proposal",
+        "status": "draft",
+        "fhir_draft_ref": "ServiceRequest/syn-cta-proposal/_history/1",
+        "cautions": [
+          "ED handoff: Proposed for clinician review on ED arrival. Review iodinated contrast allergy and premedicate per ED protocol (or consider V/Q alternative).",
+          "Active moderate iodinated contrast allergy on chart (diffuse urticaria, SNOMED 293637006). For emergent ED CTA PE, follow institutional IV emergency contrast-allergy premedication protocol (e.g., IV hydrocortisone/methylprednisolone + diphenhydramine) OR consider V/Q scan alternative before signing."
+        ],
+        "prerequisite_claims": [
+          "a-no-anticoagulant",
+          "a-egfr",
+          "a-contrast-allergy",
+          "a-postop-day5"
+        ]
+      },
+      "expected_subject_hash": "bcfa325b31c3f03ce724e5f8a12b0cf8e7a94c123aa2f46773e9e1a1e9f5ff1f"
+    },
+    {
+      "id": "vector-6",
+      "description": "Category changed from 2 to 3 after signing.",
+      "valid": false,
+      "public_jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "kid": "TEST_ONLY_VECTOR_KEY_1",
+        "x": "UGK-pcCsJa0tD4xQLUqhkW4IdUfrIjhxt3SZomiteus"
+      },
+      "private_jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "kid": "TEST_ONLY_VECTOR_KEY_1",
+        "x": "UGK-pcCsJa0tD4xQLUqhkW4IdUfrIjhxt3SZomiteus",
+        "d": "Ua79eZ4H7cdBWEf5_OikPYXd9bjtRlT_lV0jfSAYVak"
+      },
+      "private_seed_hex": "51aefd799e07edc7415847f9fce8a43d85ddf5b8ed4654ff955d237d201855a9",
+      "unsigned_envelope": {
+        "contract_version": "1.1.0",
+        "message_id": "9deb880b-43bd-46f4-a5a0-afb130aed71b",
+        "thread_id": "178f13ed-f91b-4156-a03c-f2413ba6e064",
+        "type": "finding",
+        "sender": {
+          "participant_id": "synthetic-radiologist-human",
+          "role": "radiologist",
+          "actor_type": "human"
+        },
+        "authn": {
+          "issuer": "urn:hilum:synthetic-issuer",
+          "subject_sha256": "51aefd799e07edc7415847f9fce8a43d85ddf5b8ed4654ff955d237d201855a9",
+          "auth_time": "2026-11-17T14:00:01Z",
+          "method": "dev_jwt"
+        },
+        "visibility": {
+          "scope": "clinical_only"
+        },
+        "idempotency_key": "test:0000000000001",
+        "created_at": "2026-11-17T14:00:01Z",
+        "sequence": 1,
+        "nonce": "IGl-hELy5tYmiz1PkY346A",
+        "body": {
+          "category": 3,
+          "summary": "Acute right popliteal vein DVT on outpatient compression ultrasound.",
+          "accession": "SYN-ACC-A001",
+          "study_instance_uid": "2.25.10001",
+          "key_image": {
+            "sop_instance_uid": "2.25.10001001",
+            "series_instance_uid": "2.25.1000100",
+            "frame": 1
+          }
+        },
+        "provenance": {
+          "kind": "agent_draft",
+          "source_message_id": "2dcce884-07e5-454b-8367-55d31df159a2"
+        },
+        "ack": {
+          "required": true,
+          "accountable_roles": [
+            "ordering_provider",
+            "covering_provider"
+          ],
+          "timer": {
+            "source": "escalation_policy_category",
+            "id": "2"
+          }
+        }
+      },
+      "canonical_jcs_utf8": "{\"ack\":{\"accountable_roles\":[\"ordering_provider\",\"covering_provider\"],\"required\":true,\"timer\":{\"id\":\"2\",\"source\":\"escalation_policy_category\"}},\"authn\":{\"auth_time\":\"2026-11-17T14:00:01Z\",\"issuer\":\"urn:hilum:synthetic-issuer\",\"method\":\"dev_jwt\",\"subject_sha256\":\"51aefd799e07edc7415847f9fce8a43d85ddf5b8ed4654ff955d237d201855a9\"},\"body\":{\"accession\":\"SYN-ACC-A001\",\"category\":3,\"key_image\":{\"frame\":1,\"series_instance_uid\":\"2.25.1000100\",\"sop_instance_uid\":\"2.25.10001001\"},\"study_instance_uid\":\"2.25.10001\",\"summary\":\"Acute right popliteal vein DVT on outpatient compression ultrasound.\"},\"contract_version\":\"1.1.0\",\"created_at\":\"2026-11-17T14:00:01Z\",\"idempotency_key\":\"test:0000000000001\",\"message_id\":\"9deb880b-43bd-46f4-a5a0-afb130aed71b\",\"nonce\":\"IGl-hELy5tYmiz1PkY346A\",\"provenance\":{\"kind\":\"agent_draft\",\"source_message_id\":\"2dcce884-07e5-454b-8367-55d31df159a2\"},\"sender\":{\"actor_type\":\"human\",\"participant_id\":\"synthetic-radiologist-human\",\"role\":\"radiologist\"},\"sequence\":1,\"thread_id\":\"178f13ed-f91b-4156-a03c-f2413ba6e064\",\"type\":\"finding\",\"visibility\":{\"scope\":\"clinical_only\"}}",
+      "canonical_jcs_sha256": "7235d5c8d07c9f9085501b62b7dd0db92336f5c16c6b796f2f1d2bc52bf05804",
+      "protected_header": {
+        "alg": "EdDSA",
+        "kid": "TEST_ONLY_VECTOR_KEY_1"
+      },
+      "signing_input_ascii": "eyJhbGciOiJFZERTQSIsImtpZCI6IlRFU1RfT05MWV9WRUNUT1JfS0VZXzEifQ.eyJhY2siOnsiYWNjb3VudGFibGVfcm9sZXMiOlsib3JkZXJpbmdfcHJvdmlkZXIiLCJjb3ZlcmluZ19wcm92aWRlciJdLCJyZXF1aXJlZCI6dHJ1ZSwidGltZXIiOnsiaWQiOiIyIiwic291cmNlIjoiZXNjYWxhdGlvbl9wb2xpY3lfY2F0ZWdvcnkifX0sImF1dGhuIjp7ImF1dGhfdGltZSI6IjIwMjYtMTEtMTdUMTQ6MDA6MDFaIiwiaXNzdWVyIjoidXJuOmhpbHVtOnN5bnRoZXRpYy1pc3N1ZXIiLCJtZXRob2QiOiJkZXZfand0Iiwic3ViamVjdF9zaGEyNTYiOiI1MWFlZmQ3OTllMDdlZGM3NDE1ODQ3ZjlmY2U4YTQzZDg1ZGRmNWI4ZWQ0NjU0ZmY5NTVkMjM3ZDIwMTg1NWE5In0sImJvZHkiOnsiYWNjZXNzaW9uIjoiU1lOLUFDQy1BMDAxIiwiY2F0ZWdvcnkiOjMsImtleV9pbWFnZSI6eyJmcmFtZSI6MSwic2VyaWVzX2luc3RhbmNlX3VpZCI6IjIuMjUuMTAwMDEwMCIsInNvcF9pbnN0YW5jZV91aWQiOiIyLjI1LjEwMDAxMDAxIn0sInN0dWR5X2luc3RhbmNlX3VpZCI6IjIuMjUuMTAwMDEiLCJzdW1tYXJ5IjoiQWN1dGUgcmlnaHQgcG9wbGl0ZWFsIHZlaW4gRFZUIG9uIG91dHBhdGllbnQgY29tcHJlc3Npb24gdWx0cmFzb3VuZC4ifSwiY29udHJhY3RfdmVyc2lvbiI6IjEuMS4wIiwiY3JlYXRlZF9hdCI6IjIwMjYtMTEtMTdUMTQ6MDA6MDFaIiwiaWRlbXBvdGVuY3lfa2V5IjoidGVzdDowMDAwMDAwMDAwMDAxIiwibWVzc2FnZV9pZCI6IjlkZWI4ODBiLTQzYmQtNDZmNC1hNWEwLWFmYjEzMGFlZDcxYiIsIm5vbmNlIjoiSUdsLWhFTHk1dFltaXoxUGtZMzQ2QSIsInByb3ZlbmFuY2UiOnsia2luZCI6ImFnZW50X2RyYWZ0Iiwic291cmNlX21lc3NhZ2VfaWQiOiIyZGNjZTg4NC0wN2U1LTQ1NGItODM2Ny01NWQzMWRmMTU5YTIifSwic2VuZGVyIjp7ImFjdG9yX3R5cGUiOiJodW1hbiIsInBhcnRpY2lwYW50X2lkIjoic3ludGhldGljLXJhZGlvbG9naXN0LWh1bWFuIiwicm9sZSI6InJhZGlvbG9naXN0In0sInNlcXVlbmNlIjoxLCJ0aHJlYWRfaWQiOiIxNzhmMTNlZC1mOTFiLTQxNTYtYTAzYy1mMjQxM2JhNmUwNjQiLCJ0eXBlIjoiZmluZGluZyIsInZpc2liaWxpdHkiOnsic2NvcGUiOiJjbGluaWNhbF9vbmx5In19",
+      "signed_envelope": {
+        "contract_version": "1.1.0",
+        "message_id": "9deb880b-43bd-46f4-a5a0-afb130aed71b",
+        "thread_id": "178f13ed-f91b-4156-a03c-f2413ba6e064",
+        "type": "finding",
+        "sender": {
+          "participant_id": "synthetic-radiologist-human",
+          "role": "radiologist",
+          "actor_type": "human"
+        },
+        "authn": {
+          "issuer": "urn:hilum:synthetic-issuer",
+          "subject_sha256": "51aefd799e07edc7415847f9fce8a43d85ddf5b8ed4654ff955d237d201855a9",
+          "auth_time": "2026-11-17T14:00:01Z",
+          "method": "dev_jwt"
+        },
+        "visibility": {
+          "scope": "clinical_only"
+        },
+        "idempotency_key": "test:0000000000001",
+        "created_at": "2026-11-17T14:00:01Z",
+        "sequence": 1,
+        "nonce": "IGl-hELy5tYmiz1PkY346A",
+        "body": {
+          "category": 3,
+          "summary": "Acute right popliteal vein DVT on outpatient compression ultrasound.",
+          "accession": "SYN-ACC-A001",
+          "study_instance_uid": "2.25.10001",
+          "key_image": {
+            "sop_instance_uid": "2.25.10001001",
+            "series_instance_uid": "2.25.1000100",
+            "frame": 1
+          }
+        },
+        "provenance": {
+          "kind": "agent_draft",
+          "source_message_id": "2dcce884-07e5-454b-8367-55d31df159a2"
+        },
+        "ack": {
+          "required": true,
+          "accountable_roles": [
+            "ordering_provider",
+            "covering_provider"
+          ],
+          "timer": {
+            "source": "escalation_policy_category",
+            "id": "2"
+          }
+        },
+        "signature": {
+          "alg": "EdDSA",
+          "kid": "TEST_ONLY_VECTOR_KEY_1",
+          "jws": "eyJhbGciOiJFZERTQSIsImtpZCI6IlRFU1RfT05MWV9WRUNUT1JfS0VZXzEifQ..TN-RpfX9lQE1K2b2kLMQIE2F1kDMswhXQi0sPZrgMqpdaX0YRzm_C9bQjjtFUbAjsaYoNufx5KGRQaxtVgxCAA"
+        }
+      },
+      "expected_error": {
+        "status": 401,
+        "code": "BAD_SIGNATURE"
+      }
+    }
+  ]
+}

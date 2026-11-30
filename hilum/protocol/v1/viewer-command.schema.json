@@ -1,0 +1,789 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.openpacs.example/hilum/v1/viewer-command.schema.json",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/success"
+    },
+    {
+      "$ref": "#/$defs/failure"
+    }
+  ],
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contract_version": {
+          "$ref": "common.schema.json#/$defs/contract_version"
+        },
+        "protocol": {
+          "const": "openpacs.viewer/1"
+        },
+        "id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "command": {
+          "$ref": "#/$defs/command"
+        },
+        "params": {
+          "$comment": "Each command selects a closed parameter schema."
+        }
+      },
+      "required": [
+        "contract_version",
+        "protocol",
+        "id",
+        "command",
+        "params"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "setWindowPreset"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "preset": {
+                        "enum": [
+                          "liver",
+                          "lung",
+                          "bone",
+                          "soft_tissue",
+                          "pe",
+                          "abdomen",
+                          "mediastinum",
+                          "angio",
+                          "brain",
+                          "stroke",
+                          "subdural",
+                          "default"
+                        ]
+                      },
+                      "viewport_id": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "preset"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "window_width": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "window_center": {
+                        "type": "number"
+                      },
+                      "viewport_id": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "window_width",
+                      "window_center"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "setLayout"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "rows": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4
+                  },
+                  "columns": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4
+                  }
+                },
+                "required": [
+                  "rows",
+                  "columns"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "selectSeries"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "series_instance_uid": {
+                    "$ref": "common.schema.json#/$defs/dicom_uid"
+                  },
+                  "viewport_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "series_instance_uid"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "jumpToSlice"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "slice_index": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "viewport_id": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "slice_index"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "sop_instance_uid": {
+                        "$ref": "common.schema.json#/$defs/dicom_uid"
+                      },
+                      "frame": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "viewport_id": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "sop_instance_uid"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "jumpToWorldPoint"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "world_point": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  },
+                  "frame_of_reference_uid": {
+                    "$ref": "common.schema.json#/$defs/dicom_uid"
+                  },
+                  "viewport_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "all_viewports": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "world_point",
+                  "frame_of_reference_uid"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "openStudy"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "study_instance_uid": {
+                    "$ref": "common.schema.json#/$defs/dicom_uid"
+                  },
+                  "hanging_protocol_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "study_instance_uid"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "openpacs.applyHangingProtocol"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "protocol": {
+                    "$ref": "hanging-protocol.v2.schema.json"
+                  }
+                },
+                "required": [
+                  "protocol"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "openpacs.loadComparison"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "current_study_instance_uid": {
+                    "$ref": "common.schema.json#/$defs/dicom_uid"
+                  },
+                  "prior_study_instance_uid": {
+                    "$ref": "common.schema.json#/$defs/dicom_uid"
+                  },
+                  "layout": {
+                    "const": "side_by_side"
+                  }
+                },
+                "required": [
+                  "current_study_instance_uid",
+                  "prior_study_instance_uid",
+                  "layout"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "openpacs.undo"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "command_id": {
+                    "$ref": "common.schema.json#/$defs/uuid"
+                  }
+                },
+                "required": [
+                  "command_id"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "openpacs.captureHangingProtocol"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "previewHangingProtocol"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "protocol": {
+                    "$ref": "hanging-protocol.v2.schema.json"
+                  }
+                },
+                "required": [
+                  "protocol"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "saveHangingProtocol"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "scope": {
+                    "const": "user"
+                  },
+                  "overwrite": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "name",
+                  "scope",
+                  "overwrite"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "createMeasurement"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "tool": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "world_points": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "minItems": 1
+                  },
+                  "frame_of_reference_uid": {
+                    "$ref": "common.schema.json#/$defs/dicom_uid"
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "tool",
+                  "world_points",
+                  "frame_of_reference_uid"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "getMeasurements"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "openpacs.captureKeyImage"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "viewport_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "include_rendered_png": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "getViewportState"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "viewport_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "command": {
+                "const": "openpacs.reportInsert"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "section": {
+                    "enum": [
+                      "findings",
+                      "impression",
+                      "communication"
+                    ]
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "source_refs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "human_ack_ref": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "section",
+                  "text",
+                  "source_refs"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "success": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "command": {
+          "$ref": "#/$defs/command"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^.+$": {
+              "$ref": "#/$defs/data"
+            }
+          }
+        },
+        "elapsed_ms": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "ok",
+        "command",
+        "result",
+        "elapsed_ms"
+      ]
+    },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "const": false
+        },
+        "command": {
+          "$ref": "#/$defs/command"
+        },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            },
+            "retryable": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message",
+            "retryable"
+          ]
+        }
+      },
+      "required": [
+        "ok",
+        "command",
+        "error"
+      ]
+    },
+    "data": {
+      "oneOf": [
+        {
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "null"
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/data"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^.+$": {
+              "$ref": "#/$defs/data"
+            }
+          }
+        }
+      ]
+    },
+    "command": {
+      "enum": [
+        "setWindowPreset",
+        "setLayout",
+        "selectSeries",
+        "jumpToSlice",
+        "jumpToWorldPoint",
+        "openStudy",
+        "openpacs.applyHangingProtocol",
+        "openpacs.loadComparison",
+        "openpacs.undo",
+        "openpacs.captureHangingProtocol",
+        "previewHangingProtocol",
+        "saveHangingProtocol",
+        "createMeasurement",
+        "getMeasurements",
+        "openpacs.captureKeyImage",
+        "getViewportState",
+        "openpacs.reportInsert"
+      ]
+    }
+  }
+}

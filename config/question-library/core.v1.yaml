@@ -1,0 +1,208 @@
+library_id: hilum.core
+version: 1.1.0
+supported_locales:
+- en
+disabled_locales:
+  es: held_pending_qualified_translator_ruling_6
+items:
+  pe.symptom_check:
+    prompt: 'Select any symptoms you have right now:'
+    allow_multi_select: true
+    options:
+    - id: chest_pain
+      label: Chest pain
+      red_flag: true
+    - id: difficulty_breathing
+      label: Difficulty breathing
+      red_flag: true
+    - id: fainting
+      label: Fainting or feeling like you might pass out
+      red_flag: true
+    - id: coughing_up_blood
+      label: Coughing up blood
+      red_flag: true
+    - id: racing_heart
+      label: Racing heart
+      red_flag: true
+    - id: none
+      label: None of these
+      red_flag: false
+    free_text_link:
+      label: Explain in my own words
+      free_text: true
+      prompt: If this is an emergency, call 911 now. Otherwise, tell us more in your own words. Someone on your care team
+        will read it.
+    after_text:
+      none: Thank you. Your response has been sent to your care team. If you develop chest pain, trouble breathing, fainting,
+        coughing up blood, or a racing heart, call 911 right away.
+    discloses_result: false
+  sn.emergency_now:
+    title: Call 911 now
+    instruction: Call 911 or go to the nearest emergency room. Do not drive yourself. Do not wait for a call back.
+    button_label: Call 911
+    status_sending: Alerting your care team...
+    status_confirmed: Your care team has been alerted.
+    discloses_result: false
+  pe.symptom_confirm:
+    prompt: You mentioned symptoms that could be urgent. Are you having chest pain, trouble breathing, fainting, coughing
+      up blood, or a racing heart right now?
+    options:
+    - id: 'yes'
+      label: Yes, get emergency help
+      red_flag: true
+    - id: 'no'
+      label: 'No'
+      red_flag: false
+    after_text:
+      'no': Thank you. Your response has been sent to your care team. If you develop chest pain, trouble breathing, fainting,
+        coughing up blood, or a racing heart, call 911 right away.
+    discloses_result: false
+  instr.go_for_imaging_now:
+    instruction: 'Your doctor wants you to have a scan today. Please go to {location}. Arrive by: {arrive_by}. If you develop
+      chest pain, trouble breathing, fainting, coughing up blood, or a racing heart on the way, call 911.'
+    discloses_result: false
+  instr.go_to_ed_now:
+    instruction: If you called 911, follow paramedics. Otherwise, your doctor wants you to go to your nearest emergency room
+      ({nearest_er_name}, {nearest_er_address}) now. Do not drive yourself. If you feel worse, call 911.
+    discloses_result: false
+  screen.contrast_allergy:
+    prompt: Have you ever had a bad reaction to X-ray dye (contrast)?
+    options:
+    - id: 'yes'
+      label: 'Yes'
+      flag_clinician: true
+    - id: 'no'
+      label: 'No'
+      flag_clinician: false
+    - id: not_sure
+      label: Not sure
+      flag_clinician: true
+    discloses_result: false
+  status.scan_complete:
+    text: Your scan is done. If you have questions, call 555-0100.
+    discloses_result: false
+  notice.handoff_human:
+    text: A member of your care team will contact you directly. You can also call 555-0100. If this is an emergency, call
+      911.
+    discloses_result: false
+  notice.thread_closed:
+    text: This conversation is closed. Call 555-0100 with questions. If this is an emergency, call 911.
+    discloses_result: false
+free_text_screen:
+  terms:
+  - chest pain
+  - chest hurts
+  - chest pressure
+  - tight chest
+  - chest tight
+  - chest feels tight
+  - chest tightness
+  - can't breathe
+  - cant breathe
+  - cannot breathe
+  - can't catch my breath
+  - short of breath
+  - shortness of breath
+  - shortness of air
+  - trouble breathing
+  - difficulty breathing
+  - hard to breathe
+  - breathless
+  - gasping
+  - coughing blood
+  - coughing up blood
+  - coughed up blood
+  - coughing up red
+  - passed out
+  - pass out
+  - fainted
+  - fainting
+  - feel faint
+  - dizzy
+  - lightheaded
+  - syncope
+  - heart racing
+  - racing heart
+  - palpitations
+  held_es_terms:
+  - dolor en el pecho
+  - dolor de pecho
+  - presión en el pecho
+  - pecho apretado
+  - no puedo respirar
+  - falta de aire
+  - me falta el aire
+  - me ahogo
+  - dificultad para respirar
+  - tos con sangre
+  - me desmayé
+  - desmayo
+  - corazón acelerado
+  normalization:
+  - NFKC
+  - lowercase
+  - strip_apostrophes_and_soft_hyphens
+  - punctuation_to_space
+  - remove_spaces
+  match: substring
+  suppress_negation: false
+  on_match:
+    possible_red_flag: true
+    confirm_item: pe.symptom_confirm
+    open_companion_circuit: true
+  on_negative_confirmation: keep_clinician_review_timer
+ems_summary_card:
+  button_label: Show / Read to 911 Dispatcher
+  discloses_result: false
+  verified_fields:
+  - age_sex
+  - recent_surgery
+  - patient_reported_symptoms
+  - outpatient_imaging_today
+  - care_team_alert_receipt
+  - medication_stop_reason
+  - contrast_allergy
+  require_verified_facts: true
+  include_imaging_results: false
+  field_templates:
+    age_sex: '{age}{sex}'
+    recent_surgery: '{days} days post {procedure}'
+    patient_reported_symptoms: 'Reporting {symptoms}'
+    outpatient_imaging_today: 'Outpatient {exam} today'
+    care_team_alert_receipt: Care team alerted
+    medication_stop_reason: 'Blood thinner stopped POD{day} for {reason}'
+    contrast_allergy: '{severity} iodinated CT contrast allergy'
+companion_banners:
+  paused_emergency: Assistant paused. Follow the emergency instructions above.
+  offline: Assistant offline
+record_match_templates:
+  observation_quantity: '{display}: {value} {unit} on {date} (status {status}).'
+  observation_quantity.above_range_high: '{display}: {value} {unit} on {date} (status {status}), above the recorded reference
+    range high of {high} {high_unit}.'
+  procedure_performed: '{display} performed {date} (status {status}); {days} days before this finding was sent.'
+  medication_order_status: 'Medication order: {display}, status {status}, authored {date}.'
+  allergy_recorded: 'Allergy record: {display}; clinical status {clinical_status}; reaction recorded: {reaction}; recorded
+    {date}.'
+  quoted_field.order_reason: '{display} ordered {date}. Reason on the order: "{reason}"'
+  quoted_field.status_reason: 'Medication order: {display}, status {status} ({date}). Recorded reason: "{status_reason}"'
+  absence_search.anticoagulant: 'No active anticoagulant found on record. Checked: active and on-hold medication orders, active
+    and intended medication statements, in-progress administrations. As of {checked_at}.'
+quoted_field_max_chars: 200
+order_cautions:
+  cta_pe: 'ED handoff: Proposed for clinician review on ED arrival. Review iodinated contrast allergy and premedicate per
+    ED protocol (or consider V/Q alternative).'
+  contrast_premedication: Active moderate iodinated contrast allergy on chart (diffuse urticaria, SNOMED 293637006). For emergent
+    ED CTA PE, follow institutional IV emergency contrast-allergy premedication protocol (e.g., IV hydrocortisone/methylprednisolone
+    + diphenhydramine) OR consider V/Q scan alternative before signing.
+  anticoagulation_consult: 'HIGH BLEEDING RISK: POD5 total knee arthroplasty. Confirm orthopedic surgical hemostasis and renal
+    function (eGFR) before activating anticoagulation.'
+joint_commission_report_template: Category {cat} finding communicated electronically to and acknowledged by {name}, {credential}
+  ({role}), at {time} on {date}; verification {ack_id}.
+judge_presets:
+  Medication: Why was anticoagulation stopped?
+  Imaging: Which ultrasound clip confirms the DVT?
+regulatory_notice: Not FDA-cleared — research and evaluation use.
+synthetic_badge: SYNTHETIC DATA
+replay_badge: REPLAY
+chaos_offline_badge: AI offline — deterministic
+treatment_deferral: That's a clinician decision; here are the relevant facts.

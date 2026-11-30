@@ -1,0 +1,26 @@
+id: adrenal_incidentaloma
+indication: indeterminate right adrenal nodule
+human_signature_required: true
+orders:
+- order_key: adrenal_mri_or_ct_followup
+  display: Adrenal MRI or CT follow-up
+  resource_type: ServiceRequest
+  system: http://loinc.org
+  code: 36813-4
+  status: draft
+  intent: proposal
+  interval: P12M
+- order_key: plasma_metanephrines
+  display: Plasma metanephrines
+  resource_type: ServiceRequest
+  system: http://loinc.org
+  code: 48251-3
+  status: draft
+  intent: proposal
+- order_key: serum_aldosterone
+  display: Serum aldosterone
+  resource_type: ServiceRequest
+  system: http://loinc.org
+  code: 1763-2
+  status: draft
+  intent: proposal

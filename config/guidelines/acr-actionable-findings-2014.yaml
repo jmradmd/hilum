@@ -1,0 +1,66 @@
+id: acr-actionable-findings-2014
+source: Larson PA et al. J Am Coll Radiol 2014;11(6):552–558.
+verification_status: agent-verified vs. primary paper
+use: draft_proposal_only
+missing_required_inputs: needs clinician input
+assigns_category: false
+categories:
+- category: 1
+  label: Communicate within minutes
+  definition: Findings that could lead to death or significant morbidity if not acted on immediately.
+  needs_clinician_confirmation: true
+  closure: acknowledged
+  backup_chain:
+  - ordering_provider
+  - covering_provider
+  - department_on_call
+  demo:
+    ack: PT60S
+    step: PT60S
+    max_level: 2
+    reminder: PT30S
+  prod:
+    ack: PT30M
+    step: PT15M
+    max_level: 3
+    reminder: PT10M
+- category: 2
+  label: Communicate within hours
+  definition: Findings that could lead to death or significant morbidity if not acted on within hours.
+  needs_clinician_confirmation: true
+  closure: acknowledged
+  backup_chain:
+  - ordering_provider
+  - covering_provider
+  - department_on_call
+  demo:
+    ack: PT3M
+    step: PT2M
+    max_level: 2
+    reminder: null
+  prod:
+    ack: PT6H
+    step: PT2H
+    max_level: 2
+    reminder: PT2H
+- category: 3
+  label: Communicate within days
+  definition: Findings that could lead to significant morbidity if not appropriately acted on, but are not immediately life-threatening.
+  needs_clinician_confirmation: true
+  closure: actioned
+  backup_chain:
+  - ordering_provider
+  - - covering_provider
+    - care_navigator
+  demo:
+    ack: PT10M
+    step: PT5M
+    max_level: 1
+    reminder: null
+    action: PT15M
+  prod:
+    ack: P3D
+    step: P2D
+    max_level: 2
+    reminder: P7D
+    action: P90D

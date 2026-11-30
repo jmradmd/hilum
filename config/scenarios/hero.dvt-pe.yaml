@@ -1,0 +1,80 @@
+id: hero.dvt-pe
+case: A
+patient:
+  id: SYNTHETIC-CASEA
+  name: Maribel
+  sex: female
+  age: 68
+  dob: '1958-03-14'
+  mrn: SYN-MRN-000001
+  location: home
+  nearest_er:
+    location_id: er_lakeside_main
+    resolved_from: on_file_home_address
+participants:
+- radiologist
+- ordering_provider
+- patient
+accession: SYN-ACC-A001
+setting: Post-discharge outpatient, home after ultrasound for right calf swelling and pain.
+procedure:
+  display: Right total knee arthroplasty
+  date: '2026-11-12'
+  discharged_pod: 3
+  current_pod: 5
+requisition: Right calf swelling and pain, POD5 s/p right TKA; evaluate for DVT
+study:
+  modality: US
+  dataset: ThrombUS+
+  clip: Right-leg B-mode compression
+finding: Acute right popliteal vein DVT
+category: 2
+medication:
+  display: Enoxaparin 40 mg SC daily
+  rxcui: '854235'
+  started: '2026-11-13'
+  started_pod: 1
+  status: stopped
+  stopped: '2026-11-14'
+  stopped_pod: 2
+  statusReason: Surgical-site hematoma with hemoglobin drop from 12.4 to 9.1 g/dL.
+  restarted: false
+labs:
+  hemoglobin:
+    before: 12.4
+    after: 9.1
+    unit: g/dL
+  egfr:
+    value: 54
+    unit: mL/min/1.73 m2
+  d_dimer:
+    value: 2840
+    unit: ng/mL FEU
+allergy:
+  substance: Iodinated contrast
+  status: active
+  severity: moderate
+  reaction: diffuse urticaria
+  snomed: '293637006'
+  year: 2021
+judge_presets:
+  Medication: Why was anticoagulation stopped?
+  Imaging: Which ultrasound clip confirms the DVT?
+check_in: pe.symptom_check
+red_flag:
+  category: 1
+  item_id: sn.emergency_now
+  supersede_previous_timer: true
+  require_new_accountable_ack: true
+  orderset: pe
+  instruction: instr.go_to_ed_now
+  order: cta_pe
+  separate_human_approvals: true
+followup:
+  accession: SYN-ACC-A002
+  timepoint: subsequent
+  modality: CT
+  display: CTA pulmonary arteries
+  series_candidates:
+    positive: FUMPE PAT013
+    negative: FUMPE PAT024

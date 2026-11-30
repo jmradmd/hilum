@@ -1,0 +1,91 @@
+id: acr-incidental-adrenal-2017
+source: Mayo-Smith WW et al. J Am Coll Radiol 2017;14(8):1038–1044.
+verification_status: agent-verified vs. primary paper
+use: draft_proposal_only
+missing_required_inputs: needs clinician input
+scope:
+  minimum_age: 18
+  asymptomatic: true
+  imaging_unrelated_to_adrenal_pathology: true
+  assess_bilateral_masses_separately: true
+  exclude:
+  - known metastatic disease
+measurement: short axis
+biochemical_evaluation: Consider for most incidental adrenal masses.
+rules:
+- feature: Macroscopic fat
+  criteria: Myelolipoma
+  recommendation: No additional workup or follow-up imaging is needed.
+  review: checked
+  needs_clinician_confirmation: false
+- feature: Non-enhancing
+  criteria: <10 HU change pre/post-contrast (cyst/hemorrhage)
+  recommendation: No additional workup or follow-up imaging is needed.
+  review: checked
+  needs_clinician_confirmation: false
+- feature: Benign calcification
+  criteria: Old hematoma / granulomatous
+  recommendation: No further imaging is needed.
+  review: checked
+  needs_clinician_confirmation: false
+- feature: Lipid-rich CT
+  criteria: Unenhanced ≤10 HU (any size)
+  recommendation: Almost always diagnostic of lipid-rich adenoma; no further imaging is needed.
+  review: checked
+  needs_clinician_confirmation: false
+- feature: Chemical-shift MRI
+  criteria: Opposed-phase signal loss vs. spleen (any size)
+  recommendation: Almost always diagnostic of lipid-rich adenoma; no further imaging is needed.
+  review: checked
+  needs_clinician_confirmation: false
+- feature: Washout CT
+  criteria: 15-min absolute ≥60% or relative ≥40%
+  recommendation: Diagnostic of an adenoma.
+  review: checked
+  needs_clinician_confirmation: false
+- feature: Subcentimeter
+  criteria: Short axis <10 mm (or size <10 mm)
+  recommendation: Need not be pursued.
+  review: checked
+  needs_clinician_confirmation: false
+- feature: 10 to <40 mm, stable
+  criteria: Prior confirms ≥1 year stability
+  recommendation: Very likely benign; no additional imaging.
+  review: confirm
+  needs_clinician_confirmation: true
+- feature: 10 to <40 mm, enlarging, +cancer
+  criteria: Enlarging + cancer history
+  recommendation: Consider PET/CT or biopsy to exclude metastatic disease. (Exclude pheochromocytoma biochemically first.)
+  review: confirm
+  needs_clinician_confirmation: true
+- feature: 10 to <40 mm, enlarging, no cancer
+  criteria: Enlarging + no cancer history
+  recommendation: Biochemical evaluation and, depending on growth rate, surgical resection (without biopsy).
+  review: confirm
+  needs_clinician_confirmation: true
+- feature: 10–20 mm, no prior, no cancer
+  criteria: Unenhanced >10 HU, no prior, no cancer
+  recommendation: Consider dedicated adrenal-protocol CT (washout) or 12-month follow-up CT to confirm benignity.
+  review: confirm
+  needs_clinician_confirmation: true
+- feature: '>20 to <40 mm, no prior, no cancer'
+  criteria: Unenhanced >10 HU, no prior, no cancer
+  recommendation: Dedicated adrenal-protocol CT at identification (or chemical-shift MRI); if still indeterminate, 6–12 month
+    follow-up CT or resection.
+  review: confirm
+  needs_clinician_confirmation: true
+- feature: 10 to <40 mm, no prior, +cancer
+  criteria: Unenhanced >10 HU, cancer history, no mets
+  recommendation: Dedicated adrenal-protocol CT (w/o and w/ IV contrast); with central necrosis, consider biopsy or PET/CT.
+  review: confirm
+  needs_clinician_confirmation: true
+- feature: ≥40 mm, no cancer
+  criteria: Isolated mass ≥40 mm, no benign features
+  recommendation: Surgical resection (without biopsy) is recommended. (Exclude pheochromocytoma biochemically first.)
+  review: confirm
+  needs_clinician_confirmation: true
+- feature: ≥40 mm, +cancer
+  criteria: Oncology patient, mass ≥40 mm
+  recommendation: Proceed with PET/CT or biopsy (presumed metastatic disease).
+  review: confirm
+  needs_clinician_confirmation: true

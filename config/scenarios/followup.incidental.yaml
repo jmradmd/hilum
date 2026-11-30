@@ -1,0 +1,30 @@
+id: followup.incidental
+cases:
+- case: C
+  accession: SYN-ACC-C001
+  category: 3
+  finding: indeterminate right adrenal nodule
+  measurement:
+    axis: short
+    status: pending_zoomed_caliper_review
+  orderset: adrenal_incidentaloma
+  closure: followup_observed
+- case: D
+  accession: SYN-ACC-D002
+  prior_accession: SYN-ACC-D001
+  prior_interval_days: 218
+  modality: MR
+  protocol: liver-mri-multiphasic-prior
+  series:
+  - sequence: T1 FLASH
+    phase: arterial
+    description: T1 FLASH arterial
+  - sequence: T1 FLASH
+    phase: portal
+    description: T1 FLASH portal
+  - sequence: T1 FLASH
+    phase: delayed
+    description: T1 FLASH delayed
+  apply_labels_to:
+  - current
+  - prior

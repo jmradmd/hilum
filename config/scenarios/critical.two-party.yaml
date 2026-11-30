@@ -1,0 +1,14 @@
+id: critical.two-party
+case: B
+accession: SYN-ACC-B001
+category: 1
+participants:
+- radiologist
+- ordering_provider
+visibility: clinical_only
+finding: Bilateral central/saddle-type PE with RV enlargement and strain
+study:
+  modality: CT
+  dataset: FUMPE PAT005
+orderset: critical_pe
+requires_accountable_ack: true

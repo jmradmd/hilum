@@ -1,0 +1,141 @@
+{
+  "id": "urn:openpacs:valueset:anticoagulants|0.2.0",
+  "version": "0.2.0",
+  "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+  "member_verification_date": "2026-11-22",
+  "members": [
+    {
+      "rxcui": "5224",
+      "tty": "IN",
+      "name": "heparin"
+    },
+    {
+      "rxcui": "235473",
+      "tty": "PIN",
+      "name": "heparin, porcine"
+    },
+    {
+      "rxcui": "67108",
+      "tty": "IN",
+      "name": "enoxaparin"
+    },
+    {
+      "rxcui": "67109",
+      "tty": "IN",
+      "name": "dalteparin"
+    },
+    {
+      "rxcui": "69646",
+      "tty": "IN",
+      "name": "tinzaparin"
+    },
+    {
+      "rxcui": "104466",
+      "tty": "PIN",
+      "name": "tinzaparin sodium"
+    },
+    {
+      "rxcui": "321208",
+      "tty": "IN",
+      "name": "fondaparinux"
+    },
+    {
+      "rxcui": "11289",
+      "tty": "IN",
+      "name": "warfarin"
+    },
+    {
+      "rxcui": "1364430",
+      "tty": "IN",
+      "name": "apixaban"
+    },
+    {
+      "rxcui": "1114195",
+      "tty": "IN",
+      "name": "rivaroxaban"
+    },
+    {
+      "rxcui": "1546356",
+      "tty": "IN",
+      "name": "dabigatran"
+    },
+    {
+      "rxcui": "1037042",
+      "tty": "IN",
+      "name": "dabigatran etexilate"
+    },
+    {
+      "rxcui": "1037041",
+      "tty": "PIN",
+      "name": "dabigatran etexilate mesylate"
+    },
+    {
+      "rxcui": "1599538",
+      "tty": "IN",
+      "name": "edoxaban"
+    },
+    {
+      "rxcui": "15202",
+      "tty": "IN",
+      "name": "argatroban"
+    },
+    {
+      "rxcui": "60819",
+      "tty": "IN",
+      "name": "bivalirudin"
+    }
+  ],
+  "scd_sbd_to_ingredient_map": {
+    "854228": "67108",
+    "854235": "67108",
+    "854236": "67108",
+    "855332": "11289",
+    "1037045": "1037042",
+    "1114198": "1114195",
+    "1232082": "1114195",
+    "1232086": "1114195",
+    "1364435": "1364430",
+    "1364441": "1364430",
+    "1364445": "1364430",
+    "1364447": "1364430",
+    "1658717": "5224",
+    "1659195": "5224",
+    "1659197": "5224"
+  },
+  "related_concept_to_ingredient_map": {
+    "1114199": "1114195",
+    "1114200": "1114195",
+    "1364431": "1364430"
+  },
+  "excluded_erroneous_codes": {
+    "69528": "parnaparin"
+  },
+  "non_members": {
+    "1191": {
+      "display": "aspirin"
+    },
+    "8640": {
+      "display": "prednisone"
+    },
+    "32968": {
+      "display": "clopidogrel"
+    },
+    "1361048": {
+      "display": "heparin sodium, porcine 100 units/mL",
+      "require": "documented_catheter_lock_flush",
+      "otherwise": "indeterminate"
+    }
+  },
+  "fail_closed_on_unmapped_product_code": true,
+  "all_pages_required": true,
+  "searched_queries": [
+    "MedicationRequest?patient={patient}&status=active,on-hold",
+    "MedicationStatement?patient={patient}&status=active,intended",
+    "MedicationAdministration?patient={patient}&status=in-progress"
+  ],
+  "product_sources": [
+    "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=cb1c1e7a-c9ca-4a07-8833-e45ce436d287",
+    "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=e62f23c6-89f2-4179-95dc-5732401b3f93",
+    "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=33752f5d-2ca7-45c0-8292-b54742219b97"
+  ]
+}

@@ -1,0 +1,82 @@
+name: Lakeside University Medical Center - Synthetic Demo
+emergency_number: '911'
+institution_phone: 555-0100
+timezone: America/Chicago
+quiet_hours:
+  start: '21:00'
+  end: 07:00
+  bypass_for_emergency: true
+locations:
+- id: imaging_lakeside
+  name: Lakeside Outpatient Imaging Center
+  type: imaging_center
+- id: er_lakeside_main
+  type: emergency_department
+  name: Lakeside Memorial Emergency Department
+  address: 250 E Superior St, Chicago, IL 60611
+accountable_roles:
+- ordering_provider
+- covering_provider
+accountable_credentials:
+- MD
+- DO
+- PA
+- NP
+regulatory_notice: Not FDA-cleared — research and evaluation use.
+synthetic_badge: SYNTHETIC DATA
+patient_phone:
+  safe_dial:
+    allowed_profile: demo
+    intercept_all_tel_links: true
+    reject_outside_demo: true
+    production_safe_dial: false
+  red_flag:
+    render_locally_before_network: true
+    render_budget_ms_exclusive: 10
+    item_id: sn.emergency_now
+    one_answer_per_selected_option: true
+    emergency_gate_per_episode: 1
+    pause_companion: true
+  free_text:
+    screen_all_inputs: true
+    require_ack_for_every_symptom_report: true
+    retain_review_timer_after_negative_confirmation: true
+viewer:
+  ct_window_units: HU
+  ct_window_fields: [width, center]
+  ct_windows:
+    liver: [150, 60]
+    lung: [1500, -600]
+    bone: [2000, 500]
+    soft_tissue: [400, 40]
+    pe: [700, 100]
+    abdomen: [400, 50]
+    mediastinum: [350, 50]
+    angio: [700, 200]
+    brain: [80, 40]
+    stroke: [40, 40]
+    subdural: [200, 80]
+    default: series_default
+  reject_ct_windows_on: [US]
+  hanging_presets:
+    cta-pe:
+      grid: [1, 2]
+      slots: [current_axial_angio, current_coronal_mip]
+      voi: pe
+      missing_mip_fallback: lung
+      scroll_sync: false
+      voi_sync: false
+    abdomen-ct-prior:
+      grid: [1, 2]
+      slots: [current_axial, prior_axial]
+      voi: abdomen
+      prior: most_recent_matching
+      scroll_sync: true
+      voi_sync: when_linked
+    liver-mri-multiphasic-prior:
+      grid: [2, 2]
+      slots: [current_arterial, current_portal, prior_arterial, prior_portal]
+      voi: series_default
+      prior: most_recent_matching
+      scroll_sync: true
+      voi_sync: when_linked

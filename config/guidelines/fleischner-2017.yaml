@@ -1,0 +1,89 @@
+id: fleischner-2017
+source: MacMahon H et al. Radiology 2017;284(1):228–243.
+verification_status: agent-verified vs. primary paper
+use: draft_proposal_only
+missing_required_inputs: needs clinician input
+scope:
+  minimum_age: 35
+  incidental: true
+  exclude:
+  - lung cancer screening
+  - immunocompromised
+  - known primary cancer
+measurement: Average long and short axes, rounded to nearest mm.
+growth_threshold_mm: 2
+rules:
+- composition: Solid
+  multiplicity: Single
+  size: <6 mm
+  low_risk: No routine follow-up.
+  high_risk: Optional CT at 12 months.
+  needs_clinician_confirmation: true
+- composition: Solid
+  multiplicity: Single
+  size: 6–8 mm
+  low_risk: CT at 6–12 months, then consider CT at 18–24 months.
+  high_risk: CT at 6–12 months, then CT at 18–24 months.
+  needs_clinician_confirmation: true
+- composition: Solid
+  multiplicity: Single
+  size: '>8 mm'
+  low_risk: Consider CT at 3 months, PET/CT, or tissue sampling.
+  high_risk: Consider CT at 3 months, PET/CT, or tissue sampling.
+  needs_clinician_confirmation: true
+- composition: Solid
+  multiplicity: Multiple
+  size: <6 mm
+  low_risk: No routine follow-up.
+  high_risk: Optional CT at 12 months.
+  needs_clinician_confirmation: true
+- composition: Solid
+  multiplicity: Multiple
+  size: 6–8 mm
+  low_risk: CT at 3–6 months, then consider CT at 18–24 months.
+  high_risk: CT at 3–6 months, then at 18–24 months.
+  needs_clinician_confirmation: true
+- composition: Solid
+  multiplicity: Multiple
+  size: '>8 mm'
+  low_risk: CT at 3–6 months, then consider CT at 18–24 months.
+  high_risk: CT at 3–6 months, then at 18–24 months.
+  needs_clinician_confirmation: true
+- composition: Ground-glass
+  multiplicity: Single
+  size: <6 mm
+  low_risk: No routine follow-up.
+  high_risk: No routine follow-up.
+  needs_clinician_confirmation: true
+- composition: Ground-glass
+  multiplicity: Single
+  size: ≥6 mm
+  low_risk: CT at 6–12 months to confirm persistence, then CT every 2 years until 5 years.
+  high_risk: CT at 6–12 months to confirm persistence, then CT every 2 years until 5 years.
+  needs_clinician_confirmation: true
+- composition: Part-solid
+  multiplicity: Single
+  size: <6 mm
+  low_risk: No routine follow-up.
+  high_risk: No routine follow-up.
+  needs_clinician_confirmation: true
+- composition: Part-solid
+  multiplicity: Single
+  size: ≥6 mm
+  low_risk: 'CT at 3–6 months to confirm persistence. If unchanged and solid component <6 mm, annual CT for 5 years. (Note:
+    persistent solid component ≥6 mm is highly suspicious.)'
+  high_risk: 'CT at 3–6 months to confirm persistence. If unchanged and solid component <6 mm, annual CT for 5 years. (Note:
+    persistent solid component ≥6 mm is highly suspicious.)'
+  needs_clinician_confirmation: true
+- composition: Subsolid (GGN/part-solid)
+  multiplicity: Multiple
+  size: <6 mm
+  low_risk: CT at 3–6 months. If stable, consider CT at 2 and 4 years.
+  high_risk: CT at 3–6 months. If stable, consider CT at 2 and 4 years.
+  needs_clinician_confirmation: true
+- composition: Subsolid (GGN/part-solid)
+  multiplicity: Multiple
+  size: ≥6 mm
+  low_risk: CT at 3–6 months. Subsequent management based on the most suspicious nodule(s).
+  high_risk: CT at 3–6 months. Subsequent management based on the most suspicious nodule(s).
+  needs_clinician_confirmation: true

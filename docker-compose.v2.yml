@@ -1,0 +1,203 @@
+# SPDX-License-Identifier: Apache-2.0
+# Overlay for the v0.1 PACS. Only model-capable backends receive model credentials.
+x-host: &host
+  extra_hosts: ["host.docker.internal:host-gateway"]
+
+x-mode: &mode
+  APP_PROFILE: ${APP_PROFILE:-demo}
+  DEMO_MODE: ${DEMO_MODE:-live}
+
+x-backend: &backend
+  <<: *mode
+  HILUM_DB_URL: ${HILUM_DB_URL:-postgresql://hilum:${HILUM_DB_PASSWORD:?}@postgres:5432/hilum}
+  RELAY_URL: ${RELAY_URL:-http://relay:8100}
+
+x-ehr: &ehr
+  WINTEHR_FHIR_BASE: ${WINTEHR_FHIR_BASE:-http://host.docker.internal:8888/fhir}
+  WINTEHR_API_BASE: ${WINTEHR_API_BASE:-http://host.docker.internal:8000}
+
+x-agent: &agent
+  <<: *backend
+  AGENT_RUNTIME: ${AGENT_RUNTIME:-native}
+  LIVE_LLM_PROVIDER: ${LIVE_LLM_PROVIDER:-openai}
+  LIVE_LLM_MODEL: ${LIVE_LLM_MODEL:-gpt-6.2-astra}
+  LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-low}
+  LLM_SERVICE_TIER: ${LLM_SERVICE_TIER:-ultrafast}
+  LLM_CHAOS_OFFLINE: ${LLM_CHAOS_OFFLINE:-0}
+  LOCAL_LLM_PROVIDER: ${LOCAL_LLM_PROVIDER:-ollama}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+  LOCAL_LLM_MODEL: ${LOCAL_LLM_MODEL:-qwen2.5:3b}
+  # A synthetic live demo explicitly opts its event provider into egress.
+  OPENPACS_PHI_EGRESS_ALLOW: ${OPENPACS_PHI_EGRESS_ALLOW:-ollama,vllm,mlx}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-${GOOGLE_API_KEY:-}}
+  GOOGLE_API_KEY: ${GOOGLE_API_KEY:-${GEMINI_API_KEY:-}}
+  LLM_BASE_URL: ${LLM_BASE_URL:-}
+
+x-patient: &patient
+  <<: *mode
+  PUBLIC_PATIENT_BASE_URL: ${PUBLIC_PATIENT_BASE_URL:-http://localhost:3200}
+  DEMO_SAFE_DIAL: ${DEMO_SAFE_DIAL:-1}
+
+services:
+  hilum-db-init:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: openpacs
+      PGDATABASE: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      HILUM_DB_PASSWORD: ${HILUM_DB_PASSWORD:?}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        exec psql -X -v ON_ERROR_STOP=1 <<'SQL'
+        \getenv role_password HILUM_DB_PASSWORD
+        SELECT pg_advisory_lock(8100, 1);
+        SELECT format('CREATE ROLE hilum LOGIN PASSWORD %L', :'role_password')
+          WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hilum')\gexec
+        SELECT format('ALTER ROLE hilum LOGIN PASSWORD %L', :'role_password')\gexec
+        SELECT 'CREATE DATABASE hilum OWNER hilum'
+          WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'hilum')\gexec
+        SQL
+
+  viewer:
+    <<: *host
+    environment:
+      RELAY_UPSTREAM: http://relay:8100
+      RAD_AGENT_UPSTREAM: http://radiologist-agent:8110
+      ASR_UPSTREAM: http://asr:8150
+      BRIDGE_UPSTREAM: http://viewer-bridge:8130
+    volumes: !override
+      - ./openpacs/viewer/app-config.js:/usr/share/nginx/html/app-config.js:ro
+      - ./openpacs/viewer/nginx.conf:/etc/nginx/templates/openpacs.conf.template:ro
+      - ./openpacs/viewer/scripts/nginx-entrypoint.sh:/usr/local/bin/openpacs-entrypoint.sh:ro
+      - ./openpacs/viewer/dist:/usr/share/nginx/html/openpacs-ext:ro
+
+  relay:
+    <<: *host
+    build:
+      context: .
+      dockerfile: hilum/relay/Dockerfile
+    environment: *backend
+    ports:
+      - "${OPENPACS_BIND:-127.0.0.1}:8100:8100"
+    depends_on:
+      hilum-db-init:
+        condition: service_completed_successfully
+
+  radiologist-agent:
+    <<: *host
+    build:
+      context: .
+      dockerfile: hilum/agents/radiologist/Dockerfile
+    environment:
+      <<: [*agent, *ehr]
+      ORTHANC_URL: ${ORTHANC_URL:-http://orthanc:8042}
+      ASR_URL: ${ASR_URL:-http://asr:8150}
+    ports:
+      - "${OPENPACS_BIND:-127.0.0.1}:8110:8110"
+    depends_on:
+      hilum-db-init:
+        condition: service_completed_successfully
+
+  provider-agent:
+    <<: *host
+    build:
+      context: .
+      dockerfile: hilum/agents/provider/Dockerfile
+    environment:
+      <<: [*agent, *ehr]
+    ports:
+      - "${OPENPACS_BIND:-127.0.0.1}:8120:8120"
+    depends_on:
+      hilum-db-init:
+        condition: service_completed_successfully
+
+  patient-gateway:
+    <<: *host
+    build:
+      context: .
+      dockerfile: hilum/agents/patient/Dockerfile
+    environment:
+      <<: [*patient, *backend, *ehr]
+      LLM_CHAOS_OFFLINE: ${LLM_CHAOS_OFFLINE:-0}
+    ports:
+      - "${OPENPACS_BIND:-127.0.0.1}:8140:8140"
+    depends_on:
+      hilum-db-init:
+        condition: service_completed_successfully
+
+  asr:
+    <<: *host
+    build:
+      context: .
+      dockerfile: openpacs/asr/Dockerfile
+    environment: *mode
+    ports:
+      - "${OPENPACS_BIND:-127.0.0.1}:8150:8150"
+    volumes:
+      - ./.cache/whisper:/cache/whisper
+
+  clinician-app:
+    <<: *host
+    build:
+      context: .
+      dockerfile: apps/clinician/Dockerfile
+    environment:
+      <<: *mode
+      RELAY_URL: ${RELAY_URL:-http://relay:8100}
+      PUBLIC_PATIENT_BASE_URL: ${PUBLIC_PATIENT_BASE_URL:-http://localhost:3200}
+    ports:
+      - "${OPENPACS_BIND:-127.0.0.1}:3100:3100"
+
+  patient-app:
+    <<: *host
+    build:
+      context: .
+      dockerfile: apps/patient/Dockerfile
+    environment: *patient
+    ports:
+      - "${PATIENT_BIND:-0.0.0.0}:3200:3200"
+
+  viewer-bridge:
+    <<: *host
+    profiles: ["wave2"]
+    build:
+      context: .
+      dockerfile: openpacs/bridge/Dockerfile
+    environment: *mode
+    ports:
+      - "${OPENPACS_BIND:-127.0.0.1}:8130:8130"
+
+  navigator-agent:
+    <<: *host
+    profiles: ["wave2"]
+    build:
+      context: .
+      dockerfile: hilum/agents/navigator/Dockerfile
+    environment: *agent
+    ports:
+      - "${OPENPACS_BIND:-127.0.0.1}:8160:8160"
+
+  adapters-gateway:
+    <<: *host
+    profiles: ["wave2"]
+    build:
+      context: .
+      dockerfile: integrations/adapters/Dockerfile
+    environment:
+      <<: [*backend, *ehr]
+      ORTHANC_URL: ${ORTHANC_URL:-http://orthanc:8042}
+      SIIM_API_KEY: ${SIIM_API_KEY:-}
+      SIIM_FHIR_BASE: ${SIIM_FHIR_BASE:-https://hackathon.siim.org/fhir-r4}
+      SIIM_FHIR_R5_BASE: ${SIIM_FHIR_R5_BASE:-https://hackathon.siim.org/fhir}
+      SIIM_DICOMWEB_BASE: ${SIIM_DICOMWEB_BASE:-https://hackathon.siim.org/dicomweb}
+    ports:
+      - "${OPENPACS_BIND:-127.0.0.1}:8170:8170"
+      - "${OPENPACS_BIND:-127.0.0.1}:2575:2575"

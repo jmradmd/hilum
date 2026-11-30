@@ -1,0 +1,150 @@
+version: 1
+default_policy: internal-locked
+match: longest_path_prefix
+path_policies:
+  frozen:
+  - hilum/protocol/
+  - apps/shared/clinical-strings.ts
+  - LICENSE
+  - SECURITY.md
+  - ownership.yaml
+  internal-locked:
+  - .github/
+  - scripts/
+  - Makefile
+  - docker-compose.yml
+  - docker-compose.v2.yml
+  - deploy/
+  - hilum/relay/
+  - hilum/sdk/
+  - hilum/llm/
+  - hilum/agents/runner.py
+  - hilum/agents/traces.py
+  - hilum/agents/radiologist/
+  - hilum/agents/provider/
+  - hilum/agents/patient/
+  - config/
+  - openpacs/
+  - apps/shared/
+  - apps/clinician/
+  - apps/patient/
+  - integrations/wintehr/
+  - integrations/siim/
+  - integrations/adapters/
+  - tests/
+  - data/
+  external-open:
+  - docs/pitch/
+  - hilum/agents/navigator/
+  - integrations/mira/
+  - integrations/adapters/optional/
+always_blocked_for_external:
+- .github/
+- scripts/
+- ownership.yaml
+- SECURITY.md
+- docker-compose.yml
+- docker-compose.v2.yml
+- Makefile
+claude_banned_globs:
+- '**/tests/**'
+- tests/**
+- hilum/relay/**
+- hilum/agents/radiologist/**
+- hilum/agents/provider/**
+- hilum/agents/patient/**
+- config/**
+- apps/patient/**
+worktrees:
+  wt/w0b-relay:
+    owned_paths:
+    - hilum/relay/
+    - deploy/postgres/
+  wt/w0b-sdk:
+    owned_paths:
+    - hilum/sdk/
+  wt/w0b-llm:
+    owned_paths:
+    - hilum/llm/
+    - hilum/agents/runner.py
+    - hilum/agents/traces.py
+    - .env.example
+  wt/w0b-e2e-replay:
+    owned_paths:
+    - tests/
+    - data/replay/
+    - scripts/
+    - data/seed/
+    - Makefile
+    - .github/workflows/
+    - .gitignore
+    excluded_paths:
+    - scripts/siim_reseed.py
+  wt/w1-agent-rad:
+    owned_paths:
+    - hilum/agents/radiologist/
+  wt/w1-agent-prov:
+    owned_paths:
+    - hilum/agents/provider/
+  wt/w1-agent-pat:
+    owned_paths:
+    - hilum/agents/patient/
+  wt/w1-ohif-ext:
+    owned_paths:
+    - openpacs/extension/
+    - openpacs/viewer/
+  wt/w1-bridge-hp:
+    owned_paths:
+    - openpacs/hanging/
+    - openpacs/asr/
+  wt/w1-app-clin:
+    owned_paths:
+    - apps/shared/
+    - apps/clinician/
+    excluded_paths:
+    - apps/shared/clinical-strings.ts
+  wt/w1-app-pat:
+    owned_paths:
+    - apps/patient/
+  wt/w2-wintehr:
+    owned_paths:
+    - integrations/wintehr/
+    - integrations/adapters/app.py
+    - integrations/adapters/Dockerfile
+    - integrations/adapters/cds_smart.py
+    - docs/evidence/integrations/
+  wt/w2-siim:
+    owned_paths:
+    - integrations/siim/
+    - scripts/siim_reseed.py
+  wt/w2-navigator:
+    owned_paths:
+    - hilum/agents/navigator/
+    - hilum/agents/patient/companion.py
+    - hilum/agents/patient/app.py
+  wt/w2-stretches:
+    owned_paths:
+    - openpacs/bridge/
+    - integrations/adapters/optional/
+    - integrations/mira/
+    - hilum/agents/radiologist/
+    scope_notes:
+      hilum/agents/radiologist/: Export route and sr_export.py only.
+  wt/w2-ux-clin:
+    owned_paths:
+    - apps/clinician/
+    - openpacs/extension/
+    - README.md
+    - docs/assets/
+    - THIRD_PARTY.md
+  wt/w2-pitch:
+    owned_paths:
+    - docs/pitch/
+  wt/w2-replay-sec:
+    owned_paths:
+    - apps/patient/
+    - config/
+    - data/replay/
+    - tests/
+    - scripts/demo.mjs
+    - docs/evidence/argosx-own-endpoints.png

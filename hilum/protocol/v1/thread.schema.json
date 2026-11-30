@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.openpacs.example/hilum/v1/thread.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "contract_version": {
+      "$ref": "common.schema.json#/$defs/contract_version"
+    },
+    "thread_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "accession": {
+      "type": "string",
+      "minLength": 1
+    },
+    "scenario_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "patient_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "category": {
+      "$ref": "common.schema.json#/$defs/category"
+    },
+    "state": {
+      "enum": [
+        "CREATED",
+        "DELIVERED",
+        "OPENED",
+        "ESCALATED",
+        "EXPIRED",
+        "ACKNOWLEDGED",
+        "ACTIONED",
+        "CLOSED"
+      ]
+    },
+    "discloses_result": {
+      "type": "boolean"
+    },
+    "participants": {
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/sender"
+      },
+      "minItems": 1
+    },
+    "open_gates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "gate_type": {
+            "$ref": "common.schema.json#/$defs/gate_type"
+          },
+          "target_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "subject_hash": {
+            "$ref": "common.schema.json#/$defs/sha256"
+          }
+        },
+        "required": [
+          "gate_type",
+          "target_id"
+        ]
+      }
+    },
+    "created_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "updated_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    }
+  },
+  "required": [
+    "contract_version",
+    "thread_id",
+    "accession",
+    "scenario_id",
+    "patient_ref",
+    "category",
+    "state",
+    "discloses_result",
+    "participants",
+    "open_gates",
+    "created_at",
+    "updated_at"
+  ]
+}
