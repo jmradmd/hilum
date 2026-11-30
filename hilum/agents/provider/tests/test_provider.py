@@ -264,3 +264,79 @@ async def test_absence_does_not_use_another_patients_search(world):
     world.resources[TKA]["subject"]["reference"] = "Patient/another"
     bad = await world.client.get(world.path + "/context")
     assert bad.status_code == 503 and "claims" not in bad.json()
+
+
+async def test_general_clinical_question_answers_naturally_without_chart_dump(world):
+    from hilum.agents.provider.ask import classify
+    from hilum.llm import LLMResponse
+
+    assert classify("what is a PE?") == "general"
+    assert classify("What is her D-dimer?") == "chart"
+    assert classify("What did the Doppler sonogram show?") == "imaging"
+
+    class SonnetRouter:
+        mode = "live"
+
+        async def complete(self, req):
+            return LLMResponse(
+                "A pulmonary embolism (PE) is an acute blockage of a pulmonary artery — usually from a DVT.",
+                [],
+                "anthropic",
+                "claude-sonnet-4-6",
+                120,
+                {},
+            )
+
+    world.service.router = SonnetRouter()
+    res = await ask(world, "what is a PE?")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert "pulmonary embolism" in body["answer"].lower()
+    assert "—" not in body["answer"]
+    assert "enoxaparin" not in body["answer"].lower()
+    assert body["cited_refs"] == []
+    assert body["hops"] == 0 and not body["timed_out"]
+    traces = (await world.client.get(world.path + "/traces")).json()["traces"]
+    assert any(t["tool_name"] == "clinical_reference" and t["model"] == "claude-sonnet-4-6" for t in traces)
+
+    await world.service.traces.set_chaos_offline(True)
+    offline_res = (await ask(world, "what is a PE?")).json()
+    assert offline_res["answer"] == DETERMINISTIC_FALLBACK
+    assert offline_res["cited_refs"] == []
+
+
+async def test_chart_question_uses_natural_llm_prose_and_verifies_cited_fhir_refs(world):
+    from hilum.llm import LLMResponse
+
+    class ChartSonnetRouter:
+        mode = "live"
+
+        async def complete(self, req):
+            if req.messages[-1].role != "tool":
+                return LLMResponse("", [ToolCall("c1", "read_chart", {})], "anthropic", "claude-sonnet-4-6", 80, {})
+            return LLMResponse(
+                "Maribel's D-dimer is 2,840 ng/mL FEU (reference below 500 ng/mL FEU).",
+                [],
+                "anthropic",
+                "claude-sonnet-4-6",
+                110,
+                {},
+            )
+
+    world.service.router = ChartSonnetRouter()
+    res = await ask(world, "What is her D-dimer?")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert "2,840 ng/mL FEU" in body["answer"]
+    assert body["cited_refs"] == ["Observation/syn-obs-ddimer"]
+    assert body["hops"] == 0
+    assert len(world.posts) == 1 and world.posts[0]["type"] == "answer"
+    await world.audit()
+
+
+async def test_free_text_imaging_question_auto_routes_to_radiologist_peer(world):
+    res = await ask(world, "What did the Doppler sonogram show?")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["hops"] == 1 and not body["timed_out"]
+    assert "ImagingStudy/syn-img-a001" in body["cited_refs"]

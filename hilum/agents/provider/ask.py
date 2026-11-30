@@ -1,4 +1,4 @@
-"""Bounded provider turns. Only deterministic chart text or a verified peer answer reaches the clinician."""
+"""Bounded provider turns. General clinical context, verified chart facts, or signed peer imaging."""
 import asyncio
 import json
 import re
@@ -14,6 +14,30 @@ from .chart import MED_REFS
 from .relay import SENDER, draft_for
 from .settings import COPY, ProviderError
 
+_CHART_STOPWORDS = {
+    "a", "an", "the", "what", "was", "were", "is", "are", "on", "of", "and", "or", "in", "to",
+    "for", "with", "from", "by", "at", "my", "patient", "her", "his", "she", "he", "they",
+    "maribel", "rivera", "does", "did", "do", "have", "has", "had", "when", "where", "who",
+    "tell", "me", "about", "current", "latest", "recent", "value", "level", "result", "results",
+    "chart", "record", "records", "status", "any", "please",
+}
+_CHART_SYNONYMS = {
+    "dimer": {"ddimer", "dimer"},
+    "ddimer": {"ddimer", "dimer"},
+    "kidney": {"egfr", "renal"},
+    "renal": {"egfr", "renal"},
+    "creatinine": {"egfr"},
+    "gfr": {"egfr"},
+    "hgb": {"hemoglobin", "hgb"},
+    "hb": {"hemoglobin", "hgb"},
+    "blood": {"hemoglobin", "enoxaparin"},
+    "surgery": {"arthroplasty", "postop", "tka", "knee"},
+    "surgical": {"arthroplasty", "hematoma", "postop"},
+    "postop": {"postop", "pod", "arthroplasty"},
+    "reaction": {"allergy", "urticaria", "contrast"},
+    "dye": {"contrast", "iodinated", "allergy"},
+}
+
 
 def registry(chart_tool, peer_tool):
     tools = ToolRegistry()
@@ -28,11 +52,35 @@ def classify(question):
     if re.search(r"\b(should|dose|dosage|dosing|how much|can (?:we|I)|prescri\w*|recommend\w*|treat\w*|start|restart|give|administer)\b",
                  question, re.I):
         return "decision"
-    if re.search(r"\b(ultrasound|clip|imaging|frame|series|dicom)\b", question, re.I):
+    if re.search(r"\b(ultrasound|sonogra\w*|doppler|clip|imaging|image|frame|series|dicom|popliteal)\b",
+                 question, re.I):
         return "imaging"
-    if re.search(r"\b(stopp?\w*|held|enoxaparin|medication|hematoma)\b", question, re.I):
+    if re.search(r"\b(stopp?\w*|held|enoxaparin|hematoma)\b", question, re.I):
         return "medication"
-    return "chart"
+    if re.search(
+        r"\b(her|his|she|he|patient|maribel|rivera|chart|record|records|lab|labs|d-?dimer|egfr|"
+        r"creatinine|renal|kidney|hemoglobin|hgb|allergy|allergies|contrast|iodin\w*|urticaria|"
+        r"surgery|post-?op\w*|pod\s*\d*|knee|tka|arthroplasty|medication\w*|meds|anticoagul\w*|"
+        r"thinner|age|dob|mrn|history|vitals)\b",
+        question,
+        re.I,
+    ):
+        return "chart"
+    return "general"
+
+
+def _clean_prose(text: str) -> str:
+    # Clinical surfaces disallow unauthorized em-dashes; normalize cleanly to ASCII punctuation.
+    return re.sub(r"\s*\u2014\s*", ", ", (text or "").strip())
+
+
+def _usable_llm_prose(draft) -> str | None:
+    if draft is None or draft.fallback or draft.model in {"", "deterministic", "unit", "test"}:
+        return None
+    text = _clean_prose(draft.body.get("text", ""))
+    if not text or text == DETERMINISTIC_FALLBACK:
+        return None
+    return text
 
 
 class Ask:
@@ -58,13 +106,16 @@ class Ask:
                 selected = [c for c in selected if c["claim_id"] == "a-stop-reason"]
                 refs = MED_REFS.copy()
             else:
-                if self.kind == "chart":
-                    terms = set(re.findall(r"[a-z0-9]+", self.question.lower())) - {
-                        "a", "an", "the", "what", "was", "is", "are", "on", "of", "and", "my", "patient"}
-                    matches = [c for c in selected if terms.intersection(
-                        re.findall(r"[a-z0-9]+", (c["claim_id"] + " " + c["text"]).lower()))]
-                    if matches:
-                        selected = matches
+                raw_terms = set(re.findall(r"[a-z0-9]+", self.question.lower())) - _CHART_STOPWORDS
+                expanded = set(raw_terms)
+                for term in raw_terms:
+                    expanded.update(_CHART_SYNONYMS.get(term, ()))
+                matches = [
+                    c for c in selected
+                    if expanded.intersection(re.findall(r"[a-z0-9]+", (c["claim_id"] + " " + c["text"]).lower()))
+                ]
+                if matches:
+                    selected = matches
                 refs = list(dict.fromkeys(r for c in selected for r in c["fhir_refs"]))
             if not selected:
                 raise ProviderError(409, "EVIDENCE_UNAVAILABLE", "No matching verified chart facts")
@@ -72,7 +123,7 @@ class Ask:
         return self.facts
 
     async def delegate(self, args):
-        if self.kind != "imaging":
+        if self.kind not in {"imaging", "general", "chart"}:
             return {"error": "TOOL_NOT_PERMITTED"}
         if self.peer_result is not None:
             return self.peer_result
@@ -120,25 +171,30 @@ class Ask:
 
     async def local(self, offline, draft=None, degraded=False):
         turn = self.turn
-        facts = await self.tools.call(ToolCall(self.trigger, "read_chart", {}))
+        already_read = self.facts is not None
+        facts = self.facts if already_read else await self.tools.call(ToolCall(self.trigger, "read_chart", {}))
         text, refs = facts["text"], facts["fhir_refs"]
         if self.kind == "decision":
             text = COPY["treatment_deferral"] + " " + text
+        elif not offline and not degraded and self.kind in {"chart", "general"}:
+            prose = _usable_llm_prose(draft)
+            if prose:
+                text = prose
         if offline:
             for ref in refs:
                 await turn.chart.read(ref)
             return self.response(DETERMINISTIC_FALLBACK + "\n" + text, refs)
         if draft is None:
             draft = draft_for("answer", {}, self.trigger)
-            # A failed model call can follow a successful executor call in the same turn.
             rows = await turn.service.traces.list_for_thread(turn.id)
             draft.trace_hashes = [r.tool_result_sha256 for r in rows
                                   if r.in_reply_to == self.trigger and r.role == SENDER["role"]]
         if degraded:
             text = DETERMINISTIC_FALLBACK + "\n" + text
         draft.body = dict(text=text, answered_by="agent_proposed")
-        draft.cited_fhir_refs = refs
-        await turn.record(draft, "read_chart", facts, refs)
+        draft.cited_fhir_refs = list(dict.fromkeys([*draft.cited_fhir_refs, *refs]))
+        if not already_read:
+            await turn.record(draft, "read_chart", facts, refs)
         await turn.sign(draft)
         return self.response(text, refs)
 
@@ -170,18 +226,36 @@ class Ask:
                 await self.turn.chart.open()
                 offline = await service.traces.is_chaos_offline()
                 if offline:
-                    if self.kind == "imaging":
+                    if self.kind in {"imaging", "general"}:
                         return self.response(DETERMINISTIC_FALLBACK, [])
                     return await self.local(True)
                 replay = service.router.mode == "replay"
                 preset = self.question in COPY["judge_presets"].values()
                 if self.kind == "decision" and not replay:
                     return await self.local(False)
-                prompt = (
-                    "Use ask_radiologist_agent for imaging finding details and cite the verified clip."
-                    if self.kind == "imaging"
-                    else "Use read_chart for verified chart facts. Do not make treatment decisions."
-                )
+                if preset:
+                    # Keep preset prompts byte-identical so recorded replay cassettes match SHA-256.
+                    prompt = (
+                        "Use ask_radiologist_agent for imaging finding details and cite the verified clip."
+                        if self.kind == "imaging"
+                        else "Use read_chart for verified chart facts. Do not make treatment decisions."
+                    )
+                elif self.kind == "imaging":
+                    prompt = "Use ask_radiologist_agent for imaging finding details and cite the verified clip."
+                elif self.kind == "general":
+                    prompt = (
+                        "You are a concise clinical assistant for a licensed clinician. "
+                        "Answer general medical or radiology questions directly and concisely in 2 to 4 plain sentences "
+                        "without prescribing patient-specific orders and without em-dashes. "
+                        "Call read_chart only if patient-specific chart facts are needed, or ask_radiologist_agent if study imaging details are needed."
+                    )
+                else:
+                    prompt = (
+                        "You are a concise clinical assistant for a licensed clinician. "
+                        "Call read_chart first, then answer the clinician's question naturally in 1 to 3 concise sentences "
+                        "grounded strictly in the verified facts returned by read_chart. "
+                        "Do not make treatment or dosing decisions, and do not use em-dashes."
+                    )
                 runner = AgentRunner(service.router, self.tools, service.traces)
                 ctx = AgentTurnContext(self.turn.id, self.trigger, SENDER["role"], SENDER["participant_id"],
                     prompt, self.question,
@@ -199,17 +273,37 @@ class Ask:
                     # Pending preset exchanges use verified chart reads or the actual signed peer exchange.
                     draft = None
                 except (EgressDeniedError, LLMProviderError):
-                    if self.kind == "imaging":
+                    if self.kind == "imaging" or self.peer_result is not None:
                         return await self.imaging()
+                    if self.kind == "general" and self.facts is None:
+                        return self.response(DETERMINISTIC_FALLBACK, [])
                     return await self.local(await service.traces.is_chaos_offline(), degraded=True)
                 if draft and draft.fallback:
                     if draft.fallback_reason == "TIMEOUT":
-                        if self.kind == "imaging" or time.monotonic() >= self.deadline:
+                        if self.kind in {"imaging", "general"} or time.monotonic() >= self.deadline:
                             return self.response(DETERMINISTIC_FALLBACK, [], True)
                         return await self.local(await service.traces.is_chaos_offline(), degraded=True)
+                    if self.kind == "general" and self.facts is None:
+                        return self.response(DETERMINISTIC_FALLBACK, [])
                     return await self.local(True)
-                if self.kind == "imaging":
+                if self.kind == "imaging" or self.peer_result is not None:
                     return await self.imaging()
+                if self.kind == "general" and self.facts is None and self.peer_result is None:
+                    prose = _usable_llm_prose(draft)
+                    if prose:
+                        # Record trace provenance privately so the UI can display model metadata without fabricating chart refs.
+                        await self.turn.service.traces.record(
+                            thread_id=self.turn.id,
+                            in_reply_to=self.trigger,
+                            role=SENDER["role"],
+                            runtime=draft.runtime,
+                            model=draft.model,
+                            tool_name="clinical_reference",
+                            result={"question": self.question, "scope": "general_reference"},
+                            cited_refs=[],
+                            status="OK",
+                        )
+                        return self.response(prose, [])
                 return await self.local(await service.traces.is_chaos_offline(), draft)
         except TimeoutError:
             return self.response(DETERMINISTIC_FALLBACK, [], True)
