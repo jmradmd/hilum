@@ -22,6 +22,19 @@ import { PhoneStatusBar } from "./StatusBar";
 import { readable } from "./evidence";
 import { useFeed } from "./sync";
 
+const SHORT_PERSONA_LABELS: Record<string, string> = {
+  "demo-provider": "Dr. Rostova",
+  "demo-covering-do": "Dr. Lee",
+  "demo-covering-pa": "A. Rivera, PA",
+  "demo-covering-np": "S. Carter, NP",
+  "demo-navigator": "Care Nav",
+  "demo-technologist": "Tech",
+};
+
+function shortPersonaLabel(p: Persona) {
+  return SHORT_PERSONA_LABELS[p.participant_id] ?? p.name;
+}
+
 function Inbox({
   token,
   persona,
@@ -39,7 +52,10 @@ function Inbox({
     accession = params.get("accession"),
     requested = params.get("thread_id"),
     embedded = params.get("embed") === "1";
+  // Lookup owns its own view. Otherwise a deep link or the stage embed opens the detail view
+  // until the clinician goes back to the list.
   const [selected, select] = useState(requested ?? ""),
+    [detail, setDetail] = useState(Boolean(requested || embedded)),
     [creating, setCreating] = useState(false),
     [err, setErr] = useState("");
   const [links] = useState(() => new Map<string, Promise<string>>());
@@ -62,9 +78,7 @@ function Inbox({
           : [];
       const ranks = new Map(rows.map((r, i) => [r.thread_id, i]));
       return all
-        .filter(
-          (t) => (!accession || t.accession === accession) && (!requested || requested === t.thread_id),
-        )
+        .filter((t) => !accession || t.accession === accession)
         .sort(
           (a, b) =>
             a.category - b.category ||
@@ -72,11 +86,16 @@ function Inbox({
             b.updated_at.localeCompare(a.updated_at),
         );
     },
-    [accession, requested, token],
+    [accession, token],
   );
   const feed = useFeed(load);
-  const threads = feed.data ?? [],
-    thread = threads.find((t) => t.thread_id === selected) ?? threads[0];
+  const threads = feed.data ?? [];
+  const chosen = threads.find((t) => t.thread_id === selected);
+  const activeId = accession
+    ? (chosen ?? threads[0])?.thread_id
+    : detail
+      ? selected || (threads.find(isHero) ?? threads[0])?.thread_id
+      : undefined;
   useEffect(() => {
     const actionable = threads.filter((t) => t.state !== "CLOSED").length;
     onUnreadCount(actionable);
@@ -99,9 +118,39 @@ function Inbox({
       setCreating(false);
     }
   }
-  return (
+  function open(id: string) {
+    select(id);
+    setDetail(true);
+  }
+  function back() {
+    select("");
+    setDetail(false);
+  }
+  const caseView = activeId && (
+    <CaseView
+      key={activeId}
+      token={token}
+      persona={persona}
+      id={activeId}
+      offline={offline}
+      onProvenance={onProvenance}
+      links={links}
+      standalone={Boolean(accession || requested)}
+    />
+  );
+  const status = (
     <>
-      {accession && (
+      {feed.error && (
+        <p className="error" role="alert">
+          Inbox update unavailable. {feed.error}
+        </p>
+      )}
+      {!feed.data && !feed.error && !activeId && <p role="status">Loading cases…</p>}
+    </>
+  );
+  if (accession)
+    return (
+      <>
         <form className="lookup" action="/">
           {embedded && <input type="hidden" name="embed" value="1" />}
           <label htmlFor="accession">Accession {readable(accession)}</label>
@@ -109,83 +158,71 @@ function Inbox({
             <input name="accession" id="accession" required defaultValue={accession} />
             <button className="primary">Look up</button>
           </div>
-        </form>
-      )}
-      {feed.error && (
-        <p className="error" role="alert">
-          Inbox update unavailable. {feed.error}
-        </p>
-      )}
-      {!feed.data && !feed.error && <p role="status">Loading cases…</p>}
-      {feed.data && !thread && !feed.error && (
-        <section className="panel empty">
-          <p>
-            {accession || requested
-              ? "No accessible case found."
-              : "Waiting on radiology. Nothing for you to do yet."}
-          </p>
-          {accession === heroAccession && !requested && canReceive(persona) && (
-            <button className="primary" disabled={creating} onClick={openCase}>
-              Open case
-            </button>
+          {threads.length > 0 && (
+            <label className="case-picker">
+              Case
+              <select aria-label="Case" value={activeId} onChange={(e) => select(e.target.value)}>
+                {threads.map((t) => (
+                  <option key={t.thread_id} value={t.thread_id}>
+                    {`${t.accession} · Cat ${t.category} · #${t.thread_id.slice(0, 6)}`}
+                  </option>
+                ))}
+              </select>
+            </label>
           )}
-          {err && <p role="alert">{err}</p>}
+        </form>
+        {status}
+        {feed.data && !activeId && !feed.error && (
+          <section className="panel empty">
+            <p>No accessible case found.</p>
+            {accession === heroAccession && canReceive(persona) && (
+              <button className="primary" disabled={creating} onClick={openCase}>
+                Open case
+              </button>
+            )}
+            {err && <p role="alert">{err}</p>}
+          </section>
+        )}
+        {caseView}
+      </>
+    );
+  if (detail && (activeId || selected))
+    return (
+      <>
+        <div className="back-bar">
+          <button type="button" className="back-button" onClick={back}>
+            ← All Cases
+          </button>
+        </div>
+        {status}
+        {caseView}
+      </>
+    );
+  return (
+    <>
+      {status}
+      {feed.data && threads.length === 0 && !feed.error && (
+        <section className="panel empty">
+          <p>Waiting on radiology. Nothing for you to do yet.</p>
         </section>
       )}
-      {threads.length > 1 && (
-        <div className="inbox-switcher">
-          <label className="case-picker">
-            Case{" "}
-            <select value={thread?.thread_id} onChange={(e) => select(e.target.value)}>
-              {threads.map((t) => (
-                <option key={t.thread_id} value={t.thread_id}>
-                  {t.accession} · Category {t.category} · {t.thread_id.slice(0, 8)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="inbox-list" role="list" aria-label="Active clinical messages">
-            {threads.slice(0, 4).map((t) => {
-              const current = t.thread_id === thread?.thread_id;
-              return (
-                <button
-                  key={t.thread_id}
-                  type="button"
-                  role="listitem"
-                  className={"inbox-card" + (current ? " active" : "")}
-                  onClick={() => select(t.thread_id)}
-                >
-                  <span className={"urgency-bar cat" + t.category} aria-hidden="true" />
-                  <span className="inbox-card-body">
-                    <span className="spread">
-                      <strong className="inbox-patient">
-                        {isHero(t) ? "Maribel Rivera | Synthetic" : `${t.accession} | Synthetic`}
-                      </strong>
-                      <span className={"category cat" + t.category}>
-                        Cat {t.category} · {t.category === 1 ? "Critical" : t.category === 2 ? "Urgent" : "Follow-up"}
-                      </span>
-                    </span>
-                    <span className="metadata">
-                      {t.accession} · {t.updated_at ? t.updated_at.slice(11, 19) + " UTC" : "Active"}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+      {threads.length > 0 && (
+        <div className="inbox-list" role="list" aria-label="Active clinical messages">
+          {threads.map((t) => (
+            <div role="listitem" key={t.thread_id}>
+              <button type="button" className="inbox-card" onClick={() => open(t.thread_id)}>
+                <span className="inbox-card-top">
+                  <strong className="inbox-patient">{isHero(t) ? "Maribel Rivera" : t.accession}</strong>
+                  <span className={"category cat" + t.category}>Cat {t.category}</span>
+                </span>
+                <span className="inbox-card-meta">
+                  {t.accession} · Synthetic
+                  {t.updated_at ? " · " + t.updated_at.slice(11, 16) + " UTC" : ""}
+                </span>
+              </button>
+            </div>
+          ))}
         </div>
-      )}
-      {thread && (
-        <CaseView
-          key={thread.thread_id}
-          token={token}
-          persona={persona}
-          id={thread.thread_id}
-          offline={offline}
-          onProvenance={onProvenance}
-          links={links}
-          standalone={Boolean(accession || requested)}
-        />
       )}
     </>
   );
@@ -311,39 +348,38 @@ function Session({
   return (
     <div data-testid="page-shell" className={"shell" + (embedded ? " embedded" : "")}>
       <PhoneStatusBar tone="navy" />
-      <header className="mast">
-        <div className="mast-top">
-          <div className="brand">
-            <img src="/mark.svg" alt="" width={22} height={22} decoding="async" />
-            <h1 className="mast-title">{title}</h1>
-          </div>
+      <header className={"mast" + (chaosOffline ? " has-chaos" : "")}>
+        <div className="brand">
+          <img src="/mark.svg" alt="" width={20} height={20} decoding="async" />
+          <h1 className="mast-title">{title}</h1>
+        </div>
+        <div className="mast-actions">
           {chaosOffline && (
-            <span className="badge chaos mast-chaos-badge" data-testid="badge-chaos-offline">
+            <span
+              className="badge chaos mast-chaos-badge"
+              data-testid="badge-chaos-offline"
+              title={CHAOS_OFFLINE_BADGE}
+            >
               {CHAOS_OFFLINE_BADGE}
             </span>
           )}
-        </div>
-        <div className="identity">
-          <span>
-            Signed-in:{" "}
-            <strong>
-              {persona.name}
-              {persona.credential ? ", " + persona.credential : ""}
-            </strong>
+          <span className="persona-pill">
+            <span className="persona-pill-label" aria-hidden="true">
+              {shortPersonaLabel(persona)} ▾
+            </span>
+            <select
+              className="persona-select"
+              aria-label="Clinical persona"
+              value={persona.participant_id}
+              onChange={(e) => change(e.target.value)}
+            >
+              {personas.map((p) => (
+                <option key={p.participant_id} value={p.participant_id}>
+                  {shortPersonaLabel(p)}
+                </option>
+              ))}
+            </select>
           </span>
-          <select
-            className="persona-select"
-            aria-label="Clinical persona"
-            value={persona.participant_id}
-            onChange={(e) => change(e.target.value)}
-          >
-            {personas.map((p) => (
-              <option key={p.participant_id} value={p.participant_id}>
-                {p.name}
-                {p.credential ? ", " + p.credential : ""} · {p.role.replaceAll("_", " ")}
-              </option>
-            ))}
-          </select>
         </div>
       </header>
       <main className="phone-main">

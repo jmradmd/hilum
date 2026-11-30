@@ -39,7 +39,14 @@ import { ReadbackCard } from "./ReadbackCard";
 import { Questions } from "./Questions";
 import { useFeed, useThreadSocket } from "./sync";
 
-type CaseTab = "all" | "alert" | "assistant" | "action";
+type CaseTab = "alert" | "assistant" | "action";
+
+const TABS: readonly [CaseTab, string][] = [
+  ["alert", "Alert"],
+  ["assistant", "Assistant"],
+  ["action", "Action"],
+];
+const CATEGORY_LABEL = { 1: "Critical", 2: "Urgent", 3: "Follow-up" } as const;
 
 function VerifiedReceipt({
   id,
@@ -146,7 +153,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
   const feed = useFeed(load),
     chart = useFeed(loadContext);
   useThreadSocket(token, id, feed.refresh);
-  const [tab, setTab] = useState<CaseTab>("all");
+  const [tab, setTab] = useState<CaseTab>("alert");
   const [drawer, setDrawer] = useState<{ ref: string; detail?: string }>();
   const [processing, setProcessing] = useState(""),
     [error, setError] = useState("");
@@ -306,13 +313,26 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
         <p>{feed.error || "Waiting on radiology. Nothing for you to do yet."}</p>
       </section>
     );
-  const name = hero ? "Maribel" : patientName(context?.patient?.name);
+  const name = hero ? "Maribel Rivera" : patientName(context?.patient?.name);
   const dob = hero ? "1958-03-14" : (context?.patient?.dob ?? "Unavailable");
   const mrn = hero ? "SYN-MRN-000001" : (context?.patient?.mrn ?? "Unavailable");
-  const showAlert = tab === "all" || tab === "alert";
-  const showAssistant = tab === "all" || tab === "assistant";
-  const showAction = tab === "all" || tab === "action";
-  const showReceipt = active && (showAlert || showAction);
+  const ackEvent = ackId ? events.find((m) => m.message_id === ackId) : undefined;
+  const ackedByMe =
+    Boolean(ackId) &&
+    (received?.id === ackId || ackEvent?.sender.participant_id === persona.participant_id);
+  const personaLabel = persona.name + (persona.credential ? ", " + persona.credential : "");
+  const traceButton = (
+    <button type="button" className="trace-trigger" onClick={() => setDrawer({ ref: "" })}>
+      Agent activity &amp; verification
+    </button>
+  );
+  const panel = (key: CaseTab) => ({
+    role: "tabpanel",
+    id: `case-panel-${key}`,
+    "aria-labelledby": `case-tab-${key}`,
+    hidden: tab !== key,
+    className: "case-panel",
+  });
   return (
     <div className="case" data-confirmed={confirmed ? "true" : "false"}>
       {feed.error && (
@@ -325,221 +345,216 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
           No pending clinician tasks
         </div>
       )}
-      <section className="panel patient-context-card">
-        {active && <span className={"urgency-bar cat" + cat} aria-hidden="true" />}
-        <div className="patient-context-body">
-          <div className="spread">
-            <h2 className="patient-name">
-              {name}
-              {hero && <small> · 68F</small>}
-            </h2>
-            {active && (
-              <span className={"category cat" + cat}>
-                Category {cat} · {cat === 1 ? "Immediate emergency" : cat === 2 ? "Urgent" : "Follow-up"}
-              </span>
-            )}
-          </div>
-          <p className="context-strip">
-            {hero ? "Maribel Rivera | Synthetic" : `${name} | Synthetic`}
-            {thread.updated_at ? " · " + thread.updated_at.slice(11, 19) + " UTC" : ""}
-          </p>
-          <p className="demographics-line">
-            <span>DOB {dob}</span>
-            <span aria-hidden="true">·</span>
-            <span>MRN {mrn}</span>
-            <span aria-hidden="true">·</span>
-            <span>{thread.accession}</span>
-          </p>
-          {!active && <p className="muted">Waiting on radiology. Nothing for you to do yet.</p>}
-          {thread.participants.some((p) => p.role === "patient") && link && (
-            <details className="qr-expander">
-              <summary>Patient QR &amp; check-in link</summary>
-              <div className="qr-expander-body">{link}</div>
-            </details>
+      <header className="patient-header">
+        <div className="patient-line">
+          <h2 className="patient-name">
+            {name}
+            {hero && <small> · 68F</small>}
+          </h2>
+          {active && (
+            <span className={"category cat" + cat}>
+              Cat {cat} · {CATEGORY_LABEL[cat]}
+            </span>
           )}
         </div>
-      </section>
+        <p className="demographics-line">
+          {thread.accession} · DOB {dob} · MRN {mrn}
+        </p>
+        {tab === "alert" && thread.participants.some((p) => p.role === "patient") && link && (
+          <details className="qr-expander">
+            <summary>Patient QR &amp; check-in link</summary>
+            <div className="qr-expander-body">{link}</div>
+          </details>
+        )}
+      </header>
+      {!active && <p className="muted">Waiting on radiology. Nothing for you to do yet.</p>}
       {active && (
-        <div className="segmented-tabs" role="tablist" aria-label="View sections">
-          {(
-            [
-              ["all", "All"],
-              ["alert", "Alert"],
-              ["assistant", "Assistant"],
-              ["action", "Action"],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={tab === key}
-              className={"seg-tab" + (tab === key ? " active" : "")}
-              onClick={() => setTab(key)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
-      {active && showAlert && (
-        <section className="panel alert-banner-card">
-          <span className={"urgency-bar cat" + cat} aria-hidden="true" />
-          <div className="alert-banner-body">
-            {finding?.body.summary ? (
-              <h3>{readable(finding.body.summary)}</h3>
-            ) : (
-              <h3>Critical clinical alert</h3>
-            )}
-            {emergency && symptoms.length > 0 && (
-              <p className="symptoms">Reported symptoms · {symptoms.join(", ")}</p>
-            )}
-            <p className="muted">
-              Escalation status · {timer}
-              {needsAck && context?.due_at && " · Due " + context.due_at}
-            </p>
-          </div>
-        </section>
-      )}
-      {showReceipt && (
-        <section className="panel">
-          <h2>Accountable receipt</h2>
-          {needsAck && (
-            <>
-              <p>Category {gate?.category ?? cat} requires a named ordering or covering clinician.</p>
+        <>
+          <div className="segmented-tabs" role="tablist" aria-label="View sections">
+            {TABS.map(([key, label]) => (
               <button
-                className={emergency ? "critical" : "primary"}
-                disabled={disabled || !target}
-                onClick={() =>
-                  void run("receipt", async () => {
-                    const r = await act(
-                      token,
-                      id,
-                      {
-                        action: "acknowledge",
-                        target_message_id: target,
-                        target_id: target,
-                        gate_type:
-                          target === safety?.message_id
-                            ? "safety_net_ack"
-                            : (gate?.gate_type ?? "finding_ack"),
-                      },
-                      "ack:" + target,
-                    );
-                    if (!r.ack_id) throw new Error("Acknowledgment returned without a receipt ID.");
-                    setReceived({ target: target!, id: r.ack_id });
-                  })
-                }
+                key={key}
+                id={`case-tab-${key}`}
+                type="button"
+                role="tab"
+                aria-selected={tab === key}
+                aria-controls={`case-panel-${key}`}
+                className={"seg-tab" + (tab === key ? " active" : "")}
+                onClick={() => setTab(key)}
               >
-                Acknowledge Receipt
+                {label}
               </button>
-            </>
-          )}
-          {ackId && (!needsAck || ackId === received?.id) && (
-            <VerifiedReceipt
-              key={ackId}
+            ))}
+          </div>
+          <div {...panel("alert")}>
+            <section className="panel finding-card">
+              <h3>{finding?.body.summary ? readable(finding.body.summary) : "Critical clinical alert"}</h3>
+              {emergency && symptoms.length > 0 && (
+                <p className="symptoms">Reported symptoms · {symptoms.join(", ")}</p>
+              )}
+              <p className="muted">
+                Escalation status · {timer}
+                {needsAck && context?.due_at && " · Due " + context.due_at}
+              </p>
+            </section>
+            <section className="panel receipt-card">
+              <h3>Accountable receipt</h3>
+              {needsAck && received?.target !== target && (
+                <>
+                  {allowed ? (
+                    <p className="receipt-actor">Accountable clinician · {personaLabel}</p>
+                  ) : (
+                    <p className="muted">
+                      Category {gate?.category ?? cat} requires a named MD, DO, PA, or NP.
+                    </p>
+                  )}
+                  <button
+                    className="primary block"
+                    disabled={disabled || !target}
+                    onClick={() =>
+                      void run("receipt", async () => {
+                        const r = await act(
+                          token,
+                          id,
+                          {
+                            action: "acknowledge",
+                            target_message_id: target,
+                            target_id: target,
+                            gate_type:
+                              target === safety?.message_id
+                                ? "safety_net_ack"
+                                : (gate?.gate_type ?? "finding_ack"),
+                          },
+                          "ack:" + target,
+                        );
+                        if (!r.ack_id) throw new Error("Acknowledgment returned without a receipt ID.");
+                        setReceived({ target: target!, id: r.ack_id });
+                      })
+                    }
+                  >
+                    Acknowledge Receipt
+                  </button>
+                </>
+              )}
+              {ackId && (!needsAck || ackId === received?.id) && (
+                <>
+                  {ackedByMe && <p className="receipt-actor">Acknowledged by {personaLabel}</p>}
+                  <VerifiedReceipt
+                    key={ackId}
+                    id={id}
+                    token={token}
+                    ack={ackId}
+                    category={gate?.category ?? cat}
+                    onVerify={setVerified}
+                  />
+                </>
+              )}
+              {!needsAck && !ackId && <p className="muted">No receipt required.</p>}
+            </section>
+          </div>
+          <div {...panel("assistant")}>
+            <Questions
               id={id}
               token={token}
-              ack={ackId}
-              category={gate?.category ?? cat}
-              onVerify={setVerified}
+              context={context}
+              offline={offline || context?.llm_chaos_offline === true}
+              onProvenance={onProvenance}
+              open={(ref, detail) => setDrawer({ ref, detail })}
             />
-          )}
-        </section>
+            {traceButton}
+          </div>
+          <div {...panel("action")}>
+            {pe && !ackReady && (
+              <div className="inline-prompt" role="note">
+                <p>Acknowledge receipt before approving instructions or signing orders.</p>
+                <button type="button" className="link" onClick={() => setTab("alert")}>
+                  Go to Alert
+                </button>
+              </div>
+            )}
+            {pe ? (
+              <>
+                <section className="panel approval-card" data-testid={instructionId}>
+                  <h3>Emergency department instruction</h3>
+                  <blockquote className="approval-section">{instructionSubject.rendered_text}</blockquote>
+                  {delivered && !instructionGate ? (
+                    <p className="success">Instruction sent</p>
+                  ) : (
+                    <button
+                      className="primary block"
+                      disabled={disabled || !ackReady || !expectedInstruction}
+                      onClick={() =>
+                        void run("instruction", () =>
+                          sendInstruction(token, id, episode!, instructionGate, instructionApproved, delivered),
+                        )
+                      }
+                    >
+                      Approve instruction
+                    </button>
+                  )}
+                </section>
+                <section className="panel approval-card" data-testid="cta_pe">
+                  <div className="approval-head">
+                    <h3>CTA Pulmonary Arteries</h3>
+                    <span className="metadata">
+                      {signed && !orderGate ? "Signed order" : "Draft order"} · Priority: stat
+                    </span>
+                  </div>
+                  <div className="approval-section cautions">
+                    <strong>Order cautions</strong>
+                    <p>{ORDER_CAUTIONS.cta_pe}</p>
+                    <p>{ORDER_CAUTIONS.contrast_premedication}</p>
+                  </div>
+                  {!draft && <p role="status">{prepareError || "Awaiting the versioned order proposal."}</p>}
+                  {!draft && prepareError && episode && (
+                    <button disabled={disabled} onClick={() => void prepare(episode, true)}>
+                      Retry draft order
+                    </button>
+                  )}
+                  {draft && !eligibleDraft(draft.body) && (
+                    <p role="alert">Draft details changed. Review the source order.</p>
+                  )}
+                  {(!signed || orderGate) && (
+                    <button
+                      className="primary block"
+                      disabled={disabled || !ackReady || !orderGate || !draft || !eligibleDraft(draft.body)}
+                      onClick={() =>
+                        void run("order", async () => {
+                          if (!orderGate || !draft || !eligibleDraft(draft.body))
+                            throw new Error("Versioned proposal unavailable.");
+                          const r = await signOrder(token, id, orderGate, draft.body);
+                          setReadback(r.ehr_readback);
+                          setVersion(r.fhir_version_ref);
+                        })
+                      }
+                    >
+                      Sign order
+                    </button>
+                  )}
+                  {(signed || version || readback || context?.ehr_readback) && (
+                    <ReadbackCard
+                      version={version}
+                      value={context?.ehr_readback ?? readback}
+                      draftRef={draftRef}
+                      patient={thread.patient_ref}
+                      open={(ref) => setDrawer({ ref })}
+                    />
+                  )}
+                </section>
+              </>
+            ) : (
+              <p className="muted">No pending orders or patient instructions for this case.</p>
+            )}
+            {traceButton}
+          </div>
+        </>
       )}
       {error && (
         <p className="error" role="alert">
           {error}
         </p>
       )}
-      {active && showAssistant && (
-        <Questions
-          id={id}
-          token={token}
-          context={context}
-          offline={offline || context?.llm_chaos_offline === true}
-          onProvenance={onProvenance}
-          open={(ref, detail) => setDrawer({ ref, detail })}
-        />
-      )}
-      {showAction && pe && (
-        <div className="approval-grid">
-          <section className="panel" data-testid={instructionId}>
-            <h2>Emergency department instruction</h2>
-            <blockquote>{instructionSubject.rendered_text}</blockquote>
-            {delivered && !instructionGate ? (
-              <p className="success">Instruction sent</p>
-            ) : (
-              <button
-                className="primary"
-                disabled={disabled || !ackReady || !expectedInstruction}
-                onClick={() =>
-                  void run("instruction", () =>
-                    sendInstruction(token, id, episode!, instructionGate, instructionApproved, delivered),
-                  )
-                }
-              >
-                Approve instruction
-              </button>
-            )}
-          </section>
-          <section className="panel" data-testid="cta_pe">
-            <h2>CTA Pulmonary Arteries</h2>
-            <p>{signed && !orderGate ? "Signed order" : "Draft order"} · Priority: stat</p>
-            <div className="cautions">
-              <strong>Order cautions</strong>
-              <p>{ORDER_CAUTIONS.cta_pe}</p>
-              <p>{ORDER_CAUTIONS.contrast_premedication}</p>
-            </div>
-            {!draft && <p role="status">{prepareError || "Awaiting the versioned order proposal."}</p>}
-            {!draft && prepareError && episode && (
-              <button disabled={disabled} onClick={() => void prepare(episode, true)}>
-                Retry draft order
-              </button>
-            )}
-            {draft && !eligibleDraft(draft.body) && (
-              <p role="alert">Draft details changed. Review the source order.</p>
-            )}
-            {(!signed || orderGate) && (
-              <button
-                className="primary"
-                disabled={disabled || !ackReady || !orderGate || !draft || !eligibleDraft(draft.body)}
-                onClick={() =>
-                  void run("order", async () => {
-                    if (!orderGate || !draft || !eligibleDraft(draft.body))
-                      throw new Error("Versioned proposal unavailable.");
-                    const r = await signOrder(token, id, orderGate, draft.body);
-                    setReadback(r.ehr_readback);
-                    setVersion(r.fhir_version_ref);
-                  })
-                }
-              >
-                Sign order
-              </button>
-            )}
-            {(signed || version || readback || context?.ehr_readback) && (
-              <ReadbackCard
-                version={version}
-                value={context?.ehr_readback ?? readback}
-                draftRef={draftRef}
-                patient={thread.patient_ref}
-                open={(ref) => setDrawer({ ref })}
-              />
-            )}
-          </section>
-        </div>
-      )}
-      {tab === "action" && active && !pe && (
-        <section className="panel">
-          <p className="muted">No pending orders or patient instructions for this case.</p>
-        </section>
-      )}
       {processing && <p role="status">Submitting…</p>}
-      {(tab === "all" || tab === "action") && (
-        <button className="trace-trigger" onClick={() => setDrawer({ ref: "" })}>
-          Agent activity &amp; verification
-        </button>
-      )}
       {drawer && (
         <AgentTraceDrawer
           id={id}

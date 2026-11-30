@@ -77,10 +77,7 @@ export function Questions({
     }
   }
   return (
-    <section className="panel assistant-panel">
-      <div className="spread">
-        <h2>Clinical Assistant</h2>
-      </div>
+    <section className="panel assistant-panel" aria-label="Clinical assistant">
       <form
         className="ask-form"
         onSubmit={(e) => {
@@ -90,7 +87,7 @@ export function Questions({
       >
         <input
           aria-label="Custom clinical question"
-          placeholder="Ask about this patient, imaging, or clinical context…"
+          placeholder="Ask about chart, meds, or imaging…"
           value={input}
           onChange={(e) => setInput(e.target.value)}
         />
@@ -115,7 +112,7 @@ export function Questions({
       {pending && <p role="status">Looking up the answer…</p>}
       {error && <p role="alert">{error}</p>}
       {result && (
-        <article className="inset assistant-reply">
+        <article className="assistant-reply">
           <p className="reply-question">{readable(result.question)}</p>
           <p className="reply-answer">{readable(result.reply.answer)}</p>
           <div className="reply-footer">
