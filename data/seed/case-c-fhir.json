@@ -3,6 +3,50 @@
   "type": "transaction",
   "entry": [
     {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Organization/syn-org-lakeside",
+      "resource": {
+        "resourceType": "Organization",
+        "id": "syn-org-lakeside",
+        "active": true,
+        "name": "Lakeside University Medical Center - Synthetic Demo"
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Organization/syn-org-lakeside"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Location/syn-loc-outpt-imaging",
+      "resource": {
+        "resourceType": "Location",
+        "id": "syn-loc-outpt-imaging",
+        "status": "active",
+        "managingOrganization": {
+          "reference": "Organization/syn-org-lakeside"
+        },
+        "identifier": [
+          {
+            "system": "urn:openpacs:synthetic:location",
+            "value": "imaging_lakeside"
+          }
+        ],
+        "name": "Lakeside Outpatient Imaging Center",
+        "address": {
+          "line": [
+            "251 E Huron St"
+          ],
+          "city": "Chicago",
+          "state": "IL",
+          "postalCode": "60611",
+          "country": "US"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Location/syn-loc-outpt-imaging"
+      }
+    },
+    {
       "fullUrl": "https://openpacs.org/fhir/synthetic/Practitioner/syn-prac-rostova",
       "resource": {
         "resourceType": "Practitioner",
@@ -81,6 +125,103 @@
       }
     },
     {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Practitioner/syn-prac-alvarez",
+      "resource": {
+        "resourceType": "Practitioner",
+        "id": "syn-prac-alvarez",
+        "active": true,
+        "identifier": [
+          {
+            "system": "urn:openpacs:synthetic:practitioner",
+            "value": "SYN-PRAC-000003"
+          }
+        ],
+        "name": [
+          {
+            "given": [
+              "David"
+            ],
+            "family": "Alvarez",
+            "prefix": [
+              "Dr."
+            ],
+            "suffix": [
+              "MD"
+            ]
+          }
+        ],
+        "qualification": [
+          {
+            "code": {
+              "text": "MD"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Practitioner/syn-prac-alvarez"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/PractitionerRole/syn-pracrole-rostova",
+      "resource": {
+        "resourceType": "PractitionerRole",
+        "id": "syn-pracrole-rostova",
+        "active": true,
+        "practitioner": {
+          "reference": "Practitioner/syn-prac-rostova"
+        },
+        "organization": {
+          "reference": "Organization/syn-org-lakeside"
+        },
+        "code": [
+          {
+            "text": "Ordering provider",
+            "coding": [
+              {
+                "system": "urn:openpacs:synthetic:role",
+                "code": "ordering_provider"
+              }
+            ]
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "PractitionerRole/syn-pracrole-rostova"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/PractitionerRole/syn-pracrole-alvarez",
+      "resource": {
+        "resourceType": "PractitionerRole",
+        "id": "syn-pracrole-alvarez",
+        "active": true,
+        "practitioner": {
+          "reference": "Practitioner/syn-prac-alvarez"
+        },
+        "organization": {
+          "reference": "Organization/syn-org-lakeside"
+        },
+        "code": [
+          {
+            "text": "Covering provider (Endocrinology / Internal Medicine)",
+            "coding": [
+              {
+                "system": "urn:openpacs:synthetic:role",
+                "code": "covering_provider"
+              }
+            ]
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "PractitionerRole/syn-pracrole-alvarez"
+      }
+    },
+    {
       "fullUrl": "https://openpacs.org/fhir/synthetic/Patient/syn-patient-casec",
       "resource": {
         "resourceType": "Patient",
@@ -112,11 +253,1935 @@
           }
         ],
         "birthDate": "1972-11-02",
-        "gender": "female"
+        "gender": "female",
+        "managingOrganization": {
+          "reference": "Organization/syn-org-lakeside"
+        },
+        "address": [
+          {
+            "use": "home",
+            "city": "Chicago",
+            "state": "IL",
+            "postalCode": "60611",
+            "country": "US"
+          }
+        ]
       },
       "request": {
         "method": "PUT",
         "url": "Patient/syn-patient-casec"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Encounter/syn-enc-c-appy",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "syn-enc-c-appy",
+        "status": "finished",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "serviceProvider": {
+          "reference": "Organization/syn-org-lakeside"
+        },
+        "period": {
+          "start": "2011-07-19",
+          "end": "2011-07-20"
+        },
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "IMP"
+        },
+        "hospitalization": {
+          "dischargeDisposition": {
+            "text": "Home",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/discharge-disposition",
+                "code": "home"
+              }
+            ]
+          }
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Encounter/syn-enc-c-appy"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Encounter/syn-enc-c-outpt",
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "syn-enc-c-outpt",
+        "status": "finished",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "serviceProvider": {
+          "reference": "Organization/syn-org-lakeside"
+        },
+        "location": [
+          {
+            "location": {
+              "reference": "Location/syn-loc-outpt-imaging"
+            }
+          }
+        ],
+        "period": {
+          "start": "2026-11-17T07:00:00-06:00",
+          "end": "2026-11-17T09:00:00-06:00"
+        },
+        "class": {
+          "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
+          "code": "AMB"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Encounter/syn-enc-c-outpt"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Condition/syn-cond-c-llq-pain",
+      "resource": {
+        "resourceType": "Condition",
+        "id": "syn-cond-c-llq-pain",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "clinicalStatus": {
+          "text": "Active",
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-clinical",
+              "code": "active"
+            }
+          ]
+        },
+        "verificationStatus": {
+          "text": "Confirmed",
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-ver-status",
+              "code": "confirmed"
+            }
+          ]
+        },
+        "onsetDateTime": "2026-11-14",
+        "code": {
+          "text": "Intermittent left lower quadrant abdominal pain (no known history of malignancy)",
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "301716002",
+              "display": "Left lower quadrant pain"
+            }
+          ]
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "recordedDate": "2026-11-17"
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Condition/syn-cond-c-llq-pain"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Condition/syn-cond-c-htn",
+      "resource": {
+        "resourceType": "Condition",
+        "id": "syn-cond-c-htn",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "clinicalStatus": {
+          "text": "Active",
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-clinical",
+              "code": "active"
+            }
+          ]
+        },
+        "verificationStatus": {
+          "text": "Confirmed",
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-ver-status",
+              "code": "confirmed"
+            }
+          ]
+        },
+        "onsetDateTime": "2018-04-12",
+        "code": {
+          "text": "Essential hypertension",
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "59621000",
+              "display": "Essential hypertension"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Condition/syn-cond-c-htn"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Condition/syn-cond-c-t2dm",
+      "resource": {
+        "resourceType": "Condition",
+        "id": "syn-cond-c-t2dm",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "clinicalStatus": {
+          "text": "Active",
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-clinical",
+              "code": "active"
+            }
+          ]
+        },
+        "verificationStatus": {
+          "text": "Confirmed",
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-ver-status",
+              "code": "confirmed"
+            }
+          ]
+        },
+        "onsetDateTime": "2020-08-20",
+        "code": {
+          "text": "Type 2 diabetes mellitus without complications",
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "44054006",
+              "display": "Type 2 diabetes mellitus"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Condition/syn-cond-c-t2dm"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Condition/syn-cond-c-ckd3a",
+      "resource": {
+        "resourceType": "Condition",
+        "id": "syn-cond-c-ckd3a",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "clinicalStatus": {
+          "text": "Active",
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-clinical",
+              "code": "active"
+            }
+          ]
+        },
+        "verificationStatus": {
+          "text": "Confirmed",
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-ver-status",
+              "code": "confirmed"
+            }
+          ]
+        },
+        "onsetDateTime": "2024-05-14",
+        "code": {
+          "text": "Chronic kidney disease stage 3a",
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "700378005",
+              "display": "Chronic kidney disease stage 3A"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Condition/syn-cond-c-ckd3a"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Procedure/syn-proc-c-appy",
+      "resource": {
+        "resourceType": "Procedure",
+        "id": "syn-proc-c-appy",
+        "status": "completed",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-appy"
+        },
+        "code": {
+          "text": "Laparoscopic appendectomy",
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "6025007",
+              "display": "Laparoscopic appendectomy"
+            }
+          ]
+        },
+        "performedDateTime": "2011-07-19",
+        "note": [
+          {
+            "text": "Uncomplicated laparoscopic appendectomy for acute appendicitis in 2011."
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Procedure/syn-proc-c-appy"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/MedicationRequest/syn-medreq-c-losartan",
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "syn-medreq-c-losartan",
+        "status": "active",
+        "intent": "order",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "requester": {
+          "reference": "Practitioner/syn-prac-rostova"
+        },
+        "authoredOn": "2026-06-15",
+        "medicationCodeableConcept": {
+          "text": "Losartan potassium 50 mg PO daily",
+          "coding": [
+            {
+              "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+              "code": "979492",
+              "display": "losartan potassium 50 MG Oral Tablet"
+            },
+            {
+              "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+              "code": "52175",
+              "display": "losartan"
+            }
+          ]
+        },
+        "dosageInstruction": [
+          {
+            "text": "Losartan potassium 50 mg PO once daily",
+            "timing": {
+              "repeat": {
+                "frequency": 1,
+                "period": 1,
+                "periodUnit": "d"
+              }
+            },
+            "route": {
+              "text": "Oral",
+              "coding": [
+                {
+                  "system": "http://snomed.info/sct",
+                  "code": "26643006",
+                  "display": "Oral route"
+                }
+              ]
+            },
+            "doseAndRate": [
+              {
+                "doseQuantity": {
+                  "value": 50,
+                  "unit": "mg",
+                  "system": "http://unitsofmeasure.org",
+                  "code": "mg"
+                }
+              }
+            ]
+          }
+        ],
+        "reasonReference": [
+          {
+            "reference": "Condition/syn-cond-c-htn"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "MedicationRequest/syn-medreq-c-losartan"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/MedicationRequest/syn-medreq-c-metformin",
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "syn-medreq-c-metformin",
+        "status": "on-hold",
+        "intent": "order",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "requester": {
+          "reference": "Practitioner/syn-prac-rostova"
+        },
+        "authoredOn": "2026-06-15",
+        "medicationCodeableConcept": {
+          "text": "Metformin hydrochloride 500 mg PO twice daily",
+          "coding": [
+            {
+              "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+              "code": "861007",
+              "display": "metformin hydrochloride 500 MG Oral Tablet"
+            },
+            {
+              "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+              "code": "6809",
+              "display": "metformin"
+            }
+          ]
+        },
+        "dosageInstruction": [
+          {
+            "text": "Metformin hydrochloride 500 mg PO twice daily with meals",
+            "timing": {
+              "repeat": {
+                "frequency": 2,
+                "period": 1,
+                "periodUnit": "d"
+              }
+            },
+            "route": {
+              "text": "Oral",
+              "coding": [
+                {
+                  "system": "http://snomed.info/sct",
+                  "code": "26643006",
+                  "display": "Oral route"
+                }
+              ]
+            },
+            "doseAndRate": [
+              {
+                "doseQuantity": {
+                  "value": 500,
+                  "unit": "mg",
+                  "system": "http://unitsofmeasure.org",
+                  "code": "mg"
+                }
+              }
+            ]
+          }
+        ],
+        "statusReason": {
+          "text": "Held for 48 hours at time of IV iodinated contrast CT abdomen/pelvis (2026-11-17) per FDA guidance for eGFR 30 to 60 mL/min/1.73m2 (current eGFR 54); recheck renal function before restarting."
+        },
+        "reasonReference": [
+          {
+            "reference": "Condition/syn-cond-c-t2dm"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "MedicationRequest/syn-medreq-c-metformin"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/MedicationRequest/syn-medreq-c-naproxen",
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "syn-medreq-c-naproxen",
+        "status": "stopped",
+        "intent": "order",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "requester": {
+          "reference": "Practitioner/syn-prac-rostova"
+        },
+        "authoredOn": "2023-03-10",
+        "medicationCodeableConcept": {
+          "text": "Naproxen 500 mg PO twice daily as needed",
+          "coding": [
+            {
+              "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+              "code": "198014",
+              "display": "naproxen 500 MG Oral Tablet"
+            },
+            {
+              "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+              "code": "7258",
+              "display": "naproxen"
+            }
+          ]
+        },
+        "dosageInstruction": [
+          {
+            "text": "Naproxen 500 mg PO twice daily as needed for pain",
+            "timing": {
+              "repeat": {
+                "frequency": 2,
+                "period": 1,
+                "periodUnit": "d",
+                "boundsPeriod": {
+                  "start": "2023-03-10",
+                  "end": "2024-05-14"
+                }
+              }
+            },
+            "route": {
+              "text": "Oral",
+              "coding": [
+                {
+                  "system": "http://snomed.info/sct",
+                  "code": "26643006",
+                  "display": "Oral route"
+                }
+              ]
+            },
+            "doseAndRate": [
+              {
+                "doseQuantity": {
+                  "value": 500,
+                  "unit": "mg",
+                  "system": "http://unitsofmeasure.org",
+                  "code": "mg"
+                }
+              }
+            ],
+            "asNeededBoolean": true
+          }
+        ],
+        "statusReason": {
+          "text": "Discontinued on 2024-05-14 upon diagnosis of CKD stage 3a; systemic NSAIDs avoided to prevent nephrotoxicity."
+        },
+        "reasonCode": [
+          {
+            "text": "Intermittent musculoskeletal pain"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "MedicationRequest/syn-medreq-c-naproxen"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-wbc",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-wbc",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "White blood cell count",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "6690-2"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 7.8,
+          "unit": "10*3/uL",
+          "system": "http://unitsofmeasure.org",
+          "code": "10*3/uL"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 4.0,
+              "unit": "10*3/uL",
+              "system": "http://unitsofmeasure.org",
+              "code": "10*3/uL"
+            },
+            "high": {
+              "value": 11.0,
+              "unit": "10*3/uL",
+              "system": "http://unitsofmeasure.org",
+              "code": "10*3/uL"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-wbc"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-hgb",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-hgb",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Hemoglobin",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "718-7"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 13.1,
+          "unit": "g/dL",
+          "system": "http://unitsofmeasure.org",
+          "code": "g/dL"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 12.0,
+              "unit": "g/dL",
+              "system": "http://unitsofmeasure.org",
+              "code": "g/dL"
+            },
+            "high": {
+              "value": 16.0,
+              "unit": "g/dL",
+              "system": "http://unitsofmeasure.org",
+              "code": "g/dL"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-hgb"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-platelets",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-platelets",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Platelet count",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "777-3"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 246,
+          "unit": "10*3/uL",
+          "system": "http://unitsofmeasure.org",
+          "code": "10*3/uL"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 150,
+              "unit": "10*3/uL",
+              "system": "http://unitsofmeasure.org",
+              "code": "10*3/uL"
+            },
+            "high": {
+              "value": 400,
+              "unit": "10*3/uL",
+              "system": "http://unitsofmeasure.org",
+              "code": "10*3/uL"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-platelets"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-sodium",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-sodium",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Sodium",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "2951-2"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 140,
+          "unit": "mmol/L",
+          "system": "http://unitsofmeasure.org",
+          "code": "mmol/L"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 136,
+              "unit": "mmol/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "mmol/L"
+            },
+            "high": {
+              "value": 145,
+              "unit": "mmol/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "mmol/L"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-sodium"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-potassium",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-potassium",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Potassium",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "2823-3"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 4.3,
+          "unit": "mmol/L",
+          "system": "http://unitsofmeasure.org",
+          "code": "mmol/L"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 3.5,
+              "unit": "mmol/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "mmol/L"
+            },
+            "high": {
+              "value": 5.1,
+              "unit": "mmol/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "mmol/L"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-potassium"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-chloride",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-chloride",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Chloride",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "2075-0"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 104,
+          "unit": "mmol/L",
+          "system": "http://unitsofmeasure.org",
+          "code": "mmol/L"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 98,
+              "unit": "mmol/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "mmol/L"
+            },
+            "high": {
+              "value": 107,
+              "unit": "mmol/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "mmol/L"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-chloride"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-co2",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-co2",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Carbon dioxide, total",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "2028-9"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 24,
+          "unit": "mmol/L",
+          "system": "http://unitsofmeasure.org",
+          "code": "mmol/L"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 22,
+              "unit": "mmol/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "mmol/L"
+            },
+            "high": {
+              "value": 29,
+              "unit": "mmol/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "mmol/L"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-co2"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-bun",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-bun",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Blood urea nitrogen (BUN)",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "3094-0"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 18,
+          "unit": "mg/dL",
+          "system": "http://unitsofmeasure.org",
+          "code": "mg/dL"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 7,
+              "unit": "mg/dL",
+              "system": "http://unitsofmeasure.org",
+              "code": "mg/dL"
+            },
+            "high": {
+              "value": 20,
+              "unit": "mg/dL",
+              "system": "http://unitsofmeasure.org",
+              "code": "mg/dL"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-bun"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-creatinine",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-creatinine",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Creatinine",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "2160-0"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 1.2,
+          "unit": "mg/dL",
+          "system": "http://unitsofmeasure.org",
+          "code": "mg/dL"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 0.6,
+              "unit": "mg/dL",
+              "system": "http://unitsofmeasure.org",
+              "code": "mg/dL"
+            },
+            "high": {
+              "value": 1.1,
+              "unit": "mg/dL",
+              "system": "http://unitsofmeasure.org",
+              "code": "mg/dL"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-creatinine"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-egfr",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-egfr",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Estimated glomerular filtration rate",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "98979-8"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 54,
+          "unit": "mL/min/1.73m2",
+          "system": "http://unitsofmeasure.org",
+          "code": "mL/min/{1.73_m2}"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 60,
+              "unit": "mL/min/1.73m2",
+              "system": "http://unitsofmeasure.org",
+              "code": "mL/min/{1.73_m2}"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-egfr"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-glucose",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-glucose",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Glucose",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "2345-7"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 118,
+          "unit": "mg/dL",
+          "system": "http://unitsofmeasure.org",
+          "code": "mg/dL"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 70,
+              "unit": "mg/dL",
+              "system": "http://unitsofmeasure.org",
+              "code": "mg/dL"
+            },
+            "high": {
+              "value": 99,
+              "unit": "mg/dL",
+              "system": "http://unitsofmeasure.org",
+              "code": "mg/dL"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-glucose"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-calcium",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-calcium",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Calcium",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "17861-6"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 9.4,
+          "unit": "mg/dL",
+          "system": "http://unitsofmeasure.org",
+          "code": "mg/dL"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 8.5,
+              "unit": "mg/dL",
+              "system": "http://unitsofmeasure.org",
+              "code": "mg/dL"
+            },
+            "high": {
+              "value": 10.2,
+              "unit": "mg/dL",
+              "system": "http://unitsofmeasure.org",
+              "code": "mg/dL"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-calcium"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-ast",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-ast",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Aspartate aminotransferase (AST)",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "1920-8"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 22,
+          "unit": "U/L",
+          "system": "http://unitsofmeasure.org",
+          "code": "U/L"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 10,
+              "unit": "U/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "U/L"
+            },
+            "high": {
+              "value": 40,
+              "unit": "U/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "U/L"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-ast"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-alt",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-alt",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Alanine aminotransferase (ALT)",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "1742-6"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 19,
+          "unit": "U/L",
+          "system": "http://unitsofmeasure.org",
+          "code": "U/L"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 7,
+              "unit": "U/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "U/L"
+            },
+            "high": {
+              "value": 56,
+              "unit": "U/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "U/L"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-alt"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-alp",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-alp",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Alkaline phosphatase",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "6768-6"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 72,
+          "unit": "U/L",
+          "system": "http://unitsofmeasure.org",
+          "code": "U/L"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 44,
+              "unit": "U/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "U/L"
+            },
+            "high": {
+              "value": 147,
+              "unit": "U/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "U/L"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-alp"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-tbili",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-tbili",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Total bilirubin",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "1975-2"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 0.6,
+          "unit": "mg/dL",
+          "system": "http://unitsofmeasure.org",
+          "code": "mg/dL"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 0.1,
+              "unit": "mg/dL",
+              "system": "http://unitsofmeasure.org",
+              "code": "mg/dL"
+            },
+            "high": {
+              "value": 1.2,
+              "unit": "mg/dL",
+              "system": "http://unitsofmeasure.org",
+              "code": "mg/dL"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-tbili"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-lipase",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-lipase",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Lipase",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "3040-3"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 31,
+          "unit": "U/L",
+          "system": "http://unitsofmeasure.org",
+          "code": "U/L"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 13,
+              "unit": "U/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "U/L"
+            },
+            "high": {
+              "value": 60,
+              "unit": "U/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "U/L"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-lipase"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-lactate",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-lactate",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:10:00-06:00",
+        "category": [
+          {
+            "text": "laboratory",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Lactate",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "2524-7"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 1.1,
+          "unit": "mmol/L",
+          "system": "http://unitsofmeasure.org",
+          "code": "mmol/L"
+        },
+        "referenceRange": [
+          {
+            "low": {
+              "value": 0.5,
+              "unit": "mmol/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "mmol/L"
+            },
+            "high": {
+              "value": 2.0,
+              "unit": "mmol/L",
+              "system": "http://unitsofmeasure.org",
+              "code": "mmol/L"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-lactate"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-vitals-hr",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-vitals-hr",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:15:00-06:00",
+        "category": [
+          {
+            "text": "vital-signs",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "vital-signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Heart rate",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "8867-4"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 78,
+          "unit": "beats/min",
+          "system": "http://unitsofmeasure.org",
+          "code": "/min"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-vitals-hr"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-vitals-bp",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-vitals-bp",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:15:00-06:00",
+        "category": [
+          {
+            "text": "vital-signs",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "vital-signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Blood pressure",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "85354-9"
+            }
+          ]
+        },
+        "component": [
+          {
+            "code": {
+              "text": "Systolic blood pressure",
+              "coding": [
+                {
+                  "system": "http://loinc.org",
+                  "code": "8480-6"
+                }
+              ]
+            },
+            "valueQuantity": {
+              "value": 138,
+              "unit": "mmHg",
+              "system": "http://unitsofmeasure.org",
+              "code": "mm[Hg]"
+            }
+          },
+          {
+            "code": {
+              "text": "Diastolic blood pressure",
+              "coding": [
+                {
+                  "system": "http://loinc.org",
+                  "code": "8462-4"
+                }
+              ]
+            },
+            "valueQuantity": {
+              "value": 84,
+              "unit": "mmHg",
+              "system": "http://unitsofmeasure.org",
+              "code": "mm[Hg]"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-vitals-bp"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-vitals-spo2",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-vitals-spo2",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:15:00-06:00",
+        "category": [
+          {
+            "text": "vital-signs",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "vital-signs"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "text": "Oxygen saturation by pulse oximetry",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "2708-6",
+              "display": "Oxygen saturation in Arterial blood"
+            },
+            {
+              "system": "http://loinc.org",
+              "code": "59408-5",
+              "display": "Oxygen saturation in Arterial blood by Pulse oximetry"
+            }
+          ]
+        },
+        "valueQuantity": {
+          "value": 99,
+          "unit": "%",
+          "system": "http://unitsofmeasure.org",
+          "code": "%"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-vitals-spo2"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/AllergyIntolerance/syn-allergy-c-penicillin",
+      "resource": {
+        "resourceType": "AllergyIntolerance",
+        "id": "syn-allergy-c-penicillin",
+        "patient": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "type": "allergy",
+        "category": [
+          "medication"
+        ],
+        "clinicalStatus": {
+          "text": "Active",
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical",
+              "code": "active"
+            }
+          ]
+        },
+        "verificationStatus": {
+          "text": "Confirmed",
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-verification",
+              "code": "confirmed"
+            }
+          ]
+        },
+        "criticality": "low",
+        "code": {
+          "text": "Penicillin",
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "764146007",
+              "display": "Penicillin"
+            }
+          ]
+        },
+        "onsetDateTime": "2006-03-10",
+        "recordedDate": "2006-03-11",
+        "reaction": [
+          {
+            "manifestation": [
+              {
+                "text": "maculopapular rash",
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "247471006",
+                    "display": "Maculopapular eruption"
+                  }
+                ]
+              }
+            ],
+            "severity": "mild"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "AllergyIntolerance/syn-allergy-c-penicillin"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/AllergyIntolerance/syn-allergy-c-contrast",
+      "resource": {
+        "resourceType": "AllergyIntolerance",
+        "id": "syn-allergy-c-contrast",
+        "patient": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "type": "allergy",
+        "category": [
+          "medication"
+        ],
+        "clinicalStatus": {
+          "text": "Active",
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical",
+              "code": "active"
+            }
+          ]
+        },
+        "verificationStatus": {
+          "text": "Confirmed",
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-verification",
+              "code": "confirmed"
+            }
+          ]
+        },
+        "criticality": "low",
+        "code": {
+          "text": "Iohexol (iodinated contrast media)",
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "395751002",
+              "display": "Iohexol"
+            },
+            {
+              "system": "http://snomed.info/sct",
+              "code": "426722004",
+              "display": "Iodinated contrast media"
+            }
+          ]
+        },
+        "onsetDateTime": "2019-09-14",
+        "recordedDate": "2019-09-15",
+        "reaction": [
+          {
+            "manifestation": [
+              {
+                "text": "mild localized pruritus",
+                "coding": [
+                  {
+                    "system": "http://snomed.info/sct",
+                    "code": "418290006",
+                    "display": "Itching"
+                  }
+                ]
+              }
+            ],
+            "severity": "mild"
+          }
+        ],
+        "note": [
+          {
+            "text": "Mild self-limited localized pruritus after IV iohexol in 2019; per ACR/AAAAI guidance for mild prior immediate reactions, an alternative low-osmolar non-ionic iodinated contrast agent (ioversol) was selected without routine steroid premedication for CT abdomen/pelvis on 2026-11-17 (synthetic history; tolerated without reaction). Consider chemical-shift adrenal MRI if contrast-sparing follow-up characterization is selected."
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "AllergyIntolerance/syn-allergy-c-contrast"
       }
     },
     {
@@ -142,14 +2207,41 @@
           }
         ],
         "code": {
-          "text": "CT abdomen and pelvis"
+          "text": "CT abdomen and pelvis",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "36813-4",
+              "display": "CT Abdomen and Pelvis W contrast IV"
+            }
+          ]
         },
         "subject": {
           "reference": "Patient/syn-patient-casec"
         },
         "requester": {
           "reference": "Practitioner/syn-prac-rostova"
-        }
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "authoredOn": "2026-11-17T07:20:00-06:00",
+        "reasonCode": [
+          {
+            "text": "Intermittent left lower quadrant abdominal pain for 3 days; evaluate for uncomplicated diverticulitis"
+          }
+        ],
+        "supportingInfo": [
+          {
+            "reference": "Condition/syn-cond-c-llq-pain"
+          },
+          {
+            "reference": "Observation/syn-obs-c-egfr"
+          },
+          {
+            "reference": "Observation/syn-obs-c-lipase"
+          }
+        ]
       },
       "request": {
         "method": "PUT",
@@ -230,11 +2322,66 @@
           {
             "reference": "ServiceRequest/syn-sr-c001"
           }
-        ]
+        ],
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        }
       },
       "request": {
         "method": "PUT",
         "url": "ImagingStudy/syn-img-c001"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/CareTeam/syn-careteam-casec",
+      "resource": {
+        "resourceType": "CareTeam",
+        "id": "syn-careteam-casec",
+        "status": "active",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "managingOrganization": [
+          {
+            "reference": "Organization/syn-org-lakeside"
+          }
+        ],
+        "participant": [
+          {
+            "role": [
+              {
+                "text": "Ordering provider"
+              }
+            ],
+            "member": {
+              "reference": "PractitionerRole/syn-pracrole-rostova"
+            }
+          },
+          {
+            "role": [
+              {
+                "text": "Covering provider (Endocrinology / Internal Medicine)"
+              }
+            ],
+            "member": {
+              "reference": "PractitionerRole/syn-pracrole-alvarez"
+            }
+          },
+          {
+            "role": [
+              {
+                "text": "Radiologist"
+              }
+            ],
+            "member": {
+              "reference": "Practitioner/syn-prac-chen"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "CareTeam/syn-careteam-casec"
       }
     }
   ]
