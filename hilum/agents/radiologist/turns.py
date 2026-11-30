@@ -25,7 +25,7 @@ from hilum.llm import (
 from hilum.llm.evidence import verify_resource
 from hilum.sdk.py import generate_nonce, subject_hash
 
-from .sources import GUIDELINES, ROOT, choose_image, guideline, identifiers, patient_of, ref_of
+from .sources import GUIDELINES, ROOT, choose_image, guideline, identifiers, laterality, patient_of, ref_of
 
 
 def clinical_strings():
@@ -214,7 +214,7 @@ class ClipLookup:
 
     @staticmethod
     def _grounded_prose(text: str, row: dict) -> bool:
-        """Fail closed if live LLM prose cites any unverified series, frame, or clip number."""
+        """Fail closed if live LLM prose cites unverified series/frame/clip numbers or contradictory laterality."""
         allowed_series = {str(row.get("number", ""))}
         for m in re.finditer(r"\bseries\s*#?\s*(\d+)\b", text, re.IGNORECASE):
             if m.group(1) not in allowed_series:
@@ -223,6 +223,10 @@ class ClipLookup:
         for m in re.finditer(r"\b(?:frame|clip|slice)\s*#?\s*(\d+)\b", text, re.IGNORECASE):
             if not (1 <= int(m.group(1)) <= max_frames):
                 return False
+        row_sides = laterality(str(row.get("description", "")))
+        prose_sides = laterality(text)
+        if row_sides and prose_sides and (prose_sides - row_sides):
+            return False
         return True
 
 

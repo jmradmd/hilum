@@ -348,6 +348,5 @@ class RoleWorker:
             except (ValueError, KeyError) as exc:
                 LOG.info("Question has no verifiable clip evidence (%s)", type(exc).__name__)
                 return
-            if answer:
-                await self.submit(client, answer)
+            if answer and await self.submit(client, answer):
                 await self.delivery.delivered(tid)
