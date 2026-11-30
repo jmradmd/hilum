@@ -315,6 +315,7 @@ async function main() {
         await setChaos(provToken, false);
       }
       await clinicianPage.goto(`${URLS.clinician}/?accession=${CASE_A.accession}`);
+      await clinicianPage.getByText('Maribel', { exact: false }).first().waitFor({ state: 'visible', timeout: 10_000 });
       await clinicianPage.getByText(CASE_A.accession, { exact: false }).first().waitFor({ state: 'visible', timeout: 10_000 });
       const caseSelect = clinicianPage.getByLabel('Case');
       if (await caseSelect.count()) await caseSelect.selectOption(threadId);
