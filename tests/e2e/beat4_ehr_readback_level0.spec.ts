@@ -91,6 +91,7 @@ test('Level 0 separately approves the ED instruction and signs a version-bound C
   expect(instructionAction).toMatchObject({
     thread_id: run.threadId, gate_type: 'patient_instruction', subject_hash: expect.stringMatching(SHA256),
   });
+  await expect(instructionCard.getByText('Instruction sent')).toBeVisible();
   const afterInstruction = await messages();
   expect(afterInstruction).toEqual(expect.arrayContaining([
     expect.objectContaining({
