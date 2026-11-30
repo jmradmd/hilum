@@ -1,21 +1,43 @@
+/* Viewport lock: the document never scrolls. Only .phone-main scrolls inside the phone. */
+html,
+body,
+#root {
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
 html,
 body {
   background-color: #F4F6F9;
 }
 
+/* Mobile (< 520px) and ?embed=1: full-bleed app shell. */
 .shell {
   width: 100%;
-  min-height: 100dvh;
+  max-width: none;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   background-color: #F4F6F9;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .phone-status-bar {
   display: none;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 18px 4px;
+  height: 28px;
+  padding: 2px 20px 0;
   font-size: 12px;
   font-weight: 700;
   line-height: 1;
@@ -53,22 +75,31 @@ body {
   gap: 5px;
 }
 
+/* Desktop: centered fixed-height phone frame. All four corners stay inside the viewport. */
 @media (min-width: 520px) {
   html,
   body {
     background-color: #E9EEF5;
   }
 
+  #root {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
   .shell:not(.embedded) {
-    width: 100%;
-    max-width: 410px;
-    min-height: calc(100dvh - 36px);
-    margin: 18px auto;
+    width: 410px;
+    max-width: calc(100vw - 24px);
+    height: min(844px, calc(100vh - 24px));
+    height: min(844px, calc(100dvh - 24px));
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
     border-radius: 34px;
     border: 8px solid #1E293B;
     background-color: #F4F6F9;
-    overflow: hidden;
-    overflow: clip;
     box-shadow: 0 18px 40px rgb(15 23 42 / 0.14);
   }
 
@@ -77,25 +108,15 @@ body {
   }
 }
 
-.shell.embedded {
-  width: 100%;
-  max-width: none;
-  min-height: 100dvh;
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-  background-color: #F4F6F9;
-}
-
 .mast {
+  flex-shrink: 0;
   background-color: #1B4D5C;
   color: #FFFFFF;
   border-bottom: 1px solid #133A46;
-  padding: 8px 14px 10px;
+  padding: 6px 12px 8px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .mast-top {
@@ -103,30 +124,42 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-height: 24px;
 }
 
 .brand {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
 .brand img {
+  display: block;
   width: 22px;
   height: 22px;
-  flex: 0 0 auto;
+  flex: 0 0 22px;
 }
 
 .mast-title {
   margin: 0;
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 700;
+  line-height: 1.25;
   letter-spacing: -0.02em;
   color: #FFFFFF;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.mast-chaos-badge {
+  flex: 0 0 auto;
+  padding: 1px 8px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  border-color: #FCA5A5;
 }
 
 .persona-select {
@@ -136,7 +169,7 @@ body {
   color: #FFFFFF;
   border: 1px solid rgb(255 255 255 / 0.28);
   border-radius: 100px;
-  padding: 3px 9px;
+  padding: 2px 9px;
   flex: 0 1 auto;
 }
 
@@ -145,7 +178,7 @@ body {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px 8px;
+  gap: 4px 8px;
   color: #E2E8F0;
   font-size: 12px;
   line-height: 1.3;
@@ -156,43 +189,61 @@ body {
   font-weight: 600;
 }
 
-.reg-wrap .regulatory-bar {
-  padding: 6px 12px;
-  font-size: 11px;
-  gap: 4px 6px;
-  background-color: #FFFFFF;
-  border-bottom: 1px solid #D8DEE9;
-}
-
-.reg-wrap .regulatory-bar-badges {
-  gap: 5px;
-}
-
 .phone-main {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   width: 100%;
-  padding: 12px 12px 16px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #CBD5E1 transparent;
+  padding: 10px 10px 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
-.quiet-footer {
-  margin-top: auto;
-  padding: 8px 0 2px;
-  text-align: center;
-  font-size: 11px;
+/* Regulatory footer: verbatim notices stay in the DOM at the end of the scroll, zero above-the-fold cost. */
+.reg-footer {
+  flex-shrink: 0;
+  margin: auto -10px 0;
+}
+
+.reg-footer .regulatory-bar {
+  font-size: 10px;
+  line-height: 1.35;
+  padding: 4px 10px;
+  gap: 2px 8px;
   color: #64748B;
+  background-color: transparent;
+  border: 0;
+  border-top: 1px solid #E2E8F0;
+}
+
+.reg-footer .regulatory-bar-badges {
+  gap: 3px 6px;
+}
+
+.reg-footer .badge {
+  padding: 0 6px;
+  font-size: 9.5px;
+  line-height: 1.6;
+}
+
+.reg-version {
+  font-size: 10px;
+  color: #64748B;
+  font-variant-numeric: tabular-nums;
 }
 
 .bottom-nav {
-  position: sticky;
-  bottom: 0;
+  flex-shrink: 0;
   z-index: 20;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 2px;
-  padding: 4px 6px 8px;
+  padding: 2px 6px 6px;
   background-color: #FFFFFF;
   border-top: 1px solid #D8DEE9;
 }
@@ -202,8 +253,9 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  padding: 6px 4px;
+  gap: 2px;
+  min-height: 44px;
+  padding: 4px 4px 2px;
   border-top: 2px solid transparent;
   color: #4B5563;
   text-decoration: none;
@@ -285,13 +337,14 @@ h3 {
 }
 
 .patient-name {
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 700;
+  line-height: 1.25;
 }
 
 .patient-name small {
   color: var(--ink-muted);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -299,14 +352,16 @@ h3 {
   color: var(--ink-muted);
   font-size: 12px;
   font-weight: 600;
+  line-height: 1.35;
 }
 
 .demographics-line {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 6px;
+  gap: 2px 6px;
   font-size: 12px;
+  line-height: 1.35;
   color: #334155;
   font-variant-numeric: tabular-nums;
 }
@@ -321,7 +376,7 @@ dialog,
   border: 1px solid #D8DEE9;
   border-radius: 12px;
   background-color: #FFFFFF;
-  padding: 14px;
+  padding: 12px;
 }
 
 .case,
@@ -330,20 +385,20 @@ dialog,
 .cards,
 dialog section {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   align-content: start;
 }
 
 .empty {
-  padding: 20px;
+  padding: 16px;
 }
 
 .patient-context-card,
 .alert-banner-card {
   display: flex;
   align-items: stretch;
-  gap: 12px;
-  padding: 12px 14px;
+  gap: 10px;
+  padding: 10px 12px;
 }
 
 .patient-context-body,
@@ -351,7 +406,7 @@ dialog section {
   flex: 1;
   min-width: 0;
   display: grid;
-  gap: 6px;
+  gap: 4px;
 }
 
 .urgency-bar {
@@ -377,8 +432,8 @@ dialog section {
 .segmented-tabs {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
-  padding: 4px;
+  gap: 3px;
+  padding: 3px;
   background-color: #E2E8F0;
   border-radius: 10px;
 }
@@ -389,9 +444,11 @@ dialog section {
   border-radius: 7px;
   background-color: transparent;
   color: #334155;
-  padding: 7px 6px;
+  min-height: 32px;
+  padding: 5px 6px;
   font-size: 13px;
   font-weight: 600;
+  line-height: 1.2;
   text-align: center;
 }
 
@@ -684,7 +741,7 @@ input {
 .inbox-list {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 8px;
+  gap: 6px;
 }
 
 .inbox-card {
@@ -692,8 +749,8 @@ input {
   text-align: left;
   display: flex;
   align-items: stretch;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 8px 10px;
   border-radius: 12px;
   border: 1px solid #D8DEE9;
   background-color: #FFFFFF;
@@ -896,10 +953,11 @@ p code {
   background-color: #1B4D5C;
 }
 
-/* 16:9 3-Pane Teams Stage Cockpit (/stage) */
+/* 3-Pane stage (/stage): OpenPACS + clinician phone + patient phone. */
 .stage-shell {
   width: 100%;
   height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   background-color: #E9EEF5;
@@ -907,17 +965,18 @@ p code {
 }
 
 .stage-bar {
-  height: 38px;
-  flex: 0 0 38px;
+  height: 36px;
+  flex: 0 0 36px;
   background-color: #1B4D5C;
   color: #FFFFFF;
   border-bottom: 1px solid #133A46;
-  padding: 0 14px;
+  padding: 0 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   font-size: 12px;
+  white-space: nowrap;
 }
 
 .stage-brand,
@@ -929,11 +988,31 @@ p code {
   min-width: 0;
 }
 
+.stage-brand {
+  overflow: hidden;
+}
+
+.stage-brand img {
+  display: block;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+}
+
+.stage-brand strong {
+  font-size: 13px;
+  letter-spacing: -0.01em;
+}
+
+.stage-controls {
+  flex-shrink: 0;
+}
+
 .stage-tag {
   background-color: #133A46;
   border: 1px solid rgb(255 255 255 / 0.24);
   border-radius: 100px;
-  padding: 2px 8px;
+  padding: 1px 8px;
   font-size: 11px;
   color: #E2E8F0;
 }
@@ -941,13 +1020,16 @@ p code {
 .stage-status {
   color: #E2E8F0;
   font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .stage-btn {
-  padding: 4px 10px;
+  padding: 3px 10px;
   border-radius: 100px;
   font-size: 11px;
   font-weight: 600;
+  line-height: 1.4;
   background-color: #FFFFFF;
   color: #1B4D5C;
   border: 1px solid #FFFFFF;
@@ -965,14 +1047,21 @@ p code {
   color: #FFFFFF;
 }
 
+.stage-bar button:focus-visible,
+.stage-bar a:focus-visible {
+  outline-color: #FFFFFF;
+}
+
 .stage-links a {
   color: #E2E8F0;
   text-decoration: none;
   font-weight: 600;
   font-size: 11px;
-  padding: 3px 6px;
+  line-height: 1.4;
+  padding: 2px 6px;
   border-radius: 6px;
   border: 1px solid rgb(255 255 255 / 0.22);
+  font-variant-numeric: tabular-nums;
 }
 
 .stage-links a:hover {
@@ -980,26 +1069,61 @@ p code {
   color: #FFFFFF;
 }
 
+/* Flex layout. Panes hide with display: none only, so iframes stay mounted and never reload. */
 .stage-grid {
-  flex: 1;
-  height: calc(100vh - 38px);
-  display: grid;
-  grid-template-columns: minmax(0, 52fr) minmax(0, 24fr) minmax(0, 24fr);
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
   gap: 12px;
   padding: 10px 12px;
+  overflow: hidden;
+}
+
+.stage-pane {
+  min-width: 0;
   min-height: 0;
+}
+
+.stage-pane.is-hidden {
+  display: none;
+}
+
+.layout-full .stage-workstation,
+.layout-pacs-one .stage-workstation {
+  flex: 1 1 0;
+}
+
+.layout-full .stage-phone-col {
+  flex: 0 0 clamp(320px, 24vw, 392px);
+}
+
+.layout-pacs-one .stage-phone-col {
+  flex: 0 0 clamp(360px, 28vw, 410px);
+}
+
+.layout-pacs-only .stage-workstation {
+  flex: 1 1 100%;
+}
+
+.layout-phones {
+  justify-content: center;
+  gap: 20px;
+}
+
+.layout-phones .stage-phone-col {
+  flex: 0 1 min(410px, calc(100vw - 32px));
 }
 
 .stage-workstation {
   display: flex;
   flex-direction: column;
-  height: 100%;
-  min-height: 0;
   border-radius: 14px;
   border: 2px solid #CBD5E1;
   background-color: #FFFFFF;
   overflow: hidden;
   box-shadow: 0 10px 24px rgb(15 23 42 / 0.08);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .stage-pane-caption {
@@ -1008,26 +1132,79 @@ p code {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 12px;
+  gap: 8px;
+  padding: 0 4px 0 12px;
   background-color: #F8FAFC;
   border-bottom: 1px solid #E2E8F0;
   font-size: 11px;
   font-weight: 600;
   color: #475569;
+  white-space: nowrap;
+  transition: color 140ms ease;
 }
 
+.stage-caption-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stage-caption-port {
+  color: #64748B;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.stage-solo-btn {
+  flex: 0 0 auto;
+  min-width: 58px;
+  padding: 1px 8px;
+  border-radius: 100px;
+  border: 1px solid #CBD5E1;
+  background-color: #FFFFFF;
+  color: #1E293B;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.stage-solo-btn:hover:not(:disabled) {
+  border-color: #2563EB;
+  color: #1D4ED8;
+}
+
+.stage-solo-btn.is-active {
+  background-color: #1D4ED8;
+  border-color: #1D4ED8;
+  color: #FFFFFF;
+}
+
+.stage-solo-btn:focus-visible {
+  outline: 2px solid #2563EB;
+  outline-offset: 1px;
+}
+
+/* Phone columns: a 24px caption strip sits above the bezel. 24px + 4px gap matches the
+   PACS 2px border + 26px caption, so all three screens start on the same line. */
 .stage-phone-col {
   display: flex;
+  flex-direction: column;
   align-items: stretch;
-  justify-content: center;
-  height: 100%;
-  min-height: 0;
+  gap: 4px;
+}
+
+.stage-phone-caption {
+  height: 24px;
+  flex: 0 0 24px;
+  border: 1px solid #E2E8F0;
+  border-radius: 10px;
+  padding: 0 3px 0 12px;
 }
 
 .stage-phone {
+  flex: 1 1 auto;
+  min-height: 0;
   width: 100%;
-  max-width: 392px;
-  height: 100%;
   border-radius: 30px;
   border: 7px solid #1E293B;
   background-color: #F4F6F9;
@@ -1035,6 +1212,7 @@ p code {
   display: flex;
   flex-direction: column;
   box-shadow: 0 14px 32px rgb(15 23 42 / 0.14);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .stage-phone-status {
@@ -1050,9 +1228,138 @@ p code {
 }
 
 .stage-iframe {
+  display: block;
   width: 100%;
-  flex: 1;
+  flex: 1 1 auto;
   border: 0;
   background-color: #F4F6F9;
   min-height: 0;
+}
+
+/* Focus emphasis: color and shadow only. No size, margin or padding change, so no layout shift. */
+.stage-workstation.is-focused,
+.stage-phone-col.is-focused .stage-phone {
+  border-color: #2563EB;
+}
+
+.stage-workstation.is-focused {
+  box-shadow: 0 0 0 2px rgb(37 99 235 / 0.35), 0 10px 24px rgb(15 23 42 / 0.08);
+}
+
+.stage-phone-col.is-focused .stage-phone {
+  box-shadow: 0 0 0 2px rgb(37 99 235 / 0.35), 0 14px 32px rgb(15 23 42 / 0.14);
+}
+
+.stage-pane.is-focused .stage-pane-caption {
+  color: #1D4ED8;
+}
+
+.stage-phone-col.is-focused .stage-phone-caption {
+  border-color: #BFDBFE;
+}
+
+/* Floating pane dock, bottom right. */
+.stage-dock {
+  position: fixed;
+  right: 14px;
+  bottom: 14px;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 100px;
+  border: 1px solid #CBD5E1;
+  background-color: rgb(255 255 255 / 0.94);
+  box-shadow: 0 8px 24px rgb(15 23 42 / 0.16);
+  backdrop-filter: blur(8px);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.stage-dock-toggle,
+.stage-dock-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 100px;
+  border: 1px solid transparent;
+  background-color: transparent;
+  color: #64748B;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.stage-dock-toggle[aria-pressed="true"] {
+  color: #0F172A;
+  background-color: #EFF6FF;
+  border-color: #BFDBFE;
+}
+
+.stage-dock-toggle:hover:not(:disabled),
+.stage-dock-all:hover {
+  border-color: #93C5FD;
+}
+
+/* The last visible pane cannot be hidden; keep it legible rather than greyed out. */
+.stage-dock-toggle:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+.stage-dock-state {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid #94A3B8;
+  background-color: transparent;
+}
+
+.stage-dock-toggle[aria-pressed="true"] .stage-dock-state {
+  border-color: #2563EB;
+  background-color: #2563EB;
+}
+
+.stage-dock-focus {
+  width: 5px;
+  height: 5px;
+  margin-left: -2px;
+  border-radius: 50%;
+  background-color: #2563EB;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.stage-dock-toggle.has-focus .stage-dock-focus {
+  opacity: 1;
+}
+
+.stage-dock-all {
+  color: #1D4ED8;
+  border-color: #CBD5E1;
+  background-color: #FFFFFF;
+}
+
+.stage-dock-toggle:focus-visible,
+.stage-dock-all:focus-visible {
+  outline: 2px solid #2563EB;
+  outline-offset: 1px;
+}
+
+.stage-dock-hint {
+  padding: 0 8px 0 4px;
+  color: #64748B;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage-workstation,
+  .stage-phone,
+  .stage-pane-caption,
+  .stage-dock-focus {
+    transition: none;
+  }
 }
