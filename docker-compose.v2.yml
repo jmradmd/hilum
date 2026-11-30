@@ -74,6 +74,7 @@ services:
       RAD_AGENT_UPSTREAM: http://radiologist-agent:8110
       ASR_UPSTREAM: http://asr:8150
       BRIDGE_UPSTREAM: http://viewer-bridge:8130
+      PUBLIC_PATIENT_BASE_URL: ${PUBLIC_PATIENT_BASE_URL:-http://localhost:3200}
     volumes: !override
       - ./openpacs/viewer/app-config.js:/usr/share/nginx/html/app-config.js:ro
       - ./openpacs/viewer/nginx.conf:/etc/nginx/templates/openpacs.conf.template:ro
@@ -85,7 +86,11 @@ services:
     build:
       context: .
       dockerfile: hilum/relay/Dockerfile
-    environment: *backend
+    environment:
+      <<: *backend
+      RELAY_SIGNING_KEY_FILE: ${RELAY_SIGNING_KEY_FILE:-/var/lib/hilum-relay/signing.jwk}
+    volumes:
+      - relay-state:/var/lib/hilum-relay
     ports:
       - "${OPENPACS_BIND:-127.0.0.1}:8100:8100"
     depends_on:
@@ -103,6 +108,8 @@ services:
       ORTHANC_USERNAME: ${ORTHANC_USERNAME:-admin}
       ORTHANC_ADMIN_PASSWORD: ${ORTHANC_ADMIN_PASSWORD:?}
       ASR_URL: ${ASR_URL:-http://asr:8150}
+    volumes:
+      - radiologist-state:/var/lib/radiologist-agent
     ports:
       - "${OPENPACS_BIND:-127.0.0.1}:8110:8110"
     depends_on:
@@ -116,6 +123,8 @@ services:
       dockerfile: hilum/agents/provider/Dockerfile
     environment:
       <<: [*agent, *ehr]
+    volumes:
+      - provider-state:/var/lib/hilum-provider
     ports:
       - "${OPENPACS_BIND:-127.0.0.1}:8120:8120"
     depends_on:
@@ -184,7 +193,11 @@ services:
     build:
       context: .
       dockerfile: hilum/agents/navigator/Dockerfile
-    environment: *agent
+    environment:
+      <<: *agent
+      NAVIGATOR_STATE_DIR: ${NAVIGATOR_STATE_DIR:-/var/lib/hilum-navigator}
+    volumes:
+      - navigator-state:/var/lib/hilum-navigator
     ports:
       - "${OPENPACS_BIND:-127.0.0.1}:8160:8160"
     depends_on:
@@ -212,3 +225,9 @@ services:
     depends_on:
       hilum-db-init:
         condition: service_completed_successfully
+
+volumes:
+  relay-state:
+  radiologist-state:
+  provider-state:
+  navigator-state:
