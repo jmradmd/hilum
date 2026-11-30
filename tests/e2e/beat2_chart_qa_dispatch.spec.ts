@@ -33,7 +33,7 @@ test('radiologist Send creates a Category 2 check-in and both judge choices run 
 
   await openStudy(page, CASE_A.accession);
   await page.getByRole('tab', { name: 'Send finding' }).click();
-  await expect(page.getByText(CASE_A.finding, { exact: false })).toBeVisible();
+  await expect(page.getByText(CASE_A.finding, { exact: false }).first()).toBeVisible();
   const sent = actionResponse(page, 'post');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   const { thread_id: threadId } = await json<{ thread_id: string }>(await sent, 202);
