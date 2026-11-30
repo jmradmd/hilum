@@ -1,0 +1,364 @@
+import { useCallback, useEffect, useState } from "react";
+import { RegulatoryBar, REGULATORY_NOTICE, SYNTHETIC_BADGE, REPLAY_BADGE } from "../../shared";
+import {
+  api,
+  canReceive,
+  config,
+  createHero,
+  heroAccession,
+  list,
+  part,
+  personas,
+  reason,
+  type Persona,
+  type Thread,
+} from "./api";
+import { CaseView } from "./CaseView";
+import { readable } from "./evidence";
+import { useFeed } from "./sync";
+
+function OtherView({ directory, token }: { directory: boolean; token: string }) {
+  const load = useCallback(
+    async (signal: AbortSignal) => {
+      type Row = {
+        role?: string;
+        kid?: string;
+        agent_id?: string;
+        accession?: string;
+        thread_id?: string;
+        status?: string;
+      };
+      const result = await api<unknown>(
+        directory ? "/v1/directory/agents" : "/nav/v1/queue",
+        token,
+        undefined,
+        signal,
+      );
+      return list<Row>(result, directory ? "agents" : "queue", "items");
+    },
+    [directory, token],
+  );
+  const { data, error } = useFeed(load, 7000);
+  if (error)
+    return (
+      <section className="panel" role="status">
+        {directory ? "Agent directory unavailable." : "Care Navigator Queue is offline."}
+      </section>
+    );
+  if (!data) return <p role="status">Loading…</p>;
+  if (!data.length)
+    return (
+      <section className="panel">
+        {directory ? "No registered agents." : "No cases awaiting navigation."}
+      </section>
+    );
+  return (
+    <div className="cards">
+      {data.map((r, i) => (
+        <article className="panel" key={r.agent_id ?? r.thread_id ?? i}>
+          {directory ? (
+            <>
+              <h2>{readable((r.role ?? "Care team").replaceAll("_", " "))}</h2>
+              <p>Ed25519 key</p>
+              <code>{r.kid ?? "Unavailable"}</code>
+            </>
+          ) : (
+            <>
+              <h2>{readable(r.accession ?? "Case")}</h2>
+              <p>{readable(r.status ?? "")}</p>
+              {r.thread_id && <a href={"/?thread_id=" + part(r.thread_id)}>View case</a>}
+            </>
+          )}
+        </article>
+      ))}
+    </div>
+  );
+}
+function Inbox({
+  token,
+  persona,
+  offline,
+  onProvenance,
+}: {
+  token: string;
+  persona: Persona;
+  offline: boolean;
+  onProvenance: (model?: string, fallback?: boolean) => void;
+}) {
+  const params = new URLSearchParams(location.search),
+    accession = params.get("accession"),
+    requested = params.get("thread_id");
+  const [selected, select] = useState(requested ?? ""),
+    [creating, setCreating] = useState(false),
+    [err, setErr] = useState("");
+  const [links] = useState(() => new Map<string, Promise<string>>());
+  const load = useCallback(
+    async (signal: AbortSignal) => {
+      const [threads, inbox] = await Promise.allSettled([
+        api<unknown>(
+          "/v1/threads" + (accession ? "?accession=" + part(accession) : ""),
+          token,
+          undefined,
+          signal,
+        ),
+        api<unknown>("/pr/v1/inbox", token, undefined, signal),
+      ]);
+      if (threads.status === "rejected") throw threads.reason;
+      const all = list<Thread>(threads.value, "threads");
+      const rows =
+        inbox.status === "fulfilled"
+          ? list<{ thread_id: string }>(inbox.value, "threads", "inbox", "items")
+          : [];
+      const ranks = new Map(rows.map((r, i) => [r.thread_id, i]));
+      return all
+        .filter(
+          (t) => (!accession || t.accession === accession) && (!requested || requested === t.thread_id),
+        )
+        .sort(
+          (a, b) =>
+            a.category - b.category ||
+            (ranks.get(a.thread_id) ?? Infinity) - (ranks.get(b.thread_id) ?? Infinity) ||
+            b.updated_at.localeCompare(a.updated_at),
+        );
+    },
+    [accession, requested, token],
+  );
+  const feed = useFeed(load);
+  const threads = feed.data ?? [],
+    thread = threads.find((t) => t.thread_id === selected) ?? threads[0];
+  async function openCase() {
+    setCreating(true);
+    setErr("");
+    try {
+      const found = list<Thread>(
+        await api("/v1/threads?accession=" + part(heroAccession), token),
+        "threads",
+      ).find((t) => t.accession === heroAccession);
+      const t = found ?? (await createHero(token, persona));
+      select(t.thread_id);
+      feed.refresh();
+    } catch (e) {
+      setErr(reason(e));
+      feed.refresh();
+    } finally {
+      setCreating(false);
+    }
+  }
+  return (
+    <>
+      {accession && (
+        <form className="lookup" action="/">
+          <label htmlFor="accession">Accession {readable(accession)}</label>
+          <input name="accession" id="accession" required defaultValue={accession} />
+          <button>Look up</button>
+        </form>
+      )}
+      {feed.error && (
+        <p className="error" role="alert">
+          Inbox update unavailable. {feed.error}
+        </p>
+      )}
+      {!feed.data && !feed.error && <p role="status">Loading cases…</p>}
+      {feed.data && !thread && !feed.error && (
+        <section className="panel empty">
+          <p>
+            {accession || requested
+              ? "No accessible case found."
+              : "Waiting on radiology. Nothing for you to do yet."}
+          </p>
+          {accession === heroAccession && !requested && canReceive(persona) && (
+            <button disabled={creating} onClick={openCase}>
+              Open case
+            </button>
+          )}
+          {err && <p role="alert">{err}</p>}
+        </section>
+      )}
+      {threads.length > 1 && (
+        <label className="case-picker">
+          Case{" "}
+          <select value={thread?.thread_id} onChange={(e) => select(e.target.value)}>
+            {threads.map((t) => (
+              <option key={t.thread_id} value={t.thread_id}>
+                {t.accession} · Category {t.category} · {t.thread_id.slice(0, 8)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {thread && (
+        <CaseView
+          key={thread.thread_id}
+          token={token}
+          persona={persona}
+          id={thread.thread_id}
+          offline={offline}
+          onProvenance={onProvenance}
+          links={links}
+          standalone={Boolean(accession || requested)}
+        />
+      )}
+    </>
+  );
+}
+function Session({ persona, change }: { persona: Persona; change: (id: string) => void }) {
+  const [token, setToken] = useState(""),
+    [error, setError] = useState(""),
+    [retry, setRetry] = useState(0);
+  const [model, setModel] = useState("");
+  const [fallback, setFallback] = useState(false);
+  const reportProvenance = useCallback((name?: string, deterministic?: boolean) => {
+    if (name) setModel(readable(name));
+    if (deterministic !== undefined) setFallback(deterministic);
+  }, []);
+  useEffect(() => {
+    if (!["demo", "test"].includes(config.APP_PROFILE)) {
+      setError("A demo clinician session is unavailable in this profile.");
+      return;
+    }
+    const ctl = new AbortController();
+    const payload = {
+      participant_id: persona.participant_id,
+      role: persona.role,
+      actor_type: "human",
+      actor_display: persona.name,
+      ...(persona.credential ? { actor_credential: persona.credential } : {}),
+    };
+    setError("");
+    void api<{ token: string }>("/v1/dev/login", "", payload, ctl.signal)
+      .then((r) => {
+        if (!r.token) throw new Error("Sign-in returned no session.");
+        if (!ctl.signal.aborted) setToken(r.token);
+      })
+      .catch((e) => {
+        if (!ctl.signal.aborted) setError(reason(e));
+      });
+    return () => ctl.abort();
+  }, [persona, retry]);
+  const view = new URLSearchParams(location.search).get("view");
+  const lookup = new URLSearchParams(location.search).has("accession");
+  const title =
+    view === "directory"
+      ? "Agent Directory"
+      : view === "navigator"
+        ? "Care Navigator Queue"
+        : lookup
+          ? "Level 0 Accession Lookup"
+          : "Provider Inbox";
+  const nav = [
+    ["Provider Inbox", "/"],
+    ["Level 0 Accession Lookup", "/?accession=" + heroAccession],
+    ["Care Navigator Queue", "/?view=navigator"],
+    ["Agent Directory", "/?view=directory"],
+  ];
+  const modeLoad = useCallback(
+    async (signal: AbortSignal) => {
+      if (!token) return { chaos: false, mode: config.DEMO_MODE };
+      const [chaosRes, modeRes] = await Promise.allSettled([
+        api<{ llm_chaos_offline?: boolean; offline?: boolean }>("/v1/demo/chaos", token, undefined, signal),
+        api<{ mode?: string; demo_mode?: string }>("/v1/demo/mode", token, undefined, signal),
+      ]);
+      const chaosVal =
+        chaosRes.status === "fulfilled" &&
+        (chaosRes.value.llm_chaos_offline === true || chaosRes.value.offline === true);
+      const modeVal =
+        modeRes.status === "fulfilled"
+          ? (modeRes.value.demo_mode ?? modeRes.value.mode ?? config.DEMO_MODE)
+          : config.DEMO_MODE;
+      return { chaos: chaosVal, mode: modeVal };
+    },
+    [token],
+  );
+  const chaos = useFeed(modeLoad);
+  const activeMode = chaos.data?.mode ?? config.DEMO_MODE;
+  const chaosOffline = Boolean(chaos.data?.chaos || fallback);
+  return (
+    <div data-testid="page-shell" className="shell">
+      <div
+        aria-label={[
+          SYNTHETIC_BADGE,
+          REGULATORY_NOTICE,
+          activeMode === "replay" ? REPLAY_BADGE : "",
+        ]
+          .filter(Boolean)
+          .join(". ")}
+      >
+        <RegulatoryBar
+          demoMode={activeMode}
+          chaosOffline={chaosOffline}
+          activeModel={model}
+        />
+      </div>
+      <header className="mast">
+        <div className="brand">
+          <img src="/mark.svg" alt="" />
+          Daylight <span>Clinician workspace</span>
+        </div>
+        <label className="identity">
+          <span>
+            Signed-in clinician:{" "}
+            <strong>
+              {persona.name}
+              {persona.credential ? ", " + persona.credential : ""}
+            </strong>
+          </span>
+          <select
+            aria-label="Clinical persona"
+            value={persona.participant_id}
+            onChange={(e) => change(e.target.value)}
+          >
+            {personas.map((p) => (
+              <option key={p.participant_id} value={p.participant_id}>
+                {p.name}
+                {p.credential ? ", " + p.credential : ""} · {p.role.replaceAll("_", " ")}
+              </option>
+            ))}
+          </select>
+        </label>
+      </header>
+      <nav aria-label="Workspace">
+        {nav.map(([label, url]) => (
+          <a href={url} key={label} aria-current={label === title ? "page" : undefined}>
+            {label}
+          </a>
+        ))}
+      </nav>
+      <main>
+        <h1>{title}</h1>
+        {error && (
+          <p role="alert">
+            {error} <button onClick={() => setRetry((n) => n + 1)}>Retry sign-in</button>
+          </p>
+        )}
+        {!token && !error && <p role="status">Signing in...</p>}
+        {token &&
+          (view === "navigator" || view === "directory" ? (
+            <OtherView directory={view === "directory"} token={token} />
+          ) : (
+            <Inbox
+              token={token}
+              persona={persona}
+              offline={chaosOffline}
+              onProvenance={reportProvenance}
+            />
+          ))}
+      </main>
+    </div>
+  );
+}
+export default function App() {
+  const [id, setId] = useState(
+    () => sessionStorage.getItem("daylight.persona") ?? personas[0].participant_id,
+  );
+  const active = personas.find((p) => p.participant_id === id) ?? personas[0];
+  return (
+    <Session
+      key={id}
+      persona={active}
+      change={(next) => {
+        sessionStorage.setItem("daylight.persona", next);
+        setId(next);
+      }}
+    />
+  );
+}
