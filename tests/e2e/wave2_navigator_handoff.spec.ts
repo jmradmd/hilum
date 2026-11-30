@@ -9,13 +9,16 @@ test('4th-party Care Navigator accepts handoff, advances exam milestones to scan
   browser, request,
 }) => {
   await probe(request, `${env.navigatorUrl}/healthz`);
-  const arsenal = await json<{ families?: unknown[]; roles?: unknown[] }>(
+  const arsenal = await json<{ families?: Record<string, unknown> | unknown[]; roles?: unknown[] }>(
     await request.get(`${env.navigatorUrl}/nav/v1/arsenal/roles`),
   );
   const serialized = JSON.stringify(arsenal).toLowerCase();
   expect(serialized).not.toContain('chest_rad_protocoling');
   expect(serialized).not.toContain('chest rad protocoling');
-  expect((arsenal.families ?? arsenal.roles ?? []).length).toBeGreaterThanOrEqual(7);
+  const familyCount = Array.isArray(arsenal.families)
+    ? arsenal.families.length
+    : Object.keys(arsenal.families ?? {}).length;
+  expect(familyCount).toBeGreaterThanOrEqual(7);
 
   const radToken = await devLogin(request, env.radiologistParty);
   const provToken = await devLogin(request, env.clinicianParty);
