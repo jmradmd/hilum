@@ -181,6 +181,13 @@ def _sanitize_key(token: str, key: str | None) -> str | None:
     return "pat:" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
 
 
+def _sanitize_receipt(receipt):
+    """Strip internal global sequence and audit hash fields from patient-facing receipts."""
+    if not isinstance(receipt, dict):
+        return receipt
+    return {k: v for k, v in receipt.items() if k not in {"relay_seq", "audit_hash"}}
+
+
 def _visible(messages, approved_status_notes=frozenset()):
     visible = []
     for message in messages:
@@ -411,7 +418,7 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
             receipt = local.post(token, session, submission) if local is not None else await relay.post(
                 thread_id, session, submission,
             )
-            receipts.append(receipt)
+            receipts.append(_sanitize_receipt(receipt))
 
         if local is not None:
             messages = local.context(token, session)["messages"]
@@ -480,7 +487,7 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
                 receipt = local.post(token, session, submission) if local is not None else await relay.post(
                     thread_id, session, submission,
                 )
-                receipts.append(receipt)
+                receipts.append(_sanitize_receipt(receipt))
             alerted = True
             confirm = True
             reports.add(body.text)
