@@ -16,7 +16,7 @@ DEFAULTS = {
     "DEMO_MODE": "live",
     "APP_PROFILE": "demo",
     "DEMO_SAFE_DIAL": "1",
-    "OPENPACS_PHI_EGRESS_ALLOW": "openai,anthropic,gemini,ollama,vllm,mlx",
+    "OPENPACS_PHI_EGRESS_ALLOW": "ollama,vllm,mlx",
     "LIVE_LLM_PROVIDER": "openai",
     "LIVE_LLM_MODEL": "gpt-6.2-astra",
     "LLM_REASONING_EFFORT": "low",
@@ -60,6 +60,8 @@ def generate(root, config_dir):
     for filename in ("siim.env", "claude-api.env"):
         config = config_dir / filename
         if config.is_file():
+            if filename == "claude-api.env":
+                values["OPENPACS_PHI_EGRESS_ALLOW"] = "openai,anthropic,gemini,ollama,vllm,mlx"
             for name, value in assignments(config.read_text()).items():
                 if (filename == "siim.env" and name.startswith("SIIM_")) or (
                     filename == "claude-api.env" and name == "ANTHROPIC_API_KEY"

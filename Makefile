@@ -4,6 +4,7 @@ SHELL := /bin/bash
 
 COMPOSE := docker compose -f docker-compose.yml --env-file .env
 COMPOSE_V2 := docker compose -f docker-compose.yml -f docker-compose.v2.yml --env-file .env
+COMPOSE_PROFILE ?= --profile wave2
 PY := $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; elif [ -x ../hilum/.venv/bin/python ]; then echo ../hilum/.venv/bin/python; else echo python3; fi)
 
 .PHONY: help env up up-v2 down fetch-assets seed smoke siim-reseed siim-check install-hooks test-unit test-golden-path ui-lint scan-secrets
@@ -21,7 +22,7 @@ up: env
 	$(COMPOSE) ps
 
 up-v2: env
-	$(COMPOSE_V2) up -d --wait --wait-timeout 180 $(COMPOSE_ARGS)
+	$(COMPOSE_V2) $(COMPOSE_PROFILE) $(COMPOSE_FLAGS) up -d --wait --wait-timeout 180 $(filter-out --profile wave2,$(COMPOSE_ARGS))
 	@if docker ps --format '{{.Names}}' | grep -qx 'emr-postgres'; then \
 		docker exec emr-postgres psql -U emr_user -d emr_db -c "UPDATE external_services.services SET auto_disabled=FALSE, auto_disabled_at=NULL, consecutive_failures=0, status='active' WHERE name ILIKE '%hilum%' OR base_url LIKE '%:8170%';" || true; \
 	fi
