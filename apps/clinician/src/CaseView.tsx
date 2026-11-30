@@ -360,7 +360,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
         </div>
       </section>
       {active && (
-        <div className="segmented-tabs" role="tablist" aria-label="Case sections">
+        <div className="segmented-tabs" role="tablist" aria-label="View sections">
           {(
             [
               ["all", "All"],
