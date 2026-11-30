@@ -242,6 +242,13 @@ test("companion drawer mutes on server circuit_breaker_open or chaos_offline", a
   offline.button("Ask a question").click();
   await until(() => offline.text().includes(COMPANION_BANNERS.offline));
   assert.equal(offline.$("#question"), null);
+
+  const serverOfflineWithBreaker = handset(t, { initial: {
+    verified: true, chaos_offline: true, circuit_breaker_open: true, companion_banner: COMPANION_BANNERS.offline,
+  } });
+  await until(() => serverOfflineWithBreaker.text().includes(COMPANION_BANNERS.offline));
+  assert.ok(!serverOfflineWithBreaker.text().includes(COMPANION_BANNERS.paused_emergency));
+  assert.equal(serverOfflineWithBreaker.$("#question"), null);
 });
 
 test("bare home route renders Patient Care Portal 2x3 tiles, updates feed and Cures-aligned results notice", async t => {

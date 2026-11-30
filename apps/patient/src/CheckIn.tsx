@@ -47,8 +47,11 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
   const activeConfirm = emergency ? undefined
     : confirm ?? (serverConfirm && !outbox.history.some(e => e.after === "server:" + serverConfirm)
       ? "server:" + serverConfirm : undefined);
-  const circuitBreakerOpen = localCircuit || emergency || serverPaused || Boolean(serverConfirm) || data.circuit_breaker_open === true;
   const chaosOffline = data.chaos_offline === true || data.llm_chaos_offline === true || networkOffline || serverOffline;
+  const pausedForEmergency = localCircuit || emergency || serverPaused || Boolean(serverConfirm)
+    || data.companion_banner === COMPANION_BANNERS.paused_emergency
+    || (data.circuit_breaker_open === true && data.companion_banner !== COMPANION_BANNERS.offline && !chaosOffline);
+  const circuitBreakerOpen = pausedForEmergency || data.circuit_breaker_open === true;
   const delivered = notices(data);
   const closed = delivered.includes(CLINICAL_STRINGS.items["notice.thread_closed"].text)
     || delivered.includes(CLINICAL_STRINGS.items["notice.handoff_human"].text);
@@ -189,8 +192,8 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
       <button className="summary-toggle" aria-expanded={summary} onClick={() => setSummary(!summary)}>{EMS_SUMMARY_CARD.button_label}</button>
       {summary && <ul data-testid="ems-summary-card">{buildEmsSummaryLines(facts, selectedLabels, receipt).map(line => <li key={line}>{line}</li>)}</ul>}
     </>, urgentCard)}
-    {circuitBreakerOpen || chaosOffline ? <p className="assistant-status" role="status" data-testid="companion-status">
-      {circuitBreakerOpen ? COMPANION_BANNERS.paused_emergency : COMPANION_BANNERS.offline}</p> : null}
+    {pausedForEmergency || circuitBreakerOpen || chaosOffline ? <p className="assistant-status" role="status" data-testid="companion-status">
+      {pausedForEmergency ? COMPANION_BANNERS.paused_emergency : COMPANION_BANNERS.offline}</p> : null}
     {delivered.map(text => <section className="sheet" key={text}><ContactText text={text} config={config} /></section>)}
     {activeConfirm && <section className="sheet" aria-labelledby="confirm-prompt">
       <h2 id="confirm-prompt">{confirmItem.prompt}</h2>
