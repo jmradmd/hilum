@@ -36,8 +36,25 @@ def fhir_body(body, patient, based_on=None):
     return resource
 
 
+def _based_on_matches(actual, expected):
+    if not isinstance(actual, list) or len(actual) != len(expected):
+        return False
+    for got, want in zip(actual, expected, strict=True):
+        if got == want:
+            continue
+        if isinstance(got, dict) and isinstance(want, dict) and set(got) == set(want) == {"reference"}:
+            if got["reference"] == want["reference"].partition("/_history/")[0]:
+                continue
+        return False
+    return True
+
+
 def check_resource(actual, expected):
-    require(all(actual.get(key) == value for key, value in expected.items()), "HAPI order content mismatch")
+    for key, value in expected.items():
+        if key == "basedOn":
+            require(_based_on_matches(actual.get(key), value), "HAPI order content mismatch")
+        else:
+            require(actual.get(key) == value, "HAPI order content mismatch")
 
 
 class Orders:
@@ -155,6 +172,7 @@ class Orders:
             else:
                 ref = self.activations.get(key)
             if not ref:
+                await turn.chart.open()
                 original = body["fhir_draft_ref"]
                 require(REF.fullmatch(original), "Unversioned draft")
                 expected = fhir_body(body, turn.chart.patient)
@@ -164,7 +182,7 @@ class Orders:
                 if "occurrenceTiming" in draft:
                     active["occurrenceTiming"] = draft["occurrenceTiming"]
                 ref = await self.create(turn.chart, active, list(key))
-                readback = await turn.chart.read(ref.split("/_history/")[0])
+                readback = await turn.chart.read(ref.split("/_history/")[0], authoritative=True)
                 require(version_ref(readback) == ref, "Active order version changed on readback")
                 check_resource(readback, active)
             if conn:
