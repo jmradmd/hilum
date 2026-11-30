@@ -122,6 +122,15 @@ def _transaction_response(response: httpx.Response, count: int) -> dict:
     return bundle
 
 
+def _has_failed_sop(dataset: dict) -> bool:
+    seq = dataset.get("00081198")
+    if seq is None:
+        return False
+    if not isinstance(seq, dict):
+        return True
+    return bool(seq.get("Value"))
+
+
 def _checked_stow(response: httpx.Response) -> None:
     if not response.content and response.status_code in {200, 201, 204}:
         return
@@ -131,7 +140,7 @@ def _checked_stow(response: httpx.Response) -> None:
         raise SIIMError("STOW-RS returned invalid JSON") from None
     datasets = data if isinstance(data, list) else [data]
     if response.status_code == 202 or not datasets or any(
-        not isinstance(dataset, dict) or "00081198" in dataset for dataset in datasets
+        not isinstance(dataset, dict) or _has_failed_sop(dataset) for dataset in datasets
     ):
         raise SIIMError("STOW-RS did not confirm storage of the full batch")
 

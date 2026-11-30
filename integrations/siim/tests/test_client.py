@@ -213,7 +213,7 @@ def test_stow_splits_only_between_files_and_counts_multipart_overhead(clock, tmp
             head = b"\r\nContent-Type: application/dicom\r\n\r\n"
             assert part.startswith(head) and part.endswith(b"\r\n")
             received.append((part[len(head)], len(part) - len(head) - 2))
-        return httpx.Response(200)
+        return httpx.Response(200, json={"00081198": {"vr": "SQ"}})
 
     with SIIMClient(KEY, limiter=clock.limiter(), transport=httpx.MockTransport(handler)) as client:
         assert client.stow_dicom_files(paths) == 2
