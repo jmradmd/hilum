@@ -107,7 +107,7 @@ function viewerFixture(t, displays = [displaySet(1)], requestedUid = studyUid) {
     layout: { numRows: 1, numCols: 1 },
     activeViewportId: viewportId,
     viewports: new Map([
-      [viewportId, { viewportId, displaySetInstanceUIDs: [displays[0].displaySetInstanceUID] }],
+      [viewportId, { viewportId, displaySetInstanceUIDs: displays[0] ? [displays[0].displaySetInstanceUID] : [] }],
     ]),
   };
   const live = new Map();
@@ -150,8 +150,23 @@ function viewerFixture(t, displays = [displaySet(1)], requestedUid = studyUid) {
             }
           },
         },
-        displaySetService: { getActiveDisplaySets: () => displays },
-        cornerstoneViewportService: { getCornerstoneViewport: viewport },
+        displaySetService: {
+          getActiveDisplaySets: () => displays,
+          getDisplaySetByUID(uid) {
+            if (!uid || typeof uid !== 'string') {
+              throw new Error('displaySetInstanceUid must be a string, received ' + String(uid));
+            }
+            return displays.find((d) => d.displaySetInstanceUID === uid);
+          },
+        },
+        cornerstoneViewportService: {
+          getCornerstoneViewport(id) {
+            if (!id || typeof id !== 'string') {
+              throw new Error('viewportId must be a string, received ' + String(id));
+            }
+            return viewport(id);
+          },
+        },
       },
     },
   };
@@ -245,6 +260,14 @@ test('command state identifies the displayed study and manages the readiness att
   assert.equal(html.getAttribute(readyAttribute), studyUid);
   extension.onModeExit();
   assert.equal(html.getAttribute(readyAttribute), null);
+});
+
+test('unhydrated viewport with empty displaySetInstanceUIDs never passes undefined to OHIF services', (t) => {
+  const viewer = viewerFixture(t, []);
+  const state = viewer.state();
+  assert.equal(state.viewports[0].series_instance_uid, null);
+  assert.equal(state.viewports[0].image.study_instance_uid, null);
+  assert.equal(viewer.document.documentElement.getAttribute(readyAttribute), null);
 });
 
 test('liver window applies the CT range and records undo', async (t) => {
