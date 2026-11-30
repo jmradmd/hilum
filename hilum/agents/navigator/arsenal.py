@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 ROOT = Path(__file__).resolve().parents[3]
 REGISTRY = {
@@ -71,8 +71,11 @@ class Harness(BaseModel):
 
 class Sandbox(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    roles: list[Harness] = Field(min_length=1, max_length=64)
-    create_on_relay: bool = False
+    roles: list[Harness | str] = Field(min_length=1, max_length=64)
+    sub_harnesses: dict[str, str] = Field(default_factory=dict)
+    create_on_relay: bool = Field(
+        default=False, validation_alias=AliasChoices("create_on_relay", "create_relay_thread")
+    )
     patient_ref: str = Field(default="Patient/syn-patient-casea", pattern=r"^Patient/syn-[A-Za-z0-9.-]+$")
     accession: str = Field(default="SYN-ACC-A001", pattern=r"^SYN-[A-Za-z0-9.-]+$")
     scenario_id: str = Field(default="hero.dvt-pe", min_length=1, max_length=128)
@@ -81,7 +84,11 @@ class Sandbox(BaseModel):
 
 async def spawn_sandbox(request: Sandbox, relay=None):
     participants, bindings, ids = [], [], set()
-    for spec in request.roles:
+    for raw in request.roles:
+        if isinstance(raw, str):
+            spec = Harness(family=raw, sub_harness=request.sub_harnesses.get(raw))
+        else:
+            spec = raw
         family = PARENTS.get(spec.family, spec.family)
         if family not in FAMILIES:
             raise ValueError(f"Unknown harness family: {spec.family}")
@@ -125,9 +132,16 @@ async def spawn_sandbox(request: Sandbox, relay=None):
         if relay is None:
             raise ValueError("Authenticated relay session required")
         thread = await relay.create_thread(thread)
+    sandbox_id = thread["thread_id"]
     return {
+        "ok": True,
+        "sandbox_id": sandbox_id,
         "thread_id": thread["thread_id"],
         "thread": thread,
+        "participants": participants,
+        "harnesses": bindings,
         "bindings": bindings,
+        "scenario_id": request.scenario_id,
+        "category": request.category,
         "relay_backed": request.create_on_relay,
     }

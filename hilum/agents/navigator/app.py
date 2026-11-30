@@ -9,7 +9,7 @@ import httpx
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from hilum.relay.crypto import session_claims
 from hilum.relay.errors import RelayError
@@ -32,10 +32,13 @@ TRANSITIONS = {
 class EventRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     event_id: UUID | None = None
+    note: str | None = Field(default=None, max_length=2000)
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
+    client_request_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class Milestone(EventRequest):
-    status: Status
+    status: Status = Field(validation_alias=AliasChoices("code", "status"))
 
 
 class AdvocateRequest(BaseModel):
@@ -57,20 +60,33 @@ def active_status(backlog):
 def queue_item(thread, backlog):
     state = "pending"
     barriers = []
+    checklist = {}
+    handoff_accepted = False
     for msg in backlog:
         body = msg["body"]
         if msg["type"] == "handoff" and body["to_role"] in OPERATORS:
-            state = "handoff_accepted" if body.get("status") == "accepted" else "handoff_requested"
+            if body.get("status") == "accepted":
+                state = "handoff_accepted"
+                handoff_accepted = True
+            else:
+                state = "handoff_requested"
         elif msg["type"] == "proposal" and msg["sender"] == SENDER:
             barriers = body.get("barriers", [])
+            if isinstance(body.get("details"), dict):
+                checklist = body["details"]
             state = "scheduling_review"
         elif msg["type"] == "status" and body["code"] in TRANSITIONS:
             state = body["code"]
     return dict(
         thread_id=thread["thread_id"],
         accession=thread["accession"],
+        patient_ref=thread.get("patient_ref"),
+        category=thread.get("category"),
+        state=thread.get("state", "OPEN"),
         status=state,
+        handoff_accepted=handoff_accepted,
         barriers=barriers,
+        checklist=checklist,
         may_acknowledge=False,
     )
 
@@ -161,7 +177,10 @@ def create_app(*, service=None, authorizer=None):
 
     @app.get("/nav/v1/arsenal/roles")
     async def roles():
-        return {"families": FAMILIES}
+        return {
+            "families": FAMILIES,
+            "roles": [{"family": name, **spec} for name, spec in FAMILIES.items()],
+        }
 
     @app.post("/nav/v1/arsenal/spawn-sandbox", status_code=201)
     async def sandbox(spec: Sandbox, request: Request):
@@ -194,10 +213,13 @@ def create_app(*, service=None, authorizer=None):
         for item in service.local.values():
             if person in item["thread"]["participants"]:
                 items.append(queue_item(item["thread"], item["messages"]))
-        return {"queue": [item for item in items if item["status"] != "exam_completed"]}
+        active = [item for item in items if item["status"] != "exam_completed"]
+        return {"items": active, "queue": active}
 
-    async def transition(tid, auth, code, event_id):
+    async def transition(tid, auth, code, req):
         client, person = auth
+        event_id = req.event_id if req else None
+        raw_key = (req.idempotency_key or req.client_request_id) if req else None
         async with service.delivery.lock(tid):
             backlog = await thread_context(client, tid, person)
             handoff = code == "handoff_accepted"
@@ -207,7 +229,7 @@ def create_app(*, service=None, authorizer=None):
                     to_role=person["role"],
                     status="accepted",
                     reason="care_coordination",
-                    summary="Accepted follow-up responsibility.",
+                    summary=(req.note.strip() if req and req.note and req.note.strip() else "Accepted follow-up responsibility."),
                 )
                 if handoff
                 else {"code": code}
@@ -217,7 +239,9 @@ def create_app(*, service=None, authorizer=None):
                 # The approved notice travels with the human completion, not as a second exam event.
                 body["note"] = SCAN_COMPLETE["text"]
                 scope = {"scope": "all_participants"}
-            key = "nav:" + str(event_id or uuid4())
+            elif not handoff and req and req.note and req.note.strip():
+                body["note"] = req.note.strip()
+            key = raw_key if raw_key and len(raw_key) >= 16 else "nav:" + str(event_id or raw_key or uuid4())
             existing = next((m for m in backlog if m.get("idempotency_key") == key), None)
             if existing and (
                 existing["type"] != kind or existing["sender"] != person or existing["body"] != body
@@ -267,8 +291,13 @@ def create_app(*, service=None, authorizer=None):
                 else None
             )
             return {
+                "ok": True,
                 "thread_id": tid,
+                "code": code,
                 "status": code,
+                "accepted_by": person["participant_id"] if handoff else None,
+                "role": person["role"],
+                "scan_complete_emitted": notice is not None,
                 "receipt": receipt,
                 "notice": notice,
                 "may_acknowledge": False,
@@ -276,11 +305,11 @@ def create_app(*, service=None, authorizer=None):
 
     @app.post(PREFIX + "/handoff-accept")
     async def handoff(id: UUID, body: EventRequest | None = None, auth=Depends(authorized)):
-        return await transition(str(id), auth, "handoff_accepted", body.event_id if body else None)
+        return await transition(str(id), auth, "handoff_accepted", body)
 
     @app.post(PREFIX + "/status")
     async def status(id: UUID, body: Milestone, auth=Depends(authorized)):
-        return await transition(str(id), auth, body.status, body.event_id)
+        return await transition(str(id), auth, body.status, body)
 
     @app.post(PREFIX + "/advocate")
     async def checklist(id: UUID, body: AdvocateRequest, auth=Depends(authorized)):
