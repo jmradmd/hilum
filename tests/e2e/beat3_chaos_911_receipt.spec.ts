@@ -203,28 +203,37 @@ test('model outage preserves the phone emergency path and named Category 1 recei
 
     const radToken = await devLogin(request, env.radiologistParty);
     const identity = await json<{
-      ack_id: string; thread_id: string; category: number; name: string; credential: string;
-      role: string; signature: { alg: string; kid: string; jws: string };
+      ack_id: string; thread_id: string; category: number;
+      actor_display: string; actor_credential: string; actor_role: string;
+      report_statement: string;
+      signature: { alg: string; kid: string; jws: string };
     }>(await request.get(`${env.relayUrl}/ext/openpacs/v1/threads/${run.threadId}/acknowledgment-identity/${ackId}`,
       { headers: bearer(radToken) }));
     expect(identity).toMatchObject({
-      ack_id: ackId, thread_id: run.threadId, category: 1, name: CASE_A.clinician,
-      credential: CASE_A.credential, role: 'ordering_provider', signature: { alg: 'EdDSA' },
+      ack_id: ackId, thread_id: run.threadId, category: 1,
+      actor_display: CASE_A.clinician, actor_credential: CASE_A.credential,
+      actor_role: 'ordering_provider', signature: { alg: 'EdDSA' },
     });
     const acknowledgmentMessages = (await messages()).filter((message) =>
       message.type === 'status' && message.body.code === 'acknowledged' &&
       message.body.target_message_id === safetyNet.message_id);
     expect(acknowledgmentMessages).toHaveLength(1);
-    expect(acknowledgmentMessages[0].sender).toMatchObject({ actor_type: 'human', role: identity.role });
+    expect(acknowledgmentMessages[0].sender).toMatchObject({ actor_type: 'human', role: identity.actor_role });
     expectEd25519(acknowledgmentMessages[0]);
 
     const viewer = await clinicianContext.newPage();
     await openStudy(viewer, CASE_A.accession);
     await viewer.getByRole('tab', { name: 'Report', exact: true }).click();
+    const fields = {
+      cat: String(identity.category),
+      name: identity.actor_display,
+      credential: identity.actor_credential,
+      role: identity.actor_role,
+      ack_id: identity.ack_id,
+    };
     const rendered = JOINT_COMMISSION_REPORT_TEMPLATE.replace(
       /\{(cat|name|credential|role|ack_id)\}/g,
-      (_, key: 'cat' | 'name' | 'credential' | 'role' | 'ack_id') =>
-        String(key === 'cat' ? identity.category : identity[key]),
+      (_, key: keyof typeof fields) => fields[key],
     );
     const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const pattern = escape(rendered).replace('\\{time\\}', '[^;]+').replace('\\{date\\}', '[^;]+');
