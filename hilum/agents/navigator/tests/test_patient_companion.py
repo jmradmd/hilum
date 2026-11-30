@@ -140,6 +140,7 @@ async def test_companion_respects_llm_chaos_offline_with_zero_calls(monkeypatch)
         "There is a popliteal vein occlusion and you need an anticoagulant.",
         "Your scan was normal with no fracture.",
         "The imaging looks clear and unremarkable with no hemorrhage.",
+        "The X-ray found two fractures.",
     ],
 )
 async def test_companion_post_guard_blocks_result_disclosure_dosing_and_jargon(unsafe_model_output):
