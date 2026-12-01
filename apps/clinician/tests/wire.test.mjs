@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createElement } from "react";
 import { flushSync } from "react-dom";
@@ -9,8 +10,10 @@ import { registerAppHooks } from "./app-hooks.mjs";
 
 globalThis.location = window.location;
 window.matchMedia ??= () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
-window.addEventListener ??= () => {};
-window.removeEventListener ??= () => {};
+const windowEvents = new EventTarget();
+window.addEventListener = windowEvents.addEventListener.bind(windowEvents);
+window.removeEventListener = windowEvents.removeEventListener.bind(windowEvents);
+window.dispatchEvent = windowEvents.dispatchEvent.bind(windowEvents);
 window.setTimeout ??= setTimeout;
 window.clearTimeout ??= clearTimeout;
 window.setInterval ??= setInterval;
@@ -19,10 +22,11 @@ window.clearInterval ??= clearInterval;
 const hooks = registerAppHooks({ "./sync": import.meta.resolve("./wire-feed.mjs") });
 const { Snapshot } = await import("./wire-feed.mjs");
 const { computeSubjectHash } = await import("../../shared/index.ts");
-const { AgentWire } = await import("../src/AgentWire.tsx");
-const { chooseOption } = await import("../src/OptionCards.tsx");
+const { AgentWire, REVEAL_MS, senderLabel } = await import("../src/AgentWire.tsx");
+const { STAGE_CASES } = await import("../src/cases.ts");
+const { chooseOption, OptionCard } = await import("../src/OptionCards.tsx");
 const { ReadbackCard } = await import("../src/ReadbackCard.tsx");
-const { StageView, stageThreadParticipants, trustedLocalOrigin } = await import("../src/StageView.tsx");
+const { agentRuntimeOf, modesDisagree, StageView, stageThreadParticipants, trustedLocalOrigin } = await import("../src/StageView.tsx");
 const { REFERRER_OUTCOMES, TimeWarpBar } = await import("../src/TimeWarpBar.tsx");
 const { engineLabel, engineOf, laneOf, loadTraces, optionsOf } = await import("../src/wire.ts");
 hooks.deregister();
@@ -617,34 +621,43 @@ test("F7: trustedLocalOrigin allows loopback or page host and rejects foreign or
   assert.equal(trustedLocalOrigin("javascript:alert(1)"), null);
 });
 
-test("StageView preserves Reading Study across case switch (F13), disables Patient link on clinical-only B/C/D (N1), disables policy on closed Case C (N7), creates Case D as Cat 2 without study_instance_uid, and guards ?viewer= (F7)", async (t) => {
+function attachPacsFrame(mounted) {
+  const viewerIframe = mounted.find((n) => n.tagName === "IFRAME" && n.getAttribute("title") === "OpenPACS Viewer");
+  assert.ok(viewerIframe, "Expected OpenPACS Viewer iframe");
+  const outbound = [];
+  const fakeWindow = { postMessage: (data, origin) => outbound.push({ data, origin }) };
+  viewerIframe.contentWindow = fakeWindow;
+  const emitFromPacs = (data, origin = "http://127.0.0.1:3000", source = fakeWindow) => {
+    const ev = Object.assign(new Event("message"), { origin, source, data });
+    flushSync(() => window.dispatchEvent(ev));
+  };
+  return { viewerIframe, fakeWindow, outbound, emitFromPacs };
+}
+
+test("Phase-5 1.1 + F13 + N1 + N7 + F7: StageView starts unstarted with zero writes across A/B/C/D & Reset, binds on validated hilum:episode-started, preserves Reading Study, disables Patient link on C, disables policy on closed C, and guards ?viewer=", async (t) => {
   const prevLoc = globalThis.location;
   const evilLoc = new URL("http://127.0.0.1:3100/stage?viewer=https%3A%2F%2Fevil.example%3A3000");
   globalThis.location = evilLoc;
   window.location = evilLoc;
 
-  const createdThreads = [];
-  const postedActions = [];
-  let wireState = "DELIVERED";
-  let currentThreadId = "case-a-thread";
+  const writes = [];
+  const threadLookups = [];
 
   t.mock.method(globalThis, "fetch", async (path, init) => {
     const p = String(path);
     if (p === "/v1/dev/login") return Response.json({ token: "stage-tok" });
     if (p === "/v1/demo/mode") return Response.json({ mode: "live" });
     if (p === "/v1/demo/chaos") return Response.json({ llm_chaos_offline: false });
+    if (p === "/r/v1/models") return Response.json({ mode: "live", from_replay: false, agent_runtime: "native", models: [] });
     if (p.startsWith("/v1/demo/time-warp/")) return Response.json({ milestones: [] });
-    if (p.startsWith("/v1/threads?accession=")) return Response.json({ threads: [] });
-    if (p === "/v1/threads" && init?.method === "POST") {
-      const body = JSON.parse(init.body);
-      createdThreads.push(body);
-      currentThreadId = body.thread_id;
-      return Response.json({ ...body, state: wireState, open_gates: [], updated_at: "2026-12-01T01:00:00Z" });
+    if (p.startsWith("/v1/threads")) {
+      if (init?.method === "POST") writes.push({ path: p, body: JSON.parse(init.body) });
+      else threadLookups.push(p);
+      return Response.json({ threads: [] });
     }
     if (p === "/v1/human/actions" && init?.method === "POST") {
-      const body = JSON.parse(init.body);
-      postedActions.push(body);
-      return Response.json({ message_id: "finding-" + postedActions.length });
+      writes.push({ path: p, body: JSON.parse(init.body) });
+      return Response.json({ message_id: "unexpected" });
     }
     return Response.json({});
   });
@@ -669,11 +682,21 @@ test("StageView preserves Reading Study across case switch (F13), disables Patie
     mounted = mount(createElement(Snapshot.Provider, { value: undefined }, createElement(StageView)));
     await flush();
 
-    // F7: ?viewer=https://evil.example:3000 is rejected; iframe uses loopback :3000
-    const viewerIframe = mounted.find((n) => n.tagName === "IFRAME" && n.getAttribute("title") === "OpenPACS Viewer");
-    assert.ok(viewerIframe);
-    assert.ok(viewerIframe.getAttribute("src").startsWith("http://127.0.0.1:3000/openpacs?"));
-    assert.ok(!viewerIframe.getAttribute("src").includes("evil.example"));
+    // F7: ?viewer=https://evil.example:3000 is rejected; iframe uses loopback :3000 and unstarted episode URL
+    const { viewerIframe, emitFromPacs } = attachPacsFrame(mounted);
+    const initialViewerSrc = viewerIframe.getAttribute("src");
+    assert.ok(initialViewerSrc.startsWith("http://127.0.0.1:3000/openpacs?"));
+    assert.ok(!initialViewerSrc.includes("evil.example"));
+    assert.ok(initialViewerSrc.includes("embed=1"));
+    assert.ok(initialViewerSrc.includes("stage_origin="));
+    assert.ok(initialViewerSrc.includes("episode="));
+    assert.equal(initialViewerSrc.includes("thread_id="), false);
+
+    const clinIframe = mounted.find((n) => n.tagName === "IFRAME" && n.getAttribute("title") === "Clinician Mobile EHR");
+    assert.ok(clinIframe.getAttribute("src").includes("embed=1&unstarted=a&episode="));
+    const patIframe = mounted.find((n) => n.tagName === "IFRAME" && n.getAttribute("title") === "Patient Care Portal");
+    assert.ok(patIframe.getAttribute("src").includes("embed=1&unstarted=1&episode="));
+    assert.match(mounted.container.text, /Case A ready/);
 
     const bar = mounted.byTestId("stage-bar");
     const demo = mounted.byTestId("stage-demo-popover");
@@ -695,19 +718,44 @@ test("StageView preserves Reading Study across case switch (F13), disables Patie
     assert.equal(mounted.button("Reading Study").getAttribute("aria-pressed"), "true");
     assert.ok(mounted.find((n) => n.tagName === "A" && n.text.trim() === "Patient"));
 
-    // F13 + N1: switch to Case C; Reading Study stays active and Patient link is disabled span
+    // Untrusted origin / wrong source hilum:episode-started must be ignored
+    emitFromPacs({ type: "hilum:episode-started", caseId: "a", threadId: "spoofed-origin", patientEnrolled: true }, "https://evil.example:3000");
+    emitFromPacs({ type: "hilum:episode-started", caseId: "a", threadId: "spoofed-source", patientEnrolled: true }, "http://127.0.0.1:3000", {});
+    assert.ok(clinIframe.getAttribute("src").includes("unstarted=a"));
+
+    // Validated hilum:episode-started on Case A with patientEnrolled: false keeps patient portal unstarted
+    emitFromPacs({ type: "hilum:episode-started", caseId: "a", threadId: "started-a-clin-only", patientEnrolled: false });
+    await flush();
+    assert.equal(clinIframe.getAttribute("src"), "http://127.0.0.1:3100/?thread_id=started-a-clin-only&embed=1");
+    assert.ok(patIframe.getAttribute("src").includes("unstarted=1"));
+
+    // Reset clears active thread back to unstarted with zero writes
+    flushSync(() => Simulate.click(mounted.button("Reset")));
+    await flush();
+    assert.ok(clinIframe.getAttribute("src").includes("unstarted=a"));
+
+    // Validated hilum:episode-started on Case A with patientEnrolled: true activates patient portal
+    emitFromPacs({ type: "hilum:episode-started", caseId: "a", threadId: "started-a-enrolled", patientEnrolled: true });
+    await flush();
+    assert.equal(patIframe.getAttribute("src"), "http://127.0.0.1:3200/?thread_id=started-a-enrolled&embed=1");
+
+    // F13 + N1: switch to Case C; Reading Study stays active, Patient pane is idle, Patient link is disabled span
     flushSync(() => Simulate.click(mounted.byTestId("stage-case-c")));
     await flush();
     assert.equal(mounted.button("Reading Study").getAttribute("aria-pressed"), "true");
     assert.equal(mounted.button("Between Studies").getAttribute("aria-pressed"), "false");
+    assert.ok(mounted.byTestId("stage-patient-idle"));
     const disabledPatient = mounted.find(
       (n) => n.tagName === "SPAN" && n.text.trim() === "Patient" && n.getAttribute("aria-disabled") === "true",
     );
     assert.ok(disabledPatient, "Expected disabled Patient control on clinical-only Case C");
     assert.equal(mounted.find((n) => n.tagName === "A" && n.text.trim() === "Patient"), undefined);
 
-    // N7: when Case C thread is CLOSED, policy preset pills are disabled
-    closedCaseCSnapshot.thread.thread_id = currentThreadId;
+    // N7: bind Case C via validated hilum:episode-started; when thread is CLOSED, policy preset pills are disabled
+    const pacsSrcBeforeBind = viewerIframe.getAttribute("src");
+    emitFromPacs({ type: "hilum:episode-started", caseId: "c", threadId: "closed-c", patientEnrolled: false });
+    await flush();
+    assert.equal(viewerIframe.getAttribute("src"), pacsSrcBeforeBind, "Binding episode must NOT reload PACS iframe");
     mounted.render(createElement(Snapshot.Provider, { value: closedCaseCSnapshot }, createElement(StageView)));
     await flush();
     for (const label of [
@@ -718,17 +766,23 @@ test("StageView preserves Reading Study across case switch (F13), disables Patie
       assert.equal(mounted.button(label).disabled, true, `Expected ${label} preset disabled on CLOSED thread`);
     }
 
-    // Seed #2 + R5: switch to Case D creates category 2 thread WITHOUT study_instance_uid on POST /v1/threads
+    // Switch through Case B and Case D: zero /v1/threads writes or historical lookups across the entire session!
+    flushSync(() => Simulate.click(mounted.byTestId("stage-case-b")));
+    await flush();
+    assert.match(mounted.container.text, /Case B ready/);
     flushSync(() => Simulate.click(mounted.byTestId("stage-case-d")));
     await flush();
-    const caseDCreate = createdThreads.find((body) => body.accession === "SYN-ACC-D002");
-    assert.ok(caseDCreate);
-    assert.equal(caseDCreate.category, 2);
-    assert.equal("study_instance_uid" in caseDCreate, false);
-    const caseDFinding = postedActions.find((a) => a.type === "finding" && a.body?.accession === "SYN-ACC-D002");
-    assert.ok(caseDFinding);
-    assert.equal(caseDFinding.body.category, 2);
-    assert.ok(caseDFinding.body.study_instance_uid);
+    assert.match(mounted.container.text, /Case D ready/);
+    assert.deepEqual(writes, [], "StageView must perform ZERO thread/finding writes across select/reset/reload");
+    assert.deepEqual(threadLookups, [], "StageView must NEVER reuse historical GET /v1/threads?accession= rows");
+
+    // Distinct episode nonce across fresh /stage mounts (so reload resets embedded persona cleanly)
+    const firstEpisode = mounted.byTestId("stage-shell").getAttribute("data-episode");
+    mounted.unmount();
+    mounted = mount(createElement(Snapshot.Provider, { value: undefined }, createElement(StageView)));
+    await flush();
+    const secondEpisode = mounted.byTestId("stage-shell").getAttribute("data-episode");
+    assert.notEqual(secondEpisode, firstEpisode, "Reloading /stage must seed a fresh episode nonce");
   } finally {
     mounted?.unmount();
     globalThis.location = prevLoc;
@@ -736,39 +790,44 @@ test("StageView preserves Reading Study across case switch (F13), disables Patie
   }
 });
 
-test("B4-02 + B4-08a: StageView shows Replay AI in replay mode, rolls back failed choosePolicy, skips mismatched reuse, and disables closed AgentWire controls", async (t) => {
+test("Phase-5 1.2 + B4-02 + B4-08a: StageView reconciles /v1/demo/mode + /r/v1/models every 10s (Mixed / Replay on mismatch), rolls back failed choosePolicy, and disables closed AgentWire controls", async (t) => {
+  assert.equal(agentRuntimeOf({ mode: "replay", from_replay: true, agent_runtime: "replay", models: [] }), "replay");
+  assert.equal(agentRuntimeOf({ mode: "live", from_replay: false, agent_runtime: "native", models: [] }), "live");
+  assert.equal(agentRuntimeOf({ agent_runtime: "replay", models: [] }), "replay");
+  assert.equal(agentRuntimeOf({ agent_runtime: "native", models: [] }), "live");
+  assert.equal(modesDisagree("live", "replay"), true);
+  assert.equal(modesDisagree("live", "unavailable"), true);
+  assert.equal(modesDisagree("replay", "live"), true);
+  assert.equal(modesDisagree("live", "live"), false);
+  assert.equal(modesDisagree("replay", "replay"), false);
+
+  const prevSetInterval = window.setInterval;
+  const prevClearInterval = window.clearInterval;
+  const intervals = [];
+  window.setInterval = (fn, ms) => {
+    const id = intervals.length + 1;
+    intervals.push({ id, fn, ms, cleared: false });
+    return id;
+  };
+  window.clearInterval = (id) => {
+    const item = intervals.find((x) => x.id === id);
+    if (item) item.cleared = true;
+  };
+  t.after(() => {
+    window.setInterval = prevSetInterval;
+    window.clearInterval = prevClearInterval;
+  });
+
+  let relayMode = "replay";
+  let modelsReply = () => Response.json({ mode: "replay", from_replay: true, agent_runtime: "replay", models: [] });
   let policyFails = true;
-  const createdThreads = [];
-  t.mock.method(globalThis, "fetch", async (path, init) => {
+  t.mock.method(globalThis, "fetch", async (path) => {
     const p = String(path);
     if (p === "/v1/dev/login") return Response.json({ token: "stage-tok" });
-    if (p === "/v1/demo/mode") return Response.json({ mode: "replay" });
+    if (p === "/v1/demo/mode") return Response.json({ mode: relayMode });
     if (p === "/v1/demo/chaos") return Response.json({ llm_chaos_offline: false });
+    if (p === "/r/v1/models") return modelsReply();
     if (p.startsWith("/v1/demo/time-warp/")) return Response.json({ milestones: [] });
-    if (p.startsWith("/v1/threads?accession=SYN-ACC-C001")) {
-      // Mismatched patient_ref thread must NOT be reused!
-      return Response.json({
-        threads: [
-          {
-            thread_id: "wrong-patient-thread",
-            accession: "SYN-ACC-C001",
-            scenario_id: "followup.incidental",
-            patient_ref: "Patient/syn-patient-other",
-            category: 3,
-            state: "DELIVERED",
-            open_gates: [],
-            updated_at: "2026-12-01T02:00:00Z",
-          },
-        ],
-      });
-    }
-    if (p.startsWith("/v1/threads?accession=")) return Response.json({ threads: [] });
-    if (p === "/v1/threads" && init?.method === "POST") {
-      const body = JSON.parse(init.body);
-      createdThreads.push(body);
-      return Response.json({ ...body, state: "DELIVERED", open_gates: [], updated_at: "2026-12-01T02:01:00Z" });
-    }
-    if (p === "/v1/human/actions") return Response.json({ message_id: "act-1" });
     if (p === "/r/v1/demo/scenario-variant") {
       if (policyFails) return Response.json({ error: { code: "THREAD_CLOSED", message: "Closed" } }, { status: 409 });
       return Response.json({ ok: true });
@@ -791,17 +850,42 @@ test("B4-02 + B4-08a: StageView shows Replay AI in replay mode, rolls back faile
   try {
     mounted = mount(createElement(Snapshot.Provider, { value: undefined }, createElement(StageView)));
     await flush();
-    // B4-02: replay mode shows "Replay AI", NOT "Live AI"
-    assert.ok(mounted.button("Replay AI"), "Expected Replay AI button in replay mode");
+    // 1. Consistent replay shows "Replay AI", NOT "Live AI" and NOT "Mixed / Replay"
+    assert.ok(mounted.button("Replay AI"), "Expected Replay AI button in consistent replay mode");
+    assert.equal(mounted.byTestId("stage-mixed-mode-badge"), undefined);
     assert.equal(mounted.find((n) => n.tagName === "BUTTON" && n.text.trim() === "Live AI"), undefined);
 
-    // Switch to Case C -> must create a fresh thread instead of reusing wrong-patient-thread
+    // 2. 10s interval poll detects relay=live vs agent=replay -> Mixed / Replay warning badge!
+    const poll10s = intervals.find((x) => !x.cleared && x.ms === 10_000);
+    assert.ok(poll10s, "Expected 10_000ms mode/chaos/models poll interval");
+    relayMode = "live";
+    modelsReply = () => Response.json({ mode: "replay", from_replay: true, agent_runtime: "replay", models: [] });
+    poll10s.fn();
+    await flush();
+    assert.ok(mounted.byTestId("stage-mixed-mode-badge"), "Expected Mixed / Replay badge when server=live and agent=replay");
+    assert.equal(mounted.byTestId("stage-mixed-mode-badge").text.trim(), "Mixed / Replay");
+
+    // 3. /r/v1/models 502 while server=live also shows Mixed / Replay (never false green Live AI!)
+    modelsReply = () => new Response(null, { status: 502 });
+    poll10s.fn();
+    await flush();
+    assert.ok(mounted.byTestId("stage-mixed-mode-badge"), "Expected Mixed / Replay badge when /r/v1/models errors under live server");
+
+    // 4. Consistent live restores green Live AI
+    modelsReply = () => Response.json({ mode: "live", from_replay: false, agent_runtime: "native", models: [] });
+    poll10s.fn();
+    await flush();
+    assert.equal(mounted.byTestId("stage-mixed-mode-badge"), undefined);
+    assert.ok(mounted.button("Live AI"));
+
+    // 5. Switch to Case C -> bind via validated hilum:episode-started -> failed choosePolicy rolls back ACR
+    const { emitFromPacs } = attachPacsFrame(mounted);
     flushSync(() => Simulate.click(mounted.byTestId("stage-case-c")));
     await flush();
-    assert.equal(createdThreads.length, 1, "Expected new thread when existing thread patient_ref differs");
-    const cid = createdThreads[0].thread_id;
+    const cid = "t-c-started";
+    emitFromPacs({ type: "hilum:episode-started", caseId: "c", threadId: cid, patientEnrolled: false });
+    await flush();
 
-    // Open thread: failed choosePolicy must roll back policy preset from NY back to ACR
     const openSnap = {
       thread: { thread_id: cid, accession: "SYN-ACC-C001", category: 3, state: "DELIVERED", open_gates: [], participants: [] },
       messages: [{ ...schedulerProposal, thread_id: cid }],
@@ -820,7 +904,7 @@ test("B4-02 + B4-08a: StageView shows Replay AI in replay mode, rolls back faile
     );
     assert.equal(mounted.button("Dual-Notice Safety-Net (Illustrative)").getAttribute("aria-pressed"), "false");
 
-    // Closed thread: scheduler OptionCard policy pills, option buttons, and interject input/Send must all be disabled
+    // 6. Closed thread: scheduler OptionCard policy pills, option buttons, and interject input/Send must all be disabled
     const closedSnap = { ...openSnap, thread: { ...openSnap.thread, state: "CLOSED" } };
     mounted.render(createElement(Snapshot.Provider, { value: closedSnap }, createElement(StageView)));
     await flush();
@@ -958,25 +1042,26 @@ test("StageView Reset participants: Case A enrolls unique per-thread patient par
   }
 });
 
-test("Phase-4 StageView: 3A -> 3B variant toggle auto-rotates to a clean Case D thread without remounting PACS iframe", async (t) => {
-  const createdThreads = [];
+test("Phase-5 1.1 + 1.6 StageView: Case D 3A <-> 3B posts accession-only scenario-variant with zero thread writes, keeps PACS iframe stable, and forwards threadId on hilum:episode-started", async (t) => {
+  const writes = [];
   const variantPosts = [];
   t.mock.method(globalThis, "fetch", async (path, init) => {
     const p = String(path);
     if (p === "/v1/dev/login") return Response.json({ token: "stage-tok" });
     if (p === "/v1/demo/mode") return Response.json({ mode: "live" });
     if (p === "/v1/demo/chaos") return Response.json({ llm_chaos_offline: false });
+    if (p === "/r/v1/models") return Response.json({ mode: "live", from_replay: false, agent_runtime: "native", models: [] });
     if (p.startsWith("/v1/demo/time-warp/")) return Response.json({ milestones: [] });
-    if (p.startsWith("/v1/threads?accession=")) return Response.json({ threads: [] });
     if (p === "/v1/threads" && init?.method === "POST") {
-      const body = JSON.parse(init.body);
-      createdThreads.push(body);
-      return Response.json({ ...body, state: "DELIVERED", open_gates: [], updated_at: "2026-12-01T08:40:00Z" });
+      writes.push({ p, body: JSON.parse(init.body) });
+      return Response.json({});
     }
-    if (p === "/v1/human/actions") return Response.json({ message_id: "act-d" });
+    if (p === "/v1/human/actions" && init?.method === "POST") {
+      writes.push({ p, body: JSON.parse(init.body) });
+      return Response.json({});
+    }
     if (p === "/r/v1/demo/scenario-variant" || p === "/pr/v1/demo/scenario-variant") {
-      const body = JSON.parse(init.body);
-      variantPosts.push({ url: p, body });
+      variantPosts.push({ url: p, body: JSON.parse(init.body) });
       return Response.json({ ok: true });
     }
     return Response.json({});
@@ -986,26 +1071,313 @@ test("Phase-4 StageView: 3A -> 3B variant toggle auto-rotates to a clean Case D 
   try {
     mounted = mount(createElement(Snapshot.Provider, { value: undefined }, createElement(StageView)));
     await flush();
+    const { viewerIframe, outbound, emitFromPacs } = attachPacsFrame(mounted);
     flushSync(() => Simulate.click(mounted.byTestId("stage-case-d")));
     await flush();
-    const initialTid = createdThreads.find((b) => b.accession === "SYN-ACC-D002")?.thread_id;
-    assert.ok(initialTid);
-    const pacsBefore = mounted.find((n) => n.tagName === "IFRAME" && n.getAttribute("title") === "OpenPACS Viewer");
-    const initialViewerSrc = pacsBefore.getAttribute("src");
+    const initialViewerSrc = viewerIframe.getAttribute("src");
+    assert.equal(writes.length, 0);
 
-    // First click (3A) reuses initialTid without creating another thread
-    flushSync(() => Simulate.click(mounted.button("3A: Known Outside Mets")));
+    // 1. Click 3A: Known Outside Cancer -> accession-only POSTs to rad & prov, hilum:scenario-variant to PACS, zero thread writes
+    flushSync(() => Simulate.click(mounted.button("3A: Known Outside Cancer")));
     await flush();
-    assert.equal(variantPosts.filter((v) => v.url === "/r/v1/demo/scenario-variant").at(-1)?.body.thread_id, initialTid);
+    assert.equal(writes.length, 0);
+    const rad3A = variantPosts.filter((v) => v.url === "/r/v1/demo/scenario-variant").at(-1);
+    const prov3A = variantPosts.filter((v) => v.url === "/pr/v1/demo/scenario-variant").at(-1);
+    assert.deepEqual(rad3A?.body, { accession: "SYN-ACC-D002", variant: "3A", policy_preset: "ACR" });
+    assert.deepEqual(prov3A?.body, { accession: "SYN-ACC-D002", scenario_variant: "3A" });
+    assert.deepEqual(outbound.filter((m) => m.data?.type === "hilum:scenario-variant").at(-1)?.data, {
+      type: "hilum:scenario-variant",
+      variant: "3A",
+      threadId: "",
+      resetEpisode: true,
+    });
 
-    // Switching 3A -> 3B creates a brand-new clean Case D thread while keeping OpenPACS Viewer src stable
-    flushSync(() => Simulate.click(mounted.button("3B: New First-Time Cancer")));
+    // 2. Click 3B: First-Time Cancer -> clears episode, posts accession-only 3B, keeps PACS iframe src stable
+    flushSync(() => Simulate.click(mounted.button("3B: First-Time Cancer")));
     await flush();
-    const switchedTid = variantPosts.filter((v) => v.url === "/r/v1/demo/scenario-variant").at(-1)?.body.thread_id;
-    assert.ok(switchedTid && switchedTid !== initialTid, "Expected fresh thread_id on 3A -> 3B switch");
-    const pacsAfter = mounted.find((n) => n.tagName === "IFRAME" && n.getAttribute("title") === "OpenPACS Viewer");
-    assert.equal(pacsAfter.getAttribute("src"), initialViewerSrc, "PACS iframe src must stay stable across 3A -> 3B");
+    assert.equal(writes.length, 0);
+    assert.equal(viewerIframe.getAttribute("src"), initialViewerSrc, "PACS iframe src must stay stable across 3A -> 3B");
+    const rad3B = variantPosts.filter((v) => v.url === "/r/v1/demo/scenario-variant").at(-1);
+    const prov3B = variantPosts.filter((v) => v.url === "/pr/v1/demo/scenario-variant").at(-1);
+    assert.deepEqual(rad3B?.body, { accession: "SYN-ACC-D002", variant: "3B", policy_preset: "ACR" });
+    assert.deepEqual(prov3B?.body, { accession: "SYN-ACC-D002", scenario_variant: "3B" });
+
+    // 3. OpenPACS reports hilum:episode-started -> forwards 3B + threadId to rad & prov without reloading PACS
+    emitFromPacs({ type: "hilum:episode-started", caseId: "d", threadId: "tid-d-3b-started", patientEnrolled: false });
+    await flush();
+    assert.equal(viewerIframe.getAttribute("src"), initialViewerSrc);
+    assert.deepEqual(variantPosts.filter((v) => v.url === "/r/v1/demo/scenario-variant").at(-1)?.body, {
+      thread_id: "tid-d-3b-started",
+      accession: "SYN-ACC-D002",
+      variant: "3B",
+      policy_preset: "ACR",
+    });
+    assert.deepEqual(variantPosts.filter((v) => v.url === "/pr/v1/demo/scenario-variant").at(-1)?.body, {
+      thread_id: "tid-d-3b-started",
+      accession: "SYN-ACC-D002",
+      scenario_variant: "3B",
+    });
   } finally {
     mounted?.unmount();
+  }
+});
+
+test("Phase-5 1.5: AgentWire named role headers, hidden lane filters (?dev=1 overrides), Critical without duplicate bubble, and ~650ms paced visual reveal", async (t) => {
+  assert.equal(REVEAL_MS, 650);
+  assert.equal(senderLabel({ sender: sender("radiologist", "agent") }), "Radiologist (Hilum Agent · Dr. Marcus Chen)");
+  assert.equal(senderLabel({ sender: sender("technologist", "agent") }), "Technologist (Hilum Agent · Morgan Diaz)");
+  assert.equal(senderLabel({ sender: sender("ordering_provider", "agent") }), "Provider (Hilum Agent · Dr. Elena Rostova)");
+  assert.equal(senderLabel({ sender: sender("covering_provider", "agent") }), "Provider (Hilum Agent · Dr. Elena Rostova)");
+  assert.equal(senderLabel({ sender: sender("care_navigator", "agent") }), "Scheduler (Hilum Agent · Taylor Brooks)");
+  assert.equal(senderLabel({ sender: sender("scheduler", "agent") }), "Scheduler (Hilum Agent · Taylor Brooks)");
+
+  const criticalFinding = {
+    message_id: "f-crit",
+    thread_id: threadId,
+    type: "finding",
+    sender: sender("radiologist", "human"),
+    body: { category: 1, summary: "Acute bilateral central pulmonary embolism" },
+  };
+  const techMsg = {
+    message_id: "m-tech",
+    thread_id: threadId,
+    type: "answer",
+    sender: sender("technologist", "agent"),
+    body: { text: "Patient in ED CT Bay 2.", context_items: [address("radiologist")] },
+  };
+  const html = renderFeed(1, [criticalFinding, techMsg]);
+  // Critical banner says "Critical" (NOT "Critical · breaks through reading") and suppresses duplicate finding bubble
+  assert.match(html, /<strong>Critical<\/strong>/);
+  assert.doesNotMatch(html, /breaks through reading/i);
+  assert.equal(html.split("Acute bilateral central pulmonary embolism").length - 1, 1);
+  // Lane filter bar hidden by default while data-lane remains on message rows
+  assert.match(html, /class="wire-lanes"[^>]*hidden/);
+  assert.match(html, /data-lane="rad-tech"/);
+  assert.match(html, /Technologist \(Hilum Agent · Morgan Diaz\)/);
+
+  // ?dev=1 reveals the lane filter bar
+  const prevLoc = globalThis.location;
+  globalThis.location = window.location = new URL("http://127.0.0.1:3100/stage?dev=1");
+  try {
+    const devHtml = renderFeed(2, [techMsg]);
+    assert.doesNotMatch(devHtml, /class="wire-lanes"[^>]*hidden/);
+  } finally {
+    globalThis.location = window.location = prevLoc;
+  }
+
+  // Paced visual reveal: initial snapshot shows immediately; back-to-back arrivals reveal one-by-one at REVEAL_MS
+  // while Cat 1 / safety_net reveals immediately and read cursor advances only as each message displays.
+  const prevSetTimeout = window.setTimeout;
+  const prevClearTimeout = window.clearTimeout;
+  const timers = [];
+  window.setTimeout = (fn, ms) => {
+    const id = timers.length + 1;
+    timers.push({ id, fn, ms, cleared: false, ran: false });
+    return id;
+  };
+  window.clearTimeout = (id) => {
+    const item = timers.find((x) => x.id === id);
+    if (item) item.cleared = true;
+  };
+  t.after(() => {
+    window.setTimeout = prevSetTimeout;
+    window.clearTimeout = prevClearTimeout;
+  });
+
+  const statsLog = [];
+  const makeProps = () => ({
+    threadId,
+    caseLabel: "Case A",
+    token: "tok",
+    tokenFor: async () => "tok",
+    mode: "reading",
+    casesRead: 1,
+    exchanges: 0,
+    display: "inline",
+    open: true,
+    canDock: true,
+    onCollapse: () => {},
+    onDock: () => {},
+    policy: "ACR",
+    onPolicy: () => {},
+    onStats: (s) => statsLog.push(s),
+    onStatus: () => {},
+  });
+  const m0 = { message_id: "m0", thread_id: threadId, type: "question", sender: sender("radiologist", "agent"), body: { text: "Initial msg", context_items: [address("ordering_provider")] } };
+  const m1 = { message_id: "m1", thread_id: threadId, type: "answer", sender: sender("ordering_provider", "agent"), body: { text: "Reply one", context_items: [address("radiologist")] } };
+  const m2 = { message_id: "m2", thread_id: threadId, type: "answer", sender: sender("care_navigator", "agent"), body: { text: "Reply two", context_items: [address("ordering_provider")] } };
+  const sn = { message_id: "sn-now", thread_id: threadId, type: "safety_net", sender: sender("patient_gateway", "system"), body: { escalated_to_category: 1 } };
+
+  const snap = (messages) => ({
+    thread: { thread_id: threadId, category: 2, state: "DELIVERED", open_gates: [], participants: [] },
+    messages,
+    verified: {},
+    traces: new Map(),
+    orderHashes: {},
+  });
+  const mounted = mount(createElement(Snapshot.Provider, { value: snap([m0]) }, createElement(AgentWire, makeProps())));
+  t.after(() => mounted.unmount());
+  await flush();
+  assert.match(mounted.container.text, /Initial msg/);
+
+  // Two back-to-back agent replies arrive together: m1 shows immediately, m2 waits REVEAL_MS (unread=1 until shown!)
+  mounted.render(createElement(Snapshot.Provider, { value: snap([m0, m1, m2]) }, createElement(AgentWire, makeProps())));
+  await flush();
+  assert.match(mounted.container.text, /Reply one/);
+  assert.doesNotMatch(mounted.container.text, /Reply two/);
+  assert.equal(statsLog.at(-1)?.unread, 1, "Read cursor must not advance past unrevealed message m2");
+
+  // Safety-net breakthrough arrives while m2 is queued -> displays immediately without waiting for REVEAL_MS
+  mounted.render(createElement(Snapshot.Provider, { value: snap([m0, m1, m2, sn]) }, createElement(AgentWire, makeProps())));
+  await flush();
+  assert.match(mounted.container.text, /Safety net/);
+  assert.doesNotMatch(mounted.container.text, /Reply two/);
+
+  // Fire the 650ms reveal timer -> m2 displays and unread drops to 0
+  const revealTimer = timers.find((x) => !x.cleared && !x.ran && x.ms === REVEAL_MS);
+  assert.ok(revealTimer, "Expected 650ms reveal timer for queued message");
+  revealTimer.ran = true;
+  flushSync(() => revealTimer.fn());
+  await flush();
+  assert.match(mounted.container.text, /Reply two/);
+  assert.equal(statsLog.at(-1)?.unread, 0);
+});
+
+test("Phase-5 1.6 + 2.1: Case A-D labels, Patient-middle CSS order & captions, title/favicon, and validated hilum:toggle-wire drawer", async (t) => {
+  assert.deepEqual(
+    STAGE_CASES.map((c) => [c.id, c.label]),
+    [
+      ["a", "Case A · Maribel (Outpt DVT)"],
+      ["b", "Case B · Desmond (ED Acute PE)"],
+      ["c", "Case C · Corinne (Adrenal Nodule)"],
+      ["d", "Case D · Leonard (Suspected Liver Cancer)"],
+    ],
+  );
+  const css = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+  assert.match(css, /\.stage-grid\s*>\s*\.pane-pacs\s*\{\s*order:\s*1;/);
+  assert.match(css, /\.stage-grid\s*>\s*\.stage-wire\s*\{\s*order:\s*2;/);
+  assert.match(css, /\.stage-grid\s*>\s*\.pane-patient\s*\{\s*order:\s*3;/);
+  assert.match(css, /\.stage-grid\s*>\s*\.pane-clinician\s*\{\s*order:\s*4;/);
+  const htmlFile = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.match(htmlFile, /<title>Hilum · OpenPACS Demo<\/title>/);
+  const favicon = readFileSync(new URL("../public/favicon.svg", import.meta.url), "utf8");
+  assert.match(favicon, /<circle cx="48" cy="48" r="46" fill="#FFFFFF"\/>/);
+
+  t.mock.method(globalThis, "fetch", async (path) => {
+    const p = String(path);
+    if (p === "/v1/demo/mode") return Response.json({ mode: "live" });
+    if (p === "/v1/demo/chaos") return Response.json({ llm_chaos_offline: false });
+    if (p === "/r/v1/models") return Response.json({ mode: "live", from_replay: false, agent_runtime: "native", models: [] });
+    return Response.json({});
+  });
+
+  const mounted = mount(createElement(Snapshot.Provider, { value: undefined }, createElement(StageView)));
+  t.after(() => mounted.unmount());
+  await flush();
+
+  // DOM child order inside .stage-grid keeps AgentWire as 2nd child; captions are OpenPACS / Clinician / Patient
+  const grid = mounted.find((n) => n.getAttribute("class")?.startsWith("stage-grid"));
+  assert.equal(grid.children[1].getAttribute("data-testid"), "stage-wire");
+  const captions = mounted.all((n) => n.getAttribute("class") === "stage-caption-label").map((n) => n.text.trim());
+  assert.deepEqual(captions, ["OpenPACS", "Clinician", "Patient"]);
+
+  // 2.1: hilum:toggle-wire from untrusted origin/source is ignored; validated PACS message opens & toggles floating drawer
+  const { emitFromPacs } = attachPacsFrame(mounted);
+  const wireSection = () => mounted.byTestId("stage-wire");
+  assert.match(wireSection().getAttribute("class"), /is-inline/);
+
+  emitFromPacs({ type: "hilum:toggle-wire" }, "https://evil.example:3000");
+  assert.match(wireSection().getAttribute("class"), /is-inline/);
+  emitFromPacs({ type: "hilum:toggle-wire" }, "http://127.0.0.1:3000", {});
+  assert.match(wireSection().getAttribute("class"), /is-inline/);
+
+  emitFromPacs({ type: "hilum:toggle-wire" });
+  assert.match(wireSection().getAttribute("class"), /is-drawer is-open/);
+  emitFromPacs({ type: "hilum:toggle-wire" });
+  assert.doesNotMatch(wireSection().getAttribute("class"), /is-open/);
+  emitFromPacs({ type: "hilum:toggle-wire" });
+  assert.match(wireSection().getAttribute("class"), /is-drawer is-open/);
+});
+
+test("Phase-5 2.3: OptionCard Other... submits 'Other: <custom>' on protocol cards without colliding with ask/question locators", async (t) => {
+  const protocolCard = {
+    message_id: "proto-1",
+    thread_id: threadId,
+    type: "proposal",
+    sender: sender("radiologist", "agent"),
+    body: {
+      proposal_type: "incidental_rad_protocol",
+      summary: "Choose adrenal follow-up protocol.",
+      context_items: [address("radiologist")],
+      details: {
+        prompt_kind: "incidental_rad_protocol",
+        option_a: "MRI abdomen without IV contrast, chemical-shift adrenal protocol",
+        option_b: "CT adrenal washout protocol",
+        recommended: "a",
+      },
+    },
+  };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    calls.push({ path, body: JSON.parse(init.body) });
+    return Response.json({ message_id: "ans-other" });
+  });
+
+  let chosenOption;
+  const mounted = mount(
+    createElement(OptionCard, {
+      proposal: protocolCard,
+      busy: false,
+      onChoose: (opt) => {
+        chosenOption = opt;
+      },
+    }),
+  );
+  try {
+    const toggle = mounted.byTestId("option-other-toggle");
+    assert.ok(toggle);
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    flushSync(() => Simulate.click(toggle));
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+
+    const input = mounted.find((n) => n.tagName === "INPUT" && n.getAttribute("aria-label") === "Custom protocol request");
+    const submitBtn = mounted.button("Submit protocol");
+    assert.ok(input);
+    assert.ok(submitBtn);
+    assert.equal(submitBtn.disabled, true);
+    // Zero locator collisions with /question|ask/i or /^(ask|send)( question)?$/i
+    assert.equal(/question|ask/i.test(input.getAttribute("aria-label")), false);
+    assert.equal(/^(ask|send)( question)?$/i.test(submitBtn.text.trim()), false);
+
+    flushSync(() => Simulate.change(input, { target: { value: "Non-contrast adrenal MRI in 6 months" } }));
+    flushSync(() => Simulate.submit(input.parentNode));
+    assert.deepEqual(chosenOption, {
+      slot: "other",
+      label: "Other: Non-contrast adrenal MRI in 6 months",
+      recommended: false,
+    });
+
+    await chooseOption({
+      threadId,
+      proposal: protocolCard,
+      option: chosenOption,
+      answerToken: "tok-rad",
+      providerToken: "tok-prov",
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].path, "/v1/human/actions");
+    assert.equal(calls[0].body.type, "answer");
+    assert.equal(calls[0].body.in_reply_to, "proto-1");
+    assert.equal(calls[0].body.body.text, "Other: Non-contrast adrenal MRI in 6 months");
+  } finally {
+    mounted.unmount();
+  }
+
+  // Non-protocol cards (e.g. coordination) must NOT render Other...
+  const nonProtocol = mount(createElement(OptionCard, { proposal: proposal("coord-1"), busy: false, onChoose: () => {} }));
+  try {
+    assert.equal(nonProtocol.byTestId("option-other-toggle"), undefined);
+  } finally {
+    nonProtocol.unmount();
   }
 });

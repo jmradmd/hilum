@@ -18,15 +18,22 @@ const VARIANTS: readonly { id: ScenarioVariant; label: string }[] = [
   { id: "3B", label: "3B: First-Time Cancer" },
 ];
 const MODE_POLL_MS = 10_000;
+let stageBootSeq = 0;
+
+function freshEpisodeNonce() {
+  return Date.now() * 100 + (++stageBootSeq % 100);
+}
 
 // What the radiologist agent reports about its own runtime on /r/v1/models.
 export type AgentRuntimeMode = "live" | "replay" | "unknown" | "unavailable";
 
 export function agentRuntimeOf(res: unknown): AgentRuntimeMode {
   if (!res || typeof res !== "object") return "unknown";
-  const top = res as { mode?: unknown; from_replay?: unknown; models?: unknown };
-  if (top.from_replay === true || top.mode === "replay") return "replay";
-  if (top.mode === "live" || top.mode === "native") return "live";
+  const top = res as { mode?: unknown; from_replay?: unknown; agent_runtime?: unknown; models?: unknown };
+  if (top.from_replay === true || top.mode === "replay" || top.agent_runtime === "replay") return "replay";
+  if (top.mode === "live" || top.mode === "native" || top.agent_runtime === "live" || top.agent_runtime === "native") {
+    return "live";
+  }
   const models = Array.isArray(top.models) ? (top.models as { mode?: unknown; from_replay?: unknown; selected?: unknown }[]) : [];
   const chosen = models.filter((m) => m && m.selected === true);
   const rows = chosen.length ? chosen : models;
@@ -131,13 +138,15 @@ export function StageView() {
   const [busy, setBusy] = useState(false);
   const [status, setStatusText] = useState({ text: `${initialSpec.shortLabel} ready`, error: false });
   const setStatus = (text: string, error = false) => setStatusText({ text, error });
-  // Every case selection, Reset and Case D variant switch opens a fresh, unstarted episode.
-  const [episodeNonce, setEpisodeNonce] = useState(0);
-  const episodeRef = useRef(0);
-  const [viewerSrc, setViewerSrc] = useState(() => viewerUrlFor(initialSpec, true, 0));
-  const [clinicianSrc, setClinicianSrc] = useState(() => unstartedClinicianUrl(initialSpec, 0));
+  // Every stage mount/reload, case selection, Reset and Case D variant switch opens a fresh,
+  // unstarted episode with a unique nonce so embedded panes reset stale session state cleanly.
+  const [initialEpisode] = useState(freshEpisodeNonce);
+  const [episodeNonce, setEpisodeNonce] = useState(initialEpisode);
+  const episodeRef = useRef(initialEpisode);
+  const [viewerSrc, setViewerSrc] = useState(() => viewerUrlFor(initialSpec, true, initialEpisode));
+  const [clinicianSrc, setClinicianSrc] = useState(() => unstartedClinicianUrl(initialSpec, initialEpisode));
   const [patientSrc, setPatientSrc] = useState(() =>
-    initialCase === "a" ? unstartedPatientUrl(0) : patientUrlFor(initialSpec, true),
+    initialCase === "a" ? unstartedPatientUrl(initialEpisode) : patientUrlFor(initialSpec, true),
   );
   const [activeThread, setActiveThread] = useState("");
   const [patientEnrolled, setPatientEnrolled] = useState(false);

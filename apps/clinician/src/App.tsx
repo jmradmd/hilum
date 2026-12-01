@@ -502,7 +502,8 @@ export default function App() {
       : "";
     if (caseKey && sessionStorage.getItem(PERSONA_CASE_KEY) !== caseKey) {
       sessionStorage.setItem(PERSONA_CASE_KEY, caseKey);
-      sessionStorage.removeItem("daylight.persona");
+      if (typeof sessionStorage.removeItem === "function") sessionStorage.removeItem("daylight.persona");
+      else sessionStorage.setItem("daylight.persona", personas[0].participant_id);
       return personas[0].participant_id;
     }
     return stored ?? personas[0].participant_id;
