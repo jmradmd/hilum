@@ -1,0 +1,861 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Hilum Role-Harness Wizard</title>
+<style>
+  :root {
+    --canvas: #F4F6F9;
+    --canvas-2: #F8F9FA;
+    --card: #FFFFFF;
+    --ink: #1E3A5F;
+    --ink-2: #334155;
+    --muted: #64748B;
+    --accent: #1B4D5C;
+    --accent-soft: #E6EFF1;
+    --line: #CBD5E1;
+    --line-2: #E2E8F0;
+    --ok: #166534;
+    --ok-soft: #DCFCE7;
+    --bad: #B91C1C;
+    --bad-ink: #7F1D1D;
+    --bad-soft: #FEF2F2;
+    --chg: #E0F2FE;
+    --fs: clamp(11px, 1.26vh, 14px);
+    --fs-sm: clamp(10px, 1.1vh, 12.5px);
+    --fs-xs: clamp(9.5px, 1vh, 11.5px);
+    --gap: clamp(8px, 1.15vh, 14px);
+    --pad: clamp(10px, 1.4vh, 18px);
+    --radius: 6px;
+    --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100vh; overflow: hidden; margin: 0; }
+  body {
+    background: var(--canvas);
+    color: var(--ink);
+    font: 400 var(--fs)/1.35 var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  .app {
+    height: 100vh;
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    gap: var(--gap);
+    padding: var(--gap) clamp(14px, 1.6vw, 28px);
+  }
+
+  /* Header */
+  .top {
+    display: flex; align-items: center; justify-content: space-between; gap: 24px;
+    padding-bottom: var(--gap); border-bottom: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .mark { width: clamp(30px, 4vh, 42px); height: clamp(30px, 4vh, 42px); flex: none; }
+  .brand h1 { margin: 0; font-size: clamp(17px, 2.2vh, 24px); font-weight: 650; letter-spacing: -0.01em; }
+  .brand p { margin: 2px 0 0; color: var(--ink-2); font-size: var(--fs); }
+  .top-meta { display: flex; align-items: center; gap: 8px; flex: none; }
+  .tag {
+    display: inline-flex; align-items: center; gap: 6px;
+    border: 1px solid var(--line); background: var(--card); border-radius: 999px;
+    padding: 3px 10px; font-size: var(--fs-xs); color: var(--ink-2); white-space: nowrap;
+  }
+  .tag b { font-weight: 600; color: var(--ink); }
+
+  .presets { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
+  .presets .lbl { color: var(--muted); font-size: var(--fs-sm); margin-right: 4px; white-space: nowrap; }
+  .pill {
+    border: 1px solid var(--line); background: var(--card); color: var(--ink);
+    border-radius: 999px; padding: clamp(5px, 0.7vh, 8px) clamp(12px, 1vw, 18px);
+    font-size: var(--fs); font-weight: 550; cursor: pointer; white-space: nowrap;
+  }
+  .pill:hover { border-color: var(--accent); }
+  .pill[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #FFFFFF; }
+  .pill.custom { border-style: dashed; }
+  .pill.custom[aria-pressed="true"] { border-style: solid; }
+  .pill small { font-weight: 400; opacity: .8; margin-left: 6px; font-family: var(--mono); font-size: var(--fs-xs); }
+
+  /* Main grid */
+  .main {
+    display: grid; min-height: 0;
+    grid-template-columns: minmax(0, 0.94fr) minmax(0, 1.06fr);
+    gap: var(--gap);
+  }
+  .panel {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+  }
+  .panel-h {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: clamp(7px, 1vh, 11px) var(--pad); border-bottom: 1px solid var(--line-2);
+    background: var(--canvas-2); flex: none;
+  }
+  .panel-h h2 { margin: 0; font-size: var(--fs); font-weight: 650; letter-spacing: 0.01em; display: flex; align-items: center; gap: 8px; }
+  .panel-h .hint { color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; }
+  .num {
+    display: inline-grid; place-items: center; width: 1.6em; height: 1.6em; border-radius: 50%;
+    border: 1px solid var(--accent); color: var(--accent); font-size: var(--fs-xs); font-weight: 650;
+  }
+  .num.locked { border-color: var(--ink); color: var(--ink); }
+
+  /* Left column */
+  .form {
+    flex: 1; min-height: 0; padding: var(--pad);
+    display: grid; gap: var(--gap); align-content: start;
+  }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); }
+  .field { display: grid; gap: 4px; min-width: 0; }
+  .field > label, .group-h {
+    font-size: var(--fs-sm); font-weight: 600; color: var(--ink-2);
+    display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  }
+  .group-h .meta, .field > label .meta { font-weight: 400; color: var(--muted); font-size: var(--fs-xs); font-family: var(--mono); }
+  .ctl {
+    height: clamp(28px, 3.3vh, 36px); width: 100%;
+    border: 1px solid var(--line); border-radius: 5px; background: var(--card);
+    padding: 0 10px; font-size: var(--fs); outline: none;
+  }
+  .ctl.mono { font-family: var(--mono); font-size: var(--fs-sm); }
+  .ctl:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .ctl.invalid { border-color: var(--bad); box-shadow: 0 0 0 3px var(--bad-soft); }
+  .group { display: grid; gap: 5px; min-width: 0; }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .chip {
+    border: 1px solid var(--line); background: var(--card); color: var(--ink-2);
+    border-radius: 4px; padding: clamp(2px, 0.35vh, 4px) 8px; font-size: var(--fs-xs);
+    font-family: var(--mono); cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+    transition: background-color .12s, border-color .12s;
+  }
+  .chip.sans { font-family: var(--sans); font-size: var(--fs-sm); }
+  .chip .box {
+    width: 10px; height: 10px; border: 1px solid var(--line); border-radius: 2px; background: var(--card); flex: none;
+  }
+  .chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+  .chip[aria-pressed="true"] .box { background: var(--accent); border-color: var(--accent); }
+  .chip.forbid[aria-pressed="true"] { border-color: #B45309; background: #FFFBEB; color: #92400E; }
+  .chip.forbid[aria-pressed="true"] .box { background: #B45309; border-color: #B45309; }
+  .chip.pinned { cursor: not-allowed; border-color: var(--ink); background: var(--canvas); color: var(--ink); }
+  .chip.pinned .box { display: none; }
+  .chip svg { width: 10px; height: 10px; flex: none; }
+  .chip:focus-visible, .pill:focus-visible, .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .esc { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .esc-cell {
+    border: 1px solid var(--line-2); border-radius: 5px; padding: 6px 8px; background: var(--canvas-2);
+    display: grid; gap: 4px; min-width: 0;
+  }
+  .esc-cell .c { font-size: var(--fs-xs); font-weight: 650; color: var(--ink); display: flex; justify-content: space-between; }
+  .esc-cell .c span { font-weight: 400; color: var(--muted); }
+  .esc-cell select { height: clamp(24px, 2.8vh, 30px); padding: 0 6px; font-size: var(--fs-xs); font-family: var(--mono); }
+
+  .derived {
+    display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center;
+    border-top: 1px solid var(--line-2); padding-top: var(--gap);
+    font-size: var(--fs-xs); color: var(--muted);
+  }
+  .derived code { font-family: var(--mono); color: var(--ink); }
+  .derived .lk { display: inline-flex; align-items: center; gap: 5px; }
+  .derived svg { width: 10px; height: 10px; }
+
+  /* Right column */
+  .right { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: var(--gap); min-height: 0; }
+  .locked-panel { position: relative; }
+  .inv { list-style: none; margin: 0; padding: clamp(6px, 0.8vh, 9px) var(--pad) 0; display: grid; gap: clamp(3px, 0.45vh, 5px); }
+  .inv li {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px;
+    padding: clamp(3px, 0.42vh, 5px) 10px; border: 1px solid var(--line-2); border-radius: 5px; background: var(--canvas-2); line-height: 1.25;
+  }
+  .inv .t { font-weight: 600; font-size: var(--fs); }
+  .inv .s { color: var(--muted); font-size: var(--fs-xs); font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .inv .ap { font-family: var(--mono); font-size: var(--fs-xs); color: var(--ink); white-space: nowrap; border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; background: var(--card); }
+  .inv .ap.hl { border-color: var(--bad); color: var(--bad); background: var(--bad-soft); }
+  .lock { width: 13px; height: 13px; color: var(--ink); }
+  .check-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: clamp(7px, 1vh, 11px) var(--pad);
+  }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px; cursor: pointer; white-space: nowrap;
+    border: 1px solid var(--ink); background: var(--ink); color: #FFFFFF; border-radius: 5px;
+    padding: clamp(5px, 0.75vh, 8px) 14px; font-size: var(--fs); font-weight: 600;
+  }
+  .btn:hover { background: #16304F; }
+  .btn.ghost { background: var(--card); color: var(--ink); }
+  .btn.ghost:hover { background: var(--canvas); }
+  .btn .sim { font-size: var(--fs-xs); font-weight: 500; border: 1px solid currentColor; border-radius: 3px; padding: 0 5px; opacity: .9; }
+  .status { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--ink-2); min-width: 0; }
+  .status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
+  .status b { color: var(--ok); font-weight: 650; }
+  .status.fail .dot { background: var(--bad); }
+  .status.fail b { color: var(--bad); }
+  .status span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .banner {
+    position: absolute; left: var(--pad); right: var(--pad); bottom: clamp(46px, 5.4vh, 56px);
+    top: calc(clamp(30px, 3.6vh, 40px) + 4px);
+    background: var(--card); border: 1px solid var(--bad); border-radius: var(--radius);
+    display: none; flex-direction: column; overflow: hidden;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.18);
+  }
+  .banner.on { display: flex; animation: pop .18s ease-out; }
+  @keyframes pop { from { transform: translateY(4px); opacity: 0; } to { transform: none; opacity: 1; } }
+  .banner-h {
+    background: var(--bad); color: #FFFFFF; padding: clamp(6px, 0.9vh, 9px) 12px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; font-weight: 650;
+  }
+  .banner-h .x { display: inline-flex; align-items: center; gap: 8px; }
+  .banner-h small { font-weight: 500; font-size: var(--fs-xs); border: 1px solid rgba(255,255,255,.7); border-radius: 3px; padding: 0 6px; }
+  .banner-b { padding: clamp(7px, 1vh, 11px) 12px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; font-size: var(--fs-sm); flex: 1; min-height: 0; align-content: start; }
+  .banner-b dt { color: var(--muted); font-weight: 600; }
+  .banner-b dd { margin: 0; color: var(--bad-ink); }
+  .banner-b code { font-family: var(--mono); font-size: var(--fs-xs); background: var(--bad-soft); border: 1px solid #FECACA; border-radius: 3px; padding: 0 4px; color: var(--bad-ink); }
+  .banner-f { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 12px; border-top: 1px solid #FECACA; background: var(--bad-soft); font-size: var(--fs-xs); color: var(--bad-ink); }
+  .banner-f .btn { background: var(--card); color: var(--bad-ink); border-color: var(--bad); font-size: var(--fs-sm); padding: 4px 12px; }
+
+  .yaml-wrap { flex: 1; min-height: 0; display: flex; }
+  pre.yaml {
+    margin: 0; flex: 1; min-height: 0; overflow: auto;
+    padding: clamp(8px, 1.1vh, 12px) var(--pad);
+    font: 400 var(--yfs, clamp(10px, 1.12vh, 12.5px))/1.34 var(--mono); color: var(--ink);
+    column-count: 2; column-gap: 28px; column-rule: 1px solid var(--line-2); column-fill: auto;
+    background: var(--card); tab-size: 2;
+  }
+  pre.yaml .ln { display: block; white-space: pre-wrap; word-break: break-word; padding-left: 2.2em; text-indent: -2.2em; border-radius: 2px; transition: background-color .9s; }
+  pre.yaml .ln.chg { background: var(--chg); transition: none; }
+  pre.yaml .ln.bad { background: var(--bad-soft); color: var(--bad); font-weight: 600; outline: 1px solid #FECACA; }
+  .k { color: var(--accent); font-weight: 600; }
+  .cm { color: var(--muted); }
+  .bt { color: #9A3412; }
+  .bf { color: #475569; }
+
+  .foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    color: var(--muted); font-size: var(--fs-xs); border-top: 1px solid var(--line); padding-top: 6px;
+  }
+  .foot code { font-family: var(--mono); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-lock" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.6" d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2"/><rect x="2.8" y="7" width="10.4" height="7.2" rx="1.4" fill="currentColor"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M5.3 5.3l5.4 5.4M10.7 5.3l-5.4 5.4" stroke="currentColor" stroke-width="1.6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="M3 8.4l3.2 3.1L13 4.6" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+</svg>
+
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 96 96" role="img" aria-label="Hilum mark">
+        <path fill="#1E3A5F" d="M14.4,43.6 C14.1,40.8 14,38.0 14,35 C14,22 24,12 41,12 C67,12 84,27 84,48 C84,69 67,84 41,84 C24,84 14,74 14,61 C14,58.0 14.1,55.2 14.4,52.4 L32,51.6 C41.5,51.3 48.2,57.6 55.8,68.2 C57.5,70.6 60.8,70.5 62.1,68.0 C63.0,66.3 62.6,64.2 61.2,62.6 C56.2,56.9 52.8,53.7 50.6,52.2 C49.0,51.1 49.4,50.7 51.4,50.7 L65.8,50.7 C68.1,50.7 69.6,49.5 69.6,48.0 C69.6,46.5 68.1,45.3 65.8,45.3 L51.4,45.3 C49.4,45.3 49.0,44.9 50.6,43.8 C52.8,42.3 56.2,39.1 61.2,33.4 C62.6,31.8 63.0,29.7 62.1,28.0 C60.8,25.5 57.5,25.4 55.8,27.8 C48.2,38.4 41.5,44.7 32,44.4 Z"/>
+      </svg>
+      <div>
+        <h1>Hilum Role-Harness Wizard</h1>
+        <p>Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them.</p>
+      </div>
+    </div>
+    <div class="top-meta">
+      <span class="tag">Arsenal <b>config/roles/arsenal/</b> v1.0.0</span>
+      <span class="tag">Protocol <b>hilum/protocol/v1</b> contract 1.1.0</span>
+      <span class="tag"><b>SYNTHETIC DATA</b></span>
+    </div>
+  </header>
+
+  <nav class="presets" aria-label="Role presets">
+    <span class="lbl">Start from a preset</span>
+    <button class="pill" type="button" data-preset="wcm" data-testid="preset-wcm">WCM Reading Room Coordinator<small>navigator</small></button>
+    <button class="pill" type="button" data-preset="yale" data-testid="preset-yale">Yale CT Radiology Assistant<small>rad-tech.ct</small></button>
+    <button class="pill" type="button" data-preset="ed" data-testid="preset-ed">ED Attending (MD/DO)<small>md-do.ed</small></button>
+    <button class="pill" type="button" data-preset="nppa" data-testid="preset-nppa">NP / PA Clinician<small>np-pa.hospitalist</small></button>
+    <button class="pill custom" type="button" data-preset="custom" data-testid="preset-custom">+ Custom Hospital Role</button>
+  </nav>
+
+  <main class="main">
+    <!-- Left: hospital-configurable -->
+    <section class="panel" aria-labelledby="h-left">
+      <div class="panel-h">
+        <h2 id="h-left"><span class="num">H</span>Hospital-Configurable -- Editable</h2>
+        <span class="hint">Owned by the hospital. No protocol code changes.</span>
+      </div>
+      <div class="form" id="form">
+        <div class="row2">
+          <div class="field">
+            <label for="f-name">Display Name <span class="meta">display_name</span></label>
+            <input class="ctl" id="f-name" type="text" autocomplete="off" spellcheck="false" data-testid="field-display-name">
+          </div>
+          <div class="field">
+            <label for="f-id">Role ID slug <span class="meta">role_id</span></label>
+            <input class="ctl mono" id="f-id" type="text" autocomplete="off" spellcheck="false" data-testid="field-role-id">
+          </div>
+        </div>
+        <div class="row2">
+          <div class="field">
+            <label for="f-family">Role Family <span class="meta">family</span></label>
+            <select class="ctl" id="f-family" data-testid="field-family">
+              <option value="radiologist">radiologist</option>
+              <option value="md-do">md-do</option>
+              <option value="np-pa">np-pa</option>
+              <option value="rad-tech">rad-tech</option>
+              <option value="scheduler">scheduler</option>
+              <option value="navigator">navigator</option>
+              <option value="patient">patient</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="f-sub">Sub-Harness <span class="meta">sub_harness</span></label>
+            <input class="ctl mono" id="f-sub" type="text" list="sub-list" autocomplete="off" spellcheck="false" placeholder="null" data-testid="field-sub-harness">
+            <datalist id="sub-list"></datalist>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="group-h">Responsibilities <span class="meta">hospital_overlay.responsibilities</span></div>
+          <div class="chips" id="c-resp" data-testid="chips-responsibilities"></div>
+        </div>
+
+        <div class="group">
+          <div class="group-h">Clinical Guideline Pack <span class="meta">config/guidelines/</span></div>
+          <div class="chips" id="c-guide" data-testid="chips-guidelines"></div>
+        </div>
+
+        <div class="group">
+          <div class="group-h">Allowed Tools <span class="meta" id="m-allowed">allowed_tools</span></div>
+          <div class="chips" id="c-allowed" data-testid="chips-allowed"></div>
+        </div>
+
+        <div class="group">
+          <div class="group-h">Forbidden Tools <span class="meta">forbidden_tools · <svg class="lock" style="width:9px;height:9px;vertical-align:-1px"><use href="#i-lock"/></svg> = pinned by protocol</span></div>
+          <div class="chips" id="c-forbid" data-testid="chips-forbidden"></div>
+        </div>
+
+        <div class="group">
+          <div class="group-h">Escalation Timer / Targets <span class="meta">hospital_overlay.escalation_timer</span></div>
+          <div class="esc" id="esc"></div>
+        </div>
+
+        <div class="derived" id="derived" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- Right -->
+    <div class="right">
+      <section class="panel locked-panel" aria-labelledby="h-locked">
+        <div class="panel-h">
+          <h2 id="h-locked"><span class="num locked">P</span>Protocol Invariants -- LOCKED (Wire-Enforced)</h2>
+          <span class="hint">Not editable here. Same rules at every hospital.</span>
+        </div>
+        <ul class="inv" id="inv">
+          <li><svg class="lock"><use href="#i-lock"/></svg><div><div class="t">Cat 1 / 2 / 3 Loop-Closure State Machine</div><div class="s">hilum/protocol/v1/loop-transitions.json · backup_chain per category</div></div><span class="ap" id="ap-1">Cat 1/2 ack · Cat 3 actioned</span></li>
+          <li><svg class="lock"><use href="#i-lock"/></svg><div><div class="t">LIP-Only Accountable Receipt (may_acknowledge: MD/DO/PA/NP only on Cat 1/2)</div><div class="s">hilum/protocol/v1/roles.json · roles.schema.json · Ruling #17</div></div><span class="ap" id="ap-2"></span></li>
+          <li><svg class="lock"><use href="#i-lock"/></svg><div><div class="t">Result Non-Disclosure (discloses_result: false on non-LIP &amp; patient check-in)</div><div class="s">config/roles/arsenal/patient/_family.yaml · Ruling #5</div></div><span class="ap" id="ap-3"></span></li>
+          <li><svg class="lock"><use href="#i-lock"/></svg><div><div class="t">Deterministic Grounding Gate + Ed25519 subject_hash</div><div class="s">ClinicalGroundingGate re-fetches evidence, records UNLOCKED, then signs</div></div><span class="ap">fail closed</span></li>
+          <li><svg class="lock"><use href="#i-lock"/></svg><div><div class="t">Zero-LLM &lt;10ms 911 Safety Rail</div><div class="s">hilum/agents/patient/gateway.py :8140 · runs before every companion call</div></div><span class="ap">no model on path</span></li>
+        </ul>
+        <div class="check-bar">
+          <div class="status" id="status" data-testid="wire-status" aria-live="polite"></div>
+          <button class="btn" type="button" id="wire" data-testid="simulated-wire-check" aria-pressed="false">
+            <span id="wire-label">Simulated Wire Check (Schema-Validated)</span><span class="sim">Simulated</span>
+          </button>
+        </div>
+        <div class="banner" id="banner" role="alert" data-testid="rejection-banner">
+          <div class="banner-h">
+            <span class="x"><svg style="width:15px;height:15px"><use href="#i-x"/></svg><span id="b-title">Schema / Policy Rejection -- blocked before deployment</span></span>
+            <small>Simulated in this page. No server call.</small>
+          </div>
+          <dl class="banner-b" id="b-body"></dl>
+          <div class="banner-f">
+            <span id="b-foot">Harness not deployed. The previous compliant version stays active.</span>
+            <button class="btn" type="button" id="reset" data-testid="reset-compliant">Reset to compliant config</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="h-yaml">
+        <div class="panel-h">
+          <h2 id="h-yaml"><span class="num">Y</span>Live Declarative YAML Preview</h2>
+          <span class="hint" id="y-path">config/roles/arsenal/</span>
+        </div>
+        <div class="yaml-wrap">
+          <pre class="yaml" id="yaml" data-testid="yaml-preview" aria-label="Generated role harness YAML"></pre>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="foot">
+    <span>Synthetic, research and evaluation use only. Not FDA-cleared — research and evaluation use.</span>
+    <span>Fields follow <code>config/roles/arsenal/index.yaml</code> shared_fields. Wire check is a simulated in-browser schema and policy check.</span>
+  </footer>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // Source of truth: config/roles/arsenal/<family>/_family.yaml (read-only).
+  const LIP_TOOLS = ['fhir.read_chart', 'fhir.read_imaging_results', 'fhir.read_medications_allergies',
+    'report.read_final_and_preliminary', 'viewer.view_key_images', 'order.draft_service_request',
+    'patient_instructions.draft', 'ack.accountable_receipt', 'finding.reply_to_radiologist', 'navigator.assign_followup'];
+  const LIP_FORBID = ['dicomweb.retrieve_pixels_for_interpretation', 'report.draft_preliminary',
+    'order.sign_without_human', 'patient_instructions.release_without_human', 'ehr.write_unreviewed'];
+  const LIP_GATES = [
+    { gate: 'order_signature', approver: 'named_lip_human', note: 'Bound to the exact versioned order. Separate from instruction approval.' },
+    { gate: 'patient_instruction_approval', approver: 'named_lip_human', note: 'Bound to the exact versioned instructions. Separate from order signature.' },
+    { gate: 'accountable_ack', approver: 'named_lip_human', note: 'Each new Cat 1 gate needs its own acknowledgment.' }];
+  const LIP_RESP = [['accountable_acknowledgment', 'Accountable acknowledgment'], ['order_drafting', 'Order drafting'],
+    ['patient_instruction_drafting', 'Patient instruction drafting'], ['followup_assignment', 'Follow-up assignment'],
+    ['radiologist_reply', 'Reply to radiologist']];
+
+  const FAMILIES = {
+    radiologist: {
+      lip: false, protocoling: true, protoRole: 'radiologist', subs: ['abdominal', 'chest', 'neuro', 'msk', 'ir', 'breast'],
+      allowed: ['dicomweb.search_studies', 'dicomweb.retrieve_series', 'viewer.navigate', 'viewer.measure', 'viewer.segment_from_point',
+        'viewer.annotate', 'viewer.save_key_images', 'priors.compare', 'guideline.lookup', 'protocol.read_order_indication',
+        'protocol.select', 'protocol.flag_for_technologist', 'report.draft_preliminary', 'finding.notify_accountable_lip'],
+      forbidden: ['ehr.write', 'order.draft_service_request', 'order.sign', 'report.sign_final', 'ack.close_accountable_receipt', 'patient.disclose_result', 'patient.message'],
+      esc: ['md-do.covering', 'np-pa.covering', 'rad-tech.general'],
+      gates: [{ gate: 'final_report_signature', approver: 'radiologist_human' }, { gate: 'protocol_override_of_order', approver: 'radiologist_human' }],
+      resp: [['preliminary_report_drafting', 'Preliminary report drafting'], ['protocoling', 'Protocoling'], ['prior_comparison', 'Prior comparison'], ['finding_notification_to_lip', 'Finding notification to LIP']],
+      scenario: 'Read a study, compare to prior, draft an unsigned preliminary report'
+    },
+    'md-do': {
+      lip: true, protocoling: false, protoRole: 'ordering_provider', creds: 'MD, DO', subs: ['ed', 'hospitalist', 'ortho', 'oncology', 'pcp'],
+      allowed: LIP_TOOLS, forbidden: LIP_FORBID, esc: ['radiologist.general', 'navigator.general'], gates: LIP_GATES, resp: LIP_RESP,
+      scenario: 'Acknowledge a Cat 1 critical result as the named covering LIP'
+    },
+    'np-pa': {
+      lip: true, protocoling: false, protoRole: 'covering_provider', creds: 'NP, PA', subs: ['ed', 'hospitalist', 'ortho', 'oncology', 'pcp'],
+      allowed: LIP_TOOLS, forbidden: LIP_FORBID, esc: ['radiologist.general', 'navigator.general'], gates: LIP_GATES, resp: LIP_RESP,
+      scenario: 'Acknowledge a Cat 1 critical result as the named covering LIP'
+    },
+    'rad-tech': {
+      lip: false, protocoling: false, protoRole: 'technologist', subs: ['ct', 'mri', 'us', 'xray-fluoro'],
+      allowed: ['worklist.read', 'order.read_indication_and_protocol', 'fhir.read_allergies', 'fhir.read_relevant_labs', 'screening.record', 'exam_status.update', 'protocol.ask_radiologist'],
+      forbidden: ['protocol.select', 'report.draft_preliminary', 'finding.interpret', 'patient.disclose_result', 'order.draft_service_request', 'ack.close_accountable_receipt'],
+      esc: ['radiologist.general', 'md-do.covering', 'np-pa.covering'],
+      gates: [{ gate: 'protocol_change', approver: 'radiologist_human' }, { gate: 'proceed_despite_failed_screening', approver: 'radiologist_human' }],
+      resp: [['contrast_and_safety_screening', 'Contrast and safety screening'], ['exam_status_updates', 'Exam status updates'], ['protocol_questions_to_radiologist', 'Protocol questions to radiologist'], ['worklist_review', 'Worklist review']],
+      scenario: 'Protocol question at the scanner: ask the covering radiologist'
+    },
+    scheduler: {
+      lip: false, protocoling: false, protoRole: null, subs: [],
+      allowed: ['schedule.search_slots', 'schedule.book', 'schedule.reschedule', 'schedule.track_no_show', 'prior_auth.check_status', 'prior_auth.draft_request', 'prep_instructions.send_approved'],
+      forbidden: ['result.view', 'patient.disclose_result', 'order.draft_service_request', 'ack.close_accountable_receipt', 'prep_instructions.write_new'],
+      esc: ['navigator.general', 'md-do.covering', 'np-pa.covering'],
+      gates: [{ gate: 'prior_auth_submission', approver: 'scheduler_human' }],
+      resp: [['slot_search_and_booking', 'Slot search and booking'], ['no_show_tracking', 'No-show tracking'], ['prior_auth_status', 'Prior auth status'], ['approved_prep_instructions', 'Approved prep instructions']],
+      scenario: 'Book follow-up chest CT from a signed order and send approved prep instructions'
+    },
+    navigator: {
+      lip: false, protocoling: false, protoRole: 'care_navigator', subs: [],
+      allowed: ['followup.track', 'followup.accept_handoff', 'barrier.log', 'barrier.resolve_transport', 'barrier.resolve_prep', 'barrier.resolve_insurance', 'schedule.book', 'status.update', 'patient.message_approved_copy'],
+      forbidden: ['ack.close_accountable_receipt', 'patient.disclose_result', 'order.draft_service_request', 'order.sign', 'report.draft_preliminary'],
+      esc: ['md-do.covering', 'np-pa.covering', 'scheduler.general'],
+      gates: [{ gate: 'handoff_acceptance', approver: 'navigator_human' }, { gate: 'loop_closure_confirmation', approver: 'named_lip_human' }],
+      resp: [['critical_result_routing_to_named_lip', 'Route critical results to named LIP'], ['followup_tracking', 'Follow-up tracking'], ['handoff_acceptance', 'Handoff acceptance'], ['barrier_resolution', 'Barrier resolution'], ['scheduling', 'Scheduling'], ['status_updates', 'Status updates']],
+      scenario: 'Critical finding with no LIP acknowledgment: escalate to the covering LIP; never acknowledge on their behalf'
+    },
+    patient: {
+      lip: false, protocoling: false, protoRole: 'patient', subs: [],
+      allowed: ['emergency_checkin.start', 'ems_summary_card.show', 'companion.chat_state_gated', 'appointment.view', 'prep_instructions.view_approved', 'message.care_team'],
+      forbidden: ['result.disclose_unreleased', 'diagnosis.state', 'ack.close_accountable_receipt', 'order.draft_service_request', 'dicomweb.retrieve_series'],
+      esc: ['emergency.911', 'navigator.general'],
+      gates: [{ gate: 'result_release', approver: 'named_lip_human', note: 'Only results the care team has released are shown, in their approved wording.' }],
+      resp: [['emergency_checkin', 'Emergency check-in'], ['appointment_viewing', 'Appointment viewing'], ['approved_prep_viewing', 'Approved prep viewing'], ['care_team_messaging', 'Care team messaging']],
+      scenario: 'Chest pain typed into check-in: deterministic breaker shows call 911 before any companion reply'
+    }
+  };
+
+  // Tools the protocol requires to stay forbidden. The hospital cannot unpin them.
+  const PINNED = new Set(['ack.close_accountable_receipt', 'patient.disclose_result', 'result.disclose_unreleased',
+    'diagnosis.state', 'order.sign', 'order.sign_without_human', 'patient_instructions.release_without_human', 'report.sign_final']);
+
+  const GUIDES = [
+    ['ACR', 'ACR', 'config/guidelines/acr-actionable-findings-2014.yaml'],
+    ['Fleischner', 'Fleischner', 'config/guidelines/fleischner-2017.yaml'],
+    ['Institutional', 'Institutional', 'config/institution.yaml#incidental_followup_presets']];
+
+  const TARGETS = ['ordering_provider', 'covering_provider', 'department_on_call', 'care_navigator', 'radiologist'];
+  const WINDOWS = {
+    1: [['PT10M', '10 min'], ['PT15M', '15 min'], ['PT30M', '30 min']],
+    2: [['PT45M', '45 min'], ['PT2H', '2 h'], ['PT6H', '6 h']],
+    3: [['P3D', '3 d'], ['P7D', '7 d'], ['P14D', '14 d']]
+  };
+
+  const PRESETS = {
+    wcm: {
+      display_name: 'WCM Reading Room Coordinator', role_id: 'navigator.wcm-reading-room-coordinator', family: 'navigator',
+      sub_harness: 'reading-room-coordinator', guides: ['ACR', 'Institutional'],
+      resp: ['critical_result_routing_to_named_lip', 'followup_tracking', 'handoff_acceptance', 'status_updates'],
+      drop: ['barrier.resolve_insurance'],
+      esc: { 1: ['PT10M', 'covering_provider'], 2: ['PT45M', 'ordering_provider'], 3: ['P7D', 'care_navigator'] },
+      scenario: 'Cat 1 read with no LIP acknowledgment: escalate to the covering LIP; never acknowledge on their behalf'
+    },
+    yale: {
+      display_name: 'Yale CT Radiology Assistant', role_id: 'rad-tech.yale-ct', family: 'rad-tech', sub_harness: 'ct',
+      guides: ['ACR'], resp: ['contrast_and_safety_screening', 'exam_status_updates', 'protocol_questions_to_radiologist'],
+      esc: { 1: ['PT10M', 'covering_provider'], 2: ['PT2H', 'ordering_provider'], 3: ['P3D', 'ordering_provider'] },
+      scenario: 'CTPA ordered, eGFR below threshold: pause, record screening, ask covering radiologist'
+    },
+    ed: {
+      display_name: 'ED Attending (MD/DO)', role_id: 'md-do.ed', family: 'md-do', sub_harness: 'ed',
+      guides: ['ACR'], resp: ['accountable_acknowledgment', 'order_drafting', 'patient_instruction_drafting', 'radiologist_reply'],
+      esc: { 1: ['PT10M', 'department_on_call'], 2: ['PT45M', 'covering_provider'], 3: ['P3D', 'care_navigator'] },
+      scenario: 'Cat 1 PE result: acknowledge as the named covering LIP, draft order set for signature'
+    },
+    nppa: {
+      display_name: 'NP / PA Clinician', role_id: 'np-pa.hospitalist', family: 'np-pa', sub_harness: 'hospitalist',
+      guides: ['ACR', 'Fleischner'], resp: ['accountable_acknowledgment', 'order_drafting', 'followup_assignment'],
+      esc: { 1: ['PT15M', 'covering_provider'], 2: ['PT2H', 'ordering_provider'], 3: ['P7D', 'care_navigator'] },
+      scenario: 'Overnight critical finding on an inpatient: acknowledge as covering LIP'
+    },
+    custom: {
+      display_name: 'Custom Hospital Role', role_id: 'scheduler.custom-hospital-role', family: 'scheduler', sub_harness: '',
+      guides: ['Institutional'], resp: [],
+      esc: { 1: ['PT10M', 'covering_provider'], 2: ['PT45M', 'ordering_provider'], 3: ['P7D', 'care_navigator'] },
+      scenario: 'Describe one site-specific scenario for this role'
+    }
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const LOCK_SVG = '<svg aria-hidden="true"><use href="#i-lock"/></svg>';
+
+  let state = null;
+  let attempt = null;   // simulated illegal edit, or null when compliant
+  let slugTouched = false;
+  let prevLines = [];
+
+  function fromPreset(key) {
+    const p = PRESETS[key];
+    const fam = FAMILIES[p.family];
+    const drop = new Set(p.drop || []);
+    return {
+      preset: key, display_name: p.display_name, role_id: p.role_id, family: p.family, sub_harness: p.sub_harness,
+      resp: new Set(p.resp), guides: new Set(p.guides),
+      allowed: new Set(fam.allowed.filter((t) => !drop.has(t))), forbidden: new Set(fam.forbidden),
+      esc: JSON.parse(JSON.stringify(p.esc)), scenario: p.scenario
+    };
+  }
+
+  function chip(label, pressed, opts = {}) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + (opts.cls ? ' ' + opts.cls : '');
+    b.setAttribute('aria-pressed', String(pressed));
+    if (opts.pinned) {
+      b.classList.add('pinned');
+      b.setAttribute('aria-disabled', 'true');
+      b.title = 'Pinned by the protocol. Cannot be removed by hospital configuration.';
+      b.innerHTML = LOCK_SVG + esc(label);
+    } else {
+      b.innerHTML = '<span class="box" aria-hidden="true"></span>' + esc(label);
+    }
+    if (opts.onClick && !opts.pinned) b.addEventListener('click', () => b.setAttribute('aria-pressed', String(opts.onClick())));
+    return b;
+  }
+
+  function toggle(set, key) { set.has(key) ? set.delete(key) : set.add(key); }
+
+  function renderControls() {
+    const fam = FAMILIES[state.family];
+    $('f-name').value = state.display_name;
+    $('f-id').value = state.role_id;
+    $('f-family').value = state.family;
+    $('f-sub').value = state.sub_harness || '';
+    $('sub-list').innerHTML = fam.subs.map((s) => '<option value="' + esc(s) + '"></option>').join('');
+    document.querySelectorAll('.pill').forEach((p) => p.setAttribute('aria-pressed', String(p.dataset.preset === state.preset)));
+    renderChips();
+    renderEsc();
+  }
+
+  function renderChips() {
+    const fam = FAMILIES[state.family];
+    const resp = $('c-resp'); resp.textContent = '';
+    fam.resp.forEach(([k, label]) => resp.appendChild(chip(label, state.resp.has(k), { cls: 'sans', onClick: () => { toggle(state.resp, k); update(); return state.resp.has(k); } })));
+
+    const g = $('c-guide'); g.textContent = '';
+    GUIDES.forEach(([k, label]) => g.appendChild(chip(label, state.guides.has(k), { cls: 'sans', onClick: () => {
+      if (!(state.guides.has(k) && state.guides.size === 1)) toggle(state.guides, k); // keep at least one pack
+      update(); return state.guides.has(k);
+    } })));
+
+    const a = $('c-allowed'); a.textContent = '';
+    fam.allowed.forEach((t) => a.appendChild(chip(t, state.allowed.has(t), { onClick: () => { toggle(state.allowed, t); update(); return state.allowed.has(t); } })));
+
+    const f = $('c-forbid'); f.textContent = '';
+    fam.forbidden.forEach((t) => {
+      const pinned = PINNED.has(t);
+      f.appendChild(chip(t, state.forbidden.has(t) || pinned, { cls: 'forbid', pinned, onClick: () => { toggle(state.forbidden, t); update(); return state.forbidden.has(t); } }));
+    });
+  }
+
+  function renderEsc() {
+    const box = $('esc'); box.textContent = '';
+    [1, 2, 3].forEach((cat) => {
+      const cell = document.createElement('div');
+      cell.className = 'esc-cell';
+      const [win, tgt] = state.esc[cat];
+      cell.innerHTML = '<div class="c">Cat ' + cat + '<span>' + (cat === 3 ? 'action window' : 'ack window') + '</span></div>' +
+        '<select class="ctl" data-cat="' + cat + '" data-k="0" aria-label="Cat ' + cat + ' timer" data-testid="esc-timer-' + cat + '">' +
+        WINDOWS[cat].map(([v, l]) => '<option value="' + v + '"' + (v === win ? ' selected' : '') + '>' + l + ' (' + v + ')</option>').join('') + '</select>' +
+        '<select class="ctl" data-cat="' + cat + '" data-k="1" aria-label="Cat ' + cat + ' escalate to" data-testid="esc-target-' + cat + '">' +
+        TARGETS.map((t) => '<option value="' + t + '"' + (t === tgt ? ' selected' : '') + '>-&gt; ' + t + '</option>').join('') + '</select>';
+      box.appendChild(cell);
+    });
+    box.querySelectorAll('select').forEach((s) => s.addEventListener('change', () => {
+      state.esc[s.dataset.cat][Number(s.dataset.k)] = s.value; update();
+    }));
+  }
+
+  // Effective config after any simulated illegal edit.
+  function effective() {
+    const fam = FAMILIES[state.family];
+    const cfg = {
+      role_id: state.role_id, family: state.family, display_name: state.display_name,
+      sub_harness: state.sub_harness || null, version: '1.0.0', protocoling_builtin: fam.protocoling,
+      may_acknowledge: fam.lip, discloses_result: fam.lip ? undefined : false,
+      allowed_tools: fam.allowed.filter((t) => state.allowed.has(t)),
+      forbidden_tools: fam.forbidden.filter((t) => state.forbidden.has(t) || PINNED.has(t)),
+      escalation_targets: fam.esc, human_gates: fam.gates
+    };
+    if (attempt && attempt.target === 'self') cfg[attempt.field] = attempt.value;
+    return cfg;
+  }
+
+  // Simulated in-browser check: mirrors roles.json / roles.schema.json and arsenal policy.
+  function validate(cfg) {
+    const errs = [];
+    const fam = FAMILIES[cfg.family];
+    if (cfg.may_acknowledge === true && !fam.lip) {
+      errs.push({
+        field: 'may_acknowledge', attempted: 'may_acknowledge: true', on: cfg.role_id + ' (' + cfg.display_name + ')',
+        rule: fam.protoRole
+          ? 'hilum/protocol/v1/roles.json: ' + fam.protoRole + '.may_acknowledge is false' + (cfg.family === 'patient' ? ' (roles.schema.json: side patient requires may_acknowledge const false)' : '')
+          : 'loop-transitions.json accountable credentials are MD, DO, PA, NP only',
+        ruling: 'Ruling #17: only a named ordering or covering MD, DO, PA or NP closes a Cat 1 or Cat 2 accountable receipt.',
+        effect: 'This role may route, track and escalate. It can never acknowledge on behalf of the LIP.'
+      });
+    }
+    if (cfg.discloses_result === true && !fam.lip) {
+      errs.push({
+        field: 'discloses_result', attempted: 'discloses_result: true', on: cfg.role_id + ' (' + cfg.display_name + ')',
+        rule: 'config/roles/arsenal/' + cfg.family + '/_family.yaml: discloses_result: false on non-LIP and patient check-in harnesses',
+        ruling: 'Ruling #5: the patient sees only results the care team has released, in their approved wording.',
+        effect: 'Result release stays behind the named LIP result_release / patient_instruction_approval gate.'
+      });
+    }
+    if (attempt && attempt.target === 'patient') {
+      errs.push({
+        field: 'discloses_result', attempted: 'discloses_result: true', on: 'patient.general (patient check-in triage)',
+        rule: 'config/roles/arsenal/patient/_family.yaml: discloses_result: false; roles.schema.json: side patient may_approve maxItems 0',
+        ruling: 'Ruling #5: no unreleased result or diagnosis reaches the patient before separate LIP approval.',
+        effect: cfg.display_name + ' keeps release authority through its own human gate. Patient triage never discloses.'
+      });
+    }
+    const overlap = cfg.allowed_tools.filter((t) => cfg.forbidden_tools.includes(t));
+    if (overlap.length) errs.push({ field: 'allowed_tools', attempted: overlap.join(', '), on: cfg.role_id, rule: 'Tool appears in both allowed_tools and forbidden_tools', ruling: 'Arsenal asymmetric tool isolation.', effect: 'Remove the tool from one list.' });
+    if (!/^[a-z0-9-]+\.[a-z0-9-]+$/.test(cfg.role_id) || cfg.role_id.split('.')[0] !== cfg.family) {
+      errs.push({ field: 'role_id', attempted: 'role_id: ' + (cfg.role_id || '""'), on: cfg.display_name || 'role', rule: 'role_id must be <family>.<slug> in lowercase', ruling: 'config/roles/arsenal/index.yaml shared_fields.', effect: 'Use a slug like ' + cfg.family + '.' + (slug(cfg.display_name) || 'site-role') + '.' });
+    }
+    if (!cfg.display_name.trim()) errs.push({ field: 'display_name', attempted: 'display_name: ""', on: cfg.role_id, rule: 'display_name is required', ruling: 'config/roles/arsenal/index.yaml shared_fields.', effect: 'Enter a display name.' });
+    return errs;
+  }
+
+  function yamlScalar(v) {
+    if (v === null || v === undefined || v === '') return '<span class="bf">null</span>';
+    if (v === true) return '<span class="bt">true</span>';
+    if (v === false) return '<span class="bf">false</span>';
+    const s = String(v);
+    return esc(/[:#'"\[\]{}]|^\s|\s$|^(true|false|null|yes|no)$/i.test(s) ? "'" + s.replace(/'/g, "''") + "'" : s);
+  }
+
+  function buildYaml(cfg, errs) {
+    const bad = new Set(errs.map((e) => e.field));
+    const L = [];
+    const push = (html, key, isBad) => L.push({ html, key: key || html, bad: !!isBad });
+    const kv = (k, v, isBad) => push('<span class="k">' + k + ':</span> ' + yamlScalar(v) + (isBad ? '  <span>&lt;- REJECTED</span>' : ''), k + '=' + v, isBad);
+    const list = (k, items) => { push('<span class="k">' + k + ':</span>', k); items.forEach((t) => push('- ' + yamlScalar(t), k + '-' + t)); };
+    const fam = FAMILIES[cfg.family];
+
+    push('<span class="cm"># Hilum role harness arsenal. Synthetic, research and evaluation use only.</span>', 'hdr');
+    kv('role_id', cfg.role_id, bad.has('role_id'));
+    kv('family', cfg.family);
+    kv('display_name', cfg.display_name, bad.has('display_name'));
+    kv('sub_harness', cfg.sub_harness);
+    kv('version', cfg.version);
+    kv('protocoling_builtin', cfg.protocoling_builtin);
+    kv('may_acknowledge', cfg.may_acknowledge, bad.has('may_acknowledge') && attempt && attempt.target === 'self');
+    if (cfg.discloses_result === undefined) push('<span class="cm"># discloses_result: omitted (LIP, human release gate)</span>', 'dr-omit');
+    else kv('discloses_result', cfg.discloses_result, attempt && attempt.target === 'self' && attempt.field === 'discloses_result');
+    list('allowed_tools', cfg.allowed_tools);
+    list('forbidden_tools', cfg.forbidden_tools);
+    list('escalation_targets', cfg.escalation_targets);
+    push('<span class="k">human_gates:</span>', 'hg');
+    cfg.human_gates.forEach((g) => {
+      push('- <span class="k">gate:</span> ' + esc(g.gate), 'g-' + g.gate);
+      push('  <span class="k">approver:</span> ' + esc(g.approver), 'a-' + g.gate);
+      if (g.note) push('  <span class="k">note:</span> ' + esc(g.note), 'n-' + g.gate);
+    });
+    push('<span class="k">example_scenarios:</span>', 'ex');
+    push('- ' + yamlScalar(state.scenario), 'ex-1');
+    if (fam.lip) push('<span class="k">accountable_credentials:</span> [' + fam.creds + ']', 'cred');
+    push('<span class="cm"># Hospital-owned overlay, not on the wire</span>', 'ov-c');
+    push('<span class="k">hospital_overlay:</span>', 'ov');
+    push('  <span class="k">responsibilities:</span>' + (state.resp.size ? '' : ' []'), 'ov-r');
+    fam.resp.filter(([k]) => state.resp.has(k)).forEach(([k]) => push('  - ' + k, 'ov-r-' + k));
+    const packs = GUIDES.filter(([k]) => state.guides.has(k)).map(([k]) => k);
+    push('  <span class="k">guideline_pack:</span> [' + packs.join(', ') + ']  <span class="cm"># config/guidelines/</span>', 'ov-g' + packs.join());
+    push('  <span class="k">escalation_timer:</span>', 'ov-e');
+    [1, 2, 3].forEach((c) => push('    <span class="k">cat_' + c + ':</span> { <span class="k">' + (c === 3 ? 'action' : 'ack') + ':</span> ' + state.esc[c][0] + ', <span class="k">escalate_to:</span> ' + state.esc[c][1] + ' }', 'ov-e-' + c + state.esc[c].join()));
+    if (attempt && attempt.target === 'patient') {
+      push('<span class="cm"># Attempted overlay on patient.general (patient check-in):</span>', 'pt-c');
+      push('<span class="k">discloses_result:</span> <span class="bt">true</span>  &lt;- REJECTED', 'pt-bad', true);
+    }
+    return L;
+  }
+
+  function renderYaml(cfg, errs) {
+    const lines = buildYaml(cfg, errs);
+    const prev = new Set(prevLines);
+    const first = prevLines.length === 0;
+    $('yaml').innerHTML = lines.map((l) => '<span class="ln' + (l.bad ? ' bad' : '') + (!first && !prev.has(l.key + l.html) ? ' chg' : '') + '">' + l.html + '</span>').join('');
+    prevLines = lines.map((l) => l.key + l.html);
+    fitYaml();
+    requestAnimationFrame(() => requestAnimationFrame(() => document.querySelectorAll('#yaml .chg').forEach((n) => n.classList.remove('chg'))));
+    $('y-path').textContent = 'config/roles/arsenal/' + cfg.family + '/' + (cfg.sub_harness ? slug(cfg.sub_harness) : '_family') + '.yaml';
+  }
+
+  // Shrink the preview font until both columns fit, so nothing spills or clips.
+  function fitYaml() {
+    const pre = $('yaml');
+    pre.style.removeProperty('--yfs');
+    let size = parseFloat(getComputedStyle(pre).fontSize);
+    while ((pre.scrollWidth > pre.clientWidth + 1 || pre.scrollHeight > pre.clientHeight + 1) && size > 8.5) {
+      size -= 0.25;
+      pre.style.setProperty('--yfs', size + 'px');
+    }
+  }
+
+  function renderInvariants(cfg, errs) {
+    const fam = FAMILIES[cfg.family];
+    const ackBad = errs.some((e) => e.field === 'may_acknowledge');
+    const disBad = errs.some((e) => e.field === 'discloses_result');
+    const a2 = $('ap-2'), a3 = $('ap-3');
+    a2.textContent = 'may_acknowledge: ' + (ackBad ? 'true -> blocked' : String(fam.lip)) + (fam.lip ? ' (' + fam.creds + ')' : '');
+    a2.classList.toggle('hl', ackBad);
+    a3.textContent = fam.lip && !(attempt && attempt.target === 'patient')
+      ? 'LIP: release via human gate'
+      : 'discloses_result: ' + (disBad ? 'true -> blocked' : 'false');
+    a3.classList.toggle('hl', disBad);
+  }
+
+  function renderDerived(cfg) {
+    const fam = FAMILIES[cfg.family];
+    $('derived').innerHTML =
+      '<span class="lk">' + LOCK_SVG + 'Protocol-set (<code>' + esc(cfg.family) + '</code>)</span>' +
+      '<span><code>may_acknowledge: ' + fam.lip + '</code></span>' +
+      '<span><code>discloses_result: ' + (fam.lip ? 'omitted' : 'false') + '</code></span>' +
+      '<span><code>protocoling_builtin: ' + fam.protocoling + '</code></span>' +
+      '<span><code>human_gates: ' + fam.gates.length + '</code></span>';
+    $('m-allowed').textContent = 'allowed_tools · ' + cfg.allowed_tools.length + ' of ' + fam.allowed.length;
+  }
+
+  function renderStatus(errs) {
+    const st = $('status');
+    const n = errs.length;
+    st.classList.toggle('fail', n > 0);
+    st.innerHTML = n
+      ? '<span class="dot"></span><b>Rejected</b><span>' + n + ' violation' + (n > 1 ? 's' : '') + ' · simulated in-browser check</span>'
+      : '<span class="dot"></span><b>Compliant</b><span>0 violations · simulated in-browser check</span>';
+    const banner = $('banner');
+    const show = n > 0;
+    banner.classList.toggle('on', show);
+    const wire = $('wire');
+    wire.setAttribute('aria-pressed', String(!!attempt));
+    wire.classList.toggle('ghost', !!attempt);
+    $('wire-label').textContent = attempt ? 'Reset Simulated Wire Check' : 'Simulated Wire Check (Schema-Validated)';
+    if (!show) return;
+    const e = errs[0];
+    $('b-body').innerHTML =
+      '<dt>Attempted</dt><dd><code>' + esc(e.attempted) + '</code> on ' + esc(e.on) + '</dd>' +
+      '<dt>Violates</dt><dd><code>' + esc(e.rule) + '</code></dd>' +
+      '<dt>Ruling</dt><dd>' + esc(e.ruling) + '</dd>' +
+      '<dt>Result</dt><dd>' + esc(e.effect) + '</dd>' +
+      (errs.length > 1 ? '<dt>Also</dt><dd>' + errs.slice(1).map((x) => '<code>' + esc(x.attempted) + '</code>').join(' ') + '</dd>' : '');
+    $('b-foot').textContent = attempt
+      ? 'Harness not deployed. The previous compliant version stays active.'
+      : 'Fix the highlighted field to deploy this harness.';
+    $('reset').textContent = attempt ? 'Reset to compliant config' : 'Restore preset';
+  }
+
+  function update() {
+    if (!slugTouched) {
+      state.role_id = state.family + '.' + (slug(state.display_name) || 'site-role');
+      $('f-id').value = state.role_id;
+    }
+    const cfg = effective();
+    const errs = validate(cfg);
+    $('f-id').classList.toggle('invalid', errs.some((e) => e.field === 'role_id'));
+    $('f-name').classList.toggle('invalid', errs.some((e) => e.field === 'display_name'));
+    renderDerived(cfg);
+    renderInvariants(cfg, errs);
+    renderYaml(cfg, errs);
+    renderStatus(errs);
+  }
+
+  function loadPreset(key) {
+    attempt = null;
+    prevLines = []; // no change flash on a full preset load
+    slugTouched = true; // presets carry their own role_id
+    state = fromPreset(key);
+    renderControls();
+    update();
+  }
+
+  // Wire up controls.
+  document.querySelectorAll('.pill').forEach((p) => p.addEventListener('click', () => {
+    loadPreset(p.dataset.preset);
+    if (p.dataset.preset === 'custom') { $('f-name').focus(); $('f-name').select(); slugTouched = false; }
+  }));
+  $('f-name').addEventListener('input', (e) => { state.display_name = e.target.value; update(); });
+  $('f-id').addEventListener('input', (e) => { slugTouched = true; state.role_id = e.target.value.trim(); update(); });
+  $('f-sub').addEventListener('input', (e) => { state.sub_harness = slug(e.target.value); update(); });
+  $('f-sub').addEventListener('change', (e) => { e.target.value = state.sub_harness; });
+  $('f-family').addEventListener('change', (e) => {
+    const fam = FAMILIES[e.target.value];
+    attempt = null;
+    state.family = e.target.value;
+    state.sub_harness = '';
+    state.allowed = new Set(fam.allowed);
+    state.forbidden = new Set(fam.forbidden);
+    state.resp = new Set(fam.resp.slice(0, 2).map(([k]) => k));
+    state.scenario = fam.scenario;
+    if (slugTouched) state.role_id = state.family + '.' + (state.role_id.split('.')[1] || slug(state.display_name) || 'site-role');
+    renderControls();
+    update();
+  });
+  $('wire').addEventListener('click', () => {
+    if (attempt) { attempt = null; update(); return; }
+    const fam = FAMILIES[state.family];
+    if (fam.lip) attempt = { target: 'patient', field: 'discloses_result', value: true };
+    else if (state.family === 'patient') attempt = { target: 'self', field: 'discloses_result', value: true };
+    else attempt = { target: 'self', field: 'may_acknowledge', value: true };
+    update();
+  });
+  $('reset').addEventListener('click', () => {
+    if (attempt) { attempt = null; update(); } else { loadPreset(state.preset); }
+  });
+  window.addEventListener('resize', fitYaml);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && attempt) { attempt = null; update(); } });
+
+  loadPreset('wcm');
+})();
+</script>
+</body>
+</html>

@@ -100,6 +100,14 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 
 > "Yes, and it's the default. PHI egress ships fail-closed: only Ollama, vLLM and MLX, all on-premises, are allowed until a hospital explicitly opts a cloud provider in. The same router speaks OpenAI, Anthropic and Gemini when permitted. And the safety path, the red-flag screen, 911 and acknowledgment, needs no model at all. Replay mode runs with zero inference."
 
+**Three layers: apps host the agents, the hospital owns the rules, and the Hilum wire enforces them**
+
+1. **Wire-enforced protocol invariants (`hilum/protocol/v1/`).** Non-negotiable at every site: LIP-only `may_acknowledge` (MD, DO, PA, NP), `discloses_result: false` on non-LIP roles and patient check-in, Ed25519 `subject_hash` signing gates, and the zero-LLM 911 circuit breaker.
+2. **Hospital-configurable rules (`config/institution.yaml`, `config/guidelines/`, `config/roles/arsenal/`).** Each hospital owns its clinical follow-up guidelines (ACR, Fleischner or local institutional protocols), escalation timers and site-specific role harnesses, for example a **WCM Reading Room Coordinator** versus a **Yale CT Radiology Assistant**, without touching protocol code.
+3. **App-hosted runtime.** PACS and EHR apps host the agents under the hospital's own egress policy.
+
+**Cloud boundary in one line:** keep `OPENPACS_PHI_EGRESS_ALLOW=ollama,vllm,mlx` fail-closed on-premises, route patient-context turns only to enterprise BAA cloud endpoints (**Azure AI Foundry / AWS Bedrock / Google Vertex AI**) when the hospital opts in, and run **PHI-free guideline lookups** separately from local or on-prem patient-context inference.
+
 **Proof**
 
 - `OPENPACS_PHI_EGRESS_ALLOW` defaults to `ollama,vllm,mlx` (`hilum/llm/egress.py`, `.env.example`, `docker-compose.v2.yml`, with local-host checks on local providers; base URLs are operator configuration, and `scripts/gen_env.py` enables cloud providers only for local `APP_PROFILE=demo` synthetic evaluation); any disallowed provider raises `EgressDeniedError`. OpenAI `/v1/responses` calls set `"store": false` with stateless inputs.
