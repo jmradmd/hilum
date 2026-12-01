@@ -19,16 +19,34 @@ from .signatures import verify_envelope
 
 _PROTOCOL = Path(__file__).resolve().parents[1] / "protocol/v1"
 _FHIR_RESOURCE_TYPES = (
-    "AllergyIntolerance|Appointment|Bundle|CarePlan|CareTeam|Claim|Communication|"
-    "Composition|Condition|Consent|Coverage|Device|DiagnosticReport|DocumentReference|"
-    "Encounter|Endpoint|EpisodeOfCare|Goal|Group|HealthcareService|ImagingStudy|"
-    "Immunization|List|Location|MeasureReport|Media|Medication|MedicationAdministration|"
-    "MedicationDispense|MedicationRequest|MedicationStatement|MolecularSequence|"
-    "NutritionOrder|Observation|OperationOutcome|Organization|Patient|Person|"
-    "Practitioner|PractitionerRole|Procedure|Provenance|Questionnaire|"
-    "QuestionnaireResponse|RelatedPerson|RequestGroup|ResearchStudy|ResearchSubject|"
-    "RiskAssessment|Schedule|ServiceRequest|Slot|Specimen|StructureDefinition|"
-    "Subscription|Substance|SupplyDelivery|Task|ValueSet"
+    "Account|ActivityDefinition|AdverseEvent|AllergyIntolerance|Appointment|AppointmentResponse|"
+    "AuditEvent|Basic|Binary|BiologicallyDerivedProduct|BodyStructure|Bundle|CapabilityStatement|"
+    "CarePlan|CareTeam|CatalogEntry|ChargeItem|ChargeItemDefinition|Claim|ClaimResponse|"
+    "ClinicalImpression|CodeSystem|Communication|CommunicationRequest|CompartmentDefinition|"
+    "Composition|ConceptMap|Condition|Consent|Contract|Coverage|CoverageEligibilityRequest|"
+    "CoverageEligibilityResponse|DetectedIssue|Device|DeviceDefinition|DeviceMetric|"
+    "DeviceRequest|DeviceUseStatement|DiagnosticReport|DocumentManifest|DocumentReference|"
+    "EffectEvidenceSynthesis|Encounter|Endpoint|EnrollmentRequest|EnrollmentResponse|"
+    "EpisodeOfCare|EventDefinition|Evidence|EvidenceVariable|ExampleScenario|"
+    "ExplanationOfBenefit|FamilyMemberHistory|Flag|Goal|GraphDefinition|Group|GuidanceResponse|"
+    "HealthcareService|ImagingStudy|Immunization|ImmunizationEvaluation|"
+    "ImmunizationRecommendation|ImplementationGuide|InsurancePlan|Invoice|Library|Linkage|"
+    "List|Location|Measure|MeasureReport|Media|Medication|MedicationAdministration|"
+    "MedicationDispense|MedicationKnowledge|MedicationRequest|MedicationStatement|"
+    "MedicinalProduct|MedicinalProductAuthorization|MedicinalProductContraindication|"
+    "MedicinalProductIndication|MedicinalProductIngredient|MedicinalProductInteraction|"
+    "MedicinalProductManufactured|MedicinalProductPackaged|MedicinalProductPharmaceutical|"
+    "MedicinalProductUndesirableEffect|MessageDefinition|MessageHeader|MolecularSequence|"
+    "NamingSystem|NutritionOrder|Observation|ObservationDefinition|OperationDefinition|"
+    "OperationOutcome|Organization|OrganizationAffiliation|Parameters|Patient|PaymentNotice|"
+    "PaymentReconciliation|Person|PlanDefinition|Practitioner|PractitionerRole|Procedure|"
+    "Provenance|Questionnaire|QuestionnaireResponse|RelatedPerson|RequestGroup|"
+    "ResearchDefinition|ResearchElementDefinition|ResearchStudy|ResearchSubject|"
+    "RiskAssessment|RiskEvidenceSynthesis|Schedule|SearchParameter|ServiceRequest|Slot|"
+    "Specimen|SpecimenDefinition|StructureDefinition|StructureMap|Subscription|Substance|"
+    "SubstanceNucleicAcid|SubstancePolymer|SubstanceProtein|SubstanceReferenceInformation|"
+    "SubstanceSourceMaterial|SubstanceSpecification|SupplyDelivery|SupplyRequest|Task|"
+    "TerminologyCapabilities|TestReport|TestScript|ValueSet|VerificationResult|VisionPrescription"
 )
 FHIR_REF = re.compile(rf"\b(?:{_FHIR_RESOURCE_TYPES})/[A-Za-z0-9.-]{{1,64}}(?:/_history/[A-Za-z0-9.-]{{1,64}})?")
 _DICOM_UID = re.compile(r"(?<![.\w])[012](?:\.[0-9]+){2,}(?!\w)")
@@ -273,6 +291,11 @@ async def verify_evidence(draft, thread_id, traces, fhir_reader, imaging_reader,
                         refs["fhir_refs"].append(value)
             elif key not in STRUCTURED_DETAIL_KEYS:
                 narratives.append(value)
+    elif isinstance(details, str):
+        narratives.append(details)
+    barriers = body.get("barriers")
+    if isinstance(barriers, list):
+        narratives.extend(v for v in barriers if isinstance(v, str))
     for text in narratives:
         for ref in FHIR_REF.findall(text):
             ref = ref.rstrip(".")
