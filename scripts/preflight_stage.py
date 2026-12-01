@@ -3,15 +3,15 @@
 """Read-only pre-flight gate for stage rehearsals and RSNA live finals.
 
 Verifies local stack posture without touching SIIM or printing secret/PIN values:
-- Stage URL uses localhost or HTTPS so WebCrypto Ed25519 verification is available.
+- Stage URL uses loopback (localhost / 127.0.0.1 / ::1) or HTTPS so WebCrypto Ed25519 works.
 - PATIENT_BIND=0.0.0.0 requires PATIENT_DEMO_PIN (reports set/unset only).
 - Replay manifest SHA-256 hashes match all recorded cassettes/WAVs and strip pixel base64.
 - Relay chaos circuit-breaker is off, demo mode matches --expect-mode, and audit chain verifies.
 - Radiologist model catalog matches expected mode and from_replay posture.
-- Active threads have no stray patient participants on clinical-only Cases B/C/D, no missing
-  finding roots, and no stale open Category 2 threads approaching the PT3M escalation timer.
+- Active threads have verified login/listing, no stray patient participants on clinical-only
+  Cases B/C/D, no missing finding roots, and no stale open Category 2 threads near PT3M.
 - Local Orthanc has all 6 required demo studies and local WintEHR HAPI serves Cases A-D while
-  keeping Scenario 3A's outside report isolated (HTTP 404).
+  keeping Scenario 3A's outside report and note isolated (HTTP 404).
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -31,15 +32,32 @@ from typing import Callable
 ROOT = Path(__file__).resolve().parents[1]
 CLINICAL_ONLY_ACCESSIONS = {"SYN-ACC-B001", "SYN-ACC-C001", "SYN-ACC-D002"}
 CAT2_STAGE_ACCESSIONS = {"SYN-ACC-A001", "SYN-ACC-D002"}
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+LOCAL_BACKEND_HOSTS = LOOPBACK_HOSTS | {"host.docker.internal"}
 HAPI_LANDMARKS = (
     ("Patient", "syn-patient-casea"),
     ("Patient", "syn-patient-caseb"),
     ("Patient", "syn-patient-casec"),
     ("Patient", "syn-patient-cased"),
 )
-OUTSIDE_VARIANT_REF = ("DiagnosticReport", "syn-dr-d-outside-onc")
+OUTSIDE_VARIANT_REFS = (
+    ("DiagnosticReport", "syn-dr-d-outside-onc"),
+    ("DocumentReference", "syn-doc-d-outside-onc"),
+)
+PIXEL_SENTINELS = re.compile(r"data:image/|iVBORw0KGgo|/9j/")
 
 Transport = Callable[[str, str, dict[str, str] | None, bytes | None], tuple[int, object]]
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"Redirect refused ({code})", headers, fp)
+
+
+_LOCAL_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    _NoRedirectHandler(),
+)
 
 
 def load_dotenv_presence(path: Path) -> dict[str, str]:
@@ -60,14 +78,25 @@ def load_dotenv_presence(path: Path) -> dict[str, str]:
     return values
 
 
-def default_transport(
+def _check_backend_url(label: str, url: str) -> str | None:
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in {"http", "https"} or host not in LOCAL_BACKEND_HOSTS:
+        return f"{label} '{url}' must target a local loopback/container host ({sorted(LOCAL_BACKEND_HOSTS)})"
+    return None
+
+
+def _http_get(
     method: str, url: str, headers: dict[str, str] | None = None, body: bytes | None = None
 ) -> tuple[int, object]:
     if "siim.org" in url.lower():
         raise ValueError("preflight_stage refuses any outbound SIIM request")
+    origin_err = _check_backend_url("Preflight target", url)
+    if origin_err is not None:
+        raise ValueError(origin_err)
     req = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with _LOCAL_OPENER.open(req, timeout=8) as resp:
             raw = resp.read()
             status = resp.status
     except urllib.error.HTTPError as exc:
@@ -81,16 +110,19 @@ def default_transport(
         return status, {"raw_length": len(raw)}
 
 
+default_transport = _http_get
+
+
 def check_stage_origin(stage_url: str) -> list[str]:
     parsed = urllib.parse.urlsplit(stage_url)
     host = (parsed.hostname or "").lower()
     if parsed.scheme == "https":
         return []
-    if parsed.scheme == "http" and host == "localhost":
+    if parsed.scheme == "http" and host in LOOPBACK_HOSTS:
         return []
     return [
-        f"Stage URL '{stage_url}' must use 'http://localhost:...' or HTTPS so browser WebCrypto "
-        "Ed25519 verification works on /stage (localhost only)."
+        f"Stage URL '{stage_url}' must use loopback HTTP (localhost / 127.0.0.1 / [::1]) or HTTPS "
+        "so browser WebCrypto Ed25519 verification works on /stage."
     ]
 
 
@@ -99,7 +131,7 @@ def check_env_posture(env_map: dict[str, str]) -> tuple[dict[str, str], list[str
     patient_bind = (env_map.get("PATIENT_BIND") or "127.0.0.1").strip()
     pin_set = bool((env_map.get("PATIENT_DEMO_PIN") or "").strip())
     posture = {
-        "patient_bind": "loopback" if patient_bind in {"127.0.0.1", "localhost", "::1"} else "lan_opt_in",
+        "patient_bind": "loopback" if patient_bind in LOOPBACK_HOSTS else "lan_opt_in",
         "patient_demo_pin": "set" if pin_set else "unset",
         "openai_api_key": "set" if bool((env_map.get("OPENAI_API_KEY") or "").strip()) else "unset",
         "anthropic_api_key": "set" if bool((env_map.get("ANTHROPIC_API_KEY") or "").strip()) else "unset",
@@ -112,35 +144,76 @@ def check_env_posture(env_map: dict[str, str]) -> tuple[dict[str, str], list[str
     return posture, errors
 
 
+def _contains_pixel_payload(value: object) -> bool:
+    if isinstance(value, dict):
+        if "data_b64" in value:
+            return True
+        return any(_contains_pixel_payload(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_contains_pixel_payload(item) for item in value)
+    if isinstance(value, str):
+        if PIXEL_SENTINELS.search(value) or '"data_b64"' in value:
+            return True
+    return False
+
+
 def check_replay_manifest(replay_dir: Path) -> tuple[int, list[str]]:
     errors: list[str] = []
     manifest_path = replay_dir / "manifest.json"
-    if not manifest_path.is_file():
-        return 0, [f"Missing replay manifest at {manifest_path}"]
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        return 0, [f"Missing or symlinked replay manifest at {manifest_path}"]
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         return 0, [f"Invalid JSON in replay manifest: {exc}"]
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("cassettes"), list) or not manifest["cassettes"]:
+        return 0, ["Replay manifest must contain at least one recorded cassette entry"]
 
+    root_resolved = replay_dir.resolve()
     checked = 0
+    seen_paths: set[str] = set()
     for section in ("cassettes", "wav"):
-        for entry in manifest.get(section, []):
-            if section == "cassettes" and entry.get("status") == "pending":
+        rows = manifest.get(section, [])
+        if not isinstance(rows, list):
+            errors.append(f"Replay manifest section '{section}' must be a list")
+            continue
+        for entry in rows:
+            if not isinstance(entry, dict):
+                errors.append(f"Invalid replay manifest entry in '{section}'")
                 continue
-            rel = entry.get("path", "")
-            expected = entry.get("sha256", "")
+            if section == "cassettes" and entry.get("status") == "pending":
+                errors.append(f"Pending unrecorded cassette in manifest: {entry.get('path')}")
+                continue
+            rel = str(entry.get("path") or "")
+            expected = str(entry.get("sha256") or "")
+            if not rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
+                errors.append(f"Invalid replay asset path: {rel}")
+                continue
+            if rel in seen_paths:
+                errors.append(f"Duplicate replay asset path in manifest: {rel}")
+                continue
+            seen_paths.add(rel)
             asset = replay_dir / rel
-            if not rel or not asset.is_file():
-                errors.append(f"Replay manifest missing file on disk: {rel}")
+            if asset.is_symlink() or not asset.is_file():
+                errors.append(f"Replay manifest missing regular file on disk: {rel}")
+                continue
+            if not asset.resolve().is_relative_to((root_resolved / section).resolve()):
+                errors.append(f"Replay asset escapes expected '{section}' directory: {rel}")
                 continue
             data = asset.read_bytes()
             actual = hashlib.sha256(data).hexdigest()
             if actual != expected:
                 errors.append(f"Replay manifest sha256 mismatch for {rel}: expected {expected[:12]}, got {actual[:12]}")
+                continue
             if section == "cassettes":
-                text = data.decode("utf-8", errors="replace")
-                if '"data_b64"' in text or "data:image/" in text:
+                try:
+                    parsed = json.loads(data.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    errors.append(f"Replay cassette {rel} is not valid JSON: {exc}")
+                    continue
+                if _contains_pixel_payload(parsed):
                     errors.append(f"Replay cassette {rel} contains unstripped pixel payload")
+                    continue
             checked += 1
     return checked, errors
 
@@ -176,15 +249,33 @@ def run_preflight(
     lock_file: Path | None = None,
     transport: Transport | None = None,
 ) -> dict[str, object]:
-    effective_env = dict(load_dotenv_presence(ROOT / ".env"))
-    for k, v in os.environ.items():
-        if k in {"PATIENT_BIND", "PATIENT_DEMO_PIN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ORTHANC_ADMIN_PASSWORD", "ORTHANC_USERNAME"}:
-            effective_env[k] = v
     if env_map is not None:
         effective_env = dict(env_map)
+    else:
+        effective_env = dict(load_dotenv_presence(ROOT / ".env"))
+        for k, v in os.environ.items():
+            if k in {
+                "PATIENT_BIND",
+                "PATIENT_DEMO_PIN",
+                "OPENAI_API_KEY",
+                "ANTHROPIC_API_KEY",
+                "ORTHANC_ADMIN_PASSWORD",
+                "ORTHANC_USERNAME",
+            }:
+                effective_env[k] = v
 
     errors: list[str] = []
     errors.extend(check_stage_origin(stage_url))
+    for label, target_url in (
+        ("relay_url", relay_url),
+        ("rad_url", rad_url),
+        ("orthanc_url", orthanc_url),
+        ("fhir_base", fhir_base),
+    ):
+        err = _check_backend_url(label, target_url)
+        if err is not None:
+            errors.append(err)
+
     posture, env_errors = check_env_posture(effective_env)
     errors.extend(env_errors)
 
@@ -197,7 +288,7 @@ def run_preflight(
     if offline_only:
         return {"ok": not errors, "expect_mode": expect_mode, "env_posture": posture, "checks": checks, "errors": errors}
 
-    tx = transport or default_transport
+    tx = transport or _http_get
     relay = relay_url.rstrip("/")
     rad = rad_url.rstrip("/")
     orthanc = orthanc_url.rstrip("/")
@@ -209,6 +300,8 @@ def run_preflight(
     st_login, login_res = tx("POST", f"{relay}/v1/dev/login", {"Content-Type": "application/json"}, login_body)
     if st_login == 200 and isinstance(login_res, dict):
         token = str(login_res.get("access_token") or login_res.get("token") or "")
+    if st_login != 200 or not token:
+        errors.append(f"Relay /v1/dev/login failed (HTTP {st_login}); thread hygiene unchecked")
     auth_headers = {"Authorization": f"Bearer {token}"} if token else {}
 
     if reset_chaos and token:
@@ -252,9 +345,13 @@ def run_preflight(
         if "from_replay" in selected and bool(selected["from_replay"]) is not (expect_mode == "replay"):
             errors.append(f"Radiologist selected from_replay={selected['from_replay']} mismatches expect_mode={expect_mode}")
 
-    # Inspect active threads for N1 orphan patient enrollments and B6 stale Cat 2 timers.
+    # Inspect active threads for N1 orphan patient enrollments and B6 stale Cat 2 timers (fail closed).
     st_threads, threads_res = tx("GET", f"{relay}/v1/threads", auth_headers, None)
-    threads = threads_res.get("threads", []) if st_threads == 200 and isinstance(threads_res, dict) else []
+    if st_threads != 200 or not isinstance(threads_res, dict) or not isinstance(threads_res.get("threads"), list):
+        errors.append(f"Relay /v1/threads unavailable (HTTP {st_threads}); thread hygiene unchecked")
+        threads = []
+    else:
+        threads = threads_res["threads"]
     now = datetime.now(timezone.utc)
     open_threads = 0
     for t in threads:
@@ -271,11 +368,18 @@ def run_preflight(
                 f"Stray patient participant enrolled on clinical-only thread {tid} ({acc}); click Reset on /stage."
             )
         st_msgs, msgs_res = tx("GET", f"{relay}/v1/threads/{urllib.parse.quote(tid, safe='')}/messages", auth_headers, None)
-        msgs = msgs_res.get("messages", []) if st_msgs == 200 and isinstance(msgs_res, dict) else []
-        if acc in (CLINICAL_ONLY_ACCESSIONS | CAT2_STAGE_ACCESSIONS) and not any(
-            isinstance(m, dict) and m.get("type") == "finding" for m in msgs
-        ):
-            errors.append(f"Open stage thread {tid} ({acc}) is missing its root finding message; click Reset on /stage.")
+        if st_msgs != 200 or not isinstance(msgs_res, dict) or not isinstance(msgs_res.get("messages"), list):
+            errors.append(f"Relay /v1/threads/{tid}/messages unavailable (HTTP {st_msgs}); thread backlog unchecked")
+            msgs = []
+        else:
+            msgs = msgs_res["messages"]
+            if acc in (CLINICAL_ONLY_ACCESSIONS | CAT2_STAGE_ACCESSIONS) and not any(
+                isinstance(entry, dict)
+                and isinstance(entry.get("envelope", entry), dict)
+                and entry.get("envelope", entry).get("type") == "finding"
+                for entry in msgs
+            ):
+                errors.append(f"Open stage thread {tid} ({acc}) is missing its root finding message; click Reset on /stage.")
         if cat == 2 and acc in CAT2_STAGE_ACCESSIONS:
             created = _parse_iso(t.get("created_at"))
             if created is not None and (now - created).total_seconds() > max_open_thread_age_s:
@@ -296,17 +400,20 @@ def run_preflight(
         if orthanc_pw else None
     )
     st_dicom, dicom_res = tx("GET", f"{orthanc}/dicom-web/studies", orthanc_headers, None)
-    found_uids = {
-        row.get("0020000D", {}).get("Value", [None])[0]
-        for row in (dicom_res if isinstance(dicom_res, list) else [])
-        if isinstance(row, dict)
-    }
+    found_uids = set()
+    for row in (dicom_res if isinstance(dicom_res, list) else []):
+        if not isinstance(row, dict):
+            continue
+        tag = row.get("0020000D")
+        vals = tag.get("Value") if isinstance(tag, dict) else None
+        if isinstance(vals, list) and vals and isinstance(vals[0], str):
+            found_uids.add(vals[0])
     missing_uids = sorted(required_uids - found_uids)
     checks["orthanc_demo_studies"] = len(required_uids) - len(missing_uids)
     if st_dicom != 200 or missing_uids:
         errors.append(f"Local Orthanc missing {len(missing_uids)} required demo studies (HTTP {st_dicom})")
 
-    # Verify local WintEHR HAPI landmarks and 3A outside-report isolation.
+    # Verify local WintEHR HAPI landmarks and Scenario 3A outside-report/note isolation.
     st_meta, meta_res = tx("GET", f"{fhir}/metadata", {"Accept": "application/fhir+json"}, None)
     if st_meta != 200 or not isinstance(meta_res, dict) or meta_res.get("resourceType") != "CapabilityStatement":
         errors.append(f"Local WintEHR HAPI metadata check failed at {fhir}/metadata (HTTP {st_meta})")
@@ -315,16 +422,20 @@ def run_preflight(
             st_r, r_res = tx("GET", f"{fhir}/{rtype}/{rid}", {"Accept": "application/fhir+json"}, None)
             if st_r != 200 or not isinstance(r_res, dict) or r_res.get("id") != rid:
                 errors.append(f"Local WintEHR HAPI missing seeded {rtype}/{rid} (HTTP {st_r})")
-        v_type, v_id = OUTSIDE_VARIANT_REF
-        st_v, _ = tx("GET", f"{fhir}/{v_type}/{v_id}", {"Accept": "application/fhir+json"}, None)
-        if st_v != 404:
-            errors.append(f"Scenario 3A outside report {v_type}/{v_id} leaked into HAPI (expected HTTP 404, got {st_v})")
+        for v_type, v_id in OUTSIDE_VARIANT_REFS:
+            st_v, _ = tx("GET", f"{fhir}/{v_type}/{v_id}", {"Accept": "application/fhir+json"}, None)
+            if st_v != 404:
+                errors.append(
+                    f"Scenario 3A outside resource {v_type}/{v_id} leaked into HAPI (expected HTTP 404, got {st_v})"
+                )
 
     if warm_models:
         if lock_file is None or not lock_file.is_file():
             errors.append("--warm-models requires --lock-file pointing to held LIVE_STACK.lock")
         else:
-            tx("GET", f"{rad}/healthz", None, None)
+            st_warm, _ = tx("GET", f"{rad}/healthz", None, None)
+            if st_warm != 200:
+                errors.append(f"Radiologist /healthz check failed during --warm-models (HTTP {st_warm})")
 
     return {
         "ok": not errors,

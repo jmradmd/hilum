@@ -60,7 +60,7 @@ jobs:
             --branch "$BRANCH" --base "$base" --head HEAD --actor "$PR_AUTHOR" "${issue_args[@]}"
       - name: Install project and verify clinical strings
         run: |
-          python3 -m pip install . av python-multipart
+          python3 -m pip install . av numpy python-multipart
           python3 config/generate_clinical_strings.py --check
       - name: Check anti-stub and OpenAPI contracts across repository
         run: python3 scripts/check_anti_stub.py --paths hilum openpacs apps integrations scripts config tests --check-skips --check-openapi
@@ -71,7 +71,7 @@ jobs:
         run: python3 scripts/check_anti_stub.py --branch "$BRANCH" --check-skips --check-openapi
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
       - name: Verify UI lint and JS/TS packages
         run: |
           node scripts/ui-lint.mjs

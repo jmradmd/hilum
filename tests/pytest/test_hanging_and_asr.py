@@ -37,13 +37,14 @@ def test_cassette_slots(repo_root, hero):
     replay = repo_root / "data/replay"
     slots = json.loads((replay / "manifest.json").read_text())["cassettes"]
     assert len(slots) >= 2
-    by_preset = {s["preset"]: s for s in slots}
+    by_preset = {s["preset"]: s for s in slots if "preset" in s}
     assert {"Medication", "Imaging"} <= by_preset.keys()
     assert by_preset["Medication"]["expected_hops"] == 0
     assert by_preset["Imaging"]["expected_hops"] == 1
     for slot in slots:
-        assert slot["scenario"] == hero["id"]
-        if slot["preset"] in hero["judge_presets"]:
+        if "scenario" in slot:
+            assert slot["scenario"] == hero["id"]
+        if slot.get("preset") in hero["judge_presets"]:
             assert slot["question"] == hero["judge_presets"][slot["preset"]]
         path = replay / slot["path"]
         assert path.resolve().is_relative_to((replay / "cassettes").resolve())

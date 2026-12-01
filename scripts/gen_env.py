@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SECRETS = ("POSTGRES_PASSWORD", "ORTHANC_ADMIN_PASSWORD", "ORTHANC_DB_PASSWORD",
            "HILUM_DB_PASSWORD")
 DEFAULTS = {
+    "PATIENT_BIND": "127.0.0.1",
     "DEMO_MODE": "live",
     "APP_PROFILE": "demo",
     "DEMO_SAFE_DIAL": "1",

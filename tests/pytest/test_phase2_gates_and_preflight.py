@@ -211,8 +211,9 @@ def test_preflight_stage_enforces_chaos_mode_origin_pin_threads_and_timer_freshn
                 return 200, [{"0020000D": {"Value": [uid]}} for uid in required_uids]
             if url.endswith("/fhir/metadata"):
                 return 200, {"resourceType": "CapabilityStatement"}
-            if url.endswith("/DiagnosticReport/syn-dr-d-outside-onc"):
-                return (200, {"resourceType": "DiagnosticReport", "id": "syn-dr-d-outside-onc"}) if leak_3a else (404, {})
+            if url.endswith(("/DiagnosticReport/syn-dr-d-outside-onc", "/DocumentReference/syn-doc-d-outside-onc")):
+                rtype, rid = url.rsplit("/", 2)[-2:]
+                return (200, {"resourceType": rtype, "id": rid}) if leak_3a else (404, {})
             if "/fhir/" in url:
                 rtype, rid = url.rsplit("/", 2)[-2:]
                 return 200, {"resourceType": rtype, "id": rid}
@@ -315,3 +316,161 @@ def test_preflight_stage_enforces_chaos_mode_origin_pin_threads_and_timer_freshn
         transport=transport,
     )
     assert bad_replay["ok"] is False and any("manifest" in e.lower() or "sha256" in e.lower() for e in bad_replay["errors"])
+
+
+def test_stage4b_preflight_fail_closed_auth_envelope_docref_loopback_and_no_redirect(
+    repo_root: Path, tmp_path: Path, monkeypatch
+):
+    preflight = load_script(repo_root, "preflight_stage")
+
+    # 1. Loopback IPv4/IPv6 stage origins are WebCrypto-safe and accepted.
+    assert preflight.check_stage_origin("http://127.0.0.1:3100/stage") == []
+    assert preflight.check_stage_origin("http://[::1]:3100/stage") == []
+    assert preflight.check_stage_origin("http://192.168.1.25:3100/stage") != []
+
+    # 2. Explicit env_map must not touch load_dotenv_presence on disk.
+    monkeypatch.setattr(
+        preflight,
+        "load_dotenv_presence",
+        lambda _p: (_ for _ in ()).throw(AssertionError("dotenv must not be read when env_map is provided")),
+    )
+
+    replay_dir = tmp_path / "replay"
+    (replay_dir / "cassettes").mkdir(parents=True)
+    cassette_bytes = b'{"cassette_name":"sample","exchanges":{}}\n'
+    (replay_dir / "cassettes" / "sample.json").write_bytes(cassette_bytes)
+    (replay_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "version": "1.0.0",
+                "cassettes": [
+                    {
+                        "path": "cassettes/sample.json",
+                        "sha256": hashlib.sha256(cassette_bytes).hexdigest(),
+                        "status": "recorded",
+                    }
+                ],
+                "wav": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    seed_manifest = json.loads((repo_root / "data" / "seed" / "manifest.json").read_text(encoding="utf-8"))
+    required_uids = [s["study_instance_uid"] for s in seed_manifest["studies"]]
+    fresh_iso = datetime.now(timezone.utc).isoformat()
+
+    def make_tx(*, login_status=200, threads_status=200, wrapped_finding=True, leak_docref=False):
+        def tx(method: str, url: str, headers: dict | None = None, body: bytes | None = None):
+            if url.endswith("/v1/dev/login"):
+                return login_status, ({"access_token": "tok"} if login_status == 200 else {"detail": "unauthorized"})
+            if url.endswith("/v1/demo/chaos"):
+                return 200, {"llm_chaos_offline": False}
+            if url.endswith("/v1/demo/mode"):
+                return 200, {"mode": "live"}
+            if url.endswith("/v1/audit/verify"):
+                return 200, {"ok": True, "length": 10}
+            if url.endswith("/r/v1/models"):
+                return 200, {"models": [{"provider": "openai", "model": "gpt-6.2-sol", "selected": True, "mode": "live", "from_replay": False}]}
+            if url.endswith("/v1/threads"):
+                if threads_status != 200:
+                    return threads_status, {"detail": "forbidden"}
+                return 200, {
+                    "threads": [
+                        {
+                            "thread_id": "tid-wrapped",
+                            "accession": "SYN-ACC-B001",
+                            "category": 1,
+                            "state": "OPEN",
+                            "created_at": fresh_iso,
+                            "participants": [{"role": "radiologist", "participant_id": "demo-radiologist"}],
+                        }
+                    ]
+                }
+            if "/v1/threads/tid-wrapped/messages" in url:
+                msg = {"envelope": {"type": "finding", "message_id": "m1"}} if wrapped_finding else {"envelope": {"type": "status"}}
+                return 200, {"messages": [msg]}
+            if ":8042/dicom-web/studies" in url:
+                return 200, [{"0020000D": {"Value": []}}, *[{"0020000D": {"Value": [uid]}} for uid in required_uids]]
+            if url.endswith("/fhir/metadata"):
+                return 200, {"resourceType": "CapabilityStatement"}
+            if url.endswith("/DiagnosticReport/syn-dr-d-outside-onc"):
+                return 404, {}
+            if url.endswith("/DocumentReference/syn-doc-d-outside-onc"):
+                return (200, {"resourceType": "DocumentReference", "id": "syn-doc-d-outside-onc"}) if leak_docref else (404, {})
+            if "/fhir/" in url:
+                rtype, rid = url.rsplit("/", 2)[-2:]
+                return 200, {"resourceType": rtype, "id": rid}
+            return 200, {"ok": True}
+
+        return tx
+
+    # Relay-wrapped {"envelope": {"type": "finding"}} passes cleanly (and empty QIDO Value:[] does not crash).
+    ok_res = preflight.run_preflight(
+        expect_mode="live",
+        stage_url="http://127.0.0.1:3100/stage",
+        env_map={"PATIENT_BIND": "127.0.0.1", "ORTHANC_ADMIN_PASSWORD": "pw"},
+        replay_dir=replay_dir,
+        seed_manifest_path=repo_root / "data" / "seed" / "manifest.json",
+        transport=make_tx(),
+    )
+    assert ok_res["ok"] is True, ok_res
+
+    # Non-200 login or /v1/threads must fail closed instead of pretending 0 open threads.
+    bad_auth = preflight.run_preflight(
+        expect_mode="live",
+        stage_url="http://localhost:3100/stage",
+        env_map={"PATIENT_BIND": "127.0.0.1", "ORTHANC_ADMIN_PASSWORD": "pw"},
+        replay_dir=replay_dir,
+        seed_manifest_path=repo_root / "data" / "seed" / "manifest.json",
+        transport=make_tx(login_status=401, threads_status=401),
+    )
+    assert bad_auth["ok"] is False
+    assert any("/v1/dev/login" in e or "/v1/threads" in e for e in bad_auth["errors"])
+
+    # DocumentReference/syn-doc-d-outside-onc leak into HAPI must fail closed.
+    bad_docref = preflight.run_preflight(
+        expect_mode="live",
+        stage_url="http://localhost:3100/stage",
+        env_map={"PATIENT_BIND": "127.0.0.1", "ORTHANC_ADMIN_PASSWORD": "pw"},
+        replay_dir=replay_dir,
+        seed_manifest_path=repo_root / "data" / "seed" / "manifest.json",
+        transport=make_tx(leak_docref=True),
+    )
+    assert bad_docref["ok"] is False and any("syn-doc-d-outside-onc" in e for e in bad_docref["errors"])
+
+    # default_transport must never follow HTTP 302 redirects (protecting Basic auth headers).
+    import http.server
+    import threading
+
+    class RedirectHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", "http://evil.example.test/steal")
+            self.end_headers()
+
+        def log_message(self, *_args):
+            return
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), RedirectHandler)
+    th = threading.Thread(target=srv.handle_request, daemon=True)
+    th.start()
+    try:
+        st_code, _ = preflight.default_transport(
+            "GET",
+            f"http://127.0.0.1:{srv.server_port}/dicom-web/studies",
+            {"Authorization": "Basic secret"},
+            None,
+        )
+        assert st_code == 302
+    finally:
+        srv.server_close()
+
+
+def test_stage4b_ci_node22_numpy_and_e2e_agent_runtime_precedence(repo_root: Path):
+    ci_raw = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "node-version: '22'" in ci_raw
+    assert "python3 -m pip install . av numpy python-multipart" in ci_raw
+
+    helpers_ts = (repo_root / "tests" / "e2e" / "helpers.ts").read_text(encoding="utf-8")
+    assert "AGENT_RUNTIME" in helpers_ts
