@@ -88,7 +88,7 @@ viewer:
     stroke: [40, 40]
     subdural: [200, 80]
     default: series_default
-  reject_ct_windows_on: [US]
+  reject_ct_windows_on: [US, MR]
   hanging_presets:
     cta-pe:
       grid: [1, 2]

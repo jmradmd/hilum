@@ -10,12 +10,13 @@ shared_fields:
 - version
 - protocoling_builtin
 - may_acknowledge
-- discloses_result
 - allowed_tools
 - forbidden_tools
 - escalation_targets
 - human_gates
 - example_scenarios
+optional_fields:
+- discloses_result
 families:
 - family: radiologist
   files:
