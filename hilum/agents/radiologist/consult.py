@@ -185,6 +185,8 @@ def route(msg, finding, thread, rows, sender, variant):
                 options=True,
             )
         if variant == "3B":
+            if body.get("proposal_type") == "referrer_response" and parent and milestone(parent):
+                return None
             return Task(
                 "cancer_3b_outreach",
                 "Review the prior imaging and documented history. Coordinate clinician "
