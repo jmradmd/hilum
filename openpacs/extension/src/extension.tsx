@@ -1,8 +1,12 @@
 import { createRoot } from 'react-dom/client';
 import { CockpitSidebar, stageOrigin } from './CockpitSidebar';
 import { Viewer, connectBridge } from './viewerCommands';
+import { PartnerLauncher } from './PartnerLauncher';
+import { sessionsFor } from './readingSessions';
 import css from './sidebar.css';
 export { subscribeStatus } from './api';
+
+let launcher: { host: HTMLElement; root: ReturnType<typeof createRoot> } | undefined;
 
 let active: Viewer | undefined,
   disconnect: (() => void) | undefined,
@@ -213,10 +217,21 @@ export default {
     }
   },
   onModeEnter(context) {
-    activate(context);
+    const viewer = activate(context);
     installStageSync(context);
+    if (!launcher && document.body) {
+      const host = document.createElement('div');
+      host.id = 'openpacs-reading-launcher-host';
+      document.body.append(host);
+      const root = createRoot(host);
+      launcher = { host, root };
+      root.render(<PartnerLauncher sessions={sessionsFor(viewer)} />);
+    }
   },
   onModeExit() {
+    launcher?.root.unmount();
+    launcher?.host.remove();
+    launcher = undefined;
     teardownStageSync();
     clearInterval(readyTimer);
     readyTimer = undefined;
