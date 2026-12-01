@@ -20,6 +20,7 @@ import {
   type Persona,
   type Thread,
 } from "./api";
+import { CASE_BY_ID, type CaseId } from "./cases";
 import { caseResolver, indexSessions, type ClinicalSession } from "./inbox";
 import { ClinicianChat } from "./ClinicianChat";
 import { CaseView } from "./CaseView";
@@ -44,6 +45,28 @@ function shortPersonaLabel(p: Persona) {
 }
 
 type InboxRow = { thread_id: string; patient?: ChartPatient };
+
+// /stage opens the clinician pane on ?embed=1&unstarted=a|b|c|d&episode=N before any episode exists.
+function unstartedCase(params: URLSearchParams): CaseId | undefined {
+  const raw = params.get("unstarted");
+  return params.get("embed") === "1" && (raw === "a" || raw === "b" || raw === "c" || raw === "d") ? raw : undefined;
+}
+
+// Calm placeholder for the selected stage case: nothing is created, acknowledged or alerted yet.
+function UnstartedCase({ caseId }: { caseId: CaseId }) {
+  const spec = CASE_BY_ID[caseId];
+  const row = indexSessions([]).sessions.find((s) => s.key === caseId);
+  return (
+    <section className="panel unstarted-case" data-testid="unstarted-case" aria-label="Upcoming study">
+      <div className="unstarted-head">
+        <strong>{row?.name ?? "Patient"}</strong>
+        {row?.ageSex && <small> · {row.ageSex}</small>}
+      </div>
+      <p className="unstarted-study">{spec.study}</p>
+      <p className="muted">Radiology read in progress. Results appear here once the radiologist sends them.</p>
+    </section>
+  );
+}
 
 function InboxCard({ row, unread, open }: { row: ClinicalSession; unread: boolean; open: () => void }) {
   return (
@@ -83,29 +106,36 @@ function Inbox({
   const params = new URLSearchParams(location.search),
     accession = params.get("accession"),
     requested = params.get("thread_id"),
-    embedded = params.get("embed") === "1";
+    embedded = params.get("embed") === "1",
+    unstarted = unstartedCase(params);
   // Lookup owns its own view. Otherwise a deep link or the stage embed opens the detail view
   // until the clinician goes back to the list.
   const [selected, select] = useState(requested ?? ""),
-    [detail, setDetail] = useState(Boolean(requested || embedded)),
+    [detail, setDetail] = useState(Boolean(requested || (embedded && !unstarted))),
     [creating, setCreating] = useState(false),
     [err, setErr] = useState("");
   const [links] = useState(() => new Map<string, Promise<string>>());
-  const load = useCallback(async (signal: AbortSignal) =>
-    list<Thread>(await api("/v1/threads", token, undefined, signal), "threads"), [token]);
+  // An unstarted stage episode has no thread yet, so it never reads or binds an earlier one.
+  const load = useCallback(async (signal: AbortSignal) => unstarted ? [] :
+    list<Thread>(await api("/v1/threads", token, undefined, signal), "threads"), [token, unstarted]);
   const loadPatients = useCallback(async (signal: AbortSignal) => {
+    if (unstarted) return new Map<string, ChartPatient>();
     const rows = list<InboxRow>(await api("/pr/v1/inbox", token, undefined, signal), "threads", "inbox", "items");
     return new Map(rows.flatMap(r => r.patient ? [[r.thread_id, r.patient] as const] : []));
-  }, [token]);
+  }, [token, unstarted]);
   const feed = useFeed(load);
   const patients = useFeed(loadPatients).data;
   const all = feed.data ?? [];
-  const { sessions, earlier } = indexSessions(all, patients);
+  const indexed = indexSessions(all, patients);
+  const earlier = indexed.earlier;
+  const sessions = unstarted
+    ? indexed.sessions.map((row) => ({ ...row, status: "Not started", rank: 3 }))
+    : indexed.sessions;
   const threads = accession ? all.filter(t => t.accession === accession)
     .sort((a, b) => Number(isOpenThread(b)) - Number(isOpenThread(a)) || b.updated_at.localeCompare(a.updated_at)) : all;
   const chosen = threads.find(t => t.thread_id === selected);
   // On initial stage load, follow the same newest open hero episode as the viewer.
-  const hero = embedded && detail && !selected
+  const hero = embedded && !unstarted && detail && !selected
     ? dedupeThreads(all.filter(t => isHero(t) && isOpenThread(t))).primary[0] : undefined;
   const activeId = accession ? (chosen ?? threads[0])?.thread_id
     : detail ? selected || hero?.thread_id
@@ -123,7 +153,9 @@ function Inbox({
     ? isOpenThread(s.thread) && seen.get(s.thread.thread_id) !== s.thread.updated_at : s.rank < 2;
   const count = sessions.filter(s => s.thread && unread(s)).length;
   useEffect(() => { onUnreadCount(count); }, [count, onUnreadCount]);
-  const resolve = useMemo(() => caseResolver(token, persona, feed.refresh), [token, persona, feed.refresh]);
+  // Inside /stage the radiologist starts every episode from OpenPACS; the clinician pane only opens one.
+  const resolve = useMemo(() => caseResolver(token, persona, feed.refresh, !embedded),
+    [token, persona, feed.refresh, embedded]);
   const selection = useRef(0);
   const [focusRequest, setFocusRequest] = useState(params.get("focus") === "assistant" ? 1 : 0);
   async function openRow(row: ClinicalSession) {
@@ -175,6 +207,7 @@ function Inbox({
   );
   const chat = <ClinicianChat sessions={sessions} activeId={activeId} unread={unread} resolve={resolve} markRead={markRead}
     token={token} personaId={persona.participant_id} autoExpand={!embedded && !requested && !accession && !children}
+    startable={!embedded}
     openChart={thread => {
       if (children || accession) {
         location.assign(withEmbed("/?thread_id=" + part(thread.thread_id) + "&focus=assistant", embedded));
@@ -241,7 +274,8 @@ function Inbox({
   else content = (
     <>
       {status}
-      {err && <p role="alert">{err}</p>}
+      {unstarted && <UnstartedCase caseId={unstarted} />}
+      {err && <p role={unstarted ? "status" : "alert"}>{err}</p>}
       <div className="inbox-list" role="list" aria-label="Active clinical messages" aria-busy={creating}>
         {sessions.map(row => <InboxCard key={row.key} row={row} unread={unread(row)} open={() => void openRow(row)} />)}
       </div>
@@ -346,11 +380,13 @@ function Session({
         : lookup
           ? "Accession Lookup"
           : "Clinical Inbox";
+  // The agent directory is a developer view; embedded /stage hides it unless ?dev=1.
+  const showAgents = !embedded || params.get("dev") === "1";
   const nav: [string, string, string, string][] = [
     ["Inbox", withEmbed("/", embedded), "inbox", "Clinical Inbox"],
     ["Lookup", withEmbed("/?accession=" + heroAccession, embedded), "lookup", "Accession Lookup"],
     ["Navigator", withEmbed("/?view=navigator", embedded), "navigator", "Navigator"],
-    ["Agents", withEmbed("/?view=directory", embedded), "agents", "Agent Directory"],
+    ...(showAgents ? [["Agents", withEmbed("/?view=directory", embedded), "agents", "Agent Directory"] as [string, string, string, string]] : []),
   ];
   const modeLoad = useCallback(
     async (signal: AbortSignal) => {
@@ -447,6 +483,7 @@ function Session({
     </div>
   );
 }
+const PERSONA_CASE_KEY = "daylight.persona.case";
 const STAGE_KEY_CODES: Record<string, string> = { Digit1: "1", Digit2: "2", Digit3: "3", Digit0: "0" };
 const STAGE_KEYS = new Set(["1", "2", "3", "0"]);
 
@@ -454,9 +491,23 @@ export default function App() {
   const params = new URLSearchParams(location.search);
   const isStage = location.pathname.startsWith("/stage") || params.get("view") === "stage";
   const embedded = params.get("embed") === "1";
-  const [id, setId] = useState(
-    () => sessionStorage.getItem("daylight.persona") ?? personas[0].participant_id,
-  );
+  const [id, setId] = useState(() => {
+    const stored = sessionStorage.getItem("daylight.persona");
+    // Every fresh /stage case opens as the ordering provider. A persona picked during the case is
+    // kept until the stage moves to another episode or thread.
+    const unstarted = unstartedCase(params);
+    const caseKey = !embedded || isStage ? ""
+      : params.get("thread_id") ? "thread:" + params.get("thread_id")
+      : unstarted ? `unstarted:${unstarted}:${params.get("episode") ?? ""}`
+      : "";
+    if (caseKey && sessionStorage.getItem(PERSONA_CASE_KEY) !== caseKey) {
+      sessionStorage.setItem(PERSONA_CASE_KEY, caseKey);
+      if (typeof sessionStorage.removeItem === "function") sessionStorage.removeItem("daylight.persona");
+      else sessionStorage.setItem("daylight.persona", personas[0].participant_id);
+      return personas[0].participant_id;
+    }
+    return stored ?? personas[0].participant_id;
+  });
   useEffect(() => {
     if (!embedded || isStage || window.parent === window) return;
     // Post only to a loopback /stage parent; an untrusted framer gets no focus or key signals.

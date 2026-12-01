@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { EMS_SUMMARY_CARD, RADIOLOGIST_AGENT_NAME, SN_EMERGENCY_NOW } from "../../shared";
-import { api, humanize, reason, RequestFailure, type Gate, type Message } from "./api";
+import { EMS_SUMMARY_CARD, SN_EMERGENCY_NOW } from "../../shared";
+import { api, humanize, personas, reason, RequestFailure, type Gate, type Message } from "./api";
 import {
   approveDisclosure,
   disclosureRequest,
@@ -9,6 +9,7 @@ import {
   signOrder,
   type DisclosureRequest,
 } from "./approvals";
+import { RADIOLOGIST } from "./cases";
 import { readable } from "./evidence";
 import { chooseOption, isSigningCard, OptionCard, recommendedOrder, SignOrderFollow, type PolicyPreset } from "./OptionCards";
 import { receiptGate } from "./receiptGate";
@@ -98,12 +99,34 @@ const HUMAN_LABEL: Record<Side, string> = {
   system: "Hilum network",
 };
 
-function senderLabel(m: Message) {
+// One group chat: each agent speaks for a named clinical role, so its header says both.
+const AGENT_LABEL: Partial<Record<Side, string>> = {
+  rad: "Radiologist (Hilum Agent · Dr. Marcus Chen)",
+  tech: "Technologist (Hilum Agent · Morgan Diaz)",
+  provider: "Provider (Hilum Agent · Dr. Elena Rostova)",
+  scheduler: "Scheduler (Hilum Agent · Taylor Brooks)",
+};
+
+// Demo sign-ins carry no display name on the envelope, so known human participants map to their names.
+const HUMAN_NAMES = new Map<string, string>([
+  [RADIOLOGIST.participant_id, `${RADIOLOGIST.name}, ${RADIOLOGIST.credential}`],
+  ...personas.map((p): [string, string] => [p.participant_id, p.name + (p.credential ? ", " + p.credential : "")]),
+]);
+
+export function senderLabel(m: Message) {
   const side = sideOf(m.sender.role);
   if (m.sender.actor_type === "system" || !side) return "Hilum network";
-  if (m.sender.actor_type === "agent" && side === "rad") return RADIOLOGIST_AGENT_NAME;
-  return m.sender.actor_type === "agent" ? SIDE_LABEL[side] + " agent" : HUMAN_LABEL[side];
+  if (m.sender.actor_type === "agent") return AGENT_LABEL[side] ?? SIDE_LABEL[side] + " agent";
+  const name = HUMAN_NAMES.get(m.sender.participant_id);
+  return name ? `${name} · ${HUMAN_LABEL[side]}` : HUMAN_LABEL[side];
 }
+
+// Lane filters are a developer view; the clinical stage shows one unified group chat.
+function devView() {
+  return typeof location !== "undefined" && new URLSearchParams(location.search).get("dev") === "1";
+}
+// Back-to-back replies land one at a time so the audience can follow the exchange.
+export const REVEAL_MS = 650;
 
 // Approved wording only: the care-team receipt and the patient's emergency screen title.
 const SAFETY_NET_TEXT = `Safety net · ${EMS_SUMMARY_CARD.field_templates.care_team_alert_receipt} · Patient shown: ${SN_EMERGENCY_NOW.title}`;
@@ -212,7 +235,7 @@ export function AgentWire(props: Props) {
       {threadId && token ? (
         <WireFeed key={threadId} {...props} />
       ) : (
-        <p className="wire-empty">Select a case to follow its clinical coordination.</p>
+        <p className="wire-empty">Waiting for the radiologist to send the finding from OpenPACS.</p>
       )}
     </section>
   );
@@ -276,8 +299,51 @@ function WireFeed({
     .filter((m) => m.sender.actor_type === "agent" && laneOf(m, byId) !== "clinician-patient")
     .map((m) => m.message_id);
 
+  // Paced reveal: history on the first snapshot shows at once. Later arrivals show one at a time,
+  // REVEAL_MS apart, except Cat 1 and safety-net traffic, which always shows immediately.
+  const revealed = useRef<Set<string> | null>(null);
+  const revealQueue = useRef<string[]>([]);
+  const revealTimer = useRef<number>();
+  const [, setRevealTick] = useState(0);
+  if (snapshot && revealed.current === null) revealed.current = new Set(events.map((m) => m.message_id));
+  const pumpReveal = useCallback(() => {
+    if (revealTimer.current !== undefined) return;
+    const next = revealQueue.current.shift();
+    if (next === undefined) return;
+    revealed.current?.add(next);
+    setRevealTick((n) => n + 1);
+    revealTimer.current = window.setTimeout(() => {
+      revealTimer.current = undefined;
+      pumpReveal();
+    }, REVEAL_MS);
+  }, []);
+  useEffect(() => {
+    const shownIds = revealed.current;
+    if (!shownIds) return;
+    let urgent = false;
+    for (const m of events) {
+      if (shownIds.has(m.message_id) || revealQueue.current.includes(m.message_id)) continue;
+      if (isBreakthrough(m) || (critical && m.type === "finding")) {
+        shownIds.add(m.message_id);
+        urgent = true;
+      } else revealQueue.current.push(m.message_id);
+    }
+    if (urgent) setRevealTick((n) => n + 1);
+    pumpReveal();
+  }, [events, critical, pumpReveal]);
+  useEffect(
+    () => () => {
+      window.clearTimeout(revealTimer.current);
+      revealTimer.current = undefined;
+      revealQueue.current = [];
+    },
+    [],
+  );
+  const isRevealed = (id: string) => Boolean(revealed.current?.has(id));
+
+  // The read cursor advances only over messages that are actually on screen.
   if (snapshot && seen.current === null) seen.current = new Set(agentIds);
-  if (visible && seen.current) for (const id of agentIds) seen.current.add(id);
+  if (visible && seen.current) for (const id of agentIds) if (isRevealed(id)) seen.current.add(id);
   const unread = seen.current ? agentIds.filter((id) => !seen.current!.has(id)).length : 0;
   const patientLive = patientEngaged(events);
   const patientEnrolled = Boolean(thread?.participants?.some((p) => p.role === "patient"));
@@ -314,10 +380,19 @@ function WireFeed({
     // statsKey captures every reported value.
   }, [statsKey, threadId, snapshot !== undefined]);
 
+  // The critical banner already shows the breakthrough text, so its plain bubble is not repeated.
+  const bannerId =
+    breakthrough && optionsOf(breakthrough).length === 0 && !isSigningCard(breakthrough)
+      ? breakthrough.message_id
+      : undefined;
+  const shown = events.filter(
+    (m) => isRevealed(m.message_id) && m.message_id !== bannerId && (lane === "all" || laneOf(m, byId) === lane),
+  );
+
   useEffect(() => {
     const el = listRef.current;
     if (el && visible) el.scrollTop = el.scrollHeight;
-  }, [events.length, lane, visible]);
+  }, [shown.length, lane, visible]);
 
   async function run(kind: string, work: () => Promise<string | void>) {
     if (busy) return;
@@ -432,12 +507,11 @@ function WireFeed({
     });
   }
 
-  const shown = events.filter((m) => lane === "all" || laneOf(m, byId) === lane);
   const pinnedIds = new Set(mode === "between" ? pinned.map((m) => m.message_id) : []);
 
   return (
     <>
-      <div className="wire-lanes" role="group" aria-label="Conversation lanes">
+      <div className="wire-lanes" role="group" aria-label="Conversation lanes" hidden={!devView()}>
         {LANES.map((l) => (
           <button
             key={l.id}
@@ -452,7 +526,7 @@ function WireFeed({
       </div>
       {breakthrough && breakthroughActive && (
         <div className="wire-breakthrough" role="alert">
-          <strong>Critical · breaks through reading</strong>
+          <strong>Critical</strong>
           <span>{readable(bodyText(breakthrough))}</span>
         </div>
       )}
@@ -505,7 +579,7 @@ function WireFeed({
       {snapshot?.verifyError && <p className="wire-error">Signature check unavailable. {snapshot.verifyError}</p>}
       <ol className="wire-list" ref={listRef} aria-live="polite">
         {!snapshot && !feed.error && <li className="wire-empty">Loading coordination feed...</li>}
-        {snapshot && shown.length === 0 && <li className="wire-empty">No messages in this lane yet.</li>}
+        {snapshot && shown.length === 0 && <li className="wire-empty">No messages yet.</li>}
         {shown.map((m) => {
           const side = sideOf(m.sender.role) ?? "system";
           const to = targetOf(m, byId);
@@ -516,7 +590,13 @@ function WireFeed({
           return (
             <li
               key={m.message_id}
-              className={"wire-msg side-" + side + (mine ? " is-human" : "") + (m.sender.actor_type === "system" ? " is-system" : "")}
+              className={
+                "wire-msg side-" +
+                side +
+                (mine ? " is-human" : "") +
+                (m.sender.actor_type === "agent" ? " is-agent" : "") +
+                (m.sender.actor_type === "system" ? " is-system" : "")
+              }
               data-lane={laneOf(m, byId) ?? "other"}
             >
               <div className="wire-msg-head">

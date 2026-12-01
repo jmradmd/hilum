@@ -33,14 +33,9 @@ type QueueItem = Partial<Pick<Thread, "accession" | "category" | "patient_ref" |
   summary?: string;
 };
 
-const defaultPrep = [
-  { id: "contrast_allergy", label: "Contrast allergy history check", checked: false },
-  { id: "renal_function", label: "Renal function / eGFR check", checked: false },
-  { id: "iv_access", label: "IV access readiness", checked: false },
-  { id: "transport_arrival", label: "Transport & arrival slot", checked: false },
-];
-
-export function normalizeChecklist(raw?: RawChecklist, details?: Record<string, string | number | boolean>) {
+// Only the navigation service's own checklist counts as evidence. Proposal details are agent
+// scratch keys (option_a, prompt_kind, policy_preset) and never become checklist rows.
+export function normalizeChecklist(raw?: RawChecklist) {
   if (Array.isArray(raw) && raw.length > 0) {
     return raw.map((entry, idx) =>
       typeof entry === "string"
@@ -52,8 +47,8 @@ export function normalizeChecklist(raw?: RawChecklist, details?: Record<string, 
           },
     );
   }
-  const dict = raw && !Array.isArray(raw) && Object.keys(raw).length > 0 ? raw : details;
-  if (dict && Object.keys(dict).length > 0) {
+  const dict = raw && !Array.isArray(raw) && Object.keys(raw).length > 0 ? raw : undefined;
+  if (dict) {
     return Object.entries(dict).map(([key, val]) => ({
       id: key,
       label: readable(
@@ -62,7 +57,7 @@ export function normalizeChecklist(raw?: RawChecklist, details?: Record<string, 
       checked: val === true,
     }));
   }
-  return defaultPrep;
+  return [];
 }
 
 function formatBarrier(b: string | { kind?: string; label?: string; text?: string }) {
@@ -124,10 +119,6 @@ function CaseCard({
   const history = useFeed(load, 7000);
   const events = history.data ?? [];
   const proposals = events.filter((m) => m.type === "proposal");
-  const latestDetails = proposals
-    .map((m) => (m.body.details && typeof m.body.details === "object" ? m.body.details : undefined))
-    .filter(Boolean)
-    .at(-1);
   const handoff = events
     .filter((m) => m.type === "handoff" && ["care_navigator", "technologist"].includes(m.body.to_role ?? ""))
     .at(-1);
@@ -147,7 +138,6 @@ function CaseCard({
   useEffect(() => {
     if (raised) setSeenFlag(true);
   }, [raised]);
-  const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState("");
@@ -156,7 +146,8 @@ function CaseCard({
   const accepted =
     (item.handoff_accepted ?? (handoff?.body.status === "accepted" || item.status === "handoff_accepted")) ||
     acceptedFor === handoffId;
-  const checklist = normalizeChecklist(item.checklist, latestDetails);
+  // Read-only: a step shows as Prepared only when the navigation service reports it done.
+  const prepared = normalizeChecklist(item.checklist).filter((entry) => entry.checked);
   const ageSex = ageSexOf(patient);
 
   async function record(code: Milestone | "handoff") {
@@ -214,7 +205,6 @@ function CaseCard({
       <div className="cards">
         <section className="inset" data-testid="nav-barriers">
           <h3>Care barriers</h3>
-          <p className="metadata">Clinician-only proposals</p>
           {barriers.length ? (
             <ul>
               {barriers.map((b) => (
@@ -222,49 +212,52 @@ function CaseCard({
               ))}
             </ul>
           ) : (
-            <p>{history.data && !history.error ? "No barriers reported." : "No barrier details available yet."}</p>
+            <p className="muted">{history.data && !history.error ? "None reported." : "Not yet available."}</p>
           )}
         </section>
-        <fieldset className="prep-list" data-testid="nav-checklist">
-          <legend>CT-Prep &amp; Arrival Checklist</legend>
-          {checklist.map((entry) => (
-            <label key={entry.id}>
-              <input
-                type="checkbox"
-                checked={checked[entry.id] ?? entry.checked}
-                onChange={(e) => setChecked({ ...checked, [entry.id]: e.target.checked })}
-              />
-              {entry.label}
-            </label>
-          ))}
-          <small className="muted">Checkmarks are local to this view.</small>
-        </fieldset>
+        <section className="inset prep-list" data-testid="nav-checklist" aria-label="CT-Prep and arrival checklist">
+          <h3>CT-Prep &amp; Arrival Checklist</h3>
+          {prepared.length ? (
+            <ul className="prep-rows">
+              {prepared.map((entry) => (
+                <li key={entry.id} className="prep-row">
+                  <span>{entry.label}</span>
+                  <span className="prep-status">Prepared</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="muted">No steps prepared yet.</p>
+          )}
+        </section>
       </div>
       {history.error && <p role="status">Thread updates unavailable. {readable(history.error)}</p>}
-      <div className="chip-row" role="group" aria-label="Handoff and exam milestones">
-        {accepted ? (
-          <strong className="success">Handoff accepted</strong>
-        ) : (
-          <button
-            className="primary"
-            data-testid="nav-handoff-accept"
-            disabled={busy || offline || !operatorAllowed}
-            onClick={() => void record("handoff")}
-          >
-            Accept handoff
-          </button>
-        )}
-        {(Object.keys(milestoneActions) as Milestone[]).map((code) => (
-          <button
-            key={code}
-            data-testid={"nav-status-" + code}
-            disabled={busy || offline || !operatorAllowed}
-            onClick={() => void record(code)}
-          >
-            {milestoneActions[code]}
-          </button>
-        ))}
-      </div>
+      {accepted && <strong className="success">Handoff accepted</strong>}
+      {/* Only a navigator or technologist can record these steps; other personas never see the buttons. */}
+      {operatorAllowed && (
+        <div className="chip-row" role="group" aria-label="Handoff and exam milestones">
+          {!accepted && (
+            <button
+              className="primary"
+              data-testid="nav-handoff-accept"
+              disabled={busy || offline}
+              onClick={() => void record("handoff")}
+            >
+              Accept handoff
+            </button>
+          )}
+          {(Object.keys(milestoneActions) as Milestone[]).map((code) => (
+            <button
+              key={code}
+              data-testid={"nav-status-" + code}
+              disabled={busy || offline}
+              onClick={() => void record(code)}
+            >
+              {milestoneActions[code]}
+            </button>
+          ))}
+        </div>
+      )}
       {notice && (
         <p className="success" role="status">
           {notice}
@@ -292,12 +285,8 @@ export function NavigatorView({
   return (
     <div className="workspace-stack">
       <section className="inset" aria-label="Scope and safety" data-testid="scope-banner">
-        <h2>Scope &amp; Safety</h2>
-        <p>
-          Care Navigators and Radiology Technologists coordinate scheduling, patient barriers and exam
-          milestones. They never close a Category 1 or Category 2
-          clinician accountability gate. Accountable receipt requires a named ordering or covering MD, DO, PA
-          or NP.
+        <p className="scope-line">
+          Navigators and technologists coordinate scheduling and exams; Cat 1 and 2 receipt stays with a named MD, DO, PA or NP.
         </p>
         {!operatorAllowed && onSwitchPersona && (
           <div className="chip-row">
@@ -311,7 +300,8 @@ export function NavigatorView({
           </div>
         )}
       </section>
-      {error ? (
+      {/* A failed poll keeps the last good queue on screen with a quiet stale note. */}
+      {!data && error ? (
         <p className="error" role="alert">
           Queue unavailable. {readable(error)}
         </p>
@@ -319,6 +309,11 @@ export function NavigatorView({
         <p role="status">Loading navigation cases...</p>
       ) : (
         <>
+          {error && (
+            <p className="stale-note" role="status" data-testid="nav-stale">
+              Showing last update · reconnecting
+            </p>
+          )}
           {data.offline && (
             <p className="inset" role="status">
               Navigation service unavailable · showing active clinical cases from the inbox.
