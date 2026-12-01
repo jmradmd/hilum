@@ -38,7 +38,7 @@ export function isPatientText(value: unknown): value is string {
   if (typeof value !== "string" || !value.trim() || value.length > 1500) return false;
   const text = value.normalize("NFKC").replace(/[\p{Cf}\p{M}]/gu, "");
   const compact = normalize(text);
-  return !/dvt|thrombos|embol(?:ism|us|i)|clot|nodule/.test(compact)
+  return !/dvt|thrombos|embol(?:ism|us|i)|clot|nodule|cyst|mass(?:es)?|tumor|cancer|malignan|lesion|adenoma|adrenal|incidentaloma|carcinoma|hepatocellular|hcc|lirads|metastas/.test(compact)
     && !/\bp[\s.-]*e\b|\btel\s*:|<\s*10\s*ms|\u2014|\u2726/i.test(text)
     && !/offline[ -]safe|zero llm|relay|queued|grade 6|reading grade|copilot|imaging communication|open review gates|bridge:|packet|staged|grounded|servicerequest|medicationrequest|practitionerrole/i.test(text);
 }

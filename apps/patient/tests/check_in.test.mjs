@@ -162,7 +162,7 @@ for (const id of ["report", "question"]) {
     await phone.input(selector, "   ");
     assert.equal(enter(), false);
     await phone.input(selector, "I am having new shortness of breath");
-    for (const options of [{ shiftKey: true }, { altKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+    for (const options of [{ shiftKey: true }, { altKey: true }, { ctrlKey: true }, { metaKey: true }, { isComposing: true }, { keyCode: 229 }]) {
       assert.equal(enter(options), true, "Leave the browser's edit/composition action intact");
     }
     assert.equal(phone.calls.filter(c => c.body).length, 0);

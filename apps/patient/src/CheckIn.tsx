@@ -13,7 +13,7 @@ type Option = typeof PE_SYMPTOM_CHECK.options[number];
 type CompanionEntry = { question: string; answer: string };
 
 function submitOnEnter(e: KeyboardEvent<HTMLTextAreaElement>) {
-  if (e.key !== "Enter" || e.shiftKey || e.altKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+  if (e.key !== "Enter" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
   e.preventDefault();
   if (e.currentTarget.value.trim()) e.currentTarget.form?.requestSubmit();
 }

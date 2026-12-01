@@ -31,13 +31,34 @@ function parseToken() {
 }
 
 function keepQuery(path: string, caseKey: CaseKey, embedded = false) {
+  const current = new URLSearchParams(window.location.search);
   const params = new URLSearchParams();
   if (caseKey !== "a") params.set("case", caseKey);
-  const threadId = new URLSearchParams(window.location.search).get("thread_id");
+  const threadId = current.get("thread_id");
   if (threadId) params.set("thread_id", threadId);
+  const pin = current.get("pin");
+  if (pin) params.set("pin", pin);
   if (embedded) params.set("embed", "1");
   const qs = params.toString();
   return qs ? `${path}?${qs}` : path;
+}
+
+const LOOPBACK_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
+
+export function resolveStageParentOrigin(referrer = document.referrer, loc: Pick<Location, "origin" | "protocol" | "hostname"> = window.location): string | null {
+  if (referrer) {
+    try {
+      const origin = new URL(referrer).origin;
+      if (LOOPBACK_ORIGIN.test(origin) || origin === loc.origin) return origin;
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  if (LOOPBACK_ORIGIN.test(loc.origin)) {
+    return `${loc.protocol}//${loc.hostname}:3100`;
+  }
+  return null;
 }
 
 type CheckInData = Record<string, unknown>;
@@ -363,14 +384,16 @@ export default function App() {
   // Inside the /stage frame, report pane focus and forward Alt+1/2/3/0 to the parent.
   useEffect(() => {
     if (!isEmbedded || !window.parent || window.parent === window) return;
+    const targetOrigin = resolveStageParentOrigin();
+    if (!targetOrigin) return;
     const parent = window.parent;
-    const onPointerDown = () => parent.postMessage({ type: "hilum:pane-focus", pane: "patient" }, "*");
+    const onPointerDown = () => parent.postMessage({ type: "hilum:pane-focus", pane: "patient" }, targetOrigin);
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
       const key = STAGE_CODES[e.code] ?? (STAGE_KEYS.includes(e.key) ? e.key : undefined);
       if (!key) return;
       e.preventDefault();
-      parent.postMessage({ type: "hilum:stage-key", key }, "*");
+      parent.postMessage({ type: "hilum:stage-key", key }, targetOrigin);
     };
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown);

@@ -9,10 +9,11 @@ import ts from "typescript";
 import { CLINICAL_STRINGS, EMS_SUMMARY_CARD, FREE_TEXT_RED_FLAG_TERMS, PE_SYMPTOM_CHECK }
   from "../../shared/clinical-strings.ts";
 import { SafeTelLink } from "../src/SafeTelLink.tsx";
+import { resolveStageParentOrigin } from "../src/App.tsx";
 import { readConfig } from "../src/config.ts";
 import { buildEmsSummaryLines, CASE_A_FACTS } from "../src/emsCard.ts";
 import { deliveredText } from "../src/gateway.ts";
-import { screenFreeTextRedFlags, validateSafeDialConfig } from "../src/safety.ts";
+import { isPatientText, screenFreeTextRedFlags, validateSafeDialConfig } from "../src/safety.ts";
 
 test("all phone numbers use the selected dial policy", () => {
   for (const phone of ["911", "555-0100"]) {
@@ -153,4 +154,48 @@ test("source, production shell and styles enforce daylight, copy and dialing bou
   const html = readFileSync("dist/index.html", "utf8");
   assert.ok(html.indexOf('src="/app-env.js"') >= 0 && html.indexOf('src="/app-env.js"') < html.indexOf('type="module"'));
   assert.match(readFileSync("src/styles.css", "utf8"), /:root, html, body\s*\{\s*color-scheme: light/);
+});
+
+test("isPatientText blocks V0.3 Case C and D diagnostic terms while preserving safe EMS facts", () => {
+  for (const phrase of [
+    "adrenal adenoma", "pancreatic cyst", "hepatocellular carcinoma", "LI-RADS 5 liver mass",
+    "cancer", "malignancy", "hepatic lesion", "tumor", "metastasis", "incidentaloma",
+  ]) {
+    assert.equal(isPatientText(phrase), false, `Expected diagnostic phrase to be blocked: ${phrase}`);
+  }
+  for (const safe of [
+    "Outpatient multiphasic liver MRI today",
+    "Prior percutaneous ultrasound-guided non-targeted liver biopsy",
+    "CT abdomen and pelvis",
+    "CTA pulmonary arteries",
+    "Mild sulfamethoxazole-trimethoprim allergy",
+  ]) {
+    assert.equal(isPatientText(safe), true, `Expected safe EMS phrase to pass: ${safe}`);
+  }
+});
+
+test("nginx config enforces frame-ancestors without SAMEORIGIN, forwards client IP, and honors AGENT_RUNTIME=replay", () => {
+  const conf = readFileSync("nginx.conf", "utf8");
+  assert.match(conf, /Content-Security-Policy\s+"frame-ancestors \$\{PATIENT_FRAME_ANCESTORS\};"\s+always;/);
+  assert.doesNotMatch(conf, /X-Frame-Options\s+SAMEORIGIN/i);
+  assert.match(conf, /proxy_set_header\s+X-Real-IP\s+\$remote_addr;/);
+  assert.match(conf, /proxy_set_header\s+X-Forwarded-For\s+\$proxy_add_x_forwarded_for;/);
+  assert.match(conf, /X-Content-Type-Options\s+"nosniff"\s+always;/);
+  assert.match(conf, /Referrer-Policy\s+"no-referrer"\s+always;/);
+
+  const entrypoint = readFileSync("scripts/nginx-entrypoint.sh", "utf8");
+  assert.match(entrypoint, /AGENT_RUNTIME:-.*"replay"/);
+  assert.match(entrypoint, /PATIENT_FRAME_ANCESTORS=.*http:\/\/localhost:3100\s+http:\/\/127\.0\.0\.1:3100/);
+  assert.match(entrypoint, /envsubst '\$\{PATIENT_GATEWAY_UPSTREAM\} \$\{PATIENT_FRAME_ANCESTORS\}'/);
+});
+
+test("stage postMessage origin validation rejects untrusted referrers and never uses wildcard", () => {
+  const loc = { origin: "http://localhost:3200", protocol: "http:", hostname: "localhost" };
+  assert.equal(resolveStageParentOrigin("http://localhost:3100/stage", loc), "http://localhost:3100");
+  assert.equal(resolveStageParentOrigin("http://127.0.0.1:3100/stage", loc), "http://127.0.0.1:3100");
+  assert.equal(resolveStageParentOrigin("", loc), "http://localhost:3100");
+  assert.equal(resolveStageParentOrigin("https://evil.example/frame", loc), null);
+  assert.equal(resolveStageParentOrigin("", { origin: "https://clinic.example", protocol: "https:", hostname: "clinic.example" }), null);
+  const appSource = readFileSync("src/App.tsx", "utf8");
+  assert.doesNotMatch(appSource, /postMessage\([^)]*["']\*["']\)/);
 });
