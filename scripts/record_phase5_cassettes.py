@@ -97,6 +97,7 @@ def drive():
     ], cwd=e2e, check=True, env=env)
     studies = json.loads((ROOT / "data/seed/manifest.json").read_bytes())["studies"]
     liver = next(s for s in studies if s["accession_number"] == "SYN-ACC-D002")
+    subprocess.run([sys.executable, "-m", "pytest", "-q", str(ROOT / "tests/pytest/test_chart_grounding_and_dispatch.py"), "-k", "test_human_dispatch_and_judge_branches"], check=True, env=env)
     for text in ("scroll to the liver",):
         req = Request("http://127.0.0.1:8110/r/v1/pacs-agent/turn", method="POST",
                       headers={"Content-Type": "application/json"}, data=json.dumps({
