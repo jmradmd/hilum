@@ -109,6 +109,71 @@ test("dispatcher card renders verified B, C and D facts without importing anothe
     medication_stop_reason: "Blood thinner stopped POD2 for surgical hematoma; lung cancer" }, [], false), []);
 });
 
+test("dispatcher card renders exact gateway.build_ems_summary_card payloads for Cases A-D and rejects semicolon injections", () => {
+  const caseC = {
+    button_label: "Show / Read to 911 Dispatcher",
+    discloses_result: false,
+    include_imaging_results: false,
+    care_team_alert_receipt: "Care team alerted",
+    age_sex: "54F",
+    recent_surgery: "5600 days post laparoscopic appendectomy",
+    patient_reported_symptoms: "Reporting chest pain",
+    outpatient_imaging_today: "Outpatient CT abdomen and pelvis today",
+    medication_stop_reason: "Metformin on hold",
+    contrast_allergy: "Mild iodinated CT contrast allergy; Penicillin allergy",
+  };
+  assert.deepEqual(buildEmsSummaryLines(caseC, ["Chest pain"], true), [
+    "54F",
+    "5600 days post laparoscopic appendectomy",
+    "Reporting chest pain",
+    "Outpatient CT abdomen and pelvis today",
+    "Care team alerted",
+    "Metformin on hold",
+    "Mild iodinated CT contrast allergy; Penicillin allergy",
+  ]);
+
+  const caseD = {
+    button_label: "Show / Read to 911 Dispatcher",
+    discloses_result: false,
+    include_imaging_results: false,
+    care_team_alert_receipt: "Care team alerted",
+    age_sex: "63M",
+    recent_surgery: "372 days post upper endoscopy (EGD)",
+    patient_reported_symptoms: "Reporting chest pain",
+    outpatient_imaging_today: "Outpatient multiphasic liver MRI today",
+    contrast_allergy: "Sulfamethoxazole-trimethoprim allergy",
+  };
+  assert.deepEqual(buildEmsSummaryLines(caseD, ["Chest pain"], true), [
+    "63M",
+    "372 days post upper endoscopy (EGD)",
+    "Reporting chest pain",
+    "Outpatient multiphasic liver MRI today",
+    "Care team alerted",
+    "Sulfamethoxazole-trimethoprim allergy",
+  ]);
+
+  assert.deepEqual(buildEmsSummaryLines({
+    recent_surgery: "120 days post ultrasound-guided liver biopsy",
+    medication_stop_reason: "Apixaban stopped; Metformin on hold",
+  }, [], false), [
+    "120 days post ultrasound-guided liver biopsy",
+    "Apixaban stopped; Metformin on hold",
+  ]);
+
+  // Negative safety proofs: semicolon-joined injections and diagnostic appendages must stay blocked.
+  assert.deepEqual(buildEmsSummaryLines({
+    recent_surgery: "372 days post upper endoscopy (EGD): malignant",
+    medication_stop_reason: "Metformin on hold for liver lesion",
+    contrast_allergy: "Mild iodinated CT contrast allergy; adrenal adenoma",
+  }, [], false), []);
+  assert.deepEqual(buildEmsSummaryLines({
+    contrast_allergy: "Mild iodinated CT contrast allergy; See scan results",
+  }, [], false), []);
+  assert.deepEqual(buildEmsSummaryLines({
+    contrast_allergy: "Mild iodinated CT contrast allergy; ",
+  }, [], false), []);
+});
+
 test("only delivered library instructions and allowed slots reach the patient", () => {
   const payload = { item_id: "instr.go_for_imaging_now", rendered_text: "untrusted",
     slots: { location: "Lakeside", arrive_by: "3 pm" } };
