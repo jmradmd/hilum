@@ -1,6 +1,68 @@
-import { api } from './api';
+import QRCode from 'qrcode';
+import { api, demoRadiologist, HttpError, resolvePatientBaseUrl } from './api';
 import type { Viewer } from './viewerCommands';
 
+const LOOPBACK_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+/** Serialized origin of a loopback URL, or null. A default port is dropped, as in MessageEvent.origin. */
+function loopbackOrigin(value: unknown, exact: boolean): string | null {
+  if (typeof value !== 'string' || !value) return null;
+  if (exact && !LOOPBACK_ORIGIN.test(value)) return null;
+  try {
+    const origin = new URL(value).origin;
+    return LOOPBACK_ORIGIN.test(origin) ? origin : null;
+  } catch {
+    return null;
+  }
+}
+function stageOriginParam(): string | null {
+  return loopbackOrigin(new URLSearchParams(location.search).get('stage_origin'), true);
+}
+function defaultStageOrigin() {
+  return `${location.protocol}//${location.hostname}:3100`;
+}
+let cachedStageOrigin: string | undefined;
+/**
+ * The /stage host that embeds this viewer: a loopback ?stage_origin=, else a loopback
+ * referrer, else port 3100 on this host. Resolved once, since OHIF routing may drop the query.
+ */
+export function stageOrigin(): string {
+  if (cachedStageOrigin) return cachedStageOrigin;
+  const referrer = typeof document === 'undefined' ? null : document.referrer;
+  cachedStageOrigin =
+    stageOriginParam() ?? loopbackOrigin(referrer, false) ?? defaultStageOrigin();
+  return cachedStageOrigin;
+}
+/** Origins allowed to steer the viewer by postMessage. */
+export function trustedParents(): Set<string> {
+  const origins = new Set([stageOrigin(), defaultStageOrigin()]);
+  const param = stageOriginParam();
+  if (param) origins.add(param);
+  if (location.origin && location.origin !== 'null') origins.add(location.origin);
+  return origins;
+}
+/** True when running inside the embedded /stage iframe (`?embed=1` or `data-openpacs-embedded="1"`). */
+export function isEmbeddedHost(): boolean {
+  const query =
+    typeof location !== 'undefined'
+      ? location.search || (location.href ? new URL(location.href).search : '')
+      : '';
+  return (
+    new URLSearchParams(query).get('embed') === '1' ||
+    (typeof document !== 'undefined' &&
+      document.documentElement?.getAttribute?.('data-openpacs-embedded') === '1')
+  );
+}
+/** Tells the embedding /stage host that a human-confirmed action opened this episode's thread. */
+export function announceEpisodeStarted(detail: {
+  caseId: string;
+  threadId: string;
+  studyUid: string;
+  accession: string;
+  patientEnrolled: boolean;
+}) {
+  if (window.parent === window) return;
+  window.parent.postMessage({ type: 'hilum:episode-started', ...detail }, stageOrigin());
+}
 const studies = [
   {
     caseId: 'b',
@@ -62,12 +124,13 @@ function priority(a: Session, b: Session) {
   );
 }
 
-// The server lists clinical activity without a per-reader cursor. Each changed thread
-// counts once until the reader opens the index. A canonical study alone never alerts.
+// The server lists clinical activity without a per-reader cursor. Unread counts only changes to
+// the thread bound to the active reading episode after it was first seen; historical threads,
+// unstarted studies and a freshly created thread never alert.
 export class ReadingSessions {
   private previous = new Map<string, string>();
   private unread = new Set<string>();
-  private initialized = false;
+  private active = '';
   private threads: Thread[] = [];
   private listeners = new Set<() => void>();
   private sessions = this.index();
@@ -118,6 +181,15 @@ export class ReadingSessions {
     this.listeners.forEach((notify) => notify());
   }
 
+  /** Scopes unread to one episode thread; an empty id (unstarted study or reset) clears it. */
+  setActiveThread(threadId: string) {
+    if (threadId === this.active) return;
+    this.active = threadId;
+    const stale = [...this.unread].some((id) => id !== threadId);
+    for (const id of [...this.unread]) if (id !== threadId) this.unread.delete(id);
+    if (stale) this.publish();
+  }
+
   clearUnread(accession?: string) {
     if (!this.unread.size) return;
     if (accession) {
@@ -142,7 +214,6 @@ export class ReadingSessions {
         )
       )
         continue;
-      const urgent = urgentActivity(thread);
       const version = JSON.stringify([
         thread.accession,
         thread.updated_at,
@@ -150,13 +221,14 @@ export class ReadingSessions {
         thread.state,
         thread.open_gates,
       ]);
-      if (version !== this.previous.get(thread.thread_id) && (this.initialized || urgent)) {
+      const seen = this.previous.get(thread.thread_id);
+      // The first sighting is the baseline; only later changes on the episode thread are unseen.
+      if (thread.thread_id === this.active && seen !== undefined && version !== seen) {
         this.unread.add(thread.thread_id);
-        if (urgent) arrived = true;
+        if (urgentActivity(thread)) arrived = true;
       }
       versions.set(thread.thread_id, version);
     }
-    this.initialized = true;
     if (
       versions.size === this.previous.size &&
       [...versions].every(([id, version]) => this.previous.get(id) === version)
@@ -223,4 +295,245 @@ export function selectReadingSession(session: Session, stageOrigin: () => string
   if (session.threadId) url.searchParams.set('thread_id', session.threadId);
   else url.searchParams.delete('thread_id');
   location.assign(url.href);
+}
+
+// Finding dispatch shared by the Send finding tab, the confirmation card and Case C signing.
+const list = (value: unknown): any[] => (Array.isArray(value) ? value : []);
+export type CaseConfig = {
+  scenario: string;
+  patient: string;
+  /** Synthetic patient display name for the confirmation card. */
+  name: string;
+  category: 1 | 2 | 3;
+  summary: string;
+  letter: string;
+  /** Synthetic date of birth for patient check-in; omitted on clinical-only cases (B, C, D). */
+  dob?: string;
+};
+/** The ordering clinician every demo case notifies. */
+export const ORDERING_PROVIDER_NAME = 'Dr. Elena Rostova';
+export const cases: Record<string, CaseConfig> = {
+  'SYN-ACC-A001': {
+    scenario: 'hero.dvt-pe',
+    patient: 'SYN-MRN-000001',
+    name: 'Maribel Reyes',
+    category: 2,
+    summary: 'Acute right popliteal vein DVT',
+    letter: 'a',
+    dob: '1958-03-14',
+  },
+  'SYN-ACC-A002': {
+    scenario: 'hero.dvt-pe',
+    patient: 'SYN-MRN-000001',
+    name: 'Maribel Reyes',
+    category: 1,
+    summary: '',
+    letter: 'a',
+  },
+  'SYN-ACC-B001': {
+    scenario: 'critical.two-party',
+    patient: 'SYN-MRN-000002',
+    name: 'Desmond Carter',
+    category: 1,
+    summary: 'Acute bilateral central pulmonary embolism; RV risk stratification advised',
+    letter: 'b',
+  },
+  'SYN-ACC-C001': {
+    patient: 'SYN-MRN-000003',
+    name: 'Corinne Wu',
+    scenario: 'followup.incidental',
+    category: 3,
+    summary: 'Indeterminate right adrenal nodule requiring follow-up',
+    letter: 'c',
+  },
+  'SYN-ACC-D002': {
+    patient: 'SYN-MRN-000004',
+    name: 'Leonard Alvarez',
+    scenario: 'followup.incidental',
+    category: 2,
+    summary: 'Arterial-phase hyperenhancing hepatic observation on multiphasic liver MRI',
+    letter: 'd',
+  },
+};
+
+/** Clinical members of every finding thread; a patient party joins only when enrolled. */
+function threadMembers(party: string) {
+  const members = [
+    ['radiologist', 'human', window.config?.openpacs?.participantId ?? demoRadiologist],
+    ['ordering_provider', 'human', 'demo-provider'],
+    ['covering_provider', 'human', 'demo-covering-do'],
+    ['covering_provider', 'human', 'demo-covering-pa'],
+    ['covering_provider', 'human', 'demo-covering-np'],
+    ['care_navigator', 'human', 'demo-navigator'],
+    ['technologist', 'human', 'demo-technologist'],
+    ['radiologist', 'agent', 'radiologist-agent'],
+    ['ordering_provider', 'agent', 'provider-agent'],
+    // Both :8160 personas join every clinical thread so their role feeds receive dispatches.
+    ['technologist', 'agent', 'technologist-agent'],
+    ['care_navigator', 'agent', 'navigator-agent'],
+  ];
+  if (party) members.push(['patient', 'human', party]);
+  // The frozen sender schema is closed: exactly role, actor_type and participant_id.
+  return members.map(([role, actor_type, participant_id]) => ({ role, actor_type, participant_id }));
+}
+
+export type FindingBody = {
+  study_instance_uid: string;
+  accession: string;
+  category: number;
+  summary: string;
+  key_image?: unknown;
+};
+/** One resumable dispatch: thread creation, then the finding post, each recorded as it lands. */
+export type DispatchAttempt = {
+  id: string;
+  party: string;
+  partyPrefix: string;
+  config: CaseConfig;
+  accession: string;
+  request: Record<string, unknown>;
+  body: FindingBody;
+  actionId: string;
+  created: boolean;
+  posted: boolean;
+  tried?: boolean;
+  enrollment?: any;
+  link?: string;
+  qr?: string;
+  done?: boolean;
+};
+function threadRequest(a: Pick<DispatchAttempt, 'id' | 'party' | 'config' | 'accession'>, category: number) {
+  return {
+    thread_id: a.id,
+    accession: a.accession,
+    scenario_id: a.config.scenario,
+    patient_ref: 'Patient/syn-patient-case' + a.config.letter,
+    category,
+    discloses_result: false,
+    participants: threadMembers(a.party),
+  };
+}
+export function newDispatch(options: {
+  config: CaseConfig;
+  accession: string;
+  body: FindingBody;
+  /** Patient party id; empty keeps the thread clinical-only. */
+  party: string;
+  partyPrefix?: string;
+  actionId: string;
+  threadId?: string;
+}): DispatchAttempt {
+  const id = options.threadId ?? crypto.randomUUID();
+  const a = {
+    id,
+    party: options.party,
+    partyPrefix: options.partyPrefix ?? 'patient-',
+    config: options.config,
+    accession: options.accession,
+    body: options.body,
+    actionId: options.actionId,
+    created: false,
+    posted: false,
+  };
+  return { ...a, request: threadRequest(a, options.body.category) };
+}
+/**
+ * Creates the attempt's thread once. An interrupted response is recovered by listing the
+ * accession; a 409 that is not this attempt's own thread gets one fresh thread and party id.
+ */
+export async function ensureThread(a: DispatchAttempt) {
+  if (a.created) return;
+  const landed = async () => {
+    const { threads } = await api('/v1/threads?accession=' + encodeURIComponent(a.accession));
+    return list(threads).some((t) => t?.thread_id === a.id);
+  };
+  if (a.tried && (await landed())) {
+    a.created = true;
+    return;
+  }
+  for (let round = 0; ; round++) {
+    a.tried = true;
+    try {
+      await api('/v1/threads', a.request);
+      a.created = true;
+      return;
+    } catch (e) {
+      if (!(e instanceof HttpError && e.status === 409) || round > 0) throw e;
+      if (await landed()) {
+        a.created = true;
+        return;
+      }
+      a.id = crypto.randomUUID();
+      if (a.party) a.party = a.partyPrefix + crypto.randomUUID().slice(0, 8);
+      a.request = threadRequest(a, a.body.category);
+    }
+  }
+}
+export async function postFinding(a: DispatchAttempt) {
+  if (a.posted) return;
+  await api('/v1/human/actions', {
+    thread_id: a.id,
+    action: 'post',
+    type: 'finding',
+    body: a.body,
+    visibility: { scope: 'clinical_only' },
+    idempotency_key: a.actionId,
+  });
+  a.posted = true;
+}
+/** Enrolls the attempt's patient party and records a validated check-in link with its QR code. */
+export async function enrollPatient(a: DispatchAttempt) {
+  if (!a.party || !a.config.dob) return;
+  a.enrollment ??= await api('/v1/enrollments', {
+    thread_id: a.id,
+    party_id: a.party,
+    dob: a.config.dob,
+  });
+  if (a.link) return;
+  const publicBase = await resolvePatientBaseUrl();
+  if (!a.enrollment.token && !a.enrollment.url && !a.enrollment.patient_url)
+    throw Error('Patient check-in link unavailable.');
+  const url = new URL(
+    a.enrollment.patient_url ?? a.enrollment.url ?? '/l/' + encodeURIComponent(a.enrollment.token),
+    publicBase
+  );
+  if (!/^https?:$/.test(url.protocol) || !/^\/l\/[\w-]+$/.test(url.pathname))
+    throw Error('Invalid check-in link.');
+  const svg = await QRCode.toString(url.href, { type: 'svg', margin: 4, width: 176 });
+  a.link = url.href;
+  a.qr = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+
+/** A finding dispatch awaiting the radiologist's confirmation, bound to one reading episode. */
+export type DispatchProposal = {
+  id: string;
+  source: 'agent' | 'fallback';
+  episodeId: string;
+  study: string;
+  accession: string;
+  text: string;
+  category: 1 | 2 | 3;
+  notifyPatient: boolean;
+};
+/**
+ * Retry key for one confirmed dispatch. Sorted keys over plain strings match their JCS form,
+ * so the same episode, audience and finding always map to the same relay idempotency key.
+ */
+export async function episodeRetryKey(subject: {
+  study_uid: string;
+  accession: string;
+  episode_id: string;
+  audience: 'provider' | 'provider+patient';
+  finding: string;
+}) {
+  const canonical = JSON.stringify({
+    accession: subject.accession,
+    audience: subject.audience,
+    episode_id: subject.episode_id,
+    finding: subject.finding,
+    study_uid: subject.study_uid,
+  });
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
+  const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return 'pacs-finding:' + hex;
 }

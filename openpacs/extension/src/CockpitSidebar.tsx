@@ -32,9 +32,23 @@ import {
 } from './intent';
 import { AgentActivity } from './AgentActivity';
 import { flushSync } from 'react-dom';
-import { sessionsFor, selectReadingSession } from './readingSessions';
+import {
+  announceEpisodeStarted,
+  isEmbeddedHost,
+  selectReadingSession,
+  sessionsFor,
+  stageOrigin,
+  trustedParents,
+} from './readingSessions';
+export { stageOrigin };
 import { Composer } from './Composer';
-import { Finding, cases } from './Finding';
+import {
+  Finding,
+  FindingDispatchConfirm,
+  ORDERING_PROVIDER_NAME,
+  cases,
+  type DispatchProposal,
+} from './Finding';
 import {
   Report,
   ZoopButton,
@@ -42,6 +56,7 @@ import {
   bindReport,
   insertIntoReport,
   reportState,
+  resetReportEpisode,
   toInsert,
   useCommunicationSummary,
   type InsertParams,
@@ -103,44 +118,6 @@ const refList = (value: unknown): string[] =>
 function parseVariant(value: unknown): string | null {
   const v = typeof value === 'string' ? value.trim().toUpperCase() : '';
   return v === '3A' || v === '3B' ? v : null;
-}
-const LOOPBACK_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
-/** Serialized origin of a loopback URL, or null. A default port is dropped, as in MessageEvent.origin. */
-function loopbackOrigin(value: unknown, exact: boolean): string | null {
-  if (typeof value !== 'string' || !value) return null;
-  if (exact && !LOOPBACK_ORIGIN.test(value)) return null;
-  try {
-    const origin = new URL(value).origin;
-    return LOOPBACK_ORIGIN.test(origin) ? origin : null;
-  } catch {
-    return null;
-  }
-}
-function stageOriginParam(): string | null {
-  return loopbackOrigin(new URLSearchParams(location.search).get('stage_origin'), true);
-}
-function defaultStageOrigin() {
-  return `${location.protocol}//${location.hostname}:3100`;
-}
-let cachedStageOrigin: string | undefined;
-/**
- * The /stage host that embeds this viewer: a loopback ?stage_origin=, else a loopback
- * referrer, else port 3100 on this host. Resolved once, since OHIF routing may drop the query.
- */
-export function stageOrigin(): string {
-  if (cachedStageOrigin) return cachedStageOrigin;
-  const referrer = typeof document === 'undefined' ? null : document.referrer;
-  cachedStageOrigin =
-    stageOriginParam() ?? loopbackOrigin(referrer, false) ?? defaultStageOrigin();
-  return cachedStageOrigin;
-}
-/** Origins allowed to steer the viewer by postMessage. */
-function trustedParents(): Set<string> {
-  const origins = new Set([stageOrigin(), defaultStageOrigin()]);
-  const param = stageOriginParam();
-  if (param) origins.add(param);
-  if (location.origin && location.origin !== 'null') origins.add(location.origin);
-  return origins;
 }
 /** Only PNG/JPEG tiles with plain base64 pixels and a verified frame reference are shown. */
 function thumbnails(items: unknown): Thumb[] {
@@ -205,6 +182,30 @@ function proposedActions(items: unknown): ProposedAction[] {
       },
     ];
   });
+}
+/** The first `dispatch_finding` proposal for this study, or null. It opens the confirmation card. */
+function dispatchProposal(
+  items: unknown,
+  ctx: { study: string; accession: string; episodeId: string }
+): DispatchProposal | null {
+  const a = list(items).find((item) => item?.kind === 'dispatch_finding');
+  if (!a) return null;
+  // A proposal for another study or accession is never offered on this one.
+  if (typeof a.study_instance_uid === 'string' && a.study_instance_uid && a.study_instance_uid !== ctx.study)
+    return null;
+  if (typeof a.accession === 'string' && a.accession && a.accession !== ctx.accession) return null;
+  const subject = cases[ctx.accession];
+  const category = [1, 2, 3].includes(a.category) ? a.category : (subject?.category ?? 2);
+  return {
+    id: String(a.id ?? crypto.randomUUID()),
+    source: 'agent',
+    episodeId: ctx.episodeId,
+    study: ctx.study,
+    accession: ctx.accession,
+    text: firstText(a.text, a.finding_summary) ?? subject?.summary ?? '',
+    category,
+    notifyPatient: a.notify_patient === true,
+  };
 }
 /**
  * Re-derives the disclosure subject hash on this study before anything is posted. The relay
@@ -325,6 +326,12 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   const sessions = sessionsFor(viewer);
   const index = useSyncExternalStore(sessions.subscribe, sessions.snapshot);
   const urgent = index.some((s) => s.urgentUnread);
+  // Launch flags are read once per mount; OHIF routing may later rewrite the query.
+  const [{ embedded, hideDevClutter }] = useState(() => {
+    const query = new URLSearchParams(location.search);
+    const embedded = isEmbeddedHost();
+    return { embedded, hideDevClutter: embedded && query.get('dev') !== '1' };
+  });
   const [tab, setTab] = useState('Assistant'),
     [, update] = useReducer((n) => n + 1, 0);
   useLayoutEffect(() => {
@@ -376,8 +383,15 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   const [variant, setVariant] = useState<string | null>(() =>
     parseVariant(new URLSearchParams(location.search).get('variant'))
   );
-  const liveContext = useRef({ study: '', variant: null as string | null });
-  liveContext.current = { study, variant };
+  // One reading episode: its id binds dispatch retries, and a new one clears turn state.
+  const [episodeId, setEpisodeId] = useState(() => crypto.randomUUID()),
+    [episodeParam, setEpisodeParam] = useState(
+      () => new URLSearchParams(location.search).get('episode') ?? ''
+    ),
+    [proposal, setProposal] = useState<DispatchProposal | null>(null),
+    [menuOpen, setMenuOpen] = useState(false);
+  const liveContext = useRef({ study: '', variant: null as string | null, episodeId, proposal: '' });
+  liveContext.current = { study, variant, episodeId, proposal: proposal?.id ?? '' };
   const summary = useCommunicationSummary(thread, tab === 'Assistant');
   const onError = useCallback(
     (e) => setError(e instanceof Error ? e.message : 'Request unavailable.'),
@@ -387,8 +401,37 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     (id: string) => {
       viewer.threadId = id;
       setThread(id);
+      sessions.setActiveThread(id);
     },
-    [viewer]
+    [viewer, sessions]
+  );
+  /** Starts a fresh episode: new id, no open proposal, no turn, answer or completed actions. */
+  const newEpisode = useCallback(() => {
+    setEpisodeId(crypto.randomUUID());
+    setProposal(null);
+    setMenuOpen(false);
+    setTurn(null);
+    setAnswer(null);
+    setDoneActions([]);
+  }, []);
+  /** Drops the episode's thread, report sign state and finding attempt for the open study. */
+  const unbindEpisode = useCallback(() => {
+    bindThread('');
+    resetReportEpisode(viewer);
+    viewer.dispatches.delete(liveContext.current.study);
+  }, [bindThread, viewer]);
+  /** Opens the single confirmation card; only a matching demo case study can dispatch. */
+  const offerDispatch = useCallback(
+    (next: DispatchProposal) => {
+      const subject = cases[next.accession];
+      if (!subject || patient !== subject.patient) {
+        setHint('Finding notification is available on the demo case studies only.');
+        return;
+      }
+      setMenuOpen(false);
+      setProposal(next);
+    },
+    [patient]
   );
   useEffect(() => {
     const check = () => {
@@ -401,6 +444,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         modality: field(ds, 'Modality') ?? '',
         description: field(ds, 'StudyDescription') ?? '',
       };
+      setEpisodeParam(new URLSearchParams(location.search).get('episode') ?? '');
       setIdentity((old) =>
         old.study === next.study &&
         old.accession === next.accession &&
@@ -432,6 +476,8 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     const subject = cases[accession];
     if (subject && patient === subject.patient) {
       const requested = new URLSearchParams(location.search).get('thread_id')?.trim() ?? '';
+      // An embedded study without a deep link starts unbound; it never adopts a historical thread.
+      if (embedded && !requested) return () => controller.abort();
       // Confirm a deep-linked thread belongs to this study before binding it to the viewer.
       api('/v1/threads?accession=' + encodeURIComponent(accession), undefined, controller.signal)
         .then(({ threads }) => {
@@ -466,7 +512,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         });
     }
     return () => controller.abort();
-  }, [accession, patient, bindThread, viewer, onError]);
+  }, [accession, patient, bindThread, viewer, onError, embedded]);
   useEffect(() => {
     // /stage announces the Scenario 3 branch to the embedded viewer. Only a loopback stage
     // origin (or this window) may set it; any other framer is ignored.
@@ -477,29 +523,40 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
       if (e.data?.type === 'hilum:scenario-variant') {
         setVariant(parseVariant(e.data.variant));
         const nextThread = typeof e.data.threadId === 'string' ? e.data.threadId.trim() : '';
-        if (nextThread && nextThread !== viewer.threadId) {
+        if (e.data.resetEpisode === true || !nextThread) {
+          // An unstarted branch: unbind and start a fresh episode with zero thread writes.
+          unbindEpisode();
+          newEpisode();
+        } else if (nextThread !== viewer.threadId) {
           bindThread(nextThread);
           setTurn(null);
           setAnswer(null);
           setDoneActions([]);
+          setProposal(null);
         }
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [bindThread, viewer]);
+  }, [bindThread, viewer, newEpisode, unbindEpisode]);
   useEffect(() => {
     if (!study) return;
     if (prevStudy.current && prevStudy.current !== study) {
-      setAnswer(null);
       setError('');
       setHint('');
       setChoices(null);
-      setTurn(null);
-      setDoneActions([]);
+      newEpisode();
     }
     prevStudy.current = study;
-  }, [study]);
+  }, [study, newEpisode]);
+  const prevEpisodeParam = useRef(episodeParam);
+  useEffect(() => {
+    if (prevEpisodeParam.current === episodeParam) return;
+    prevEpisodeParam.current = episodeParam;
+    // The host started a new episode in place: drop the bound thread unless one is deep-linked.
+    if (embedded && !new URLSearchParams(location.search).get('thread_id')?.trim()) unbindEpisode();
+    newEpisode();
+  }, [episodeParam, embedded, newEpisode, unbindEpisode]);
   useEffect(() => {
     if (!cineOn) return;
     const timer = setInterval(update, 200);
@@ -820,6 +877,8 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
       thumbs: thumbnails(result.candidate_thumbnails),
       actions: proposedActions(result.proposed_actions),
     });
+    const offer = dispatchProposal(result.proposed_actions, { study, accession, episodeId });
+    if (offer) offerDispatch(offer);
     // One agent turn is one Undo: its commands and cine share the pre-turn view.
     const turnId = viewer.beginTurn();
     let cineOwnsTurn = false;
@@ -924,6 +983,41 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
       execute(envelope('selectSeries', { series_instance_uid: option.series_instance_uid }))
     );
   }
+  function openFallbackDispatch() {
+    const subject = cases[accession];
+    setMenuOpen(false);
+    if (!subject) {
+      setHint('Finding notification is available on the demo case studies only.');
+      return;
+    }
+    // The deterministic path offers the case finding, with patient check-in where one exists.
+    offerDispatch({
+      id: crypto.randomUUID(),
+      source: 'fallback',
+      episodeId,
+      study,
+      accession,
+      text: subject.summary,
+      category: subject.category,
+      notifyPatient: Boolean(subject.dob),
+    });
+  }
+  function dispatched(threadId: string, patientEnrolled: boolean) {
+    bindThread(threadId);
+    setProposal(null);
+    setHint('Finding sent to ' + ORDERING_PROVIDER_NAME + '.');
+    const subject = cases[accession];
+    if (embedded && subject)
+      announceEpisodeStarted({
+        caseId: subject.letter,
+        threadId,
+        studyUid: study,
+        accession,
+        patientEnrolled,
+      });
+  }
+  const openProposal =
+    proposal && proposal.study === study && proposal.episodeId === episodeId ? proposal : null;
   const headerHasNotices =
     typeof document !== 'undefined' &&
     Boolean(document.querySelector('[data-openpacs-header-notices]'));
@@ -934,13 +1028,14 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   return (
     <aside data-testid="openpacs-sidebar" data-theme="pacs" aria-label="OpenPACS cockpit">
       <header className={urgent ? 'is-urgent' : undefined}>
+        {!hideDevClutter && (
         <div className="session-switcher" data-testid="openpacs-session-switcher" role="group" aria-label="Reading sessions">
           {index.map((session) => {
             const label = session.name + ' · ' + session.modality;
             const current = session.uid === study;
             return (
               <button type="button" key={session.uid} aria-current={current || undefined}
-                title={label} aria-label={label + (session.category === 1 ? ', Category 1' : '')
+                title={embedded ? undefined : label} aria-label={label + (session.category === 1 ? ', Category 1' : '')
                   + (session.unread ? ', ' + session.unread + ' unread' : '')}
                 onClick={() => {
                   sessions.clearUnread(session.accession);
@@ -954,6 +1049,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
             );
           })}
         </div>
+        )}
         {!headerHasNotices && (
           <>
             <div className="badges">
@@ -1002,24 +1098,49 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
               ))}
             </select>
           </label>
+          {!hideDevClutter && (
+            <button
+              aria-pressed={status.offline}
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  const desired = !status.offline;
+                  const r = await api('/r/v1/demo/llm-chaos', { offline: desired });
+                  await refreshAfterChange({ offline: r.offline ?? r.llm_chaos_offline ?? desired });
+                })
+              }
+            >
+              Chaos {status.offline ? 'on' : 'off'}
+            </button>
+          )}
           <button
-            aria-pressed={status.offline}
-            disabled={busy}
-            onClick={() =>
-              run(async () => {
-                const desired = !status.offline;
-                const r = await api('/r/v1/demo/llm-chaos', { offline: desired });
-                await refreshAfterChange({ offline: r.offline ?? r.llm_chaos_offline ?? desired });
-              })
-            }
+            className="more-menu"
+            data-testid="openpacs-more-menu"
+            aria-label="More actions"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((open) => !open)}
           >
-            Chaos {status.offline ? 'on' : 'off'}
+            ⋯
           </button>
         </div>
+        {menuOpen && (
+          <div className="more-menu-list" role="menu" aria-label="More actions">
+            <button
+              role="menuitem"
+              data-testid="openpacs-send-finding-fallback"
+              disabled={busy || !accession}
+              onClick={openFallbackDispatch}
+            >
+              Send finding
+            </button>
+          </div>
+        )}
       </header>
       <nav role="tablist" aria-label="Workspace">
         {['Assistant', 'Report', 'Send finding'].map((t, i) => (
           <button
+            hidden={hideDevClutter && t === 'Send finding'}
             role="tab"
             id={'cockpit-tab-' + i}
             aria-controls={'cockpit-page-' + i}
@@ -1032,6 +1153,26 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         ))}
       </nav>
       {(error || viewer.restoreError) && <p role="alert">{error || viewer.restoreError}</p>}
+      {openProposal && (
+        <FindingDispatchConfirm
+          key={openProposal.id}
+          viewer={viewer}
+          proposal={openProposal}
+          study={study}
+          accession={accession}
+          patient={patient}
+          thread={thread}
+          run={run}
+          busy={busy}
+          isCurrent={() =>
+            liveContext.current.study === openProposal.study &&
+            liveContext.current.episodeId === openProposal.episodeId &&
+            liveContext.current.proposal === openProposal.id
+          }
+          onDispatched={dispatched}
+          onCancel={() => setProposal(null)}
+        />
+      )}
       {viewer.approval && (
         <section className="approval">
           <h3>
@@ -1060,19 +1201,24 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
           onHint={setHint}
           modality={modality}
           visible={tab === 'Assistant'}
+          devTools={!hideDevClutter}
         />
-        <h2 className="section-label">Viewer shortcuts</h2>
-        <div className="chips">
-          {chips.map((chip) => (
-            <button
-              disabled={busy || (isQuestionChip(chip) && !study && !accession)}
-              key={chip}
-              onClick={() => submit(chip, 'chip')}
-            >
-              {chip}
-            </button>
-          ))}
-        </div>
+        {!hideDevClutter && (
+          <>
+            <h2 className="section-label">Viewer shortcuts</h2>
+            <div className="chips">
+              {chips.map((chip) => (
+                <button
+                  disabled={busy || (isQuestionChip(chip) && !study && !accession)}
+                  key={chip}
+                  onClick={() => submit(chip, 'chip')}
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
         {(route || degraded) && (
           <div className="route-state">
             {degraded && <span className="badge offline">{CHAOS_OFFLINE_BADGE}</span>}
@@ -1218,8 +1364,10 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
           thread={thread}
           study={study}
           accession={accession}
+          patient={patient}
           run={run}
           busy={busy}
+          onThread={bindThread}
         />
       </div>
       <div
@@ -1229,7 +1377,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         hidden={tab !== 'Send finding'}
       >
         <Finding
-          key={study + accession}
+          key={study + accession + ':' + episodeId}
           viewer={viewer}
           accession={accession}
           study={study}

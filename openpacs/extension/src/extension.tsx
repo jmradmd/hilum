@@ -37,6 +37,8 @@ type StageWindow = Window & {
   __OPENPACS_STAGE_INPUT__?: string;
 };
 const STAGE_RESIZE_DELAYS = [80, 220];
+/** Observed size change (CSS px) at or below which the WebGL viewports are not resized. */
+const STAGE_RESIZE_MIN_DELTA = 2;
 const STAGE_KEYS = ['1', '2', '3', '0'];
 const STAGE_CODES = ['Digit1', 'Digit2', 'Digit3', 'Digit0'];
 let stageServices: any,
@@ -125,18 +127,25 @@ function installStageSync(context) {
     if (w.__OPENPACS_STAGE_SCHEDULE__ === scheduleStageResize) delete w.__OPENPACS_STAGE_SCHEDULE__;
   });
   if (typeof ResizeObserver === 'function' && typeof document !== 'undefined') {
+    // Baseline is the last size that triggered a resize, so slow drift still adds up while
+    // sub-pixel rounding flips and 1-2px scrollbar or layout wobble are ignored.
     const sizes = new WeakMap<Element, { w: number; h: number }>();
     stageObserver = new ResizeObserver((entries) => {
       let changed = false;
       for (const entry of entries) {
-        const width = Math.round(entry.contentRect?.width ?? 0);
-        const height = Math.round(entry.contentRect?.height ?? 0);
+        const width = entry.contentRect?.width ?? 0;
+        const height = entry.contentRect?.height ?? 0;
         if (width <= 0 || height <= 0) {
           sizes.set(entry.target, { w: 0, h: 0 });
           continue;
         }
         const prev = sizes.get(entry.target);
-        if (prev && prev.w === width && prev.h === height) continue;
+        if (
+          prev &&
+          Math.abs(prev.w - width) <= STAGE_RESIZE_MIN_DELTA &&
+          Math.abs(prev.h - height) <= STAGE_RESIZE_MIN_DELTA
+        )
+          continue;
         sizes.set(entry.target, { w: width, h: height });
         if (prev) changed = true;
       }
