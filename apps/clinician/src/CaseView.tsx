@@ -42,7 +42,7 @@ import {
   signOrder,
 } from "./approvals";
 import { OrderCard, orderState, readbackFor } from "./OrderCard";
-import { chooseOption, OptionCard, type PolicyPreset } from "./OptionCards";
+import { chooseOption, OptionCard, SignOrderFollow, signOrderKey, type PolicyPreset } from "./OptionCards";
 import { AgentTraceDrawer } from "./AgentTraceDrawer";
 import { readable } from "./evidence";
 import { PatientLink } from "./PatientLink";
@@ -328,6 +328,22 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
       recordSigned(key, await signOrder(token, id, state.gate, body));
     });
   const ackReady = Boolean(ackId && !needsAck);
+  // The provider agent's sign card signs its bound order in place, with the same gate as the order card.
+  const signFollow = (proposal: (typeof events)[number]) => {
+    const key = signOrderKey(proposal);
+    if (!key) return undefined;
+    const state = orderState(key, events, events, gates, orderHashes[key]);
+    return (
+      <SignOrderFollow
+        orderKey={key}
+        state={state}
+        ackReady={ackReady}
+        eligible={Boolean(state.draft && eligibleProposal(state.draft.body, key))}
+        busy={disabled}
+        onSign={signWith(key, state)}
+      />
+    );
+  };
   const confirmed = Boolean(ackReady && (!ackId || !verified || ackId === verified));
   const complete = active && ackReady && !gates.length && (!pe || (delivered && signed)) && !feed.error;
   const options = CLINICAL_STRINGS.items["pe.symptom_check"].options;
@@ -569,6 +585,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
                     onChoose={choose(p)}
                     policy={policy}
                     onPolicy={setPolicy}
+                    followUp={signFollow(p)}
                   />
                 ))}
                 {choiceNote && <p role="status">{choiceNote}</p>}

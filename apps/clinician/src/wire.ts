@@ -92,20 +92,20 @@ export type Engine =
 
 const DETERMINISTIC_MODELS = new Set(["", "deterministic", "replay", "native"]);
 
-// Only a recorded non-native trace with a real model earns a model label. Everything else is
-// deterministic policy, so the feed never shows an LLM label on a rule-driven event.
+// Only a recorded trace with a real model earns a model label. Native runner turns stamp the model
+// from the reply, so the runtime alone never hides it. Everything else is deterministic policy.
 export function engineOf(m: Message, traces: TraceRow[] | undefined): Engine {
   if (m.sender.actor_type === "human") return { kind: "human" };
   if (m.sender.actor_type === "system" || sideOf(m.sender.role) === "system") return { kind: "policy" };
   if (!traces?.length) return { kind: "unknown" };
-  const llm = traces.filter((t) => t.runtime !== "native" && !DETERMINISTIC_MODELS.has(t.model));
+  const llm = traces.filter((t) => !DETERMINISTIC_MODELS.has((t.model ?? "").trim()));
   if (!llm.length) return { kind: "policy" };
   const ms = traces.reduce((sum, t) => sum + (Number.isFinite(t.duration_ms) ? t.duration_ms : 0), 0);
   return { kind: "llm", model: llm[llm.length - 1].model, ms: Math.round(ms) };
 }
 
-export function engineLabel(engine: Engine): string | undefined {
-  if (engine.kind === "llm") return `${engine.model} · ${engine.ms}ms`;
+export function engineLabel(engine: Engine, demoMode?: string): string | undefined {
+  if (engine.kind === "llm") return (demoMode === "replay" ? "Replay · " : "") + `${engine.model} · ${engine.ms}ms`;
   if (engine.kind === "policy") return "Deterministic policy";
   if (engine.kind === "unknown") return "Trace not yet attached";
   return undefined;
@@ -124,7 +124,7 @@ function isJwk(value: unknown): value is Ed25519PublicJwk {
   return Boolean(k && k.kty === "OKP" && k.crv === "Ed25519" && typeof k.kid === "string" && typeof k.x === "string");
 }
 
-// Relay JWKS plus the agent directory, so agent-signed envelopes verify with their own keys.
+// Signing service JWKS plus the agent directory, so agent-signed envelopes verify with their own keys.
 export async function signingKeys(token: string, signal?: AbortSignal, force = false) {
   if (!force && keyCache && keyCache.token === token && Date.now() - keyCache.at < KEY_TTL_MS) return keyCache.keys;
   const found = new Map<string, Ed25519PublicJwk>();
@@ -192,13 +192,15 @@ export async function loadWire(id: string, token: string, signal: AbortSignal): 
   for (const m of events) if (m.type === "order_draft" && m.body.order_key) latest.set(m.body.order_key, m);
   const orderHashes: Record<string, string> = {};
   for (const [key, m] of latest) orderHashes[key] = await computeSubjectHash(m.body);
-  const [verified, provider, radiologist] = await Promise.allSettled([
+  const [verified, provider, radiologist, navigator] = await Promise.allSettled([
     verifyAll(events, token, signal),
     traceRows(providerPath(id) + "/traces", token, signal),
     traceRows("/r/v1/threads/" + part(id) + "/traces", token, signal),
+    // Technologist and navigator agent traces; an older navigator without the route reads as none.
+    traceRows("/n/v1/threads/" + part(id) + "/traces", token, signal).catch((): TraceRow[] => []),
   ]);
   const traces = new Map<string, TraceRow[]>();
-  for (const source of [provider, radiologist])
+  for (const source of [provider, radiologist, navigator])
     if (source.status === "fulfilled")
       for (const row of source.value)
         if (row.message_id) traces.set(row.message_id, [...(traces.get(row.message_id) ?? []), row]);
@@ -278,12 +280,6 @@ export function postAnswer(token: string, threadId: string, proposal: Message, l
   });
 }
 
-export function consultRadiology(token: string, threadId: string, proposal: Message) {
-  return api(providerPath(threadId) + "/consult-radiology", token, {
-    client_request_id: `consult:${proposal.message_id}`,
-  });
-}
-
 export function draftOnly(token: string, threadId: string, orderset: string, orderKey: string) {
   return api(providerPath(threadId) + "/draft-orders", token, {
     orderset,
@@ -356,15 +352,35 @@ export function warpHistory(token: string, threadId: string, signal?: AbortSigna
 }
 
 export type ScenarioVariant = "3A" | "3B";
-export async function setScenarioVariant(token: string, threadId: string, variant: ScenarioVariant) {
-  const body = { variant, thread_id: threadId };
-  const results = await Promise.allSettled([
-    api("/r/v1/demo/scenario-variant", token, body),
-    api("/pr/v1/demo/scenario-variant", token, body),
-  ]);
-  const failed = results.filter((r) => r.status === "rejected").length;
-  if (failed === results.length) throw new Error(`Scenario ${variant} unavailable on both agents.`);
-  return failed ? `Scenario ${variant} set on one agent; the other did not respond.` : `Scenario ${variant} set`;
+export type PolicyPresetId = "ACR" | "NY" | "TX";
+
+// The radiologist agent keys variant and policy preset by thread and accession; the provider agent
+// only takes a Case D variant. Any agent missing the update is an error, never a partial success.
+export async function setScenarioVariant(
+  token: string,
+  threadId: string,
+  accession: string,
+  variant: ScenarioVariant | null | undefined,
+  policyPreset: PolicyPresetId = "ACR",
+) {
+  const requests = [
+    api("/r/v1/demo/scenario-variant", token, {
+      thread_id: threadId,
+      accession,
+      variant: variant ?? null,
+      policy_preset: policyPreset,
+    }),
+  ];
+  if (variant === "3A" || variant === "3B")
+    requests.push(api("/pr/v1/demo/scenario-variant", token, { thread_id: threadId, scenario_variant: variant }));
+  const results = await Promise.allSettled(requests);
+  const failure = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+  if (failure) {
+    const detail = failure.reason instanceof Error ? failure.reason.message : "unavailable";
+    const what = variant ? `Scenario ${variant}` : `Policy preset ${policyPreset}`;
+    throw new Error(`${what} not applied on every agent: ${detail}`);
+  }
+  return variant ? `Scenario ${variant} set · ${policyPreset}` : `Policy preset ${policyPreset} set`;
 }
 
 // Cat 1 and safety-net traffic always breaks through the reading buffer.
