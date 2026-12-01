@@ -118,7 +118,7 @@ Hilum is an infinite-role clinical protocol, not a single-condition point app. R
 
 ## 5. Quickstart & Hospital Deployment Ladder
 
-**Prerequisites:** Docker with Compose v2, Python 3.12+, Node.js 20+, and `make` *(plus optional local WintEHR / HAPI FHIR R4 on `:3400` / `:8888` for live external EHR write/readback; `make seed` also works standalone with bundled synthetic fixtures).*
+**Prerequisites:** Docker with Compose v2, Python 3.12+, Node.js 22+, and `make` *(plus optional local WintEHR / HAPI FHIR R4 on `:3400` / `:8888` for live external EHR write/readback; `make seed` also works standalone with bundled synthetic fixtures).*
 
 ```bash
 # 1. Cache offline faster-whisper-base.en ASR weights (and prepared DICOM when present)
