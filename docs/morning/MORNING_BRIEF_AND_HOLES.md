@@ -165,24 +165,27 @@ Notes:
 | 3 | Cat 1 demo timers run on the wall clock (escalate at 60 s, chain ends near 3 min) | `Deterministic policy` escalation rows appear mid-Beat 1 | **Expected.** Run `Reset` before rehearsal; script notes Jake need not comment. |
 | 4 | Scenario 2: `order_signed` closes Cat 3 thread before scheduler card commits | Scheduler card missing after `Sign order` | **Closed.** Relay holds Cat 3 in `ACTIONED` until `scheduling_readiness` commits; verified in `beat4_agentic_pacs_and_wire`. |
 | 5 | 3A citations: variant is never in HAPI; verifier must resolve from variant file + cryptographic `disclosure` gate | 3A answer or disclosure fails when HAPI is up | **Closed.** Verified live with HAPI up (`approval_request` `gate_type="disclosure"`, `409 SUBJECT_CHANGED` tamper test green). |
-| 6 | Beat 1 vision prompt on Case B CTPA (`find the pulmonary artery bifurcation`) is not in the certified replay cassette set | Vision step misses in offline replay | **Guarded.** `DEMO_SCRIPT_V3.md` skips optional Case B vision in `replay`; rehearse 3x live or cut per script. |
+| 6 | Beat 1 vision prompt on Case B CTPA (`find the pulmonary artery bifurcation`) & Beat 3 `forgotten_doc` prompt are live-only (not in the 19 offline replay cassettes) | Both steps return `REPLAY_MISS` if run in offline `replay` | **Guarded.** Live `gpt-6.2-sol` handles both natively; in offline `replay`, skip optional Case B vision per script (`DEMO_SCRIPT_V3.md:43,127`), use the Fallback Card at Beat 3 `4:33`, and run `make seed` (`0.5 s`) before repeating a full `replay` run after signing an order. Also click `Reset` between Case D `3A` and `3B` on live stage. |
 | 7 | `AGENT_RUNTIME=replay` overrides `DEMO_MODE=live` | Stale `AGENT_RUNTIME=replay` puts stage on cassettes | **Guarded.** `make preflight` asserts `mode=live`, `chaos_offline=false`, and `from_replay=false` at T-5 min. |
-| 8 | Patient pane must stay inert on B/C/D (no patient participant enrolled) | Background patient requests or thread forks | **Closed.** Standalone `Patient` link disabled on clinical-only threads; `:8140` returns `409` on unenrolled threads. |
+| 8 | Patient pane must stay inert on B/C/D (no patient participant enrolled) | Background patient requests or thread forks | **Closed.** Standalone `Patient` link disabled on clinical-only threads; `StageView` synchronizes `patientCase` with `patientSrc`; `:8140` returns `409` on unenrolled threads. |
 | 9 | Sol -> Terra -> Sonnet fallback can serve a different model mid-demo | Badge vs spoken model mismatch | **Guarded.** Positive model-family badge shows exact served model; script says read the badge. |
 
 ---
 
-## 7. Gate receipts
+## 7. Gate receipts & 6 AM curtain readiness
 
-| Gate | Command | Result |
+| Gate / Deliverable | Command / Path | Result |
 | :--- | :--- | :--- |
+| V3 5-slide opener deck | `docs/pitch/deck/v3/index.html` + `docs/pitch/deck/hilum-rsna-2026-v3-5slide.pdf` | **PASS** (`5` pages `16in x 9in`, `export-v3-pdf.mjs` `0` issues at `1600x900` & `1920x1080`; legacy `docs/pitch/deck/*` fallback untouched) |
+| Theater-1 dress rehearsal & panic drills | `tests/e2e/rehearse_v3_stage.mjs` + `tests/e2e/stage_panic_drills.spec.ts` | **PASS** (`22/22` beat captures at `1600x960` & `1920x1080`, `4/4` double-click / mid-cine `Undo` / case-cycle / `chaos` drills) |
+| Submission & Judge Q&A arsenal | `docs/pitch/RSNA_HUB_SUBMISSION.md` + `docs/pitch/JUDGE_QA_ARSENAL.md` | **PASS** (`11/11` portal fields inside char/word budgets; Q1–Q16 cross-vendor, zero-diagnosis, `Zoop` medicolegal & LMIC ready) |
 | UI lint | `node scripts/ui-lint.mjs` | **PASS** (`0` violations) |
 | Clinical strings | `python3 config/generate_clinical_strings.py --check` | **PASS** (byte-identical) |
 | Anti-stub & OpenAPI | `python3 scripts/check_anti_stub.py --paths hilum openpacs apps integrations scripts config tests --check-skips --check-openapi` | **PASS** (`5` OpenAPI apps, `0` violations) |
 | Allowed paths | `python3 scripts/check_allowed_paths.py` (all merged `wt/*` branches) | **PASS** (`0` path or actor violations) |
 | Python tests | `pytest -q -rs` (offline unit + `-m live` stack + `hilum/**` + `openpacs/**`) | **PASS** (`1,418 passed, 0 failed, 0 skipped`) |
-| JS / TS & dist | `openpacs/extension` (`check:dist`), `apps/clinician`, `apps/patient`, `hilum/sdk/ts` | **PASS** (`157 passed, 0 failed`, `check:dist` byte-identical) |
+| JS / TS & dist | `openpacs/extension` (`check:dist`), `apps/clinician`, `apps/patient`, `hilum/sdk/ts` | **PASS** (`158 passed, 0 failed`, `check:dist` byte-identical) |
 | Playwright E2E | `beat1..beat5`, `wave2_*`, `beat4_agentic_pacs_and_wire`, `replay_fallback` | **PASS** (`22/22` in `live` AND `22/22` in pure offline `replay`) |
-| Stage preflight & SIIM | `make preflight` + `.siim-reseed-receipt.json` (post-`02:15 CT` Dec 1) | **PASS** (`audit/verify` `ok: true`, `3/3` SIIM studies verified) |
+| 6 AM live curtain & SIIM | `make preflight` + `.siim-reseed-receipt.json` (post-`02:15 CT` Dec 1) | **PASS** (`AGENT_RUNTIME=native`, `gpt-6.2-sol` live warmed & closed cleanly (`open_threads=0`), `chaos=false`, `audit/verify` `ok: true`, SIIM `OK`; click `Reset` on `Case A` at `T-2 min` per Section 1.2) |
 | Secrets | `make scan-secrets` (`gitleaks` git history + working tree) | **PASS** (`0` leaks) |
-| PACS width | `/stage` at `1600 x 960`, `AgentWire` open | **PASS** (`764 px` `>= 660 px` floor; OpenPACS cockpit visible) |
+| PACS width | `/stage` at `1600 x 960` & `1920 x 1080`, `AgentWire` open | **PASS** (`760 px` at `1600x960` / `1,064 px` at `1920x1080` `>= 660 px` floor; OpenPACS cockpit visible) |
