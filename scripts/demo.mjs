@@ -226,6 +226,7 @@ async function main() {
         { timeout: 15_000 },
       );
       await clinicianPage.getByRole('button', { name: 'Medication', exact: true }).click();
+      await clinicianPage.getByRole('button', { name: 'Ask', exact: true }).click();
       const medRes = await (await medAsk).json();
       if (medRes.hops !== 0 || !String(medRes.answer).toLowerCase().includes('hematoma')) {
         throw new Error(`Unexpected Medication response: ${JSON.stringify(medRes)}`);
@@ -237,6 +238,7 @@ async function main() {
         { timeout: 15_000 },
       );
       await clinicianPage.getByRole('button', { name: 'Imaging', exact: true }).click();
+      await clinicianPage.getByRole('button', { name: 'Ask', exact: true }).click();
       const imgRes = await (await imgAsk).json();
       if (opts.mode === 'chaos') {
         if (!String(imgRes.answer).includes(CASE_A.chaosBadge)) {

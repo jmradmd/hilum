@@ -162,7 +162,7 @@ test('OHIF refuses a CT window on the Case A ultrasound', async ({ page }) => {
   const composer = page.getByTestId('openpacs-sidebar').getByRole('textbox');
   await composer.fill('Liver window');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
-  await expect(page.getByRole('alert')).toContainText('INVALID_PARAMS');
+  await expect(page.getByRole('alert')).toHaveText('CT windows are unavailable on ultrasound');
   await expect(page.getByRole('button', { name: 'Undo', exact: true })).toHaveCount(0);
   expect(await viewportState(page)).toEqual(before);
 });

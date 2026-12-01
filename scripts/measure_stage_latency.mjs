@@ -185,8 +185,8 @@ async function readTeedPacsTurn(sidebar) {
   return JSON.parse(match[1]);
 }
 
-async function openStageFreshCase(page, caseId) {
-  await openStage(page, `${URLS.clinician}/stage`);
+async function openStageFreshCase(page, caseId, dev = false) {
+  await openStage(page, `${URLS.clinician}/stage${dev ? "?dev=1" : ""}`);
   return chooseCase(page, caseId);
 }
 
@@ -272,7 +272,7 @@ async function measurePacsWadoVision(context) {
 async function measureRadTechLocation(context) {
   const page = await context.newPage();
   try {
-    const view = await openStageFreshCase(page, 'b');
+    const view = await openStageFreshCase(page, 'b', true);
     const tech = view.wire.locator('li.side-tech[data-lane="rad-tech"]').filter({ hasText: /ED CT Bay 2/i }).first();
     let ui_ms;
     await startEpisode(page, 'b', view, async trigger => {
@@ -300,7 +300,7 @@ async function measureRadTechLocation(context) {
 async function measureCaseCFlows(context, needConsult, needPreauth) {
   const page = await context.newPage();
   try {
-    const view = await openStageFreshCase(page, 'c');
+    const view = await openStageFreshCase(page, 'c', true);
     await page.getByRole('button', { name: /^Reading(?: Study)?$/ }).click();
     const { wire } = await startEpisode(page, 'c', view);
     const phone = page.frameLocator(PHONE_IFRAME);
@@ -393,8 +393,9 @@ async function measureBeat2ImagingAnd911(cockpitCtx, phoneCtx, needImaging, need
         (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/pr/v1/threads/${threadId}/ask`,
         { timeout: 20_000 },
       );
-      const t0 = performance.now();
       await clinicianPage.getByRole('button', { name: 'Imaging', exact: true }).click();
+      const t0 = performance.now();
+      await clinicianPage.getByRole('button', { name: 'Ask', exact: true }).click();
       const askRes = await (await askWait).json();
       if (askRes.hops !== 1 || askRes.timed_out) {
         throw new Error(`beat2_imaging_preset unexpected response: ${JSON.stringify(askRes)}`);

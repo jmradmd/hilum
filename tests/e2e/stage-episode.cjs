@@ -127,6 +127,10 @@ async function chooseVariant(page, variant) {
   return { ...view, variant };
 }
 
+function assertNoEpisodeWrites(page) {
+  assert.deepEqual(watched.get(page).writes.map(writePath), [], 'Episode wrote before human confirmation');
+}
+
 async function startEpisode(page, id, view, click = target => target.click()) {
   const { sidebar, wire } = view;
   let trigger;
@@ -138,11 +142,15 @@ async function startEpisode(page, id, view, click = target => target.click()) {
     await view.frame.getByTestId('openpacs-send-finding-fallback').click();
     const confirm = view.frame.getByTestId('finding-dispatch-confirm');
     await confirm.waitFor();
+    await confirm.getByRole('heading', { name: 'Confirm Finding Notification', exact: true }).waitFor();
+    assert.doesNotMatch(await confirm.innerText(), /SYN-ACC-|Include Patient Check-In/i);
+    assert.equal(await confirm.getByRole('checkbox').count(), 0);
+    assert.equal(await confirm.getByText('Patient Check-In: Included automatically', { exact: true }).count(), id === 'a' ? 1 : 0);
     trigger = confirm.getByTestId('confirm-finding-dispatch');
   }
   await trigger.waitFor();
   const { writes, listen } = watched.get(page);
-  assert.deepEqual(writes.map(writePath), [], 'Episode wrote before the visible trigger');
+  assertNoEpisodeWrites(page);
   const threadResponse = r => writePath(r.request()) === '/v1/threads';
   const action = (r, type, code) => writePath(r.request()) === '/v1/human/actions' &&
     r.request().postDataJSON().type === type && (!code || r.request().postDataJSON().body.code === code);
@@ -219,4 +227,4 @@ async function startEpisode(page, id, view, click = target => target.click()) {
   }
 }
 
-module.exports = { openStage, reloadCase, resetCase, chooseCase, chooseVariant, startEpisode };
+module.exports = { openStage, reloadCase, resetCase, chooseCase, chooseVariant, startEpisode, assertNoEpisodeWrites };

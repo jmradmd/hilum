@@ -22,9 +22,9 @@ function serviceUrl(name: string, fallback: string): string {
 }
 
 export const env = {
-  viewerUrl: serviceUrl('VIEWER_URL', 'http://127.0.0.1:3000'),
-  clinicianUrl: serviceUrl('CLINICIAN_URL', 'http://127.0.0.1:3100'),
-  patientUrl: serviceUrl('PATIENT_URL', 'http://127.0.0.1:3200'),
+  viewerUrl: serviceUrl('VIEWER_URL', 'http://localhost:3000'),
+  clinicianUrl: serviceUrl('CLINICIAN_URL', 'http://localhost:3100'),
+  patientUrl: serviceUrl('PATIENT_URL', 'http://localhost:3200'),
   relayUrl: serviceUrl('RELAY_URL', 'http://127.0.0.1:8100'),
   radAgentUrl: serviceUrl('RAD_AGENT_URL', 'http://127.0.0.1:8110'),
   provAgentUrl: serviceUrl('PROV_AGENT_URL', 'http://127.0.0.1:8120'),

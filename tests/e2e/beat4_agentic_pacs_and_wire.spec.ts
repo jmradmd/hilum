@@ -1,4 +1,4 @@
-import { openStage, reloadCase, resetCase, chooseCase, chooseVariant, startEpisode } from './stage-episode.cjs';
+import { openStage, reloadCase, resetCase, chooseCase, chooseVariant, startEpisode, assertNoEpisodeWrites } from './stage-episode.cjs';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { withDemoPopover } from './stage-demo.cjs';
@@ -12,7 +12,7 @@ import {
 const MODEL = 'gpt-6.2-sol';
 const live = { timeout: 45_000 };
 const pacs = 'iframe[title="OpenPACS Viewer"]';
-const accession = { b: 'SYN-ACC-B001', c: 'SYN-ACC-C001', d: 'SYN-ACC-D002' } as const;
+const accession = { a: CASE_A.accession, b: 'SYN-ACC-B001', c: 'SYN-ACC-C001', d: 'SYN-ACC-D002' } as const;
 const button = (root: Locator | FrameLocator | Page, name: string) =>
   root.getByRole('button', { name, exact: true });
 
@@ -103,7 +103,8 @@ function verified(result: PacsTurn) {
 
 async function checkDispatchRecipients(page: Page, sidebar: Locator) {
   for (const [text, patient] of [
-    ['patient has a DVT, notify the provider', false],
+    ['patient has a DVT, notify the provider', true],
+    ['acute right popliteal DVT, notify only the provider; do not contact the patient', false],
     ['there is an acute right popliteal DVT, notify the provider and patient', true],
   ] as const) {
     const result = verified(await readTurn(page, sidebar, text, { accession: CASE_A.accession }));
@@ -112,8 +113,18 @@ async function checkDispatchRecipients(page: Page, sidebar: Locator) {
     ]);
     const card = sidebar.getByTestId('finding-dispatch-confirm');
     await expect(card).toHaveCount(1);
-    await expect(card).toContainText(patient ? 'Ordering Provider + Patient Check-In' : 'Ordering Provider');
-    if (!patient) await expect(card).not.toContainText('Ordering Provider + Patient Check-In');
+    await expect(card.getByRole('heading', { name: 'Confirm Finding Notification' })).toBeVisible();
+    await expect(card).toContainText('Maribel Rivera · MRN SYN-MRN-000001 · DOB 03/14/1958');
+    await expect(card).not.toContainText(/SYN-ACC-|Include Patient Check-In/);
+    await expect(card.getByRole('checkbox')).toHaveCount(0);
+    const summary = card.getByRole('textbox', { name: 'Finding', exact: true });
+    await expect(summary).toBeEditable();
+    const finding = await summary.inputValue();
+    expect(finding).toMatch(/DVT|deep vein thrombosis/i);
+    expect(finding).not.toMatch(/as stated|radiologist|notify|SYN-ACC-/i);
+    expect(finding.length).toBeLessThanOrEqual(160);
+    await expect(card.getByText('Patient Check-In: Included automatically', { exact: true })).toHaveCount(patient ? 1 : 0);
+    assertNoEpisodeWrites(page);
     await card.getByTestId('cancel-finding-dispatch').click();
     await expect(card).toBeHidden();
   }
@@ -138,9 +149,8 @@ async function idlePatient(page: Page) {
 }
 
 async function liveRow(row: Locator) {
-  await expect(row.locator('.wire-verified')).toHaveText('Verified signature', live);
-  const enginePattern = mode === 'replay' ? /^Replay · .+(?: · \d+ms)?$/ : /^gpt-6\.2-sol(?: · \d+ms)?$/;
-  await expect(row.locator('.wire-engine')).toHaveText(enginePattern, live);
+  await expect(row.locator('.wire-verified')).toHaveText('Verified Signature', live);
+  await expect(row.locator('.wire-engine')).toHaveCount(0);
 }
 
 // The frozen thread projection deliberately excludes clock_offset_seconds.
@@ -177,7 +187,7 @@ test('typed PACS selection, cine, single Undo, US modality block and verified WA
   await sidebar.getByRole('tab', { name: 'Assistant' }).click();
   const original = await viewport(sidebar);
   await submit(sidebar, 'Liver window');
-  await expect(sidebar.getByRole('alert')).toContainText('INVALID_PARAMS');
+  await expect(sidebar.getByRole('alert')).toHaveText('CT windows are unavailable on ultrasound');
   await expect(button(sidebar, 'Undo')).toHaveCount(0);
   expect(await viewport(sidebar)).toEqual(original);
 
@@ -204,8 +214,7 @@ test('typed PACS selection, cine, single Undo, US modality block and verified WA
   await button(sidebar, 'Undo').click();
   await expect.poll(() => viewport(sidebar)).toEqual(before);
 
-  const curtain = await openStage(page, `${env.clinicianUrl}/stage`);
-  await checkDispatchRecipients(page, curtain.sidebar);
+  await openStage(page, `${env.clinicianUrl}/stage`);
   const d = await selectCase(page, 'd');
   const visual = verified(await readTurn(page, d.sidebar, 'scroll to the liver observation', { accession: accession.d, thread_id: d.tid }));
   expect(visual.provenance.metadata_source).toBe('dicomweb');
@@ -235,6 +244,48 @@ test('typed PACS selection, cine, single Undo, US modality block and verified WA
     expect(JSON.stringify(traces).includes('data_b64'), `${prefix} trace contains raw image field`).toBe(false);
     if (prefix === 'r') expect(traces.traces).toContainEqual(expect.objectContaining({ tool_name: 'inspect_series_frames', status: 'OK' }));
   }
+});
+
+test('open Reading Partner follows A, B, C, D and 3B without starting a thread', async ({ page }) => {
+  // At this width an accidental launcher-to-Stage handoff would open the feed drawer.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  let view = await openStage(page, `${env.clinicianUrl}/stage`);
+  const feed = page.getByRole('navigation', { name: 'Stage panes' }).getByTestId('stage-wire-pill');
+  for (const id of ['a', 'b', 'c', 'd', '3B'] as const) {
+    if (id === '3B') view = await chooseVariant(page, '3B');
+    else if (id !== 'a') view = await chooseCase(page, id);
+    const { sidebar, frame } = view;
+    await expect(sidebar).toBeVisible();
+    await expect(sidebar).toHaveAttribute('data-accession', accession[id === '3B' ? 'd' : id]);
+    const launcher = frame.getByTestId('openpacs-partner-launcher');
+    await sidebar.getByRole('tab', { name: 'Report' }).click();
+    if (id === 'a') {
+      await frame.locator('[data-cy="side-panel-header-right"]').click();
+      await expect(launcher).toHaveAttribute('aria-expanded', 'false');
+    }
+    await launcher.click();
+    await expect(launcher).toHaveAttribute('aria-expanded', 'true');
+    await expect(sidebar.getByRole('tab', { name: 'Assistant' })).toHaveAttribute('aria-selected', 'true');
+    await expect(sidebar.locator('#openpacs-input')).toBeFocused();
+    await expect(sidebar.getByRole('tabpanel', { name: 'Assistant' }).locator('article')).toHaveCount(0);
+    await expect(sidebar.getByTestId('finding-dispatch-confirm')).toHaveCount(0);
+    await expect(feed).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.frameLocator('iframe[title="Clinician Mobile EHR"]').getByTestId('stage-wire-pill')).toHaveCount(0);
+    if (id === 'a') {
+      await checkDispatchRecipients(page, sidebar);
+      await expect(sidebar.locator('.agent-turn')).toBeVisible();
+    } else if (id === 'd') {
+      await frame.getByTestId('openpacs-more-menu').click();
+      await frame.getByTestId('openpacs-send-finding-fallback').click();
+      await expect(sidebar.getByTestId('finding-dispatch-confirm')).toBeVisible();
+    }
+    assertNoEpisodeWrites(page);
+  }
+  // Leave the final confirmation open while checking the full browser request history.
+  await view.frame.getByTestId('openpacs-more-menu').click();
+  await view.frame.getByTestId('openpacs-send-finding-fallback').click();
+  await expect(view.frame.getByTestId('finding-dispatch-confirm')).toContainText('Leonard Alvarez');
+  assertNoEpisodeWrites(page);
 });
 
 test('stage keeps PACS open; live acute location check, narrative +10m and confirmed report timeline', async ({ page }) => {
@@ -277,6 +328,10 @@ test('stage keeps PACS open; live acute location check, narrative +10m and confi
   const reminder = await json<{ thread_id: string; milestone: string; reminder_message_id: string }>(warped);
   expect(reminder).toMatchObject({ thread_id: tid, milestone: '+10m' });
   await expect(wire.locator('[data-prompt-kind="acute_10m"]')).toContainText('Wait 5 more minutes', live);
+  const timer = wire.getByTestId('system-timers');
+  await expect(timer).toContainText(/reminder/i);
+  await expect(timer).toBeHidden();
+  await expect(wire.locator('.wire-msg .wire-bubble')).not.toContainText([/^Reminder(?: ·|$)|^Timer fired(?: ·|$)|^Escalated(?: ·|$)/i]);
   const [warpedAgain] = await withDemoPopover(page, () => Promise.all([
     page.waitForResponse(r => isResponse(r, 'POST', '/v1/demo/time-warp')),
     button(page.getByTestId('time-warp-bar'), '+10m').click(),
@@ -372,6 +427,15 @@ test('incidental follow-up buffers the radiology decision and signs only the sel
   const receipt = await json<{ fhir_version_ref: string }>(signed, 202);
   expect(signed.request().postDataJSON()).toMatchObject({ thread_id: tid, gate_type: 'order_draft', subject_hash: expect.stringMatching(SHA256) });
   expect(receipt.fhir_version_ref).toMatch(/^ServiceRequest\/[\w.-]+\/_history\/[\w.-]+$/);
+  for (const tab of ['Action', 'Alert']) {
+    await phone.getByRole('tab', { name: tab, exact: true }).click();
+    const row = phone.getByRole('tabpanel', { name: tab }).locator('[data-order-key="adrenal_mri_chemical_shift"]');
+    await expect(row.getByText('Order Signed', { exact: true })).toBeVisible(live);
+  }
+  await sidebar.getByRole('tab', { name: 'Assistant' }).click();
+  const pacsOrder = sidebar.getByRole('tabpanel', { name: 'Assistant' }).getByTestId('openpacs-order-signed');
+  await expect(pacsOrder.getByText('Order Signed', { exact: true })).toBeVisible(live);
+  await expect(pacsOrder).toContainText(/adrenal|MRI/i);
   const order = await json(await page.request.get(`${env.hapiUrl}/${receipt.fhir_version_ref}`));
   expect(order).toMatchObject({ status: 'active', intent: 'order', subject: { reference: 'Patient/syn-patient-casec' },
     code: { coding: expect.arrayContaining([expect.objectContaining({ system: 'http://loinc.org', code: '30668-8' })]) } });
@@ -573,7 +637,10 @@ test('all four interactive agentic chat inputs sit front-and-center above the fo
       curtain.sidebar.getByRole('heading', { name: 'Viewer shortcuts' }),
       curtain.sidebar.getByRole('button', { name: 'Play WAV command' }),
     ]) await expect(control).toBeHidden();
-    await startEpisode(page, 'a', curtain);
+    const episode = await startEpisode(page, 'a', curtain);
+    const options = episode.wire.locator('[data-prompt-kind="acute_location"]').first();
+    await expect(options).toBeAttached(live);
+    await expect(episode.wire).not.toContainText(/Bay 2|ED CT/i);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
     const barBox = await page.locator('header.stage-bar').boundingBox();
     expect(barBox).not.toBeNull();
@@ -622,6 +689,9 @@ test('all four interactive agentic chat inputs sit front-and-center above the fo
     expect(await clinFrame.locator('main').evaluate((el) => el.scrollTop)).toBe(0);
     expect(await clinFrame.getByRole('textbox', { name: /question|ask/i }).count()).toBe(1);
     await expectInViewport(clinFrame.getByRole('button', { name: 'Acknowledge Receipt', exact: true }), 'Clinician Acknowledge Receipt');
+    await expect(clinFrame.getByRole('button', { name: /^(Medication|Imaging|Labs)$/ })).toHaveCount(0);
+    await expect(clinFrame.getByText('Patient QR & check-in link')).toHaveCount(0);
+    await clinFrame.getByRole('tab', { name: 'Assistant', exact: true }).click();
     await expectInViewport(clinFrame.getByRole('button', { name: 'Imaging', exact: true }), 'Clinician Imaging chip');
     await expectInViewport(clinFrame.getByRole('button', { name: 'Medication', exact: true }), 'Clinician Medication chip');
     await expectInViewport(clinFrame.getByRole('textbox', { name: /question|ask/i }), 'Clinician question input');
@@ -655,7 +725,7 @@ test('all four interactive agentic chat inputs sit front-and-center above the fo
       await expectInViewport(wireNote, 'AgentWire inline composer');
       await expectInViewport(button(page.locator('section.stage-wire .wire-interject'), 'Send'), 'AgentWire Send');
     } else {
-      await page.getByTestId('stage-wire-pill').click();
+      await page.getByRole('navigation', { name: 'Stage panes' }).getByTestId('stage-wire-pill').click();
       const wireNote = page.locator('section.stage-wire').getByRole('textbox', { name: 'Direct note to thread' });
       await expectInViewport(wireNote, 'AgentWire drawer composer');
     }

@@ -182,17 +182,22 @@ def main():
     args = parser.parse_args()
     if args.verify_only:
         _, count = validate(REPLAY)
-        print(f"{count} replay assets verified")
+        print(f"{count} replay assets verified; 0 pixel/data_b64 leaks")
         return
     if os.getenv("HILUM_REPLAY_RECORD") != "1":
         parser.error("set HILUM_REPLAY_RECORD=1 to record live synthetic episodes")
     with _locked(REPLAY, fcntl.LOCK_EX):
         recover_import(REPLAY)
         validate(REPLAY)
-    report = run_preflight(expect_mode="live")
+    producers = containers()
+    # The viewer already authenticates its loopback DICOMweb proxy. Recording never
+    # needs a host .env file or the Orthanc password to check the seeded studies.
+    report = run_preflight(
+        expect_mode="live", orthanc_url="http://127.0.0.1:3000",
+        env_map={k: os.environ[k] for k in ("PATIENT_BIND", "PATIENT_DEMO_PIN") if k in os.environ},
+    )
     if not report["ok"]:
         raise RuntimeError("\n".join(report["errors"]))
-    producers = containers()
     drive()
     with TemporaryDirectory() as temp:
         sources = []

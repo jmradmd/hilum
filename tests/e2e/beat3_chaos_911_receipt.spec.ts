@@ -83,6 +83,8 @@ test('model outage preserves the phone emergency path and named Category 1 recei
     const medicationResponse = clinician.waitForResponse((response) =>
       isResponse(response, 'POST', `/pr/v1/threads/${run.threadId}/ask`));
     await clinician.getByRole('button', { name: 'Medication', exact: true }).click();
+    await expect(clinician.getByRole('textbox', { name: 'Custom clinical question' })).toHaveValue(JUDGE_PRESETS.Medication);
+    await clinician.getByRole('button', { name: 'Ask', exact: true }).click();
     const medication = await medicationResponse;
     expect(medication.request().postDataJSON().question).toBe(JUDGE_PRESETS.Medication);
     const record = await json<AskResult>(medication);
