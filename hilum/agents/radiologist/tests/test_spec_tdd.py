@@ -132,6 +132,8 @@ class SyntheticRelay:
 
 class RecordSelector:
     async def complete(self, request):
+        if request.cassette_name == "radiologist.imaging":
+            return LLMResponse("Series 4, right popliteal vein compression.", [], "local", "spec-selector", 0, {})
         candidates = json.loads(request.messages[-1].content)["records"]
         ref = "MedicationRequest/syn-medreq-enoxaparin"
         assert ref in candidates

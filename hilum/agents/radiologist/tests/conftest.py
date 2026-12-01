@@ -105,7 +105,8 @@ def service(tmp_path, monkeypatch, relay):
     monkeypatch.delenv("PROVIDER_AGENT_URL", raising=False)
     monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "ollama")
     monkeypatch.setenv("DEMO_MODE", "live")
-    monkeypatch.setenv("LIVE_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("LIVE_LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://model.test/v1")
 
     @contextmanager
     def start(**options):
@@ -119,7 +120,25 @@ def service(tmp_path, monkeypatch, relay):
             skills_path=tmp_path / "skills.sqlite3",
             transport=httpx.MockTransport(relay.request),
         )
-        app = create_app(**(defaults | options))
+        config = defaults | options
+        upstream = config["transport"]
+
+        async def route(req):
+            if req.url.host != "model.test":
+                return await upstream.handle_async_request(req)
+            payload = json.loads(req.content)
+            messages = payload["messages"]
+            if messages[-1]["role"] == "tool":
+                row = next(json.loads(m["content"])["series"][0] for m in messages if m.get("name") == "dicomweb_list_series")
+                text = f"Series {row['number']} ({row['description']})"
+            else:
+                data = json.loads(messages[-1]["content"])
+                term = "creatinine" if "creatinine" in data["question"].lower() else "enoxaparin"
+                text = next((ref for ref, snippet in data["records"].items() if term in snippet.lower()), "NONE")
+            return httpx.Response(200, json={"model": "fixture", "choices": [{"message": {"content": text}}]})
+
+        config["transport"] = httpx.MockTransport(route)
+        app = create_app(**config)
         with TestClient(app) as client:
             yield client
 

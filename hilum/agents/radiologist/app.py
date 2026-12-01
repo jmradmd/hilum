@@ -19,11 +19,16 @@ from jsonschema import ValidationError
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictBool
 
 from hilum.agents.traces import AgentTraceRecorder
-from hilum.llm import EgressDeniedError, LLMRouter
+from hilum.agents.runner import DETERMINISTIC_FALLBACK
+from hilum.llm import EgressDeniedError, LLMProviderError, LLMRouter, LLMTimeoutError, ReplayMissError
 from hilum.llm.evidence import validator
 
+from . import consult
 from .delivery import DeliveryTraces
 from .hanging import Hanging
+from .pacs_agent import PacsRequest, VariantRequest, pacs_events, run_pacs
+from .report import communication_summary
+from openpacs.hanging import make_viewer_command
 from .relay import Relay, RoleWorker, persistent_key
 from .skills import VettedSkillRegistry
 from .sources import GUIDELINES, ROOT, Sources, finding_image, guideline, identifiers, patient_of, ref_of
@@ -77,11 +82,16 @@ class ReportRequest(Input):
     impression: str = ""
     accession: str | None = None
     include_dicom_sr: StrictBool = False
+    include_communication_timeline: StrictBool = False
     measurements: list[MeasurementInput] = Field(default_factory=list)
 
 
 class Chaos(Input):
     offline: StrictBool = Field(validation_alias=AliasChoices("offline", "llm_chaos_offline"))
+
+
+class DocumentationCheck(Input):
+    communication_documented: StrictBool = False
 
 
 class ModelSelection(Input):
@@ -134,7 +144,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app):
         async with httpx.AsyncClient(transport=transport, timeout=3, trust_env=False) as http:
-            models = router or LLMRouter(chaos_check=recorder.is_chaos_offline, http_client=http)
+            models = router or LLMRouter(mode="replay" if os.getenv("AGENT_RUNTIME") == "replay" else None,
+                                         chaos_check=recorder.is_chaos_offline, http_client=http)
             sources = Sources(
                 http,
                 fhir=os.getenv("WINTEHR_FHIR_BASE", "") if fhir_base is None else fhir_base,
@@ -163,7 +174,8 @@ def create_app(
             state = app.state
             state.models, state.sources, state.turns, state.relay = models, sources, turns, relay
             state.skills, state.hanging = skills, Hanging(skills, models, recorder, sources=sources)
-            state.worker = RoleWorker(turns)
+            state.variants = {}
+            state.worker = RoleWorker(turns, state.variants)
             listener = asyncio.create_task(relay.listen(state.worker)) if listen else None
             try:
                 yield
@@ -193,6 +205,13 @@ def create_app(
     @app.exception_handler(httpx.HTTPError)
     async def upstream(_request, _exc):
         return JSONResponse({"detail": "Evidence source unavailable"}, 502)
+
+    @app.exception_handler(LLMProviderError)
+    @app.exception_handler(EgressDeniedError)
+    @app.exception_handler(LLMTimeoutError)
+    @app.exception_handler(ReplayMissError)
+    async def model_unavailable(_request, _exc):
+        return JSONResponse({"detail": "Clinical model unavailable; no message issued"}, 503)
 
     @app.get("/healthz")
     async def health():
@@ -236,6 +255,116 @@ def create_app(
         if not demo and (req.study_instance_uid or req.accession or req.viewer_series):
             await state.relay.human(bearer)
         return await state.hanging.interpret(req)
+
+    @app.post("/r/v1/demo/scenario-variant")
+    async def scenario_variant(req: VariantRequest, bearer: Bearer = None):
+        if not demo:
+            raise HTTPException(404)
+        tid = str(req.thread_id) if req.thread_id else None
+        if tid:
+            thread = await state.relay.thread(tid, bearer)
+            if thread["accession"] != req.accession:
+                raise ValueError("Variant accession differs from thread")
+        else:
+            await state.relay.human(bearer)
+        if req.variant and req.accession != "SYN-ACC-D002":
+            raise ValueError("Variant requires the current Case D study")
+        state.variants[tid, req.accession] = req.variant, req.policy_preset
+        return req
+
+    @app.post("/r/v1/pacs-agent/turn")
+    async def pacs(req: PacsRequest, bearer: Bearer = None, stream: Annotated[int, Query(ge=0, le=1)] = 0):
+        tid = str(req.thread_id) if req.thread_id else None
+        patient = None
+        if tid:
+            thread = await state.relay.thread(tid, bearer)
+            if req.accession not in (None, thread["accession"]):
+                raise ValueError("Viewer and thread accession differ")
+            req.accession = thread["accession"]
+            patient = thread["patient_ref"]
+        elif not demo:
+            await state.relay.human(bearer)
+        if req.scenario_variant and not demo:
+            raise HTTPException(403, "Demo scenario unavailable")
+        if not req.scenario_variant:
+            if state.variants and req.study_instance_uid and not req.accession:
+                req.accession = identifiers(await state.sources.study(study_instance_uid=req.study_instance_uid, strict=True))[1]
+            req.scenario_variant = state.variants.get((tid, req.accession),
+                state.variants.get((None, req.accession), (None, None)))[0]
+        if stream:
+            return StreamingResponse(pacs_events(state.turns, req, patient), media_type="text/event-stream",
+                                     headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+        return await run_pacs(state.turns, req, lambda _step: None, patient)
+
+    async def proof(tid, bearer, study_uid=None, accession=None):
+        thread = await state.relay.thread(tid, bearer)
+        if accession and accession != thread["accession"]:
+            raise ValueError("Conflicting export accession")
+        study = await state.sources.study(accession=thread["accession"], patient_ref=thread["patient_ref"],
+                                          study_instance_uid=study_uid, strict=True)
+        async with state.relay.client(bearer.split()[1]) as client:
+            rows = [r["envelope"] for r in (await client.list_messages(tid))["messages"]]
+            await state.worker.verify_history(client, rows)
+        if any(m["type"] == "finding" and (m["body"]["accession"] != thread["accession"] or
+               m["body"].get("study_instance_uid", identifiers(study)[0]) != identifiers(study)[0]) for m in rows):
+            raise ValueError("Finding does not match the study")
+        result = communication_summary(thread, rows)
+        result["command"] = make_viewer_command("openpacs.reportInsert", {
+            "section": "communication", "text": result["communication_statement"],
+            "source_refs": result["verification_refs"], "human_ack_ref": result["verification_ref"]})
+        return result
+
+    @app.post("/r/v1/threads/{thread_id}/communication-summary")
+    async def summary(thread_id: UUID, bearer: Bearer = None):
+        return await proof(str(thread_id), bearer)
+
+    async def dispatch_check(tid, bearer, kind, *, documented=False):
+        thread = await state.relay.thread(tid, bearer)
+        if documented:
+            return {"needed": False}
+        if await recorder.is_chaos_offline():
+            return {"ok": False, "badge": DETERMINISTIC_FALLBACK, "chaos_offline": True}
+        token, authn = await state.relay.agent_session(state.turns.sender)
+        async with state.relay.client(token) as client:
+            rows = [r["envelope"] for r in (await client.list_messages(tid))["messages"]]
+            if any(m["thread_id"] != tid for m in rows):
+                raise ValueError("Mixed thread proof")
+            await state.worker.verify_history(client, rows)
+            finding = next((m for m in reversed(rows) if m["type"] == "finding" and
+                            m["sender"]["role"] == "radiologist" and m["sender"]["actor_type"] == "human"
+                            and m["body"]["accession"] == thread["accession"]), None)
+            if not finding:
+                raise HTTPException(409, "Required signed finding is missing")
+            rows = rows[rows.index(finding):]
+            msg = next((m for m in reversed(rows) if m["type"] == kind and
+                        (kind != "status" or m["body"]["code"] == "report_signed") and
+                        m["sender"]["role"] == "radiologist" and m["sender"]["actor_type"] == "human"), None)
+            if kind == "status":
+                variant, policy = state.worker.scenario(tid, thread["accession"], rows)
+                if not consult.needs_documentation(finding, variant, rows) or (
+                        msg and msg["body"].get("note") == "communication_documented"):
+                    return {"needed": False}
+            if msg:
+                result = await state.worker.handle(client, msg, authn)
+            else:
+                # Private pre-sign review, not a second wire reply to the finding.
+                result = await consult.compose(state.turns, rows[-1], finding, 1, authn, thread["patient_ref"],
+                    task=consult.documentation_task(rows), variant=variant, policy=policy, request_id=str(uuid4()),
+                    history=[m["body"] for m in rows if m["type"] in {"status", "safety_net"}][-8:])
+            if result is None:
+                if await recorder.is_chaos_offline():
+                    return {"ok": False, "badge": DETERMINISTIC_FALLBACK, "chaos_offline": True}
+                raise HTTPException(409, "No verified proposal or question is available for this trigger")
+            return {"ok": True, "needed": True, "posted": msg is not None, "envelope": result,
+                    "reply_text": result["body"].get("summary") or result["body"].get("text")}
+
+    @app.post("/r/v1/threads/{thread_id}/proactive-check")
+    async def proactive_check(thread_id: UUID, bearer: Bearer = None):
+        return await dispatch_check(str(thread_id), bearer, "finding")
+
+    @app.post("/r/v1/threads/{thread_id}/forgotten-doc-check")
+    async def forgotten_doc_check(thread_id: UUID, req: DocumentationCheck | None = None, bearer: Bearer = None):
+        return await dispatch_check(str(thread_id), bearer, "status", documented=req and req.communication_documented)
 
     @app.post("/r/v1/findings/draft")
     async def finding(req: FindingRequest, bearer: Bearer = None):
@@ -282,6 +411,12 @@ def create_app(
         if any(m.origin == "agent_proposed" and m.accepted is not True for m in req.measurements):
             raise HTTPException(400, "Agent-proposed measurements require explicit human acceptance")
         statement = await state.relay.statement(study_uid, req, bearer, state.sources)
+        timeline = None
+        if req.include_communication_timeline:
+            if not req.thread_id:
+                raise ValueError("Timeline requires a thread")
+            timeline = await proof(req.thread_id, bearer, study_uid, req.accession)
+            statement = "\n".join(filter(None, (statement, timeline["communication_statement"])))
         study = await study_context(state.sources, study_uid, req.accession, statement)
         result = {
             "study_instance_uid": study_uid,
@@ -293,6 +428,8 @@ def create_app(
             "communication_statement": statement,
         }
         result["diagnostic_report"] = diagnostic_report(result, study)
+        if timeline:
+            result["communication_summary"] = timeline
         if req.include_dicom_sr:
             result["dicom_sr"] = dicom_sr(result, req.measurements)
         return result

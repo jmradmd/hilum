@@ -17,12 +17,16 @@ import psycopg
 import yaml
 from websockets.exceptions import WebSocketException
 
+from hilum.agents.runner import MAX_AUTONOMOUS_A2A_HOPS, count_autonomous_hops
+from hilum.llm import EgressDeniedError, LLMProviderError, ReplayMissError
+from hilum.llm.evidence import validator
 from hilum.llm.signatures import verify_envelope
 from hilum.relay.crypto import session_claims
 from hilum.relay.errors import RelayError
 from hilum.sdk.py import Ed25519KeyPair, HilumClient, subject_hash, verify_envelope_or_raise
 
 from .delivery import Delivery
+from . import consult
 from .sources import ROOT, identifiers
 
 LOG = logging.getLogger(__name__)
@@ -152,6 +156,16 @@ class Relay:
     def client(self, token):
         return HilumClient(self.url, token, transport=self.transport, timeout=4)
 
+    async def agent_session(self, sender):
+        token = await self.token(sender, "RAD_AGENT_TOKEN")
+        claims = session_claims(token, await self.issuer_key())
+        if any(claims[k] != v for k, v in sender.items()) or claims["side"] != "clinical":
+            raise PermissionError("Wrong relay agent identity")
+        return token, {
+            "issuer": claims["iss"], "subject_sha256": subject_hash(claims["participant_id"]),
+            "auth_time": datetime.fromtimestamp(claims["iat"], UTC).isoformat(), "method": claims["method"],
+        }
+
     async def listen(self, worker):
         delay = 0.5
         sender = worker.turns.sender
@@ -159,16 +173,7 @@ class Relay:
         card = {**binding, "contract_version": "1.1.0", "service": "radiologist-agent"}
         while True:
             try:
-                token = await self.token(sender, "RAD_AGENT_TOKEN")
-                claims = session_claims(token, await self.issuer_key())
-                if any(claims[k] != v for k, v in sender.items()) or claims["side"] != "clinical":
-                    raise PermissionError("Wrong relay agent identity")
-                authn = {
-                    "issuer": claims["iss"],
-                    "subject_sha256": subject_hash(claims["participant_id"]),
-                    "auth_time": datetime.fromtimestamp(claims["iat"], UTC).isoformat(),
-                    "method": claims["method"],
-                }
+                token, authn = await self.agent_session(sender)
                 worker.turns.session_authn = authn
                 async with self.client(token) as client:
                     registration = {**binding, "agent_card": card, "public_jwk": worker.turns.public}
@@ -210,6 +215,9 @@ class Relay:
                 PermissionError,
                 RelayError,
                 psycopg.Error,
+                EgressDeniedError,
+                ReplayMissError,
+                LLMProviderError,
                 ValueError,
                 KeyError,
             ) as exc:
@@ -221,26 +229,35 @@ class Relay:
 
 
 class RoleWorker:
-    def __init__(self, turns):
+    def __init__(self, turns, variants=None):
         self.turns = turns
         self.delivery = Delivery(turns)
+        self.variants = variants if variants is not None else {}
 
     @staticmethod
     def question(obj):
-        return (
-            obj.get("type") == "question"
-            and obj.get("visibility", {}).get("scope") == "clinical_only"
-            and (not obj["visibility"].get("roles") or "radiologist" in obj["visibility"]["roles"])
-            and obj.get("sender", {}).get("role") == "ordering_provider"
-            and obj.get("sender", {}).get("actor_type") in {"human", "agent"}
-            and bool(obj["body"].get("text"))
-        )
+        vis, actor, kind, body = obj["visibility"], obj["sender"], obj["type"], obj["body"]
+        if vis.get("scope") != "clinical_only" or (vis.get("roles") and "radiologist" not in vis["roles"]):
+            return False
+        target = consult.addressed(obj)
+        if kind in {"proposal", "question"} and target == "radiologist":
+            return actor["role"] == "ordering_provider" or (actor["role"] == "radiologist" and actor["actor_type"] == "human")
+        if kind == "question" and not target:
+            return actor["role"] == "ordering_provider" and bool(body.get("text"))
+        if kind == "answer":
+            return bool(obj.get("in_reply_to")) and (actor["role"], actor["actor_type"]) in {
+                ("radiologist", "human"), ("technologist", "agent")}
+        if kind == "finding":
+            return actor["role"] == "radiologist" and actor["actor_type"] == "human" and body["category"] in (1, 2)
+        return kind == "status" and (
+            (body["code"] == "reminder" and actor == consult.SYSTEM_SENDER and consult.milestone(obj) is not None)
+            or (body["code"] == "report_signed" and actor["role"] == "radiologist" and actor["actor_type"] == "human"))
 
     @staticmethod
     async def verify(client, envelope):
         kid = envelope["signature"]["kid"]
         if kid == RELAY_KID:
-            if envelope["sender"]["actor_type"] != "human":
+            if envelope["sender"]["actor_type"] != "human" and envelope["sender"] != consult.SYSTEM_SENDER:
                 raise ValueError("Unexpected relay-signed agent question")
             (key,) = [k for k in (await client.get_jwks())["keys"] if k["kid"] == kid]
         else:
@@ -300,7 +317,14 @@ class RoleWorker:
         return True
 
     def own_answer(self, msg):
-        return msg["type"] == "answer" and msg["sender"] == self.turns.sender
+        return msg["sender"] == self.turns.sender
+
+    def scenario(self, tid, accession, rows):
+        variant, policy = self.variants.get((tid, accession), self.variants.get((None, accession), (None, "ACR")))
+        if accession == "SYN-ACC-D002" and not variant:
+            variant = next((i["label"][8:] for m in reversed(rows) for i in m["body"].get("context_items", [])
+                            if i.get("label") in {"variant:3A", "variant:3B"}), None)
+        return variant, policy
 
     async def handle(self, client, question, authn):
         if not self.question(question):
@@ -308,15 +332,16 @@ class RoleWorker:
         tid, trigger = question["thread_id"], question["message_id"]
         async with self.delivery.lock(tid):
             rows = await self.backlog(client, tid)
-            if any(self.own_answer(m) and m.get("in_reply_to") == trigger for m in rows):
-                return
+            existing = next((m for m in rows if self.own_answer(m) and m.get("in_reply_to") == trigger), None)
+            if existing:
+                return existing
             if question not in rows:
                 return
             prior = rows[: rows.index(question)]
             finding = next(
                 (
                     m
-                    for m in reversed(prior)
+                    for m in reversed([*prior, question])
                     if m["type"] == "finding"
                     and m["thread_id"] == tid
                     and m["sender"]["role"] == "radiologist"
@@ -342,11 +367,52 @@ class RoleWorker:
                 thread = await client.get_thread(tid)
                 if thread["accession"] != finding["body"]["accession"]:
                     return
-                answer = await self.delivery.prepare(
-                    question, finding, sequence, authn, thread["patient_ref"]
-                )
+                if not any(p["role"] == self.turns.sender["role"] for p in thread["participants"]):
+                    return
+                legacy = question["type"] == "question" and (
+                    not consult.addressed(question) or question["body"].get("text") == consult.STRINGS["judge_presets"]["Imaging"])
+                if not legacy:
+                    # Do not let unsigned context, a stale finding, or another thread drive a proposal.
+                    if any(m["thread_id"] != tid for m in rows):
+                        raise ValueError("Mixed thread history")
+                    if question["type"] == "finding" and not any(p["role"] == "technologist" for p in thread["participants"]):
+                        return
+                    await self.verify_history(client, rows)
+                    variant, policy = self.scenario(tid, thread["accession"], [*prior, question])
+                    task = consult.route(question, finding, thread, rows[rows.index(finding):], self.turns.sender, variant)
+                    if not task:
+                        return
+                hops = count_autonomous_hops(rows, trigger)
+                context = {}
+                if hops >= MAX_AUTONOMOUS_A2A_HOPS:
+                    context = dict(compose=consult.degraded, hops=hops)
+                elif not legacy:
+                    history = [{"sender": m["sender"]["role"], "type": m["type"], "body": m["body"]}
+                               for m in prior[-8:] if m["visibility"] == {"scope": "clinical_only"}]
+                    context = dict(compose=consult.compose, task=task, variant=variant, policy=policy, history=history)
+                answer = await self.delivery.prepare(question, finding, sequence, authn, thread["patient_ref"], **context)
             except (ValueError, KeyError) as exc:
-                LOG.info("Question has no verifiable clip evidence (%s)", type(exc).__name__)
+                LOG.warning("Clinical turn refused (%s)", type(exc).__name__)
                 return
             if answer and await self.submit(client, answer):
                 await self.delivery.delivered(tid)
+                if hops >= MAX_AUTONOMOUS_A2A_HOPS and self.turns.profile == "demo":
+                    await client._request("POST", "/v1/demo/near-misses", body={
+                        "thread_id": tid, "actor_role": "radiologist", "kind": "runaway_loop_halted",
+                        "summary": answer["body"]["note"], "hops": hops})
+                return answer
+
+    async def verify_history(self, client, rows):
+        jwks = (await client.get_jwks())["keys"]
+        agents = (await client.list_agents())["agents"]
+        for m in rows:
+            validator().validate(m)
+            kid, sender = m["signature"]["kid"], m["sender"]
+            if kid == RELAY_KID and (sender["actor_type"] == "human" or sender == consult.SYSTEM_SENDER):
+                (key,) = [k for k in jwks if k["kid"] == kid]
+            elif sender == self.turns.sender and kid == self.turns.public["kid"]:
+                key = self.turns.public
+            else:
+                (key,) = [a["public_jwk"] for a in agents if a["kid"] == kid and
+                          all(a.get(k) == v for k, v in sender.items())]
+            verify_envelope_or_raise(m, key)
