@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { humanize, isOpenThread, messages, reason, type Thread } from "./api";
 import { readable } from "./evidence";
-import type { ClinicalSession } from "./inbox";
+import { NOT_STARTED, type ClinicalSession } from "./inbox";
 import { useFeed } from "./sync";
 import { postInterject } from "./wire";
 
 type Resolve = (row: ClinicalSession) => Promise<Thread>;
 
-function Conversation({ row, token, resolve, openChart }: {
-  row: ClinicalSession; token: string; resolve: Resolve; openChart: (thread: Thread) => void;
+function Conversation({ row, token, resolve, openChart, startable }: {
+  row: ClinicalSession; token: string; resolve: Resolve; openChart: (thread: Thread) => void; startable: boolean;
 }) {
   const id = row.thread?.thread_id;
   const load = useCallback((signal: AbortSignal) => id ? messages(id, token, signal) : Promise.resolve([]), [id, token]);
@@ -21,8 +21,14 @@ function Conversation({ row, token, resolve, openChart }: {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+  // Without an episode, browsing works but nothing is posted or started from this drawer.
+  const waiting = !row.thread && !startable;
   async function act(post: boolean) {
     if (busy || (post && !draft.trim())) return;
+    if (waiting) {
+      setError(NOT_STARTED);
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -57,20 +63,22 @@ function Conversation({ row, token, resolve, openChart }: {
       </div>
       <div ref={log} className="chat-messages" role="log" aria-label="Recent messages">
         {notes.map(n => <p key={n.id}><strong>{n.sender}</strong> {n.text}</p>)}
-        {!notes.length && !feed.error && <p>{id && !feed.data ? "Loading messages…" : "No messages yet."}</p>}
+        {!notes.length && !feed.error && <p>{id && !feed.data ? "Loading messages…" : waiting ? "Not started yet." : "No messages yet."}</p>}
       </div>
-      {(error || feed.error) && <p role="alert">{error || feed.error}</p>}
+      {(error || feed.error) && <p role={error === NOT_STARTED ? "status" : "alert"}>{error || feed.error}</p>}
       <form onSubmit={(event: FormEvent) => { event.preventDefault(); void act(true); }}>
         <input aria-label="Message care team" placeholder="Type a note or clinical reply..." value={draft}
-          onChange={e => setDraft(e.target.value)} disabled={busy || closed} />
-        <button className="primary" disabled={busy || closed || !draft.trim()}>Post</button>
+          onChange={e => setDraft(e.target.value)} disabled={busy || closed || waiting} />
+        <button className="primary" disabled={busy || closed || waiting || !draft.trim()}>Post</button>
       </form>
     </div>
   );
 }
 
-export function ClinicianChat({ sessions, token, autoExpand, activeId, unread, resolve, openChart, markRead, personaId }: {
-  sessions: ClinicalSession[]; token: string; personaId: string; autoExpand: boolean; activeId?: string;
+export function ClinicianChat({
+  sessions, token, autoExpand, activeId, unread, resolve, openChart, markRead, personaId, startable = true,
+}: {
+  sessions: ClinicalSession[]; token: string; personaId: string; autoExpand: boolean; activeId?: string; startable?: boolean;
   unread: (row: ClinicalSession) => boolean; resolve: Resolve;
   openChart: (thread: Thread) => void; markRead: (thread: Thread) => void;
 }) {
@@ -125,7 +133,7 @@ export function ClinicianChat({ sessions, token, autoExpand, activeId, unread, r
               </button>
             ))}
           </div>
-          <Conversation key={row.key} row={row} token={token} resolve={resolve}
+          <Conversation key={row.key} row={row} token={token} resolve={resolve} startable={startable}
             openChart={thread => { close(); openChart(thread); }} />
         </>}
       </section>

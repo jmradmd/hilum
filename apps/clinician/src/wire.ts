@@ -261,7 +261,8 @@ export function detailsOf(m: Message): Details {
 }
 
 export interface ProposalOption {
-  slot: "a" | "b" | "c";
+  // "other" is a clinician's free-text request typed on a protocol card, never an agent option.
+  slot: "a" | "b" | "c" | "other";
   label: string;
   orderKey?: string;
   recommended: boolean;
@@ -388,24 +389,28 @@ export type ScenarioVariant = "3A" | "3B";
 export type PolicyPresetId = "ACR" | "NY" | "TX";
 
 // The radiologist agent keys variant and policy preset by thread and accession; the provider agent
-// only takes a Case D variant. Any agent missing the update is an error, never a partial success.
+// only takes a Case D variant. An unstarted episode has no thread yet, so both agents key it by
+// accession alone. Any agent missing the update is an error, never a partial success.
 export async function setScenarioVariant(
   token: string,
-  threadId: string,
+  threadId: string | null,
   accession: string,
   variant: ScenarioVariant | null | undefined,
   policyPreset: PolicyPresetId = "ACR",
 ) {
+  const thread = threadId ? { thread_id: threadId } : {};
   const requests = [
     api("/r/v1/demo/scenario-variant", token, {
-      thread_id: threadId,
+      ...thread,
       accession,
       variant: variant ?? null,
       policy_preset: policyPreset,
     }),
   ];
   if (variant === "3A" || variant === "3B")
-    requests.push(api("/pr/v1/demo/scenario-variant", token, { thread_id: threadId, scenario_variant: variant }));
+    requests.push(
+      api("/pr/v1/demo/scenario-variant", token, { ...thread, accession, scenario_variant: variant }),
+    );
   const results = await Promise.allSettled(requests);
   const failure = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
   if (failure) {

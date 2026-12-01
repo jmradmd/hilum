@@ -480,13 +480,8 @@ export function CaseView({ id, token, persona, offline, onProvenance, links, ini
             </span>
           )}
         </div>
-        <p className="demographics-line">
-          {demographics.map((part, i) => (
-            <span key={part}>
-              {i > 0 && " · "}
-              <span className="nowrap">{part}</span>
-            </span>
-          ))}
+        <p className="demographics-line" title={demographics.join(" · ")}>
+          {demographics.join(" · ")}
         </p>
         {tab === "alert" && thread.participants.some((p) => p.role === "patient") && link && (
           <details className="qr-expander">
@@ -533,11 +528,11 @@ export function CaseView({ id, token, persona, offline, onProvenance, links, ini
               </p>
             </section>
             <section className="panel receipt-card compact">
-              <h3>Accountable receipt</h3>
+              <h3>Receipt</h3>
               {needsAck && received?.target !== target && (
                 <>
                   {allowed ? (
-                    <p className="receipt-actor">Accountable clinician · {personaLabel}</p>
+                    <p className="receipt-actor">Receiving Clinician · {personaLabel}</p>
                   ) : (
                     <p className="muted">
                       Category {gate?.category ?? cat} requires a named MD, DO, PA, or NP.

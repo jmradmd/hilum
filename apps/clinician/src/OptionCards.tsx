@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import type { Gate, Message } from "./api";
 import { readable } from "./evidence";
 import { orderState, type OrderState } from "./OrderCard";
@@ -142,6 +142,55 @@ export function SignOrderFollow({
   );
 }
 
+// Protocol cards accept a typed request when none of the offered protocols fits.
+const CUSTOM_PROTOCOL_KINDS = new Set(["incidental_provider", "incidental_rad_protocol"]);
+export const OTHER_PREFIX = "Other: ";
+
+export function acceptsCustomProtocol(proposal: Message) {
+  return CUSTOM_PROTOCOL_KINDS.has(text(detailsOf(proposal), "prompt_kind")) && !isSigningCard(proposal);
+}
+
+function OtherProtocol({ disabled, onSubmit }: { disabled: boolean; onSubmit: (label: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [request, setRequest] = useState("");
+  const trimmed = request.trim();
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!trimmed || disabled) return;
+    onSubmit(OTHER_PREFIX + trimmed);
+  }
+  return (
+    <div className="option-other">
+      <button
+        type="button"
+        className="option-btn option-other-toggle"
+        data-testid="option-other-toggle"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="option-label">Other...</span>
+      </button>
+      {open && (
+        <form className="option-other-form" onSubmit={submit}>
+          <input
+            type="text"
+            aria-label="Custom protocol request"
+            placeholder="e.g., Non-contrast adrenal MRI in 6 months"
+            value={request}
+            maxLength={500}
+            disabled={disabled}
+            onChange={(e) => setRequest(e.target.value)}
+          />
+          <button type="submit" className="option-sign" disabled={disabled || !trimmed}>
+            Submit protocol
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}
+
 export function cardTitle(proposal: Message) {
   const kind = text(detailsOf(proposal), "prompt_kind");
   if (kind === "scheduler_slot_preauth") return "Scheduling & Pre-Auth Readiness";
@@ -275,6 +324,12 @@ export function OptionCard({
               {o.recommended && <span className="option-rec">Recommended</span>}
             </button>
           ))}
+          {acceptsCustomProtocol(proposal) && (
+            <OtherProtocol
+              disabled={busy || Boolean(disabled)}
+              onSubmit={(label) => onChoose({ slot: "other", label, recommended: false })}
+            />
+          )}
         </div>
       )}
       {!signInPlace && followUp}

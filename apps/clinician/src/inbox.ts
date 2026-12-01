@@ -60,9 +60,13 @@ export function indexSessions(threads: Thread[], patients?: Map<string, ChartPat
   return { sessions, earlier: earlier.sort((a, b) => b.updated - a.updated) };
 }
 
+export const NOT_STARTED = "This case starts when Radiology sends the finding from OpenPACS.";
+
 // Recheck on click since another surface may have opened the chart since the last poll.
 // Retain an unfinished creation so retrying the finding uses its original idempotency key.
-export function caseResolver(token: string, persona: Persona, refresh: () => void) {
+// Inside /stage (`startEpisodes` false) only an existing episode opens: the clinician never signs
+// in as Radiology or posts a finding, because the radiologist starts every episode from OpenPACS.
+export function caseResolver(token: string, persona: Persona, refresh: () => void, startEpisodes = true) {
   const pending = new Map<string, Promise<Thread>>();
   const unfinished = new Map<string, Thread>();
   async function resolve(spec: StageCaseSpec) {
@@ -94,6 +98,7 @@ export function caseResolver(token: string, persona: Persona, refresh: () => voi
     const inFlight = pending.get(row.key);
     if (inFlight) return inFlight;
     if (row.thread && !unfinished.has(row.key)) return Promise.resolve(row.thread);
+    if (!startEpisodes || !row.spec) return Promise.reject(new Error(NOT_STARTED));
     const task = resolve(row.spec!).then(thread => { refresh(); return thread; })
       .finally(() => pending.delete(row.key));
     pending.set(row.key, task);

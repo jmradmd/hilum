@@ -1,26 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { REPLAY_BADGE } from "../../shared/clinical-strings";
 import { AgentWire, type ReadingMode, type WireStats } from "./AgentWire";
-import {
-  api,
-  config,
-  createHero,
-  heroAccession,
-  isHero,
-  list,
-  messages,
-  part,
-  personas,
-  providerPath,
-  reason,
-  RequestFailure,
-  type Thread,
-} from "./api";
-import {
-  CASE_BY_ID, STAGE_CASES, RADIOLOGIST, createStageThread, devLogin, postStageFinding,
-  type CaseId, type StageCaseSpec,
-} from "./cases";
-export { stageThreadParticipants } from "./cases";
+import { api, config, part, personas, providerPath, reason, RequestFailure } from "./api";
+import { CASE_BY_ID, STAGE_CASES, RADIOLOGIST, devLogin, type CaseId, type StageCaseSpec } from "./cases";
+// StageView no longer creates threads; OpenPACS does on a confirmed dispatch. The helpers stay exported.
+export { createStageThread, stageThreadParticipants } from "./cases";
 import { POLICY_PRESETS, type PolicyPreset } from "./OptionCards";
 import { PhoneStatusBar } from "./StatusBar";
 import { TimeWarpBar } from "./TimeWarpBar";
@@ -30,9 +14,34 @@ import { setScenarioVariant, type ScenarioVariant, type Side } from "./wire";
 const WIRE_DOCK_QUERY = "(min-width: 1520px)";
 const DEMO_CASES_READ = 40;
 const VARIANTS: readonly { id: ScenarioVariant; label: string }[] = [
-  { id: "3A", label: "3A: Known Outside Mets" },
-  { id: "3B", label: "3B: New First-Time Cancer" },
+  { id: "3A", label: "3A: Known Outside Cancer" },
+  { id: "3B", label: "3B: First-Time Cancer" },
 ];
+const MODE_POLL_MS = 10_000;
+
+// What the radiologist agent reports about its own runtime on /r/v1/models.
+export type AgentRuntimeMode = "live" | "replay" | "unknown" | "unavailable";
+
+export function agentRuntimeOf(res: unknown): AgentRuntimeMode {
+  if (!res || typeof res !== "object") return "unknown";
+  const top = res as { mode?: unknown; from_replay?: unknown; models?: unknown };
+  if (top.from_replay === true || top.mode === "replay") return "replay";
+  if (top.mode === "live" || top.mode === "native") return "live";
+  const models = Array.isArray(top.models) ? (top.models as { mode?: unknown; from_replay?: unknown; selected?: unknown }[]) : [];
+  const chosen = models.filter((m) => m && m.selected === true);
+  const rows = chosen.length ? chosen : models;
+  if (rows.some((m) => m?.from_replay === true || m?.mode === "replay")) return "replay";
+  if (rows.some((m) => m?.mode === "live" || m?.mode === "native")) return "live";
+  return "unknown";
+}
+
+// Relay mode and agent runtime disagree: an agent answers from replay while the relay claims live
+// (or cannot be read), or the relay replays while the agent runs live.
+export function modesDisagree(relayMode: string, agent: AgentRuntimeMode) {
+  if (relayMode === "live") return agent === "replay" || agent === "unavailable";
+  if (relayMode === "replay") return agent === "live";
+  return false;
+}
 
 function resolveOrigin(candidate: string | null | undefined, fallback: string) {
   if (!candidate) return fallback;
@@ -99,10 +108,14 @@ export function StageView() {
   })();
   const initialSpec = CASE_BY_ID[initialCase];
   // The embed flag tells OpenPACS it runs inside /stage; the standalone link opens the full viewer.
-  const viewerUrlFor = (spec: StageCaseSpec, embed = true, threadId?: string) =>
+  // An embedded viewer never carries a thread: OpenPACS starts the episode and reports it back.
+  const viewerUrlFor = (spec: StageCaseSpec, embed = true, episode = 0) =>
     `${viewerOrigin}/openpacs?StudyInstanceUIDs=${spec.studyUid}` +
-    (threadId ? `&thread_id=${part(threadId)}` : "") +
-    (embed ? `&embed=1&stage_origin=${encodeURIComponent(window.location.origin)}` : "");
+    (embed ? `&embed=1&stage_origin=${encodeURIComponent(window.location.origin)}&episode=${episode}` : "");
+  const unstartedClinicianUrl = (spec: StageCaseSpec, episode: number) =>
+    `${clinicianOrigin}/?embed=1&unstarted=${spec.id}&episode=${episode}`;
+  const startedClinicianUrl = (threadId: string) => `${clinicianOrigin}/?thread_id=${part(threadId)}&embed=1`;
+  const unstartedPatientUrl = (episode: number) => `${patientOrigin}/?embed=1&unstarted=1&episode=${episode}`;
   const patientUrlFor = (spec: StageCaseSpec, embed: boolean, threadId?: string) => {
     const qs = new URLSearchParams();
     if (spec.id !== "a") qs.set("case", spec.id);
@@ -116,17 +129,18 @@ export function StageView() {
   const [token, setToken] = useState("");
   const [chaosOffline, setChaosOffline] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [status, setStatusText] = useState({ text: "", error: false });
+  const [status, setStatusText] = useState({ text: `${initialSpec.shortLabel} ready`, error: false });
   const setStatus = (text: string, error = false) => setStatusText({ text, error });
-  const [viewerSrc, setViewerSrc] = useState(() => viewerUrlFor(initialSpec));
-  const [clinicianSrc, setClinicianSrc] = useState(() =>
-    initialCase === "a"
-      ? `${clinicianOrigin}/?embed=1`
-      : `${clinicianOrigin}/?accession=${part(initialSpec.accession)}&embed=1`,
+  // Every case selection, Reset and Case D variant switch opens a fresh, unstarted episode.
+  const [episodeNonce, setEpisodeNonce] = useState(0);
+  const episodeRef = useRef(0);
+  const [viewerSrc, setViewerSrc] = useState(() => viewerUrlFor(initialSpec, true, 0));
+  const [clinicianSrc, setClinicianSrc] = useState(() => unstartedClinicianUrl(initialSpec, 0));
+  const [patientSrc, setPatientSrc] = useState(() =>
+    initialCase === "a" ? unstartedPatientUrl(0) : patientUrlFor(initialSpec, true),
   );
-  const [patientSrc, setPatientSrc] = useState(() => patientUrlFor(initialSpec, true));
-  const [patientCase, setPatientCase] = useState<CaseId>(initialCase);
   const [activeThread, setActiveThread] = useState("");
+  const [patientEnrolled, setPatientEnrolled] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
 
   // AgentWire, reading buffer and scenario controls.
@@ -143,10 +157,11 @@ export function StageView() {
   // Only the latest variant or policy request may update the stage; older replies are dropped.
   const variantSeq = useRef(0);
   const policySeq = useRef(0);
-  // Synchronous latches: two clicks in one frame both see the same render-state `busy`.
-  const caseInFlight = useRef(false);
+  // Synchronous latch: two clicks in one frame both see the same render-state `busy`.
   const chaosInFlight = useRef(false);
   const [demoMode, setDemoMode] = useState(config.DEMO_MODE);
+  const [agentMode, setAgentMode] = useState<AgentRuntimeMode>("unknown");
+  const [modeTick, setModeTick] = useState(0);
   const [demoOpen, setDemoOpen] = useState(false);
   const demoWrap = useRef<HTMLDivElement>(null);
   const demoButton = useRef<HTMLButtonElement>(null);
@@ -230,16 +245,34 @@ export function StageView() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [applyKey, demoOpen]);
 
-  // Messages from embedded panes: focus emphasis and forwarded shortcut keys.
+  // Messages from embedded panes: focus emphasis, forwarded shortcut keys, and OpenPACS episode events.
   useEffect(() => {
     const trusted = new Set([viewerOrigin, clinicianOrigin, patientOrigin]);
     const onMessage = (e: MessageEvent) => {
       if (!trusted.has(e.origin)) return;
-      const data = e.data as { type?: unknown; pane?: unknown; key?: unknown; caseId?: unknown } | null;
+      const data = e.data as {
+        type?: unknown;
+        pane?: unknown;
+        key?: unknown;
+        caseId?: unknown;
+        threadId?: unknown;
+        patientEnrolled?: unknown;
+      } | null;
       if (!data || typeof data !== "object") return;
-      if (data.type === "hilum:select-case" && (e.origin === viewerOrigin || e.origin === clinicianOrigin)) {
+      const fromPacs = e.origin === viewerOrigin && Boolean(e.source) && e.source === pacsFrameRef.current?.contentWindow;
+      if (data.type === "hilum:episode-started") {
+        if (fromPacs && typeof data.threadId === "string" && data.threadId) {
+          episodeStarted(data.threadId, data.caseId, data.patientEnrolled === true);
+        }
+      } else if (data.type === "hilum:toggle-wire") {
+        if (!fromPacs) return;
+        if (wireDisplay === "inline") {
+          setDocked(false);
+          setDrawerOpen(true);
+        } else setDrawerOpen((v) => !v);
+      } else if (data.type === "hilum:select-case" && (e.origin === viewerOrigin || e.origin === clinicianOrigin)) {
         if (data.caseId === "a" || data.caseId === "b" || data.caseId === "c" || data.caseId === "d") {
-          void selectCase(data.caseId, false);
+          selectCase(data.caseId, false);
         }
       } else if (data.type === "hilum:pane-focus" && isPane(data.pane)) setFocused(data.pane);
       else if (data.type === "hilum:stage-key" && typeof data.key === "string") applyKey(data.key);
@@ -287,10 +320,10 @@ export function StageView() {
   const pacsVisible = effective.pacs;
   const stats = wireStats && wireStats.threadId === activeThread ? wireStats : undefined;
   const wireDisplay: "inline" | "drawer" = wide && docked && solo === null ? "inline" : "drawer";
-  // Clinical-only cases keep the patient portal idle until a patient is enrolled on the thread and a
-  // person approves outreach or disclosure. An approved disclosure without a patient stays a note.
-  const patientLive =
-    (activeCase === "a" && patientCase === "a") || Boolean(stats?.patientEnrolled && stats.patientLive);
+  // Case A shows the calm portal home until the episode starts. Clinical-only cases keep the patient
+  // portal idle until a patient is enrolled on the thread and a person approves outreach or disclosure.
+  // An approved disclosure without a patient stays a note.
+  const patientLive = activeCase === "a" || Boolean(stats?.patientEnrolled && stats.patientLive);
   const disclosureWaiting = activeCase !== "a" && Boolean(stats?.patientLive && !stats.patientEnrolled);
   useEffect(() => {
     if (!pacsVisible) return;
@@ -313,7 +346,7 @@ export function StageView() {
   const ensureToken = useCallback(async () => {
     if (token) return token;
     const session = await devLogin(personas[0]);
-    setToken(session);
+    setToken((current) => current || session);
     return session;
   }, [token]);
 
@@ -338,26 +371,6 @@ export function StageView() {
     [ensureToken],
   );
 
-  // Case A binds the feed to the existing hero thread without creating anything on load.
-  useEffect(() => {
-    if (initialCase !== "a") return;
-    const ctl = new AbortController();
-    void (async () => {
-      try {
-        const session = await devLogin(personas[0]);
-        if (ctl.signal.aborted) return;
-        setToken((current) => current || session);
-        const hero = list<Thread>(await api("/v1/threads?accession=" + part(heroAccession), session, undefined, ctl.signal), "threads")
-          .filter((t) => isHero(t) && t.state !== "CLOSED" && t.state !== "EXPIRED")
-          .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""))[0];
-        if (hero && !ctl.signal.aborted) setActiveThread((current) => current || hero.thread_id);
-      } catch (e) {
-        if (!ctl.signal.aborted) setStatus("Coordination feed unavailable: " + reason(e), true);
-      }
-    })();
-    return () => ctl.abort();
-  }, []);
-
   const onWireStats = useCallback((next: WireStats) => {
     setWireStats(next);
     setHandled((prev) => {
@@ -380,36 +393,69 @@ export function StageView() {
     if (prev?.thread === statsThread && breakthroughId && prev.id !== breakthroughId) setDrawerOpen(true);
   }, [statsThread, breakthroughId]);
 
+  // Clears every pane to an unstarted episode for `spec`. Nothing is written: no thread, no finding.
+  function openEpisode(spec: StageCaseSpec, keepViewer: boolean) {
+    const nextEpisode = episodeRef.current + 1;
+    episodeRef.current = nextEpisode;
+    setEpisodeNonce(nextEpisode);
+    setActiveThread("");
+    setPatientEnrolled(false);
+    if (!keepViewer) setViewerSrc(viewerUrlFor(spec, true, nextEpisode));
+    setClinicianSrc(unstartedClinicianUrl(spec, nextEpisode));
+    setPatientSrc(spec.id === "a" ? unstartedPatientUrl(nextEpisode) : patientUrlFor(spec, true));
+    return nextEpisode;
+  }
+
+  // OpenPACS confirmed a dispatch (or signed Case C) and reports the thread it created.
+  function episodeStarted(threadId: string, caseId: unknown, enrolled: boolean) {
+    if (threadId === activeThread) return;
+    const spec = CASE_BY_ID[activeCase];
+    if (caseId !== undefined && caseId !== activeCase) return;
+    setActiveThread(threadId);
+    setPatientEnrolled(enrolled);
+    setClinicianSrc(startedClinicianUrl(threadId));
+    if (activeCase === "a") {
+      setPatientSrc(enrolled ? `${patientOrigin}/?thread_id=${part(threadId)}&embed=1` : unstartedPatientUrl(episodeRef.current));
+    } else {
+      setPatientSrc(patientUrlFor(spec, true, threadId));
+    }
+    setStatus(`${spec.shortLabel} started`);
+    const episode = episodeRef.current;
+    void (async () => {
+      try {
+        const auth = await ensureToken();
+        // A variant or preset chosen before the start now binds to the new thread.
+        const pendingVariant = activeCase === "d" ? variant : undefined;
+        const pendingPolicy = activeCase === "c" && policy !== "ACR";
+        if (!pendingVariant && !pendingPolicy) return;
+        const note = await setScenarioVariant(auth, threadId, spec.accession, pendingVariant ?? null, policy);
+        if (episode === episodeRef.current) setStatus(note);
+      } catch (e) {
+        if (episode === episodeRef.current) setStatus(reason(e), true);
+      }
+    })();
+  }
+
+  // Works before or after the episode starts: the variant switch always opens a fresh, unstarted
+  // Case D episode. OpenPACS keeps its frame and resets its own episode on the message.
   async function chooseVariant(next: ScenarioVariant) {
-    if (!activeThread) {
+    if (activeCase !== "d") {
       setStatus("Select Case D first.", true);
       return;
     }
     const seq = ++variantSeq.current;
+    const spec = CASE_BY_ID.d;
+    openEpisode(spec, true);
+    setVariant(next);
     setVariantPending(true);
+    pacsFrameRef.current?.contentWindow?.postMessage(
+      { type: "hilum:scenario-variant", variant: next, threadId: "", resetEpisode: true },
+      viewerOrigin,
+    );
     try {
-      let threadId = activeThread;
-      if (activeCase === "d" && variant !== undefined && variant !== next) {
-        const radAuth = await ensureRadToken();
-        const spec = CASE_BY_ID.d;
-        const created = await createStageThread(radAuth, spec);
-        threadId = created.thread_id;
-        await postStageFinding(radAuth, threadId, spec);
-        if (seq !== variantSeq.current) return;
-        setActiveThread(threadId);
-        setClinicianSrc(`${clinicianOrigin}/?thread_id=${part(threadId)}&embed=1`);
-        setPatientSrc(patientUrlFor(spec, true, threadId));
-        setPatientCase("d");
-      }
       const auth = await ensureToken();
-      const note = await setScenarioVariant(auth, threadId, CASE_BY_ID[activeCase].accession, next, policy);
-      if (seq !== variantSeq.current) return;
-      setVariant(next);
-      pacsFrameRef.current?.contentWindow?.postMessage(
-        { type: "hilum:scenario-variant", variant: next, threadId },
-        viewerOrigin,
-      );
-      setStatus(note);
+      const note = await setScenarioVariant(auth, null, spec.accession, next, policy);
+      if (seq === variantSeq.current) setStatus(note);
     } catch (e) {
       if (seq === variantSeq.current) setStatus(reason(e), true);
     } finally {
@@ -420,6 +466,7 @@ export function StageView() {
   // Case C and Case D forward the institutional preset to the radiologist agent. On Case C an
   // approved order also re-runs scheduling under the new preset. Before approval that is a 409
   // APPROVAL_REQUIRED, which is expected; any other refusal (such as a closed thread) is shown.
+  // Before the episode starts the preset stays local and binds when OpenPACS reports the thread.
   async function choosePolicy(next: PolicyPreset) {
     if (stats?.closed) return;
     const prev = policy;
@@ -452,36 +499,40 @@ export function StageView() {
     }
   }
 
+  // Relay mode, chaos state and the radiologist agent's runtime, re-read every 10 seconds so the
+  // badge never claims Live AI while an agent answers from replay.
+  const modeFailing = useRef(false);
   useEffect(() => {
     const ctl = new AbortController();
-    void api<{ mode?: string; demo_mode?: string }>("/v1/demo/mode", "", undefined, ctl.signal).then(
-      (res) => {
-        if (!ctl.signal.aborted) setDemoMode(res.demo_mode ?? res.mode ?? config.DEMO_MODE);
-      },
-      () => undefined,
-    );
-    void (async () => {
-      try {
-        const res = await api<{ llm_chaos_offline?: boolean; offline?: boolean }>(
-          "/v1/demo/chaos",
-          "",
-          undefined,
-          ctl.signal,
-        );
-        if (!ctl.signal.aborted) {
-          setChaosOffline(Boolean(res.llm_chaos_offline || res.offline));
-        }
-      } catch (e) {
-        if (!ctl.signal.aborted) {
-          setStatus("Mode status unavailable: " + reason(e), true);
-        }
+    const poll = async () => {
+      const [modeRes, chaosRes, modelsRes] = await Promise.allSettled([
+        api<{ mode?: string; demo_mode?: string }>("/v1/demo/mode", "", undefined, ctl.signal),
+        api<{ llm_chaos_offline?: boolean; offline?: boolean }>("/v1/demo/chaos", "", undefined, ctl.signal),
+        api<unknown>("/r/v1/models", "", undefined, ctl.signal),
+      ]);
+      if (ctl.signal.aborted) return;
+      if (modeRes.status === "fulfilled") {
+        setDemoMode(modeRes.value.demo_mode ?? modeRes.value.mode ?? config.DEMO_MODE);
       }
-    })();
-    return () => ctl.abort();
-  }, []);
+      if (chaosRes.status === "fulfilled") {
+        setChaosOffline(Boolean(chaosRes.value.llm_chaos_offline || chaosRes.value.offline));
+        modeFailing.current = false;
+      } else if (!modeFailing.current) {
+        modeFailing.current = true;
+        setStatus("Mode status unavailable: " + reason(chaosRes.reason), true);
+      }
+      setAgentMode(modelsRes.status === "fulfilled" ? agentRuntimeOf(modelsRes.value) : "unavailable");
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), MODE_POLL_MS);
+    return () => {
+      ctl.abort();
+      window.clearInterval(timer);
+    };
+  }, [modeTick]);
 
   async function toggleChaos() {
-    if (chaosInFlight.current || caseInFlight.current) return;
+    if (chaosInFlight.current) return;
     chaosInFlight.current = true;
     setBusy(true);
     setStatus("");
@@ -493,6 +544,7 @@ export function StageView() {
       });
       setChaosOffline(Boolean(res.llm_chaos_offline ?? next));
       setReloadKey((k) => k + 1);
+      setModeTick((n) => n + 1);
       setStatus(next ? "Chaos offline enabled" : demoMode === "replay" ? "Replay AI restored" : "Live AI restored");
     } catch (e) {
       setStatus(reason(e), true);
@@ -502,14 +554,13 @@ export function StageView() {
     }
   }
 
-  const ensureRadToken = () => tokenFor("rad");
-
-  async function selectCase(caseId: CaseId, forceReset = false) {
-    if (caseInFlight.current || chaosInFlight.current) return;
-    caseInFlight.current = true;
+  // Selecting a case or pressing Reset only loads the study and clears every pane. The radiologist
+  // starts the episode from OpenPACS; nothing here creates a thread or posts a finding.
+  function selectCase(caseId: CaseId, forceReset = false) {
+    if (chaosInFlight.current) return;
     const spec = CASE_BY_ID[caseId];
     // The presenter's Reading Study / Between Studies choice carries across case switches.
-    // A new case or a reset thread starts without a scenario variant, and drops any pending one.
+    // A new case or a reset starts without a scenario variant, and drops any pending one.
     if (caseId !== activeCase || forceReset) {
       variantSeq.current += 1;
       policySeq.current += 1;
@@ -517,78 +568,11 @@ export function StageView() {
       setVariant(undefined);
     }
     setActiveCase(caseId);
-    setBusy(true);
-    setStatus("");
-    try {
-      const auth = await ensureToken();
-      const threads = list<Thread>(
-        await api("/v1/threads?accession=" + part(spec.accession), auth),
-        "threads",
-      )
-        .filter(
-          (t) =>
-            t.accession === spec.accession &&
-            t.patient_ref === spec.patientRef &&
-            t.scenario_id === spec.scenarioId &&
-            t.category === spec.category &&
-            t.state !== "CLOSED" &&
-            t.state !== "EXPIRED" &&
-            (spec.id !== "a" || t.participants?.some((p) => p.role === "patient")),
-        )
-        // Newest first, the same rule the patient portal uses, so both phones bind to one thread.
-        .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""));
-      let thread: Thread | undefined = forceReset ? undefined : threads[0];
-      if (!thread) {
-        if (spec.id === "a" && !forceReset) {
-          try {
-            thread = await createHero(auth, personas[0]);
-          } catch (e) {
-            if (!(e instanceof RequestFailure && e.status === 409)) throw e;
-            const radAuth = await ensureRadToken();
-            thread = await createStageThread(radAuth, spec);
-            await postStageFinding(radAuth, thread.thread_id, spec);
-          }
-        } else {
-          const radAuth = await ensureRadToken();
-          thread = await createStageThread(radAuth, spec);
-          await postStageFinding(radAuth, thread.thread_id, spec);
-        }
-      } else if (spec.id !== "a") {
-        // A reused clinical-only thread whose finding post never landed gets the same envelope again.
-        const existing = await messages(thread.thread_id, auth, new AbortController().signal);
-        if (!existing.some((m) => m.type === "finding")) {
-          await postStageFinding(await ensureRadToken(), thread.thread_id, spec);
-        }
-      }
-      setViewerSrc(viewerUrlFor(spec, true, thread.thread_id));
-      setClinicianSrc(`${clinicianOrigin}/?thread_id=${part(thread.thread_id)}&embed=1`);
-      setPatientSrc(patientUrlFor(spec, true, thread.thread_id));
-      setPatientCase(spec.id);
-      setActiveThread(thread.thread_id);
-      setReloadKey((k) => k + 1);
-      setStatus(`${spec.shortLabel} ready`);
-    } catch (e) {
-      setViewerSrc(viewerUrlFor(spec));
-      setClinicianSrc(`${clinicianOrigin}/?accession=${part(spec.accession)}&embed=1`);
-      setPatientSrc(patientUrlFor(spec, true));
-      setPatientCase(spec.id);
-      setActiveThread("");
-      setReloadKey((k) => k + 1);
-      setStatus(reason(e), true);
-    } finally {
-      caseInFlight.current = false;
-      setBusy(false);
-    }
+    openEpisode(spec, false);
+    setStatus(`${spec.shortLabel} ready`);
   }
 
-  // A ?case=b|c|d deep link binds the clinician pane to that case's thread, not an accession lookup.
-  const initialSelect = useRef(false);
-  useEffect(() => {
-    if (initialSelect.current || initialCase === "a") return;
-    initialSelect.current = true;
-    void selectCase(initialCase);
-    // Runs once on mount; selectCase reads the latest state when it is called.
-  }, []);
+  const mixedMode = modesDisagree(demoMode, agentMode);
 
   const paneClass = (pane: PaneId, base: string) =>
     [base, "stage-pane", `pane-${pane}`, !effective[pane] && "is-hidden", focused === pane && "is-focused"]
@@ -611,7 +595,7 @@ export function StageView() {
   };
 
   return (
-    <div className="stage-shell" data-testid="stage-shell">
+    <div className="stage-shell" data-testid="stage-shell" data-episode={episodeNonce}>
       <header className="stage-bar" data-testid="stage-bar">
         <div className="stage-brand">
           <img src="/mark.svg" alt="Hilum" width={18} height={18} />
@@ -625,9 +609,9 @@ export function StageView() {
                 aria-pressed={activeCase === c.id}
                 title={c.label}
                 disabled={busy}
-                onClick={() => void selectCase(c.id, false)}
+                onClick={() => selectCase(c.id, false)}
               >
-                {c.shortLabel}
+                {activeCase === c.id ? c.label : c.shortLabel}
               </button>
             ))}
           </div>
@@ -644,7 +628,7 @@ export function StageView() {
                   disabled={busy || variantPending}
                   onClick={() => void chooseVariant(v.id)}
                 >
-                  {v.id}
+                  {v.label}
                 </button>
               ))}
             </div>
@@ -746,7 +730,15 @@ export function StageView() {
                     Patient
                   </span>
                 ) : (
-                  <a href={patientUrlFor(CASE_BY_ID[activeCase], false, activeThread || undefined)} target="_blank" rel="noreferrer">
+                  <a
+                    href={patientUrlFor(
+                      CASE_BY_ID[activeCase],
+                      false,
+                      activeThread && (activeCase !== "a" || patientEnrolled) ? activeThread : undefined,
+                    )}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
                     Patient
                   </a>
                 )}
@@ -760,18 +752,20 @@ export function StageView() {
             className="stage-btn"
             disabled={busy}
             title={`Reset ${CASE_BY_ID[activeCase].label}`}
-            onClick={() => void selectCase(activeCase, true)}
+            onClick={() => selectCase(activeCase, true)}
           >
             Reset
           </button>
           <button
             type="button"
-            className={"stage-btn " + (chaosOffline || demoMode === "replay" ? "stage-btn-chaos" : "stage-btn-live")}
+            className={"stage-btn " + (chaosOffline || (demoMode === "replay" && !mixedMode) ? "stage-btn-chaos" : mixedMode ? "stage-btn-mixed" : "stage-btn-live")}
+            data-testid={mixedMode && !chaosOffline ? "stage-mixed-mode-badge" : undefined}
+            title={mixedMode && !chaosOffline ? "Coordination service and radiologist agent report different AI modes" : undefined}
             disabled={busy}
             aria-pressed={chaosOffline}
             onClick={() => void toggleChaos()}
           >
-            {chaosOffline ? "Chaos Offline" : demoMode === "replay" ? "Replay AI" : "Live AI"}
+            {chaosOffline ? "Chaos Offline" : mixedMode ? "Mixed / Replay" : demoMode === "replay" ? "Replay AI" : "Live AI"}
           </button>
           {demoMode === "replay" && <span className="badge replay" data-testid="stage-replay-badge">{REPLAY_BADGE}</span>}
         </div>
@@ -783,7 +777,7 @@ export function StageView() {
           onPointerDown={() => setFocused("pacs")}
         >
           <div className="stage-pane-caption">
-            <span className="stage-caption-label">OpenPACS Workstation</span>
+            <span className="stage-caption-label">OpenPACS</span>
             {soloButton("pacs")}
           </div>
           <iframe
