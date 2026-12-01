@@ -422,8 +422,22 @@ class RoleWorker:
                 if hops >= MAX_AUTONOMOUS_A2A_HOPS:
                     context = dict(compose=consult.degraded, hops=hops)
                 elif not legacy:
-                    history = [{"sender": m["sender"]["role"], "type": m["type"], "body": m["body"]}
-                               for m in prior[-8:] if m["visibility"] == {"scope": "clinical_only"}]
+                    clinical_prior = [m for m in prior if m["visibility"] == {"scope": "clinical_only"}]
+                    pos = {m["message_id"]: i for i, m in enumerate(clinical_prior)}
+                    clinical_prior.sort(
+                        key=lambda m: (
+                            pos[m["in_reply_to"]] + 0.5
+                            if m["sender"]["actor_type"] == "agent" and m.get("in_reply_to") in pos
+                            else pos[m["message_id"]],
+                            m["sender"]["role"],
+                            m["type"],
+                            pos[m["message_id"]],
+                        )
+                    )
+                    history = [
+                        {"sender": m["sender"]["role"], "type": m["type"], "body": m["body"]}
+                        for m in clinical_prior[-8:]
+                    ]
                     context = dict(compose=consult.compose, task=task, variant=variant, policy=policy, history=history)
                 answer = await self.delivery.prepare(question, finding, sequence, authn, thread["patient_ref"], **context)
             except (ValueError, KeyError) as exc:
