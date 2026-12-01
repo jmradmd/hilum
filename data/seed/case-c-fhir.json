@@ -230,9 +230,18 @@
         "practitioner": {
           "reference": "Practitioner/syn-prac-rostova"
         },
+        "organization": {
+          "reference": "Organization/syn-org-lakeside"
+        },
         "code": [
           {
-            "text": "Primary Care / Ordering Clinician"
+            "text": "Primary Care / Ordering Clinician",
+            "coding": [
+              {
+                "system": "urn:openpacs:synthetic:role",
+                "code": "ordering_provider"
+              }
+            ]
           }
         ],
         "telecom": [

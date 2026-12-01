@@ -230,6 +230,9 @@
         "practitioner": {
           "reference": "Practitioner/syn-prac-rostova"
         },
+        "organization": {
+          "reference": "Organization/syn-org-lakeside"
+        },
         "code": [
           {
             "text": "Ordering provider",
@@ -245,9 +248,29 @@
           {
             "system": "phone",
             "value": "555-0198",
-            "use": "work"
+            "use": "work",
+            "extension": [
+              {
+                "url": "urn:openpacs:synthetic:callback-window",
+                "valueString": "1:00-3:00 PM CT"
+              }
+            ]
           }
-        ]
+        ],
+        "availableTime": [
+          {
+            "daysOfWeek": [
+              "mon",
+              "tue",
+              "wed",
+              "thu",
+              "fri"
+            ],
+            "availableStartTime": "13:00:00",
+            "availableEndTime": "15:00:00"
+          }
+        ],
+        "availabilityExceptions": "1:00-3:00 PM CT"
       },
       "request": {
         "method": "PUT",
