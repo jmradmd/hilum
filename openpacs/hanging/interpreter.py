@@ -41,8 +41,10 @@ def _series_terms(phrase: str) -> set[str]:
     expanded = " ".join(_SERIES_ALIASES.get(word, word) for word in phrase.split())
     expanded = re.sub(r"\bgreater saphenous\b", "great saphenous", expanded)
     expanded = re.sub(r"\b(great|small) saphenous vein\b", r"\1 saphenous", expanded)
+    expanded = re.sub(r"\bpre\s+contrast\b", "precontrast", expanded)
+    expanded = re.sub(r"\bout\s+of\s+phase\b", "opposed phase", expanded)
     expanded = re.sub(r"\bportal venous\b", "portal", expanded)
-    expanded = re.sub(r"\b(arterial|portal|delayed) phase\b", r"\1", expanded)
+    expanded = re.sub(r"\b(precontrast|arterial|portal|delayed) phase\b", r"\1", expanded)
     return set(expanded.split())
 
 

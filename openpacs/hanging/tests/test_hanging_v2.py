@@ -181,9 +181,11 @@ def test_case_d_four_unique_phase_matches_and_series_voi():
     def liver_study(number, accession, study_date):
         return study(
             number,
-            series(number * 10 + 1, "T1 FLASH arterial", plane="axial", window_width=415, window_center=207),
-            series(number * 10 + 2, "T1 FLASH portal", orientation=[1, 0, 0, 0, 1, 0]),
-            series(number * 10 + 3, "T1 FLASH delayed", plane="axial"),
+            series(number * 100 + 6, "T1 FLASH opposed-phase", plane="axial"),
+            series(number * 100 + 7, "T1 FLASH precontrast", plane="axial"),
+            series(number * 100 + 8, "T1 FLASH arterial", plane="axial", window_width=415, window_center=207),
+            series(number * 100 + 9, "T1 FLASH portal", orientation=[1, 0, 0, 0, 1, 0]),
+            series(number * 100 + 10, "T1 FLASH delayed", plane="axial"),
             modality="MR", description="MRI Liver", study_date=study_date, accession=accession,
         )
 
@@ -192,7 +194,7 @@ def test_case_d_four_unique_phase_matches_and_series_voi():
     plan = compile_hanging_protocol(protocol, current, (prior,))
     assert plan["ready"]
     assert [slot["series_instance_uid"] for slot in plan["viewports"]] == [
-        "2.25.21", "2.25.22", "2.25.11", "2.25.12",
+        "2.25.208", "2.25.209", "2.25.108", "2.25.109",
     ]
     assert [(slot["window_width"], slot["window_center"]) for slot in plan["viewports"]] == [
         (415, 207), (None, None), (415, 207), (None, None),
@@ -371,15 +373,17 @@ def test_shorthand_matches_in_either_direction(phrase, description):
 
 
 @pytest.mark.parametrize(("phrase", "number"), [
-    ("show arterial phase", 7), ("portal phase", 8), ("delayed phase", 9),
-    ("series 2", 2), ("HASTE T2", None), ("TIRM", None), ("T1 FLASH", None), ("precontrast", None),
+    ("show opposed-phase", 6), ("out of phase", 6),
+    ("precontrast", 7), ("show pre-contrast phase", 7),
+    ("show arterial phase", 8), ("portal phase", 9), ("portal venous phase", 9), ("delayed phase", 10),
+    ("series 2", 2), ("HASTE T2", None), ("TIRM", None), ("T1 FLASH", None),
 ])
 def test_d002_phase_selection_and_sequence_ambiguity(phrase, number):
     catalog = [
         series(5, "HASTE T2 (5)"), series(1, "HASTE T2 (1)"), series(2, "T1 FLASH (2)"),
         series(3, "TIRM (fat-suppressed T2) (3)"), series(4, "TIRM (fat-suppressed T2) (4)"),
-        series(6, "T1 FLASH (6)"), series(9, "T1 FLASH delayed"), series(8, "T1 FLASH portal"),
-        series(7, "T1 FLASH arterial"), series(10, "T1 FLASH (10)"),
+        series(6, "T1 FLASH opposed-phase"), series(7, "T1 FLASH precontrast"),
+        series(8, "T1 FLASH arterial"), series(9, "T1 FLASH portal"), series(10, "T1 FLASH delayed"),
     ]
     command = interpret_utterance(phrase, "MR", series_catalog=catalog)
     if number is None:
@@ -479,14 +483,26 @@ def test_h1_switch_to_and_display_series_verbs(a001):
         "series_instance_uid": "2.25.4"
     }
     mr_catalog = [
-        series(7, "T1 FLASH arterial", modality="MR"),
-        series(8, "T1 FLASH portal", modality="MR"),
+        series(6, "T1 FLASH opposed-phase", modality="MR"),
+        series(7, "T1 FLASH precontrast", modality="MR"),
+        series(8, "T1 FLASH arterial", modality="MR"),
+        series(9, "T1 FLASH portal", modality="MR"),
+        series(10, "T1 FLASH delayed", modality="MR"),
     ]
-    assert interpret_utterance("switch to portal venous phase", "MR", series_catalog=mr_catalog)["params"] == {
-        "series_instance_uid": "2.25.8"
+    assert interpret_utterance("switch to opposed-phase", "MR", series_catalog=mr_catalog)["params"] == {
+        "series_instance_uid": "2.25.6"
+    }
+    assert interpret_utterance("display pre-contrast phase", "MR", series_catalog=mr_catalog)["params"] == {
+        "series_instance_uid": "2.25.7"
     }
     assert interpret_utterance("display arterial phase", "MR", series_catalog=mr_catalog)["params"] == {
-        "series_instance_uid": "2.25.7"
+        "series_instance_uid": "2.25.8"
+    }
+    assert interpret_utterance("switch to portal venous phase", "MR", series_catalog=mr_catalog)["params"] == {
+        "series_instance_uid": "2.25.9"
+    }
+    assert interpret_utterance("switch to delayed phase", "MR", series_catalog=mr_catalog)["params"] == {
+        "series_instance_uid": "2.25.10"
     }
 
 
