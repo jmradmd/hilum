@@ -111,7 +111,7 @@ class Skill(Input):
 
 
 def scenario_defaults():
-    presets = {"SYN-ACC-D002": 3}
+    presets = {"SYN-ACC-D002": 2}
     for path in (ROOT / "config/scenarios").glob("*.yaml"):
         scenario = yaml.safe_load(path.read_text())
         for case in scenario.get("cases", [scenario]):
