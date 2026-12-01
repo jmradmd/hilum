@@ -272,7 +272,7 @@ main.embedded-shell .phone-scroll {
 .explain { display: inline-flex; align-items: center; min-height: 48px; margin-top: .25rem; font-weight: 600;
   padding: 0; border: 0; background: transparent; color: var(--primary); text-decoration: underline; }
 .emergency { background: #8B1026; color: #FFFFFF; }
-.emergency, #confirm-prompt { scroll-margin-top: 68px; }
+.emergency, #confirm-prompt { scroll-margin-top: 76px; }
 .emergency h2 { font-size: 1.75rem; }
 .emergency p { margin: .5rem 0; }
 .emergency :focus-visible { outline: 2px solid #FFDC62; outline-offset: 2px; }
