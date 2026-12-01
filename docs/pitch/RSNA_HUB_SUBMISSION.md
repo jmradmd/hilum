@@ -197,7 +197,7 @@ Verification (v0.2.0 tagged baseline, plus current staging additions):
 | Orthanc DICOM | 1,046 instances / 8 studies |
 | Pixel-PHI audit | 1,155 prepared instances, 0 burned-in PHI |
 | Live WintEHR & SIIM | HAPI R4 readback + SIIM R4/R5/DICOMweb OK |
-| Playwright E2E | 14/14 at v0.2.0; 18/18 on staging |
+| Playwright E2E | 14/14 at v0.2.0; 22/22 on staging |
 | Python & JS suites | 865+ at v0.2.0; 1,040+ Python + 96+ JS on staging |
 | Anti-stub AST / UI lint / gitleaks | 0 violations / 0 leaks |
 | Source size | ~39.7k source lines at v0.2.0 (100% live-wired) |
