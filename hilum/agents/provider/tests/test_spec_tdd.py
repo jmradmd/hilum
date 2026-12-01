@@ -276,7 +276,7 @@ async def test_anticoagulant_search_checks_every_page_and_fails_closed(
         query = dict(request.url.params)
         page_two = "_getpages" in query
         resource_type = query["_getpages"] if page_two else request.url.path.removeprefix("/fhir/")
-        if resource_type not in SEARCHES:
+        if resource_type not in SEARCHES or query == {"patient": "syn-patient-casea", "_count": "200"}:
             return await world.fhir(request)
         requests.append((resource_type, query))
         if page_two:
@@ -330,7 +330,9 @@ async def test_anticoagulant_search_checks_every_page_and_fails_closed(
 async def test_anticoagulant_search_does_not_follow_a_link_outside_configured_fhir_base(world, link):
     async def fhir(request):
         assert "_getpages" not in request.url.params, "Unexpected traversal of an untrusted page link"
-        if request.url.path == "/fhir/MedicationRequest":
+        if request.url.path == "/fhir/MedicationRequest" and dict(request.url.params) != {
+            "patient": "syn-patient-casea", "_count": "200",
+        }:
             return httpx.Response(200, json={
                 "resourceType": "Bundle", "type": "searchset",
                 "link": [{"relation": "next", "url": link}],

@@ -30,13 +30,20 @@ async def test_health_context_and_inbox(world):
         w.thread["state"] = state
         assert (await w.client.get("/pr/v1/inbox")).json()["threads"][0]["progressive_state"] == expected
     ctx = (await w.client.get(w.path + "/context")).json()
-    assert set(COPY["record_match_templates"]) == {c["template"] for c in ctx["claims"]}
+    assert set(COPY["record_match_templates"]) | {"condition_recorded", "imaging_study_recorded"} == {
+        c["template"] for c in ctx["claims"]
+    }
     assert ctx["nearest_er"] == ER and not ctx["chaos_offline"]
     claims = {c["claim_id"]: c for c in ctx["claims"]}
     assert claims["a-stop-reason"]["fields"]["statusReason"] == w.resources[MED]["statusReason"]["text"]
     assert claims["a-stop-reason"]["fhir_refs"] == [MED]
     assert "2840 ng/mL FEU" in claims["a-ddimer"]["text"] and "500" in claims["a-ddimer"]["text"]
     assert claims["a-postop-day5"]["fields"]["days"] == 5
+    for claim in claims.values():
+        if template := COPY["record_match_templates"].get(claim["template"]):
+            assert template.format(**claim["fields"]) == claim["text"]
+    for key in ("a-postop-day5", "a-stop-reason", "a-order-reason"):
+        assert claims[key]["fields"]["display"]
     assert "293637006" in str(claims["a-contrast-allergy"]["fields"])
     w.resources[MED]["statusReason"]["text"] = "a" * 201
     ctx = (await w.client.get(w.path + "/context")).json()

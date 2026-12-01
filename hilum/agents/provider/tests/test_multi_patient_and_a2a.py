@@ -9,7 +9,7 @@ import pytest
 from hilum.agents.provider.ask import classify
 from hilum.agents.provider.settings import COPY
 from hilum.agents.runner import ClinicalGroundingGate, DETERMINISTIC_FALLBACK
-from hilum.llm import LLMResponse, UnsignedTurnDraft
+from hilum.llm import LLMResponse, ToolCall, UnsignedTurnDraft
 from hilum.llm.evidence import validator
 from hilum.llm.jcs import sha256_jcs
 from hilum.sdk.py import Ed25519KeyPair, generate_nonce, verify_envelope_or_raise
@@ -17,16 +17,18 @@ from hilum.sdk.py import Ed25519KeyPair, generate_nonce, verify_envelope_or_rais
 from .conftest import AUTHN, RAD
 
 
-def _rad_question_envelope(rad_pair: Ed25519KeyPair, question: str, *, thread_id: str | None = None, sender=None):
+async def _sign_rad_question(rad_pair: Ed25519KeyPair, question: str, *, thread_id: str | None = None,
+                             sender=None, context=None):
     tid = thread_id or str(uuid4())
     trigger = str(uuid4())
     sender = sender or RAD
-    gate = ClinicalGroundingGate(rad_pair.private_jwk(), rad_pair.kid)
+    context = context or {}
+    gate = ClinicalGroundingGate(rad_pair.private_jwk(), rad_pair.kid, fhir_verifier=context.__getitem__)
     draft = UnsignedTurnDraft(
         message_type="question",
         body={"text": question, "client_request_id": trigger},
         visibility={"scope": "clinical_only"},
-        cited_fhir_refs=[],
+        cited_fhir_refs=list(context),
         cited_imaging_refs=[],
         cited_guideline_refs=[],
         peer_answer_envelope=None,
@@ -36,13 +38,6 @@ def _rad_question_envelope(rad_pair: Ed25519KeyPair, question: str, *, thread_id
         provider="hilum",
         runtime="native",
     )
-    res = gate.traces
-    assert res is not None
-    return tid, trigger, gate, draft
-
-
-async def _sign_rad_question(rad_pair: Ed25519KeyPair, question: str, *, thread_id: str | None = None, sender=None):
-    tid, trigger, gate, draft = _rad_question_envelope(rad_pair, question, thread_id=thread_id, sender=sender)
     receipt = await gate.traces.record(
         thread_id=tid,
         in_reply_to=trigger,
@@ -51,7 +46,7 @@ async def _sign_rad_question(rad_pair: Ed25519KeyPair, question: str, *, thread_
         model="a2a-chart-qa",
         tool_name="a2a_chart_question",
         result={"question": question},
-        cited_refs=[],
+        cited_refs=list(context),
     )
     draft.trace_hashes = [receipt.tool_result_sha256]
     authn = dict(
@@ -71,6 +66,14 @@ async def _sign_rad_question(rad_pair: Ed25519KeyPair, question: str, *, thread_
     )
     assert signed.unlocked and signed.signed_envelope is not None
     return signed.signed_envelope
+
+
+async def _chart_qa(world, question, *, refs=()):
+    envelope = await _sign_rad_question(world.rad, question, context={r: world.resources[r] for r in refs})
+    return await world.client.post("/pr/v1/a2a/chart-qa", json={
+        "question_envelope": envelope, "question": question,
+        "patient_ref": world.thread["patient_ref"], "accession": world.thread["accession"],
+    })
 
 
 def _enrich_multi_patient_resources(resources: dict):
@@ -217,10 +220,21 @@ def test_classify_covers_multi_patient_and_clinical_history_queries():
     assert classify("what is a PE?") == "general"
 
 
-async def test_casea_claims_remain_untouched_and_multi_patient_claims_work(world):
-    # 1. Verify Case A claim IDs remain 100% untouched.
+@pytest.mark.parametrize("enriched", [False, True])
+async def test_casea_claims_preserve_core_ids_and_project_available_evidence(world, enriched):
+    observations = {"creatinine": 1.1, "platelets": 237, "inr": 1.0,
+                    "vitals-hr": 96, "vitals-bp": "128/76", "vitals-spo2": 95}
+    extra_refs = {
+        **{f"obs-syn-obs-{k}": f"Observation/syn-obs-{k}" for k in observations},
+        **{f"cond-syn-cond-{k}": f"Condition/syn-cond-{k}" for k in ("oa", "hematoma")},
+        **{f"study-syn-img-{k}": f"ImagingStudy/syn-img-{k}" for k in ("a001", "a002")},
+    }
+    if not enriched:
+        for ref in extra_refs.values():
+            del world.resources[ref]
     ctx_a = (await world.client.get(world.path + "/context")).json()
-    assert {c["claim_id"] for c in ctx_a["claims"]} == {
+    claims = {c["claim_id"]: c for c in ctx_a["claims"]}
+    assert set(claims) == {
         "a-hgb-pre",
         "a-hgb-post",
         "a-egfr",
@@ -231,9 +245,18 @@ async def test_casea_claims_remain_untouched_and_multi_patient_claims_work(world
         "a-contrast-allergy",
         "a-order-reason",
         "a-no-anticoagulant",
-    }
+    } | (set(extra_refs) if enriched else set())
+    if enriched:
+        for key, ref in extra_refs.items():
+            assert claims[key]["fhir_refs"] == [ref] and ref in world.reads
+        assert {k: claims["obs-syn-obs-" + k]["fields"]["value"] for k in observations} == observations
+        response = await world.client.post(world.path + "/ask", json={
+            "question": "What is her creatinine?", "client_request_id": str(uuid4()),
+        })
+        assert response.status_code == 200 and "1.1 mg/dL" in response.json()["answer"]
 
-    # 2. Enrich Cases B, C, D and verify /context + /ask for each patient.
+
+async def test_multi_patient_claims_work(world):
     _enrich_multi_patient_resources(world.resources)
 
     class ClinicalRouter:
@@ -429,3 +452,131 @@ async def test_a2a_chart_qa_rejects_tampered_or_wrong_role_envelopes_and_handles
     assert c_data["answer_envelope"] is None
     assert c_data["badge"] == DETERMINISTIC_FALLBACK
     assert "68F" in c_data["answer"]
+
+
+@pytest.mark.parametrize("case,question,names", [
+    ("b", "Is the patient on blood thinners?", ("apixaban", "lisinopril", "atorvastatin")),
+    ("c", "Which medications are active or held?", ("metformin", "naproxen", "losartan")),
+])
+async def test_medication_evidence_and_prose_on_both_routes(world, monkeypatch, case, question, names):
+    world.thread.update(patient_ref=f"Patient/syn-patient-case{case}", accession=f"SYN-ACC-{case.upper()}001")
+    expected = {f"MedicationRequest/syn-medreq-{case}-{name}" for name in names}
+    prose = ("Apixaban was stopped; lisinopril and atorvastatin are active." if case == "b" else
+             "Metformin is on hold and naproxen was stopped. Losartan is active.")
+
+    async def complete(req):
+        if req.tools:
+            assert "bullet" in req.messages[0].content and "markdown" in req.messages[0].content
+            if req.messages[-1].role != "tool":
+                return LLMResponse("", [ToolCall("chart", "read_chart", {})], "local", "chart-model", 1, {})
+        facts = req.messages[-1].content.lower()
+        assert all(name in facts for name in names)
+        assert "recorded reason" in facts and "status active" in facts
+        assert "imaging order" not in facts
+        return LLMResponse(prose, [], "local", "chart-model", 1, {})
+
+    monkeypatch.setattr(world.service.router, "complete", complete)
+    ask = await world.client.post(world.path + "/ask", json={"client_request_id": str(uuid4()), "question": question})
+    a2a = await _chart_qa(world, question)
+    for result in (ask, a2a):
+        assert result.status_code == 200, result.text
+        assert result.json()["answer"] == prose and set(result.json()["cited_refs"]) == expected
+
+
+async def test_allergies_and_hold_date_follow_the_chart(world):
+    world.thread.update(patient_ref="Patient/syn-patient-casec", accession="SYN-ACC-C001")
+    question = "What are her allergies?"
+    for response in (await _chart_qa(world, question), await world.client.post(
+        world.path + "/ask", json={"question": question, "client_request_id": str(uuid4())},
+    )):
+        assert response.status_code == 200, response.text
+        assert set(response.json()["cited_refs"]) == {
+            "AllergyIntolerance/syn-allergy-c-penicillin", "AllergyIntolerance/syn-allergy-c-contrast",
+        }
+    med = world.resources["MedicationRequest/syn-medreq-c-metformin"]
+    for expected in ("2026-11-17", "2026-11-16", "current encounter"):
+        if expected != "2026-11-17":
+            med["statusReason"]["text"] = "Held around contrast administration."
+            med["note"] = [{"text": "Held 2026-11-16."}] if expected == "2026-11-16" else []
+        ctx = await world.client.get(world.path + "/context")
+        reason = next(c for c in ctx.json()["claims"] if c["claim_id"] == "med-reason-syn-medreq-c-metformin")
+        assert reason["fields"]["date"] == expected
+
+
+async def test_historical_procedure_study_and_word_boundary_quotes(world):
+    world.thread.update(patient_ref="Patient/syn-patient-cased", accession="SYN-ACC-D002")
+    ctx = await world.client.get(world.path + "/context")
+    claims = {c["claim_id"]: c for c in ctx.json()["claims"]}
+    biopsy = claims["proc-syn-proc-d-biopsy"]
+    assert biopsy["template"] == "procedure_recorded" and "days before" not in biopsy["text"]
+    assert biopsy["fields"]["date"] == "2023-08-15" and biopsy["fhir_refs"] == ["Procedure/syn-proc-d-biopsy"]
+    med_ref = "MedicationRequest/syn-medreq-d-ibuprofen"
+    reason = claims["med-reason-syn-medreq-d-ibuprofen"]["fields"]["status_reason"]
+    assert 0 < len(reason) <= 200 and world.resources[med_ref]["statusReason"]["text"].startswith(reason + " ")
+    answer = await _chart_qa(world, "When was the prior MRI?")
+    study = next(m for m in answer.json()["record_matches"] if m["ref"] == "ImagingStudy/syn-img-d001")
+    assert study["slots"]["date"] == "2026-04-13" and "indeterminate hepatic observation" in study["text"]
+    assert "2026-04-13" in answer.json()["answer"]
+
+
+async def test_active_numeric_orders_must_be_tracked_to_enter_chart_history(world):
+    order = world.resources["ServiceRequest/syn-sr-duplex"]
+    for rid in ("1041", "1042"):
+        world.resources[f"ServiceRequest/{rid}"] = dict(order, id=rid, status="active", code={"text": "CTA"})
+    world.service.orders.proposals["ServiceRequest/1042/_history/1"] = world.resources["ServiceRequest/1042"]
+    result = await _chart_qa(world, "What is the clinical history?")
+    assert result.status_code == 200, result.text
+    refs = result.json()["cited_refs"]
+    assert "ServiceRequest/1041" not in refs and "ServiceRequest/1041" not in world.reads
+    assert "ServiceRequest/1042" in refs and "ServiceRequest/syn-sr-duplex" in refs
+
+
+@pytest.mark.parametrize("question,prose", [
+    ("What is LI-RADS 5?", "LR-5 denotes definite hepatocellular carcinoma on imaging. It applies to an at-risk population."),
+    ("What is a Wells score?", "A Wells score estimates the clinical probability of venous thromboembolism. There are separate rules for DVT and PE."),
+    ("What is a PE?", "PE stands for pulmonary embolism. It usually results from a blood clot in a pulmonary artery."),
+])
+async def test_general_a2a_signs_only_patient_context(world, monkeypatch, question, prose):
+    async def complete(req):
+        assert req.messages[-1].content == question
+        return LLMResponse(prose, [], "local", "reference-model", 1, {})
+
+    monkeypatch.setattr(world.service.router, "complete", complete)
+    patient = world.thread["patient_ref"]
+    result = await _chart_qa(world, question, refs=[patient, "ImagingStudy/syn-img-a001"])
+    assert result.status_code == 200, result.text
+    data = result.json()
+    verify_envelope_or_raise(data["answer_envelope"], world.service.public_key)
+    assert data["answer"] == data["answer_envelope"]["body"]["text"] == prose
+    assert data["record_matches"] == [] and data["cited_refs"] == [patient]
+    assert data["answer_envelope"]["body"]["context_items"] == [{"fhir_refs": [patient]}]
+
+
+async def test_decision_a2a_signs_deferral_and_verified_facts(world):
+    result = await _chart_qa(world, "Should we restart enoxaparin?")
+    assert result.status_code == 200, result.text
+    data = result.json()
+    verify_envelope_or_raise(data["answer_envelope"], world.service.public_key)
+    text = data["answer_envelope"]["body"]["text"]
+    assert text == data["answer"] and text.startswith(COPY["treatment_deferral"])
+    assert "stopped" in text and "MedicationRequest/syn-medreq-enoxaparin" in data["cited_refs"]
+
+
+@pytest.mark.parametrize("ref", ["Patient/syn-patient-caseb", "ImagingStudy/syn-img-a002", "ImagingStudy/syn-img-b001"])
+async def test_a2a_rejects_signed_patient_or_study_mismatch(world, ref):
+    result = await _chart_qa(world, "What is a PE?", refs=[ref])
+    assert result.status_code == 403 and "answer_envelope" not in result.json()
+    assert world.service.router.calls == 0
+
+
+async def test_chaos_toggle_during_a2a_generation_returns_unsigned_verified_facts(world, monkeypatch):
+    async def complete(req):
+        await world.service.traces.set_chaos_offline(True)
+        return LLMResponse("Unpublished model answer.", [], "local", "chart-model", 1, {})
+
+    monkeypatch.setattr(world.service.router, "complete", complete)
+    result = await _chart_qa(world, "What is her creatinine?")
+    assert result.status_code == 200, result.text
+    data = result.json()
+    assert data["chaos_offline"] and data["answer_envelope"] is None and data["grounding_gate"] == "REFUSED"
+    assert "1.1 mg/dL" in data["answer"] and "Unpublished" not in data["answer"]
