@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import os
 import re
 import unicodedata
 from copy import deepcopy
@@ -47,6 +48,10 @@ EXAMS = {
 MEDICATIONS = {"1364430": "Apixaban", "6809": "Metformin"}
 ALLERGENS = {"372687004": "amoxicillin", "764146007": "penicillin", "398731002": "sulfamethoxazole-trimethoprim"}
 NEGATED_REPORT = re.compile(r"\b(?:no|not|never|without|den(?:y|ies|ied)|don['’]?t|didn['’]?t)\b", re.I)
+
+
+def agent_runtime() -> str:
+    return "replay" if os.getenv("AGENT_RUNTIME", "native").strip().lower() == "replay" else "native"
 
 
 def enabled(value):

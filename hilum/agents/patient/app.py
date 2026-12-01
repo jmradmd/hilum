@@ -513,7 +513,9 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
     @app.get("/healthz")
     async def health():
         return {"ok": True, "service": "patient-gateway", "contract_version": gateway.VERSION,
-                "demo_safe_dial": safe_dial, "app_profile": profile}
+                "demo_safe_dial": safe_dial, "app_profile": profile,
+                "demo_mode": "replay" if companion.effective_demo_mode() == "replay" else "live",
+                "agent_runtime": gateway.agent_runtime()}
 
     DEMO_CASES = {
         "a": ("SYN-ACC-A001", "Patient/syn-patient-casea", date(1958, 3, 14), "hero.dvt-pe", 2),

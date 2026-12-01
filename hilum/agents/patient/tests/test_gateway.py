@@ -4,12 +4,30 @@ from datetime import date
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
 
 from hilum.agents.patient import gateway
+from hilum.agents.patient.app import create_app
 from hilum.relay import crypto
 
 LIBRARY = gateway.load_question_library()
 TERMS = LIBRARY["free_text_screen"]["terms"]
+
+
+@pytest.mark.parametrize(("demo", "runtime", "expected_mode"), [
+    ("live", "native", "live"),
+    ("live", "replay", "replay"),
+    ("replay", "native", "replay"),
+    ("replay", "replay", "replay"),
+])
+def test_patient_health_reports_effective_mode_and_configured_runtime(monkeypatch, demo, runtime, expected_mode):
+    monkeypatch.setenv("DEMO_MODE", demo)
+    monkeypatch.setenv("AGENT_RUNTIME", runtime)
+    with TestClient(create_app()) as client:
+        response = client.get("/healthz")
+    assert response.status_code == 200
+    assert response.json()["demo_mode"] == expected_mode
+    assert response.json()["agent_runtime"] == runtime
 
 
 @pytest.mark.parametrize("term", TERMS)
