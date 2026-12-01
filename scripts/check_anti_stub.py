@@ -15,19 +15,87 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 ROUTES = {
-    "relay": """/healthz /readyz /.well-known/agent-card.json /v1/jwks /v1/directory/agents
-        /v1/threads /v1/threads/{id} /v1/threads/{id}/messages /v1/a2a /v1/human/actions
-        /v1/enrollments /v1/audit/verify /v1/audit/export""".split(),
-    "radiologist": """/healthz /r/v1/chart-qa /r/v1/hanging/interpret /r/v1/findings/draft
-        /r/v1/demo/llm-chaos /r/v1/models /r/v1/models/select /r/v1/workspace/skills
-        /r/v1/threads/{id}/traces""".split(),
-    "provider": """/healthz /pr/v1/inbox /pr/v1/threads/{id}/context /pr/v1/threads/{id}/ask
-        /pr/v1/threads/{id}/draft-orders /pr/v1/threads/{id}/traces""".split(),
-    "patient": ["/healthz", "/p/v1/link/{token}", "/p/v1/link/{token}/verify-dob",
-                "/p/v1/link/{token}/answer"],
-    "navigator": ["/healthz", "/nav/v1/queue", "/nav/v1/threads/{id}/handoff-accept",
-                  "/nav/v1/threads/{id}/status"],
+    "relay": {
+        "/.well-known/agent-card.json": ("GET",),
+        "/ext/openpacs/v1/threads/{thread_id}/acknowledgment-identity/{ack_id}": ("GET",),
+        "/healthz": ("GET",),
+        "/readyz": ("GET",),
+        "/v1/a2a": ("POST",),
+        "/v1/audit/export": ("GET",),
+        "/v1/audit/verify": ("GET",),
+        "/v1/consents/{party_id}": ("GET", "PUT"),
+        "/v1/consents/{party_id}/revoke": ("POST",),
+        "/v1/demo/chaos": ("GET", "POST"),
+        "/v1/demo/mode": ("GET",),
+        "/v1/demo/near-misses": ("GET", "POST"),
+        "/v1/demo/time-warp": ("POST",),
+        "/v1/demo/time-warp/{thread_id}": ("GET",),
+        "/v1/dev/login": ("POST",),
+        "/v1/directory/agents": ("GET", "POST"),
+        "/v1/enrollments": ("POST",),
+        "/v1/enrollments/session": ("POST",),
+        "/v1/human/actions": ("POST",),
+        "/v1/jwks": ("GET",),
+        "/v1/test/advance-clock": ("POST",),
+        "/v1/threads": ("GET", "POST"),
+        "/v1/threads/{id}": ("GET",),
+        "/v1/threads/{id}/messages": ("GET", "POST"),
+    },
+    "radiologist": {
+        "/healthz": ("GET",),
+        "/r/v1/chart-qa": ("POST",),
+        "/r/v1/demo/llm-chaos": ("POST",),
+        "/r/v1/demo/scenario-variant": ("POST",),
+        "/r/v1/findings/draft": ("POST",),
+        "/r/v1/hanging/interpret": ("POST",),
+        "/r/v1/models": ("GET",),
+        "/r/v1/models/select": ("POST",),
+        "/r/v1/pacs-agent/turn": ("POST",),
+        "/r/v1/reports/{study_uid}/export": ("POST",),
+        "/r/v1/threads/{id}/traces": ("GET",),
+        "/r/v1/threads/{thread_id}/communication-summary": ("POST",),
+        "/r/v1/threads/{thread_id}/forgotten-doc-check": ("POST",),
+        "/r/v1/threads/{thread_id}/proactive-check": ("POST",),
+        "/r/v1/workspace/skills": ("GET", "POST"),
+    },
+    "provider": {
+        "/healthz": ("GET",),
+        "/pr/v1/a2a/chart-qa": ("POST",),
+        "/pr/v1/demo/scenario-variant": ("POST",),
+        "/pr/v1/inbox": ("GET",),
+        "/pr/v1/threads/{id}/ask": ("POST",),
+        "/pr/v1/threads/{id}/consult-radiology": ("POST",),
+        "/pr/v1/threads/{id}/context": ("GET",),
+        "/pr/v1/threads/{id}/draft-orders": ("POST",),
+        "/pr/v1/threads/{id}/incidental-review": ("POST",),
+        "/pr/v1/threads/{id}/orders/activate": ("POST",),
+        "/pr/v1/threads/{id}/referrer-response": ("POST",),
+        "/pr/v1/threads/{id}/request-scheduling": ("POST",),
+        "/pr/v1/threads/{id}/traces": ("GET",),
+    },
+    "patient": {
+        "/healthz": ("GET",),
+        "/p/v1/demo/active-checkin": ("POST",),
+        "/p/v1/link/{token}": ("GET",),
+        "/p/v1/link/{token}/answer": ("POST",),
+        "/p/v1/link/{token}/companion": ("POST",),
+        "/p/v1/link/{token}/verify-dob": ("POST",),
+    },
+    "navigator": {
+        "/healthz": ("GET",),
+        "/n/v1/threads/{tid}/schedule-readiness": ("POST",),
+        "/n/v1/threads/{tid}/tech-location-check": ("POST",),
+        "/n/v1/threads/{tid}/traces": ("GET",),
+        "/n/v1/threads/{tid}/unreachable-step": ("POST",),
+        "/nav/v1/arsenal/roles": ("GET",),
+        "/nav/v1/arsenal/spawn-sandbox": ("POST",),
+        "/nav/v1/queue": ("GET",),
+        "/nav/v1/threads/{id}/advocate": ("POST",),
+        "/nav/v1/threads/{id}/handoff-accept": ("POST",),
+        "/nav/v1/threads/{id}/status": ("POST",),
+    },
 }
+HTTP_VERBS = {"get", "post", "put", "delete", "patch"}
 JS_SUFFIXES = {".ts", ".tsx", ".js", ".mjs"}
 IGNORED = {"tests", "node_modules", ".git", ".venv", "__pycache__", "dist", ".cache"}
 
@@ -186,12 +254,31 @@ def scan_js_source(source, path="<source>"):
 
 
 def check_openapi_routes(service, paths):
-    """Compare a service's OpenAPI paths to its contract, ignoring parameter names."""
+    """Compare a service's OpenAPI paths and HTTP methods to its contract, ignoring parameter names."""
     def normalize(path):
         return re.sub(r"\{[^{}\/]+\}", "{}", path)
-    actual = {normalize(p) for p in paths}
-    return [f"{service}: missing OpenAPI route {p}" for p in ROUTES[service]
-            if normalize(p) not in actual]
+
+    errors = []
+    if isinstance(paths, dict):
+        actual = {
+            normalize(p): {k.upper() for k in ops if isinstance(k, str) and k.lower() in HTTP_VERBS}
+            if isinstance(ops, dict) else None
+            for p, ops in paths.items()
+        }
+    else:
+        actual = {normalize(p): None for p in paths}
+
+    for expected_path, expected_verbs in ROUTES[service].items():
+        norm = normalize(expected_path)
+        if norm not in actual:
+            errors.append(f"{service}: missing OpenAPI route {expected_path}")
+            continue
+        verbs = actual[norm]
+        if verbs is not None:
+            for verb in expected_verbs:
+                if verb not in verbs:
+                    errors.append(f"{service}: route {expected_path} missing HTTP {verb} (got {sorted(verbs)})")
+    return errors
 
 
 def scan_openapi():
@@ -227,7 +314,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     scope = parser.add_mutually_exclusive_group(required=True)
     scope.add_argument("--branch")
-    scope.add_argument("--paths")
+    scope.add_argument("--paths", nargs="+")
     parser.add_argument("--wave", choices=("1", "2"))
     parser.add_argument("--check-openapi", action="store_true")
     parser.add_argument("--check-skips", action="store_true")
@@ -242,11 +329,12 @@ def main():
         wave = re.match(r"wt/w([12])-", args.branch)
         if args.wave and (not wave or wave[1] != args.wave):
             parser.error("--wave does not match branch")
-        paths = [ROOT / p for p in lane["owned_paths"]] if wave else []
+        paths = [ROOT / p for p in lane["owned_paths"]]
         exclusions = [ROOT / p for p in lane.get("excluded_paths", [])]
     else:
-        paths = [Path(s.strip()) for s in args.paths.split(",")]
-        if any(not s.strip() for s in args.paths.split(",")) or any(not p.exists() for p in paths):
+        tokens = [tok.strip() for raw in args.paths for tok in raw.split(",")]
+        paths = [Path(s) for s in tokens if s]
+        if not paths or any(not s for s in tokens) or any(not p.exists() for p in paths):
             parser.error("expected existing paths")
     files = sorted({p for root in paths for p in source_files(root)
                     if not any(p == x or x in p.parents for x in exclusions)})

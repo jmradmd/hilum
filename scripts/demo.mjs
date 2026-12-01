@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * OpenPACS + Hilum v2 — Automated <4:15 Stage Rehearsal Harness (3-Pane "RSNA Demo" Cockpit)
+ * OpenPACS + Hilum v2 -- Automated <4:15 Stage Rehearsal Harness (3-Pane "RSNA Demo" Cockpit)
  *
  * Usage:
  *   node scripts/demo.mjs --mode live|chaos|replay [--budget-sec 255] [--json report.json]
@@ -123,7 +123,7 @@ async function runBeat(beats, name, fn) {
   const detail = await fn();
   const sec = Number(((performance.now() - t0) / 1000).toFixed(2));
   beats.push({ name, sec, detail });
-  console.log(`  [PASS] ${name} (${sec.toFixed(2)}s) — ${detail}`);
+  console.log(`  [PASS] ${name} (${sec.toFixed(2)}s) -- ${detail}`);
   return detail;
 }
 
@@ -154,7 +154,7 @@ async function main() {
     let patientPath = '';
     let caseAUid = '';
 
-    await runBeat(beats, 'Beat 0 — Preflight & 3-Pane Cockpit', async () => {
+    await runBeat(beats, 'Beat 0 -- Preflight & 3-Pane Cockpit', async () => {
       const checks = await Promise.all([
         fetchJson(`${URLS.relay}/readyz`),
         fetchJson(`${URLS.rad}/healthz`),
@@ -178,7 +178,7 @@ async function main() {
       return `all 7 services healthy, DEMO_MODE=${activeMode}, Patient Care Portal home ready`;
     });
 
-    await runBeat(beats, 'Beat 1 — Case D Voice Hanging + Undo', async () => {
+    await runBeat(beats, 'Beat 1 -- Case D Voice Hanging + Undo', async () => {
       const caseDUid = await findStudyUid('SYN-ACC-D002');
       await viewerPage.goto(`${URLS.viewer}/openpacs?StudyInstanceUIDs=${caseDUid}`);
       await viewerPage.waitForSelector(`html[data-openpacs-study-ready="${caseDUid}"]`, { timeout: 20_000 });
@@ -191,7 +191,7 @@ async function main() {
       return `Case D study ${caseDUid.slice(0, 18)}... hung 2x2 & undone cleanly`;
     });
 
-    await runBeat(beats, 'Beat 2 — Case A Dispatch & Judge Presets (Med + Imaging)', async () => {
+    await runBeat(beats, 'Beat 2 -- Case A Dispatch & Judge Presets (Med + Imaging)', async () => {
       caseAUid = await findStudyUid(CASE_A.accession);
       await viewerPage.goto(`${URLS.viewer}/openpacs?StudyInstanceUIDs=${caseAUid}`);
       await viewerPage.waitForSelector(`html[data-openpacs-study-ready="${caseAUid}"]`, { timeout: 20_000 });
@@ -271,7 +271,7 @@ async function main() {
       return `thread=${threadId.slice(0, 8)}, Med hops=${medRes.hops}, Img hops=${imgRes.hops}`;
     });
 
-    await runBeat(beats, 'Beat 3 — Companion, Chaos 911 (<10ms), EMS Card & Named LIP Receipt', async () => {
+    await runBeat(beats, 'Beat 3 -- Companion, Chaos 911 (<10ms), EMS Card & Named LIP Receipt', async () => {
       await patientPage.goto(URLS.patient + patientPath);
       await patientPage.getByLabel(/date of birth/i).fill(CASE_A.dob);
       const dobWait = patientPage.waitForResponse(r => r.url().endsWith('/verify-dob'));
@@ -334,7 +334,7 @@ async function main() {
       return `companion=${companionSummary}, 911=${emergencyMs.toFixed(2)}ms, LIP ack=${ackJson.ack_id}`;
     });
 
-    await runBeat(beats, 'Beat 4 — ED Instruction, Active CTA PE Order & WintEHR 2-Row CDS Hooks', async () => {
+    await runBeat(beats, 'Beat 4 -- ED Instruction, Active CTA PE Order & WintEHR 2-Row CDS Hooks', async () => {
       // In live/replay, turn chaos back off for order activation; in chaos mode, KEEP chaos ON!
       if (opts.mode !== 'chaos') {
         await setChaos(provToken, false);
@@ -408,7 +408,7 @@ async function main() {
       return `ED instr sent, HAPI active=${ref}, CDS=${cdsMs}ms (${cdsPv.cards.length} cards)`;
     });
 
-    await runBeat(beats, 'Beat 5 — Audit Chain, Wave 2 Care Navigator & Unsigned DICOM SR', async () => {
+    await runBeat(beats, 'Beat 5 -- Audit Chain, Wave 2 Care Navigator & Unsigned DICOM SR', async () => {
       const audit = await fetchJson(`${URLS.relay}/v1/audit/verify`);
       if (!audit.ok) throw new Error(`Audit verify failed: ${JSON.stringify(audit)}`);
 

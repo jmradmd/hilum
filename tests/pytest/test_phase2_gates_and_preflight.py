@@ -1,0 +1,317 @@
+import hashlib
+import importlib.util
+import io
+import json
+import subprocess
+import sys
+import urllib.error
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+import yaml
+
+
+def load_script(repo_root: Path, name: str):
+    path = repo_root / "scripts" / f"{name}.py"
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing script: {path}")
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_check_anti_stub_space_and_comma_paths_and_wave0b_branch(repo_root: Path):
+    script = repo_root / "scripts" / "check_anti_stub.py"
+    space_res = subprocess.run(
+        [sys.executable, "-B", str(script), "--paths", "hilum/llm", "openpacs/asr", "--json"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    assert space_res.returncode == 0, space_res.stderr
+    space_payload = json.loads(space_res.stdout)
+    assert space_payload["scanned"] > 0 and space_payload["violations"] == []
+
+    comma_res = subprocess.run(
+        [sys.executable, "-B", str(script), "--paths", "hilum/llm,openpacs/asr", "--json"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    assert comma_res.returncode == 0, comma_res.stderr
+    assert json.loads(comma_res.stdout)["scanned"] == space_payload["scanned"]
+
+    w0b_res = subprocess.run(
+        [sys.executable, "-B", str(script), "--branch", "wt/w0b-llm", "--json"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    assert w0b_res.returncode == 0, w0b_res.stderr
+    w0b_payload = json.loads(w0b_res.stdout)
+    assert w0b_payload["scanned"] >= 10, f"Expected wt/w0b-llm owned files scanned, got {w0b_payload}"
+
+
+def test_check_anti_stub_verifies_all_69_openapi_routes_and_http_methods(repo_root: Path):
+    checker = load_script(repo_root, "check_anti_stub")
+    total_paths = sum(len(routes) for routes in checker.ROUTES.values())
+    assert total_paths == 69, f"Expected all 69 FastAPI paths across 5 services, got {total_paths}"
+
+    errors, checked = checker.scan_openapi()
+    assert checked == ["relay", "radiologist", "provider", "patient", "navigator"]
+    assert errors == []
+
+    rad_paths = {p: {m.lower(): {} for m in verbs} for p, verbs in checker.ROUTES["radiologist"].items()}
+    missing_turn = dict(rad_paths)
+    missing_turn.pop("/r/v1/pacs-agent/turn")
+    assert any("/r/v1/pacs-agent/turn" in err for err in checker.check_openapi_routes("radiologist", missing_turn))
+
+    wrong_verb = dict(rad_paths)
+    wrong_verb["/r/v1/threads/{thread_id}/communication-summary"] = {"get": {}}
+    assert any(
+        "/r/v1/threads/{thread_id}/communication-summary" in err and "POST" in err
+        for err in checker.check_openapi_routes("radiologist", wrong_verb)
+    )
+
+
+def test_seed_sample_verifies_all_four_cases_and_blocks_3a_variant_leak(repo_root: Path, monkeypatch):
+    monkeypatch.syspath_prepend(str(repo_root / "scripts"))
+    seed_mod = load_script(repo_root, "seed_sample")
+
+    seen_urls: list[str] = []
+
+    def fake_fhir_request(url: str, data: bytes | None = None, *, timeout: int = 30) -> dict:
+        seen_urls.append(url)
+        if url.endswith("/metadata"):
+            return {"resourceType": "CapabilityStatement"}
+        if data is not None:
+            bundle = json.loads(data.decode("utf-8"))
+            return {
+                "resourceType": "Bundle",
+                "type": "transaction-response",
+                "entry": [{"response": {"status": "200 OK"}} for _ in bundle["entry"]],
+            }
+        if url.endswith("/DiagnosticReport/syn-dr-d-outside-onc"):
+            raise urllib.error.HTTPError(url, 404, "Not Found", hdrs=None, fp=io.BytesIO(b"{}"))
+        parts = url.rsplit("/", 2)
+        rtype, rid = parts[-2], parts[-1]
+        payload = {"resourceType": rtype, "id": rid}
+        if rid == "syn-medreq-enoxaparin":
+            payload["status"] = "stopped"
+        return payload
+
+    monkeypatch.setattr(seed_mod, "fhir_request", fake_fhir_request)
+    seed_mod.seed_fhir({"WINTEHR_FHIR_BASE": "http://127.0.0.1:8888/fhir"}, require_hapi=True)
+
+    for expected_suffix in (
+        "/Patient/syn-patient-casea",
+        "/MedicationRequest/syn-medreq-enoxaparin",
+        "/Observation/syn-obs-b-patient-location",
+        "/AllergyIntolerance/syn-allergy-c-contrast",
+        "/PractitionerRole/syn-pr-role-d-onc",
+        "/DiagnosticReport/syn-dr-d-outside-onc",
+    ):
+        assert any(u.endswith(expected_suffix) for u in seen_urls), f"Missing FHIR check for {expected_suffix}"
+
+    # If the 3A outside report was accidentally seeded into HAPI, seed_fhir must fail closed.
+    def leaked_fhir_request(url: str, data: bytes | None = None, *, timeout: int = 30) -> dict:
+        if url.endswith("/DiagnosticReport/syn-dr-d-outside-onc"):
+            return {"resourceType": "DiagnosticReport", "id": "syn-dr-d-outside-onc"}
+        return fake_fhir_request(url, data, timeout=timeout)
+
+    monkeypatch.setattr(seed_mod, "fhir_request", leaked_fhir_request)
+    with pytest.raises(ValueError, match="syn-dr-d-outside-onc"):
+        seed_mod.seed_fhir({"WINTEHR_FHIR_BASE": "http://127.0.0.1:8888/fhir"}, require_hapi=True)
+
+
+def test_makefile_up_v2_never_mutates_emr_postgres_and_ci_runs_full_gates(repo_root: Path):
+    makefile = (repo_root / "Makefile").read_text(encoding="utf-8")
+    assert "emr-postgres" not in makefile
+    assert "UPDATE external_services.services" not in makefile
+    assert "-rs" in makefile
+    assert "check-gates:" in makefile
+    assert "preflight:" in makefile
+
+    ci = yaml.safe_load((repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    steps = ci["jobs"]["verify"]["steps"]
+    run_blocks = "\n".join(s.get("run", "") for s in steps)
+    assert "scripts/check_anti_stub.py --paths hilum openpacs apps integrations scripts config tests" in run_blocks
+    assert "gitleaks dir ." in run_blocks
+    assert "pytest -q -rs" in run_blocks
+    for pkg in ("openpacs/extension", "apps/clinician", "apps/patient", "hilum/sdk/ts"):
+        assert pkg in run_blocks, f"Missing CI JS/TS verification for {pkg}"
+    unconditional_anti_stub = [
+        s for s in steps if "scripts/check_anti_stub.py --paths" in s.get("run", "") and "if" not in s
+    ]
+    assert unconditional_anti_stub, "Expected unconditional check_anti_stub.py --paths step in ci.yml"
+
+
+def test_preflight_stage_enforces_chaos_mode_origin_pin_threads_and_timer_freshness(
+    repo_root: Path, tmp_path: Path
+):
+    preflight = load_script(repo_root, "preflight_stage")
+
+    # Build a valid temporary replay dir to validate manifest hash checks deterministically.
+    replay_dir = tmp_path / "replay"
+    (replay_dir / "cassettes").mkdir(parents=True)
+    cassette_bytes = b'{"cassette_name":"sample","exchanges":{}}\n'
+    (replay_dir / "cassettes" / "sample.json").write_bytes(cassette_bytes)
+    manifest = {
+        "version": "1.0.0",
+        "cassettes": [
+            {
+                "path": "cassettes/sample.json",
+                "sha256": hashlib.sha256(cassette_bytes).hexdigest(),
+                "status": "recorded",
+            }
+        ],
+        "wav": [],
+    }
+    (replay_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    seed_manifest = json.loads((repo_root / "data" / "seed" / "manifest.json").read_text(encoding="utf-8"))
+    required_uids = [s["study_instance_uid"] for s in seed_manifest["studies"]]
+    fresh_iso = datetime.now(timezone.utc).isoformat()
+
+    def make_transport(*, mode="live", chaos=False, threads=None, leak_3a=False):
+        seen: list[str] = []
+
+        def transport(method: str, url: str, headers: dict | None = None, body: bytes | None = None):
+            assert "siim.org" not in url, f"Preflight must NEVER contact SIIM: {url}"
+            seen.append(f"{method} {url}")
+            if url.endswith("/v1/demo/chaos"):
+                return 200, {"llm_chaos_offline": chaos}
+            if url.endswith("/v1/demo/mode"):
+                return 200, {"mode": mode}
+            if url.endswith("/v1/audit/verify"):
+                return 200, {"ok": True, "length": 42}
+            if url.endswith("/r/v1/models"):
+                return 200, [
+                    {
+                        "provider": "openai",
+                        "model": "gpt-6.2-sol",
+                        "selected": True,
+                        "mode": mode,
+                        "from_replay": mode == "replay",
+                    }
+                ]
+            if url.endswith("/v1/dev/login"):
+                return 200, {"access_token": "tok-demo"}
+            if "/v1/threads/" in url and url.endswith("/messages"):
+                tid = url.split("/v1/threads/")[1].split("/")[0]
+                msgs = next((t.get("_messages", []) for t in (threads or []) if t["thread_id"] == tid), [])
+                return 200, {"messages": msgs}
+            if url.endswith("/v1/threads"):
+                clean = [{k: v for k, v in t.items() if k != "_messages"} for t in (threads or [])]
+                return 200, {"threads": clean}
+            if ":8042/dicom-web/studies" in url or ":3000/dicom-web/studies" in url:
+                return 200, [{"0020000D": {"Value": [uid]}} for uid in required_uids]
+            if url.endswith("/fhir/metadata"):
+                return 200, {"resourceType": "CapabilityStatement"}
+            if url.endswith("/DiagnosticReport/syn-dr-d-outside-onc"):
+                return (200, {"resourceType": "DiagnosticReport", "id": "syn-dr-d-outside-onc"}) if leak_3a else (404, {})
+            if "/fhir/" in url:
+                rtype, rid = url.rsplit("/", 2)[-2:]
+                return 200, {"resourceType": rtype, "id": rid}
+            return 200, {"ok": True}
+
+        return transport, seen
+
+    transport, _ = make_transport(mode="live")
+    secret_pin = "SUPER-SECRET-PIN-9988"
+    report = preflight.run_preflight(
+        expect_mode="live",
+        stage_url="http://localhost:3100/stage",
+        env_map={"PATIENT_BIND": "0.0.0.0", "PATIENT_DEMO_PIN": secret_pin, "ORTHANC_ADMIN_PASSWORD": "pw"},
+        replay_dir=replay_dir,
+        seed_manifest_path=repo_root / "data" / "seed" / "manifest.json",
+        transport=transport,
+    )
+    assert report["ok"] is True, report
+    serialized = json.dumps(report)
+    assert secret_pin not in serialized and "pw" not in serialized
+    assert report["env_posture"]["patient_demo_pin"] == "set"
+
+    # B11: PATIENT_BIND=0.0.0.0 without PATIENT_DEMO_PIN must fail closed.
+    bad_pin = preflight.run_preflight(
+        expect_mode="live",
+        stage_url="http://localhost:3100/stage",
+        env_map={"PATIENT_BIND": "0.0.0.0", "ORTHANC_ADMIN_PASSWORD": "pw"},
+        replay_dir=replay_dir,
+        seed_manifest_path=repo_root / "data" / "seed" / "manifest.json",
+        transport=transport,
+    )
+    assert bad_pin["ok"] is False and any("PATIENT_DEMO_PIN" in e for e in bad_pin["errors"])
+
+    # N8: Non-localhost plain HTTP origin breaks WebCrypto Ed25519 verification.
+    bad_origin = preflight.run_preflight(
+        expect_mode="live",
+        stage_url="http://192.168.1.25:3100/stage",
+        env_map={"PATIENT_BIND": "127.0.0.1", "ORTHANC_ADMIN_PASSWORD": "pw"},
+        replay_dir=replay_dir,
+        seed_manifest_path=repo_root / "data" / "seed" / "manifest.json",
+        transport=transport,
+    )
+    assert bad_origin["ok"] is False and any("localhost" in e for e in bad_origin["errors"])
+
+    # N4: Persisted llm_chaos_offline=True fails preflight.
+    chaos_tx, _ = make_transport(mode="live", chaos=True)
+    bad_chaos = preflight.run_preflight(
+        expect_mode="live",
+        stage_url="http://localhost:3100/stage",
+        env_map={"PATIENT_BIND": "127.0.0.1", "ORTHANC_ADMIN_PASSWORD": "pw"},
+        replay_dir=replay_dir,
+        seed_manifest_path=repo_root / "data" / "seed" / "manifest.json",
+        transport=chaos_tx,
+    )
+    assert bad_chaos["ok"] is False and any("llm_chaos_offline" in e for e in bad_chaos["errors"])
+
+    # N1 + B6: Stray patient participant on Case C and stale Cat 2 Case D thread (>120s old -> PT3M risk).
+    stale_iso = (datetime.now(timezone.utc) - timedelta(seconds=200)).isoformat()
+    dirty_threads = [
+        {
+            "thread_id": "tid-n1-orphan",
+            "accession": "SYN-ACC-C001",
+            "category": 3,
+            "state": "OPEN",
+            "created_at": fresh_iso,
+            "participants": [{"role": "patient", "participant_id": "pat-c"}],
+            "_messages": [],
+        },
+        {
+            "thread_id": "tid-stale-d",
+            "accession": "SYN-ACC-D002",
+            "category": 2,
+            "state": "OPEN",
+            "created_at": stale_iso,
+            "participants": [{"role": "radiologist", "participant_id": "demo-radiologist"}],
+            "_messages": [{"type": "finding", "message_id": "m1"}],
+        },
+    ]
+    dirty_tx, _ = make_transport(mode="live", threads=dirty_threads)
+    bad_threads = preflight.run_preflight(
+        expect_mode="live",
+        stage_url="http://localhost:3100/stage",
+        env_map={"PATIENT_BIND": "127.0.0.1", "ORTHANC_ADMIN_PASSWORD": "pw"},
+        replay_dir=replay_dir,
+        seed_manifest_path=repo_root / "data" / "seed" / "manifest.json",
+        transport=dirty_tx,
+    )
+    assert bad_threads["ok"] is False
+    assert any("tid-n1-orphan" in e for e in bad_threads["errors"])
+    assert any("tid-stale-d" in e and "Reset" in e for e in bad_threads["errors"])
+
+    # Tampered replay cassette hash fails preflight.
+    (replay_dir / "cassettes" / "sample.json").write_bytes(b'{"tampered":true}')
+    bad_replay = preflight.run_preflight(
+        expect_mode="live",
+        stage_url="http://localhost:3100/stage",
+        env_map={"PATIENT_BIND": "127.0.0.1", "ORTHANC_ADMIN_PASSWORD": "pw"},
+        replay_dir=replay_dir,
+        seed_manifest_path=repo_root / "data" / "seed" / "manifest.json",
+        transport=transport,
+    )
+    assert bad_replay["ok"] is False and any("manifest" in e.lower() or "sha256" in e.lower() for e in bad_replay["errors"])

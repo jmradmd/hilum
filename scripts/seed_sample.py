@@ -7,6 +7,7 @@ import base64
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -172,13 +173,23 @@ def seed_fhir(dotenv: dict[str, str], require_hapi: bool) -> None:
     for resource_type, resource_id in (
         ("Patient", "syn-patient-casea"),
         ("MedicationRequest", "syn-medreq-enoxaparin"),
+        ("Observation", "syn-obs-b-patient-location"),
+        ("AllergyIntolerance", "syn-allergy-c-contrast"),
+        ("PractitionerRole", "syn-pr-role-d-onc"),
     ):
         resource = fhir_request(f"{base}/{resource_type}/{resource_id}")
         if (resource.get("resourceType"), resource.get("id")) != (resource_type, resource_id):
             raise ValueError(f"FHIR readback did not match {resource_type}/{resource_id}")
         if resource_type == "MedicationRequest" and resource.get("status") != "stopped":
             raise ValueError(f"FHIR readback of {resource_id} did not report status 'stopped'")
-    print("WintEHR HAPI: verified Case A patient and stopped enoxaparin.")
+    try:
+        fhir_request(f"{base}/DiagnosticReport/syn-dr-d-outside-onc")
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise ValueError(f"Unexpected HTTP {exc.code} checking Scenario 3A isolation in HAPI") from exc
+    else:
+        raise ValueError("Scenario 3A outside report DiagnosticReport/syn-dr-d-outside-onc must not be seeded in HAPI")
+    print("WintEHR HAPI: verified Cases A-D landmarks and Scenario 3A isolation.")
 
 
 def main() -> int:

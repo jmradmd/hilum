@@ -39,14 +39,14 @@ def test_signed_screen_policy(core_library):
     assert screen["match"] == "substring" and screen["suppress_negation"] is False
     assert screen["on_match"]["open_companion_circuit"] is True
     assert screen["on_negative_confirmation"] == "keep_clinician_review_timer"
-    assert normalize("Ｃａｎ’ｔ\u00ad — BREATHE！") == "cantbreathe"
+    assert normalize("Ｃａｎ’ｔ\u00ad \u2014 BREATHE！") == "cantbreathe"
     assert matches_red_flag("I do NOT have chest pain", screen["terms"])
     assert not matches_red_flag("I need a ride tomorrow", screen["terms"])
 
 
 @pytest.mark.parametrize("term", TERMS)
 def test_each_signed_english_term(core_library, term):
-    noisy = term.upper().replace(" ", " —\t").replace("'", "’")
+    noisy = term.upper().replace(" ", " \u2014\t").replace("'", "’")
     assert matches_red_flag("I do NOT have " + noisy + " today", core_library["free_text_screen"]["terms"])
 
 

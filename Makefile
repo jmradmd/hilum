@@ -7,12 +7,12 @@ COMPOSE_V2 := docker compose -f docker-compose.yml -f docker-compose.v2.yml --en
 COMPOSE_PROFILE ?= --profile wave2
 PY := $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; elif [ -x ../hilum/.venv/bin/python ]; then echo ../hilum/.venv/bin/python; else echo python3; fi)
 
-.PHONY: help env up up-v2 down fetch-assets seed smoke siim-reseed siim-check install-hooks test-unit test-golden-path ui-lint scan-secrets
+.PHONY: help env up up-v2 down fetch-assets seed smoke smoke-v2 preflight siim-reseed siim-check install-hooks test-unit test-js test-golden-path ui-lint check-clinical-strings check-anti-stub check-dist scan-secrets check-gates
 
 help:
-	@echo "Stack:   env, up (v0.1), up-v2 (staging), down, smoke"
+	@echo "Stack:   env, up (v0.1), up-v2 (staging), down, smoke, smoke-v2, preflight"
 	@echo "Data:    fetch-assets, seed, siim-reseed, siim-check"
-	@echo "Checks:  install-hooks, test-unit, test-golden-path, ui-lint, scan-secrets"
+	@echo "Checks:  install-hooks, test-unit, test-js, test-golden-path, ui-lint, check-clinical-strings, check-anti-stub, check-dist, scan-secrets, check-gates"
 
 env:
 	@$(PY) scripts/gen_env.py
@@ -23,9 +23,6 @@ up: env
 
 up-v2: env
 	$(COMPOSE_V2) $(COMPOSE_PROFILE) $(COMPOSE_FLAGS) up -d --wait --wait-timeout 180 $(filter-out --profile wave2,$(COMPOSE_ARGS))
-	@if docker ps --format '{{.Names}}' | grep -qx 'emr-postgres'; then \
-		docker exec emr-postgres psql -U emr_user -d emr_db -c "UPDATE external_services.services SET auto_disabled=FALSE, auto_disabled_at=NULL, consecutive_failures=0, status='active' WHERE name ILIKE '%hilum%' OR base_url LIKE '%:8170%';" || true; \
-	fi
 
 down:
 	@if [ -f .env ]; then \
@@ -62,6 +59,12 @@ smoke:
 		assert r4.status == 200 and isinstance(qido, list) and len(qido) >= 1, f"DICOMweb QIDO failed: {qido}"; \
 		print(f"SMOKE PASS: Orthanc studies={len(studies)}, OHIF :{vp} HTTP {r2.status}, DICOMweb studies={len(qido)}")'
 
+smoke-v2: smoke
+	@$(PY) scripts/probe_staging_wiring.py
+
+preflight:
+	@$(PY) scripts/preflight_stage.py
+
 siim-reseed siim-check:
 	@if [ -f scripts/siim_reseed.py ]; then \
 		$(PY) scripts/siim_reseed.py $(if $(filter siim-check,$@),--check); \
@@ -71,14 +74,38 @@ install-hooks:
 	$(PY) scripts/install_hooks.py
 
 test-unit:
-	$(PY) -m pytest -q -m "not live"
+	$(PY) -m pytest -q -rs -m "not live"
+
+test-js:
+	npm --prefix openpacs/extension run typecheck
+	npm --prefix openpacs/extension test
+	npm --prefix apps/clinician run build
+	npm --prefix apps/clinician test
+	npm --prefix apps/patient test
+	npm --prefix hilum/sdk/ts run build
+	npm --prefix hilum/sdk/ts test
 
 test-golden-path:
-	$(PY) -m pytest -q tests/pytest
+	$(PY) -m pytest -q -rs tests/pytest
 	npm --prefix tests/e2e test
 
 ui-lint:
 	node scripts/ui-lint.mjs
 
+check-clinical-strings:
+	$(PY) config/generate_clinical_strings.py --check
+
+check-anti-stub:
+	$(PY) scripts/check_anti_stub.py --paths hilum openpacs apps integrations scripts config tests --check-skips --check-openapi
+
+check-dist:
+	@if node -e 'const p=require("./openpacs/extension/package.json"); process.exit(p.scripts && p.scripts["check:dist"] ? 0 : 1)'; then \
+		npm --prefix openpacs/extension run check:dist; \
+	else \
+		test -s openpacs/viewer/dist/extension.js && test -s openpacs/viewer/dist/mode.js; \
+	fi
+
 scan-secrets:
 	gitleaks git --config scripts/gitleaks.toml --redact --no-banner && gitleaks dir . --config scripts/gitleaks.toml --redact --no-banner
+
+check-gates: ui-lint check-clinical-strings check-anti-stub check-dist test-js test-unit scan-secrets
