@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass, field
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from hilum.agents.runner import AgentRunner, ToolRegistry
 from hilum.agents.traces import compute_tool_result_sha256
@@ -255,9 +255,14 @@ def route(msg, finding, thread, rows, sender, variant):
 class Composition(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=2400)
-    cited_refs: list[str] = Field(min_length=1)
+    cited_refs: list[str] = Field(default_factory=list)
     options: list[str] = Field(default_factory=list, max_length=3)
     primary_order_key: str | None = None
+
+    @field_validator("cited_refs", "options", mode="before")
+    @classmethod
+    def _null_to_list(cls, value):
+        return [] if value is None else value
 
 
 def callback_window_from_role(role):
@@ -280,6 +285,8 @@ def callback_window_from_role(role):
 
 def parse_composition(raw_text, task_kind):
     reply = Composition.model_validate_json(strip_json_fence(raw_text))
+    if task_kind not in {"location_check", "custom_protocol"} and not reply.cited_refs:
+        raise ValueError("Missing clinical card cited_refs")
     reply.text = sanitize_agent_prose(reply.text.strip())
     expected_lines = (
         3 if task_kind == "incidental_rad_protocol" else 2 if task_kind == "cancer_3b_callback" else None
