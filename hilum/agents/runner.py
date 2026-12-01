@@ -2,7 +2,7 @@
 import asyncio
 import json
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -15,9 +15,11 @@ from referencing import Registry
 from hilum.llm import (AgentTurnContext, ChaosOfflineError, ImagePart, LLMRequest, Message, ToolSpec,
                        UnsignedTurnDraft)
 from hilum.llm.client import check_chaos
-from hilum.llm.evidence import citation_lists, require, sanitize_agent_prose, validator, verify_evidence
+from hilum.llm.evidence import (STRUCTURED_DETAIL_KEYS, citation_lists, require, sanitize_agent_prose,
+                                validator, verify_evidence)
 from hilum.llm.jcs import canonicalize
 from hilum.llm.signatures import private_handle, sign_envelope
+from hilum.llm.spend import LiveBudgetExceeded
 from .traces import AgentTraceRecorder, derive_trace_idempotency_key
 
 def _offline_badge():
@@ -133,8 +135,11 @@ class AgentRunner:
             return _degrade(draft, "TIMEOUT")
         except ChaosOfflineError:
             return _degrade(draft, "LLM_CHAOS_OFFLINE")
+        except LiveBudgetExceeded:
+            return _degrade(draft, "LIVE_BUDGET_EXCEEDED")
         finally:
             self._running.remove(key)
+        if not draft.fallback:
             self._seen[key] = None
             if len(self._seen) > 4096:
                 self._seen.popitem(last=False)
@@ -151,7 +156,16 @@ class AgentRunner:
             async with asyncio.timeout(req.timeout_s):
                 reply = await self.router.complete(req)
             draft.model, draft.provider = reply.model, reply.provider
+            draft.llm_latency_ms += max(0, int(reply.latency_ms or 0))
+            if reply.from_replay:
+                draft.runtime = "replay"
             if not reply.tool_calls:
+                if not (reply.text or "").strip() and (
+                    reply.raw_finish_reason in {"length", "max_tokens"}
+                    or reply.provider not in {"", "deterministic"}
+                ):
+                    _degrade(draft, "EMPTY_REPLY")
+                    return
                 draft.body["text"] = reply.text
                 return
             messages.append(Message("assistant", reply.text, reply.tool_calls))
@@ -175,11 +189,16 @@ class AgentRunner:
                     refs = citation_lists(result) if isinstance(result, dict) else {}
                 except ValueError:
                     refs, output = {}, {"error": "INVALID_TOOL_CITATIONS"}
+                try:
+                    serialized_output = canonicalize(output).decode()
+                except (TypeError, ValueError):
+                    refs, output = {}, {"error": "INVALID_TOOL_OUTPUT"}
+                    serialized_output = canonicalize(output).decode()
                 error = output.get("error") if isinstance(output, dict) else None
                 status = "DENIED" if error == "TOOL_NOT_PERMITTED" else "ERROR" if error else "OK"
                 receipt = await self.traces.record(thread_id=ctx.thread_id, in_reply_to=ctx.trigger_id,
                     role=ctx.role, runtime=draft.runtime, model=draft.model, tool_name=call.name,
-                    result=result, cited_refs=[r for group in refs.values() for r in group],
+                    result=output, cited_refs=[r for group in refs.values() for r in group],
                     duration_ms=round((time.monotonic() - start) * 1000), status=status)
                 draft.trace_hashes.append(receipt.tool_result_sha256)
                 if not error:
@@ -189,7 +208,7 @@ class AgentRunner:
                     draft.cited_guideline_refs.extend(refs.get("guideline_refs", []))
                     if self.tools.is_peer(call.name) and isinstance(result, dict):
                         draft.peer_answer_envelope = result.get("peer_answer_envelope")
-                messages.append(Message("tool", canonicalize(output).decode(), tool_call_id=call.id, name=call.name))
+                messages.append(Message("tool", serialized_output, tool_call_id=call.id, name=call.name))
             if collected_images:
                 labels = [{key: img.descriptor[key] for key in ("candidate_id", "frame1", "slice_index")
                            if key in img.descriptor} for img in collected_images]
@@ -213,7 +232,15 @@ class ClinicalGroundingGate:
         self.kid = kid
         self.readers = fhir_verifier, imaging_verifier, peer_answer_verifier
         self.traces = trace_recorder or AgentTraceRecorder()
-        self.chaos_check = chaos_check or self.traces.is_chaos_offline
+        self._chaos_check = chaos_check
+
+    @property
+    def chaos_check(self):
+        return self._chaos_check if self._chaos_check is not None else self.traces.is_chaos_offline
+
+    @chaos_check.setter
+    def chaos_check(self, value):
+        self._chaos_check = value
 
     async def verify_and_sign(self, draft, *, thread_id, sender, authn, sequence, nonce,
                               in_reply_to=None, created_at=None) -> GroundingGateResult:
@@ -244,6 +271,10 @@ class ClinicalGroundingGate:
             for item in draft.body.get("context_items", []):
                 if isinstance(item.get("text"), str):
                     item["text"] = sanitize_agent_prose(item["text"], cited)
+            if isinstance(draft.body.get("details"), dict):
+                for key, val in list(draft.body["details"].items()):
+                    if isinstance(val, str) and key not in STRUCTURED_DETAIL_KEYS:
+                        draft.body["details"][key] = sanitize_agent_prose(val, cited)
             async with asyncio.timeout(8.0):
                 refs = await verify_evidence(draft, thread_id, self.traces, *self.readers)
             unsigned = dict(contract_version="1.1.0", thread_id=thread_id, message_id=str(uuid4()),
@@ -258,8 +289,17 @@ class ClinicalGroundingGate:
                         if r.in_reply_to == draft.trigger_id and r.role == sender["role"]]
                 require(all(r.message_id is None for r in rows), "previously bound trigger")
                 rows = [r for r in rows if r.status != "REFUSED"]
-                require([r.tool_result_sha256 for r in rows] == draft.trace_hashes, "executor receipt mismatch")
-                gate = await tx.record(**meta, result=decision, status="UNLOCKED", cited_refs=refs)
+                require(
+                    Counter(r.tool_result_sha256 for r in rows) == Counter(draft.trace_hashes),
+                    "executor receipt mismatch",
+                )
+                gate = await tx.record(
+                    **meta,
+                    result=decision,
+                    status="UNLOCKED",
+                    cited_refs=refs,
+                    duration_ms=max(0, int(getattr(draft, "llm_latency_ms", 0) or 0)),
+                )
                 # Match the relay audit's ordering even across worker clock skew.
                 bound = sorted([*rows, gate], key=lambda r: (r.created_at, r.trace_id))
                 hashes = [r.tool_result_sha256 for r in bound]

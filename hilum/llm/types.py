@@ -103,6 +103,7 @@ class UnsignedTurnDraft:
     runtime: str
     fallback: bool = False
     fallback_reason: str | None = None
+    llm_latency_ms: int = 0
 
 
 @dataclass

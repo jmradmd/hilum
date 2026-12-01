@@ -1,0 +1,476 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Phase 2 Stage 3 red-to-green hardening tests for runner, traces, evidence, untrusted, and replay."""
+
+import asyncio
+import json
+from copy import copy
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+from hilum.agents.runner import AgentRunner, ClinicalGroundingGate, ToolRegistry
+from hilum.agents.traces import (
+    AgentTraceRecorder,
+    compute_tool_result_sha256,
+    derive_trace_idempotency_key,
+)
+from hilum.llm.evidence import (
+    citation_lists,
+    sanitize_agent_prose,
+    verify_evidence,
+)
+from hilum.llm.replay import ReplayStore, request_sha256
+from hilum.llm.spend import LiveBudgetExceeded, reset_for_tests
+from hilum.llm.types import (
+    AgentTurnContext,
+    ChaosOfflineError,
+    LLMRequest,
+    LLMResponse,
+    Message,
+    ToolCall,
+    ToolSpec,
+    UnsignedTurnDraft,
+)
+from hilum.llm.untrusted import scrub_volatile_fields
+from hilum.sdk.py import Ed25519KeyPair, generate_nonce
+
+
+def _make_gate(traces, *, fhir_verifier=None, chaos_check=None):
+    pair = Ed25519KeyPair.generate("hardening-test-kid")
+    reader = fhir_verifier or (
+        lambda r: {"resourceType": "Patient", "id": "syn-patient-casec"}
+        if r == "Patient/syn-patient-casec"
+        else None
+    )
+    return ClinicalGroundingGate(
+        pair.private_jwk(),
+        pair.kid,
+        fhir_verifier=reader,
+        trace_recorder=traces,
+        chaos_check=chaos_check,
+    )
+
+
+async def _sign_proposal(gate, details, *, cited_refs=None, trace_hashes=None, trigger=None, llm_latency_ms=0):
+    refs = ["Patient/syn-patient-casec"] if cited_refs is None else list(cited_refs)
+    tid = str(uuid4())
+    trig = trigger or str(uuid4())
+    draft = UnsignedTurnDraft(
+        message_type="proposal",
+        body={
+            "proposal_type": "scheduling_readiness",
+            "summary": "Scheduling readiness prepared for clinician review.",
+            "details": details,
+            "context_items": [{"label": "to:ordering_provider", "fhir_refs": refs}],
+        },
+        visibility={"scope": "clinical_only"},
+        cited_fhir_refs=refs,
+        cited_imaging_refs=[],
+        cited_guideline_refs=[],
+        peer_answer_envelope=None,
+        trace_hashes=list(trace_hashes or []),
+        trigger_id=trig,
+        model="gpt-6.2-sol",
+        provider="openai",
+        runtime="native",
+    )
+    if llm_latency_ms:
+        draft.llm_latency_ms = llm_latency_ms
+    return await gate.verify_and_sign(
+        draft,
+        thread_id=tid,
+        sender={"participant_id": "provider-agent", "actor_type": "agent", "role": "ordering_provider"},
+        authn={
+            "issuer": "hilum-provider",
+            "subject_sha256": "0" * 64,
+            "auth_time": "2026-12-01T00:00:00Z",
+            "method": "dev_jwt",
+        },
+        sequence=1,
+        nonce=generate_nonce(),
+    )
+
+
+async def test_l1_body_details_blocks_unverified_refs_uids_and_anticoag_claims():
+    traces = AgentTraceRecorder(None)
+    gate = _make_gate(traces)
+
+    # 1. Fabricated FHIR ref in body.details must fail closed.
+    res_fhir = await _sign_proposal(gate, {"prompt_kind": "scheduler_slot_preauth", "option_a": "See Patient/fake-999"})
+    assert not res_fhir.unlocked
+
+    # 2. Fabricated DICOM UID in body.details must fail closed.
+    res_uid = await _sign_proposal(
+        gate, {"prompt_kind": "scheduler_slot_preauth", "fov_roadmap_note": "Series 2.25.99999999999999"}
+    )
+    assert not res_uid.unlocked
+
+    # 3. Unverified anticoagulant absence claim in body.details must fail closed.
+    res_ac = await _sign_proposal(
+        gate, {"prompt_kind": "scheduler_slot_preauth", "option_a": "Patient is off anticoagulation"}
+    )
+    assert not res_ac.unlocked
+
+    # 4. Unverified fhir_version_ref in structured details must fail closed.
+    res_sr = await _sign_proposal(
+        gate,
+        {
+            "prompt_kind": "request_scheduling",
+            "fhir_version_ref": "ServiceRequest/forged-99/_history/1",
+        },
+    )
+    assert not res_sr.unlocked
+
+    # 5. Benign prose-slash + em-dash in body.details is sanitized while structured keys stay intact.
+    def reader(ref):
+        if ref == "Patient/syn-patient-casec":
+            return {"resourceType": "Patient", "id": "syn-patient-casec"}
+        if ref == "ServiceRequest/syn-sr-c001/_history/1":
+            return {"resourceType": "ServiceRequest", "id": "syn-sr-c001", "meta": {"versionId": "1"}}
+        return None
+
+    gate2 = _make_gate(AgentTraceRecorder(None), fhir_verifier=reader)
+    res_ok = await _sign_proposal(
+        gate2,
+        {
+            "prompt_kind": "scheduler_slot_preauth",
+            "option_a": "Notify Patient/Proxy \u2014 confirm Appointment/slot",
+            "study_instance_uid": "2.25.32816404978747237876866242326013674973",
+            "fhir_version_ref": "ServiceRequest/syn-sr-c001/_history/1",
+            "callback_phone": "555-0199",
+        },
+        cited_refs=["Patient/syn-patient-casec", "ServiceRequest/syn-sr-c001/_history/1"],
+    )
+    assert res_ok.unlocked
+    details = res_ok.signed_envelope["body"]["details"]
+    assert details["option_a"] == "Notify patient or proxy, confirm appointment slot"
+    assert details["study_instance_uid"] == "2.25.32816404978747237876866242326013674973"
+    assert details["fhir_version_ref"] == "ServiceRequest/syn-sr-c001/_history/1"
+
+
+async def test_l2_invalid_tool_citations_and_non_json_output_record_sanitized_error():
+    class TwoTurnRouter:
+        def __init__(self):
+            self.calls = 0
+
+        async def complete(self, req):
+            self.calls += 1
+            if self.calls == 1:
+                return LLMResponse("", [ToolCall("c1", "bad_tool", {})], "openai", "gpt-6.2-sol", 45, {})
+            return LLMResponse("Done.", [], "openai", "gpt-6.2-sol", 30, {})
+
+    async def bad_citations(_args):
+        return {"fhir_refs": [12345], "leaked": "RAW_UNVALIDATED"}
+
+    reg = ToolRegistry()
+    reg.register(ToolSpec("bad_tool", "test", {"type": "object", "properties": {}}), bad_citations)
+    traces = AgentTraceRecorder(None)
+    ctx = AgentTurnContext(str(uuid4()), str(uuid4()), "radiologist", "rad-1", "sys", "usr")
+    draft = await AgentRunner(TwoTurnRouter(), reg, traces).run_turn(ctx)
+    assert not draft.fallback
+    rows = await traces.list_for_thread(ctx.thread_id)
+    assert len(rows) == 1
+    assert rows[0].status == "ERROR"
+    assert rows[0].tool_result_sha256 == compute_tool_result_sha256({"error": "INVALID_TOOL_CITATIONS"})
+
+    # Non-JSON object inside tool output must not crash run_turn.
+    async def non_json(_args):
+        return {"fhir_refs": [object()]}
+
+    reg2 = ToolRegistry()
+    reg2.register(ToolSpec("bad_tool", "test", {"type": "object", "properties": {}}), non_json)
+    traces2 = AgentTraceRecorder(None)
+    ctx2 = AgentTurnContext(str(uuid4()), str(uuid4()), "radiologist", "rad-1", "sys", "usr")
+    draft2 = await AgentRunner(TwoTurnRouter(), reg2, traces2).run_turn(ctx2)
+    assert not draft2.fallback
+    rows2 = await traces2.list_for_thread(ctx2.thread_id)
+    assert rows2[0].status == "ERROR"
+    assert rows2[0].tool_result_sha256 == compute_tool_result_sha256({"error": "INVALID_TOOL_CITATIONS"})
+
+    async def non_json_value(_args):
+        return {"unserializable": object()}
+
+    reg3 = ToolRegistry()
+    reg3.register(ToolSpec("bad_tool", "test", {"type": "object", "properties": {}}), non_json_value)
+    traces3 = AgentTraceRecorder(None)
+    ctx3 = AgentTurnContext(str(uuid4()), str(uuid4()), "radiologist", "rad-1", "sys", "usr")
+    draft3 = await AgentRunner(TwoTurnRouter(), reg3, traces3).run_turn(ctx3)
+    assert not draft3.fallback
+    rows3 = await traces3.list_for_thread(ctx3.thread_id)
+    assert rows3[0].status == "ERROR"
+    assert rows3[0].tool_result_sha256 == compute_tool_result_sha256({"error": "INVALID_TOOL_OUTPUT"})
+
+
+def test_l3_hyphenated_clinical_prose_sanitized_but_fabricated_ids_preserved():
+    assert sanitize_agent_prose("Patient/follow-up planned.") == "patient follow-up planned."
+    assert sanitize_agent_prose("Encounter/pre-auth submitted.") == "encounter pre-auth submitted."
+    assert sanitize_agent_prose("Appointment/same-day consolidation.") == "appointment same-day consolidation."
+    assert sanitize_agent_prose("Procedure/non-contrast MRI.") == "procedure non-contrast MRI."
+    assert sanitize_agent_prose("Observation/check-in logged.") == "observation check-in logged."
+    # Declared cited_fhir_refs and ID-like / unknown hyphenated refs remain untouched for fail-closed verification.
+    assert sanitize_agent_prose("Patient/follow-up", cited_fhir_refs={"Patient/follow-up"}) == "Patient/follow-up"
+    assert sanitize_agent_prose("Patient/syn-fake-999") == "Patient/syn-fake-999"
+    assert sanitize_agent_prose("Patient/proxy-1") == "Patient/proxy-1"
+    assert sanitize_agent_prose("Observation/abc-def") == "Observation/abc-def"
+    assert sanitize_agent_prose("Task/reminder-1/_history/2") == "Task/reminder-1/_history/2"
+
+
+async def test_l4_and_f5_latency_ms_and_replay_runtime_propagate_to_grounding_gate():
+    class ReplayMultiTurnRouter:
+        def __init__(self):
+            self.calls = 0
+
+        async def complete(self, req):
+            self.calls += 1
+            if self.calls == 1:
+                return LLMResponse("", [ToolCall("t1", "chart", {})], "openai", "gpt-6.2-sol", 1234, {}, from_replay=True)
+            return LLMResponse("Verified chart answer.", [], "openai", "gpt-6.2-sol", 567, {}, from_replay=True)
+
+    async def chart_tool(_args):
+        return {"fhir_refs": ["Patient/syn-patient-casec"]}
+
+    reg = ToolRegistry()
+    reg.register(ToolSpec("chart", "read", {"type": "object", "properties": {}}), chart_tool)
+    traces = AgentTraceRecorder(None)
+    ctx = AgentTurnContext(str(uuid4()), str(uuid4()), "ordering_provider", "provider-agent", "sys", "usr")
+    draft = await AgentRunner(ReplayMultiTurnRouter(), reg, traces).run_turn(ctx)
+    assert draft.llm_latency_ms == 1801
+    assert draft.runtime == "replay"
+    gate = _make_gate(traces)
+    res = await gate.verify_and_sign(
+        draft,
+        thread_id=ctx.thread_id,
+        sender={"participant_id": "provider-agent", "actor_type": "agent", "role": "ordering_provider"},
+        authn={
+            "issuer": "hilum-provider",
+            "subject_sha256": "0" * 64,
+            "auth_time": "2026-12-01T00:00:00Z",
+            "method": "dev_jwt",
+        },
+        sequence=1,
+        nonce=generate_nonce(),
+    )
+    assert res.unlocked
+    rows = await traces.list_for_thread(ctx.thread_id)
+    gate_row = next(r for r in rows if r.tool_name == "grounding_gate")
+    assert gate_row.duration_ms == 1801
+    assert gate_row.runtime == "replay"
+    assert all(r.runtime == "replay" for r in rows)
+
+
+async def test_l5_same_microsecond_trace_tie_and_in_memory_list_ordering():
+    traces = AgentTraceRecorder(None)
+    tid, trig = str(uuid4()), str(uuid4())
+    fixed = datetime(2026, 12, 1, 0, 0, 0, tzinfo=UTC)
+    r1 = await traces.record(
+        thread_id=tid, in_reply_to=trig, role="ordering_provider", runtime="native",
+        model="gpt-6.2-sol", tool_name="t1", result={"step": 1},
+    )
+    r2 = await traces.record(
+        thread_id=tid, in_reply_to=trig, role="ordering_provider", runtime="native",
+        model="gpt-6.2-sol", tool_name="t2", result={"step": 2},
+    )
+    # Invert trace_id order with identical timestamps, mirroring Postgres ORDER BY created_at, trace_id.
+    traces._rows = {
+        "ffffffff-ffff-4fff-8fff-ffffffffffff": replace(r1, trace_id="ffffffff-ffff-4fff-8fff-ffffffffffff", created_at=fixed),
+        "00000000-0000-4000-8000-000000000002": replace(r2, trace_id="00000000-0000-4000-8000-000000000002", created_at=fixed),
+    }
+    listed = await traces.list_for_thread(tid)
+    assert [r.trace_id for r in listed] == [
+        "00000000-0000-4000-8000-000000000002",
+        "ffffffff-ffff-4fff-8fff-ffffffffffff",
+    ]
+    # Execution append order [r1, r2] differs from (created_at, trace_id) order [r2, r1], yet must unlock cleanly.
+    gate = _make_gate(traces)
+    draft = UnsignedTurnDraft(
+        message_type="proposal",
+        body={
+            "proposal_type": "scheduling_readiness",
+            "summary": "Verified readiness.",
+            "details": {"prompt_kind": "scheduler_slot_preauth"},
+            "context_items": [{"label": "to:ordering_provider", "fhir_refs": ["Patient/syn-patient-casec"]}],
+        },
+        visibility={"scope": "clinical_only"},
+        cited_fhir_refs=["Patient/syn-patient-casec"],
+        cited_imaging_refs=[],
+        cited_guideline_refs=[],
+        peer_answer_envelope=None,
+        trace_hashes=[r1.tool_result_sha256, r2.tool_result_sha256],
+        trigger_id=trig,
+        model="gpt-6.2-sol",
+        provider="openai",
+        runtime="native",
+    )
+    res = await gate.verify_and_sign(
+        draft,
+        thread_id=tid,
+        sender={"participant_id": "provider-agent", "actor_type": "agent", "role": "ordering_provider"},
+        authn={
+            "issuer": "hilum-provider",
+            "subject_sha256": "0" * 64,
+            "auth_time": "2026-12-01T00:00:00Z",
+            "method": "dev_jwt",
+        },
+        sequence=1,
+        nonce=generate_nonce(),
+    )
+    assert res.unlocked
+    bound_rows = await traces.list_for_thread(tid)
+    assert res.signed_envelope["idempotency_key"] == derive_trace_idempotency_key(
+        [r.tool_result_sha256 for r in bound_rows], trig
+    )
+
+
+async def test_l6_f8_and_budget_degrade_do_not_poison_seen():
+    reset_for_tests()
+    try:
+        mode = {"state": "chaos"}
+
+        class FlakyRouter:
+            async def complete(self, req):
+                if mode["state"] == "chaos":
+                    raise ChaosOfflineError("LLM_CHAOS_OFFLINE")
+                if mode["state"] == "budget":
+                    raise LiveBudgetExceeded("budget exhausted")
+                if mode["state"] == "empty_length":
+                    return LLMResponse("", [], "openai", "gpt-6.2-sol", 90, {}, raw_finish_reason="length")
+                return LLMResponse("Recovered reply.", [], "openai", "gpt-6.2-sol", 110, {})
+
+        runner = AgentRunner(FlakyRouter(), ToolRegistry(), AgentTraceRecorder(None))
+        ctx = AgentTurnContext(str(uuid4()), str(uuid4()), "radiologist", "rad-1", "sys", "usr")
+
+        d1 = await runner.run_turn(ctx)
+        assert d1.fallback and d1.fallback_reason == "LLM_CHAOS_OFFLINE"
+
+        mode["state"] = "budget"
+        d2 = await runner.run_turn(ctx)
+        assert d2.fallback and d2.fallback_reason == "LIVE_BUDGET_EXCEEDED"
+
+        mode["state"] = "empty_length"
+        d3 = await runner.run_turn(ctx)
+        assert d3.fallback and d3.fallback_reason == "EMPTY_REPLY"
+
+        mode["state"] = "ok"
+        d4 = await runner.run_turn(ctx)
+        assert not d4.fallback and d4.body["text"] == "Recovered reply."
+
+        # Once succeeded, re-running the exact same trigger must still return DUPLICATE_TRIGGER.
+        d5 = await runner.run_turn(ctx)
+        assert d5.fallback and d5.fallback_reason == "DUPLICATE_TRIGGER"
+    finally:
+        reset_for_tests()
+
+
+async def test_l7_citation_lists_dedupe_type_guard_and_none_narrative_safety():
+    dup = citation_lists(
+        {
+            "fhir_draft_ref": "ServiceRequest/s1/_history/1",
+            "context_items": [{"fhir_refs": ["ServiceRequest/s1/_history/1"]}],
+        }
+    )
+    assert dup["fhir_refs"] == ["ServiceRequest/s1/_history/1"]
+    with pytest.raises(ValueError):
+        citation_lists({"fhir_draft_ref": 12345})
+
+    draft = UnsignedTurnDraft(
+        "proposal",
+        {"text": None, "summary": "Verified summary.", "context_items": [{"text": None, "fhir_refs": []}]},
+        {"scope": "clinical_only"},
+        [],
+        [],
+        [],
+        None,
+        [],
+        str(uuid4()),
+        "gpt-6.2-sol",
+        "openai",
+        "native",
+    )
+    refs = await verify_evidence(draft, str(uuid4()), AgentTraceRecorder(None), lambda r: None, None, None)
+    assert refs == []
+
+
+async def test_f4_copied_grounding_gate_rebinds_chaos_check_to_new_traces():
+    t_old = AgentTraceRecorder(None)
+    t_new = AgentTraceRecorder(None)
+    await t_new.set_chaos_offline(True)
+
+    g1 = _make_gate(t_old)
+    g2 = copy(g1)
+    g2.traces = t_new
+    assert await g2.chaos_check() is True
+
+    res = await _sign_proposal(g2, {"prompt_kind": "scheduler_slot_preauth"})
+    assert not res.unlocked
+
+    # Explicit custom chaos_check override still wins over traces.is_chaos_offline.
+    g3 = _make_gate(t_new, chaos_check=lambda: False)
+    assert g3.chaos_check() is False
+
+
+def test_r2_scrub_volatile_fields_normalizes_dynamic_service_requests_only():
+    r_hapi_1 = LLMRequest(
+        [Message("user", json.dumps({"fhir_refs": ["ServiceRequest/1042/_history/1", "ServiceRequest/syn-sr-c001"]}))],
+        cassette_name="care_navigator.schedule-readiness",
+    )
+    r_hapi_2 = LLMRequest(
+        [Message("user", json.dumps({"fhir_refs": ["ServiceRequest/1043/_history/2", "ServiceRequest/syn-sr-c001"]}))],
+        cassette_name="care_navigator.schedule-readiness",
+    )
+    r_offline = LLMRequest(
+        [
+            Message(
+                "user",
+                json.dumps(
+                    {
+                        "fhir_refs": [
+                            "ServiceRequest/syn-" + "a" * 48 + "/_history/1",
+                            "ServiceRequest/syn-sr-c001",
+                        ]
+                    }
+                ),
+            )
+        ],
+        cassette_name="care_navigator.schedule-readiness",
+    )
+    r_diff_seed = LLMRequest(
+        [Message("user", json.dumps({"fhir_refs": ["ServiceRequest/1042/_history/1", "ServiceRequest/syn-sr-b001"]}))],
+        cassette_name="care_navigator.schedule-readiness",
+    )
+    assert request_sha256(r_hapi_1) == request_sha256(r_hapi_2) == request_sha256(r_offline)
+    assert request_sha256(r_hapi_1) != request_sha256(r_diff_seed)
+    assert "ServiceRequest/syn-sr-c001" in scrub_volatile_fields("ServiceRequest/syn-sr-c001")
+    assert scrub_volatile_fields("ServiceRequest/9876") == "ServiceRequest/<DYNAMIC_SR>"
+
+
+def test_replay_record_rejects_serialized_pixel_sentinels_without_publishing(tmp_path):
+    store = ReplayStore(tmp_path)
+    req = LLMRequest([Message("user", "Inspect candidate")], cassette_name="pixel_guard")
+    sentinels = [
+        LLMResponse('{"data_b64":"SENTINEL_PIXEL_TEXT"}', [], "openai", "gpt-6.2-sol", 10, {}),
+        LLMResponse("data:image/png;base64,SENTINEL_DATA_URI", [], "openai", "gpt-6.2-sol", 10, {}),
+        LLMResponse("iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB", [], "openai", "gpt-6.2-sol", 10, {}),
+        LLMResponse(
+            "",
+            [ToolCall("c1", "inspect", {"note": "data:image/jpeg;base64,SENTINEL_ARG_URI"})],
+            "openai",
+            "gpt-6.2-sol",
+            10,
+            {},
+        ),
+    ]
+    for bad in sentinels:
+        with pytest.raises(ValueError, match="pixel payload") as exc_info:
+            store.record(req, bad)
+        # Diagnostic must remain payload-free.
+        assert "SENTINEL" not in str(exc_info.value)
+        assert not (tmp_path / "cassettes/pixel_guard.json").exists()
+        assert not (tmp_path / "manifest.json").exists()
+
+    # Ordinary clinical text round-trips cleanly.
+    ok = LLMResponse("Reviewed series 2, candidate C04 ready for radiologist confirmation.", [], "openai", "gpt-6.2-sol", 15, {})
+    store.record(req, ok)
+    assert store.replay(req).text == ok.text
