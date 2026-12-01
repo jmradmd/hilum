@@ -188,12 +188,7 @@ class Chart:
             links = [link["url"] for link in page.get("link", []) if link["relation"] == "next"]
             require(len(links) <= 1, "Ambiguous FHIR pagination")
             require(not links or isinstance(links[0], str) and links[0], "Empty next page")
-            url = urljoin(str(reply.url), links[0]) if links else None
-            if url:
-                parsed, base = urlsplit(url), urlsplit(self.base)
-                in_fhir_path = parsed.path == base.path.rstrip("/") or parsed.path.startswith(base.path)
-                require((parsed.scheme, parsed.netloc) == (base.scheme, base.netloc)
-                        and in_fhir_path and not parsed.fragment, "Untrusted FHIR page")
+            url = _resolve_next_fhir_url(self.base, str(reply.url), page, links[0], kind) if links else None
             params = None
         require(total is None or len(rows) == total, "Incomplete FHIR search")
         return rows

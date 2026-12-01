@@ -6,6 +6,8 @@ import time
 from datetime import UTC, date, datetime
 from uuid import uuid4
 
+import httpx
+
 from hilum.agents.runner import AgentRunner, DETERMINISTIC_FALLBACK, ToolRegistry
 from hilum.llm import (AgentTurnContext, ChaosOfflineError, EgressDeniedError, LLMProviderError,
                        LLMRequest, LLMTimeoutError, Message, ReplayMissError, ToolCall, ToolSpec)
@@ -184,6 +186,10 @@ class _TurnRouter:
         reply = await self._router.complete(request)
         ms = int(reply.latency_ms or round((time.monotonic() - t0) * 1000))
         self._owner.llm_latency_ms += max(0, ms)
+        if getattr(reply, "model", None):
+            self._owner.served_model = reply.model
+        if getattr(reply, "provider", None):
+            self._owner.served_provider = reply.provider
         if getattr(reply, "from_replay", False):
             self._owner.from_replay = True
         return reply
@@ -201,6 +207,8 @@ class Ask:
         self.facts = None
         self.peer_result = None
         self.llm_latency_ms = 0
+        self.served_model = ""
+        self.served_provider = ""
         self.from_replay = False
 
     async def chart_tool(self, args):
@@ -302,6 +310,8 @@ class Ask:
                                   and r.message_id is None and r.status != "REFUSED"]
         if self.from_replay:
             draft.runtime = "replay"
+        if self.llm_latency_ms and not getattr(draft, "llm_latency_ms", 0):
+            draft.llm_latency_ms = self.llm_latency_ms
         if degraded:
             text = DETERMINISTIC_FALLBACK + "\n" + text
         draft.body = dict(text=text, answered_by="agent_proposed")
@@ -321,8 +331,12 @@ class Ask:
         protocol = protocol_key(peer)
         text = peer["body"]["summary" if peer["type"] == "proposal" else "text"]
         draft = draft_for("answer", dict(text=text, answered_by="agent_proposed"), self.trigger)
+        if self.served_model and self.served_model not in {"deterministic", "unit", "test"}:
+            draft.model = self.served_model
+            draft.provider = self.served_provider or draft.provider
         if self.from_replay:
             draft.runtime = "replay"
+        draft.llm_latency_ms = self.llm_latency_ms or peer_ms
         draft.cited_fhir_refs, draft.cited_imaging_refs = result["fhir_refs"], result["imaging_refs"]
         draft.peer_answer_envelope = None if protocol else peer
         refs = [*draft.cited_fhir_refs, *draft.cited_imaging_refs]
@@ -555,11 +569,34 @@ def _format_record_matches(claims: list[dict]) -> list[dict]:
     return matches
 
 
+_TR_IDEMPOTENCY_RE = re.compile(r"^tr:[0-9a-f]{32}:.{16}$")
+_PROVIDER_ROLES = {"ordering_provider", "covering_provider", "provider"}
+
+
+def _remember_a2a_question(service, message_id: str) -> None:
+    service._seen_a2a_questions[message_id] = None
+    while len(service._seen_a2a_questions) > 4096:
+        service._seen_a2a_questions.popitem(last=False)
+
+
+async def _verify_patient_accession(chart: Chart, accession: str, studies: list[dict] | None = None) -> None:
+    if studies is not None and any(accession in st.get("accessions", ()) for st in studies):
+        return
+    for kind in ("ImagingStudy", "ServiceRequest"):
+        for res in await chart.patient_resources(kind):
+            if accession in study_accessions(res) or any(
+                ident.get("value") == accession for ident in res.get("identifier", []) if isinstance(ident, dict)
+            ):
+                return
+    raise ProviderError(403, "NOT_PERMITTED", "Accession does not belong to requested patient")
+
+
 async def _verify_radiologist_question(service, question_envelope: dict, question: str) -> None:
     try:
         validator().validate(question_envelope)
         sender = question_envelope.get("sender") or {}
         rad_kid = (question_envelope.get("signature") or {}).get("kid", "")
+        idem = str(question_envelope.get("idempotency_key") or "")
         require(
             question_envelope.get("type") == "question"
             and sender.get("role") == "radiologist"
@@ -567,7 +604,8 @@ async def _verify_radiologist_question(service, question_envelope: dict, questio
             and (question_envelope.get("visibility") or {}).get("scope") == "clinical_only"
             and (question_envelope.get("body") or {}).get("text") == question
             and bool(rad_kid)
-            and rad_kid not in {"hilum-relay", service.gate.kid},
+            and rad_kid not in {"hilum-relay", service.gate.kid}
+            and bool(_TR_IDEMPOTENCY_RE.fullmatch(idem)),
             "Invalid radiologist question envelope",
         )
         await service.register()
@@ -575,20 +613,16 @@ async def _verify_radiologist_question(service, question_envelope: dict, questio
             agents = (await relay.list_agents())["agents"]
             jwks = (await relay.get_jwks())["keys"]
         by_kid = [a for a in agents if a.get("kid") == rad_kid]
-        if by_kid:
-            peer = by_kid[0]
-            require(
-                peer.get("role") == "radiologist"
-                and peer.get("actor_type") == "agent"
-                and peer.get("participant_id") == sender.get("participant_id"),
-                "Peer directory role mismatch",
-            )
-            rad_jwk = peer["public_jwk"]
-            require(any(k == rad_jwk for k in jwks), "Radiologist JWK missing from relay JWKS")
-        else:
-            matches = [k for k in jwks if k.get("kid") == rad_kid and "d" not in k]
-            require(len(matches) == 1, "Unregistered radiologist signing key")
-            rad_jwk = matches[0]
+        require(len(by_kid) == 1, "Unregistered radiologist signing key")
+        peer = by_kid[0]
+        require(
+            peer.get("role") == "radiologist"
+            and peer.get("actor_type") == "agent"
+            and peer.get("participant_id") == sender.get("participant_id"),
+            "Peer directory role mismatch",
+        )
+        rad_jwk = peer["public_jwk"]
+        require(any(k == rad_jwk for k in jwks), "Radiologist JWK missing from relay JWKS")
         verify_envelope_or_raise(question_envelope, rad_jwk)
     except ProviderError:
         raise
@@ -598,13 +632,41 @@ async def _verify_radiologist_question(service, question_envelope: dict, questio
 
 async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, accession: str | None, question: str) -> dict:
     await _verify_radiologist_question(service, question_envelope, question)
+    thread_id = question_envelope["thread_id"]
+    trigger_id = question_envelope["message_id"]
+    if trigger_id in service._seen_a2a_questions:
+        raise ProviderError(403, "NOT_PERMITTED", "Replayed radiologist question envelope")
     context_refs = citation_lists(question_envelope["body"])["fhir_refs"]
     if any(r.startswith("Patient/") and r.partition("/_history/")[0] != patient_ref for r in context_refs):
         raise ProviderError(403, "NOT_PERMITTED", "Signed patient context does not match request")
-    thread_id = question_envelope["thread_id"]
-    trigger_id = question_envelope["message_id"]
-    turn = await service.scoped_turn(None, {"thread_id": thread_id, "patient_ref": patient_ref},
-                                     request_variant=variant_label(question_envelope["body"]))
+    req_variant = variant_label(question_envelope["body"])
+    async with service.session(await service.service_token()) as relay:
+        try:
+            relay_thread = await relay.get_thread(thread_id)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                relay_thread = None
+            elif exc.response.status_code in {401, 403}:
+                raise ProviderError(403, "NOT_PERMITTED", "Provider is not permitted on thread") from exc
+            else:
+                raise
+        if relay_thread is not None:
+            if relay_thread.get("patient_ref") != patient_ref:
+                raise ProviderError(403, "NOT_PERMITTED", "Thread patient does not match request")
+            if not any(p.get("role") in _PROVIDER_ROLES for p in relay_thread.get("participants", [])):
+                raise ProviderError(403, "NOT_PERMITTED", "Provider role is not on thread")
+            if accession and relay_thread.get("accession") and relay_thread["accession"] != accession:
+                raise ProviderError(403, "NOT_PERMITTED", "Thread accession does not match request")
+            committed = [entry["envelope"] for entry in (await relay.list_messages(thread_id))["messages"]]
+            matching = [m for m in committed if m.get("message_id") == trigger_id]
+            if matching and any(m.get("signature") != question_envelope.get("signature") for m in matching):
+                raise ProviderError(403, "NOT_PERMITTED", "Question envelope does not match thread record")
+            turn = await service.scoped_turn(relay, relay_thread, request_variant=req_variant)
+        else:
+            if not accession and not any(r.startswith(("Patient/", "ImagingStudy/")) for r in context_refs):
+                raise ProviderError(403, "NOT_PERMITTED", "Thread not found on relay")
+            turn = await service.scoped_turn(None, {"thread_id": thread_id, "patient_ref": patient_ref},
+                                             request_variant=req_variant)
     chart: Chart = turn.chart
     token = current_turn.set(turn)
     try:
@@ -619,7 +681,7 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
                     raise ProviderError(403, "NOT_PERMITTED", "Signed study context does not match request")
         kind = classify(question)
         is_broad = kind == "chart" and bool(_BROAD_HISTORY_RE.search(question))
-        selected, cited_refs, study_date, det_text = [], [patient_ref], None, ""
+        selected, cited_refs, study_date, det_text, studies = [], [patient_ref], None, "", None
         if kind != "general":
             claims = [
                 c for c in await chart.claims(include_absence=False)
@@ -628,6 +690,8 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
                          and "Subsequent study:" in c.get("text", ""))
             ]
             studies = [c["fields"] for c in claims if c["template"] == "imaging_study_recorded"]
+            if accession:
+                await _verify_patient_accession(chart, accession, studies=studies)
             study_date = next((_iso_date(st["date"]) for st in studies if not accession or accession in st["accessions"]), None)
             preset = patient_ref == "Patient/syn-patient-casea" and question == COPY["judge_presets"]["Medication"]
             selected, cited_refs = _chart_evidence(claims, question, kind, broad=is_broad, preset=preset)
@@ -638,6 +702,8 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
             det_text = _deterministic_a2a_summary(patient, selected, study_date, is_broad)
             if kind == "decision":
                 det_text = COPY["treatment_deferral"] + " " + det_text
+        elif accession:
+            await _verify_patient_accession(chart, accession)
         record_matches = _format_record_matches(selected)
         offline = await service.traces.is_chaos_offline()
         addressed_protocol = accession == "SYN-ACC-C001" and any(
@@ -728,6 +794,7 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
         draft = draft_for("answer", {"text": final_text, "answered_by": "agent_proposed"}, trigger_id)
         draft.runtime = runtime_name
         draft.model, draft.provider = model_name, provider_name
+        draft.llm_latency_ms = trace_ms
         draft.cited_fhir_refs = list(cited_refs)
         draft.trace_hashes = [receipt.tool_result_sha256]
 
@@ -743,6 +810,7 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
             final_text = det_text
             fallback_draft = draft_for("answer", {"text": final_text, "answered_by": "agent_proposed"}, trigger_id)
             fallback_draft.model, fallback_draft.provider = "deterministic", "hilum"
+            fallback_draft.llm_latency_ms = trace_ms
             fallback_draft.cited_fhir_refs = list(cited_refs)
             fallback_draft.trace_hashes = [receipt.tool_result_sha256]
             gate_res = await service.gate.verify_and_sign(
@@ -752,6 +820,7 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
         if not gate_res.unlocked and (offline or await service.traces.is_chaos_offline()):
             for ref in cited_refs:
                 await chart.read(ref)
+            _remember_a2a_question(service, trigger_id)
             return dict(
                 answer_envelope=None,
                 answer="\n".join(filter(None, (DETERMINISTIC_FALLBACK, det_text))),
@@ -766,6 +835,7 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
         if not gate_res.unlocked or not gate_res.signed_envelope:
             raise ProviderError(503, "GROUNDING_REFUSED", "Unable to verify cited chart evidence")
 
+        _remember_a2a_question(service, trigger_id)
         return dict(
             answer_envelope=gate_res.signed_envelope,
             answer=final_text,
@@ -774,6 +844,7 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
             record_matches=record_matches,
             grounding_gate="UNLOCKED",
             chaos_offline=False,
+            badge=COPY["replay_badge"] if (llm_prose and from_replay) else None,
             provider_kid=service.gate.kid,
         )
     finally:

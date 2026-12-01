@@ -257,6 +257,7 @@ async def coordinate(turn, action, *, message=None, topic="adrenal", key=None, m
         draft = draft_for(kind, body, trigger)
         draft.model, draft.provider = reply.model, reply.provider
         draft.runtime = "replay" if getattr(reply, "from_replay", False) or turn.service.router.mode == "replay" else "native"
+        draft.llm_latency_ms = max(0, int(getattr(reply, "latency_ms", 0) or elapsed_ms or 0))
         prior = await turn.service.traces.list_for_thread(turn.id)
         draft.trace_hashes = [r.tool_result_sha256 for r in prior if r.in_reply_to == trigger
                               and r.role == SENDER["role"] and r.message_id is None and r.status != "REFUSED"]

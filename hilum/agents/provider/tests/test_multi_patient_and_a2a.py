@@ -580,3 +580,237 @@ async def test_chaos_toggle_during_a2a_generation_returns_unsigned_verified_fact
     data = result.json()
     assert data["chaos_offline"] and data["answer_envelope"] is None and data["grounding_gate"] == "REFUSED"
     assert "1.1 mg/dL" in data["answer"] and "Unpublished" not in data["answer"]
+
+
+async def test_b4_07_a2a_enforces_directory_tr_binding_thread_participant_patient_accession_and_replay(world):
+    from hilum.sdk.py import sign_envelope
+
+    q_text = "What's the clinical history?"
+    # 1. Positive on real relay thread
+    real_env = await _sign_rad_question(world.rad, q_text, thread_id=world.thread["thread_id"])
+    ok_res = await world.client.post(
+        "/pr/v1/a2a/chart-qa",
+        json={
+            "question_envelope": real_env,
+            "patient_ref": "Patient/syn-patient-casea",
+            "accession": "SYN-ACC-A001",
+            "question": q_text,
+        },
+    )
+    assert ok_res.status_code == 200, ok_res.text
+
+    # 2. Replay of already-answered question_envelope fails closed with 403
+    replay_res = await world.client.post(
+        "/pr/v1/a2a/chart-qa",
+        json={
+            "question_envelope": real_env,
+            "patient_ref": "Patient/syn-patient-casea",
+            "accession": "SYN-ACC-A001",
+            "question": q_text,
+        },
+    )
+    assert replay_res.status_code == 403
+
+    # 3. Foreign patient_ref against existing Case A thread fails closed with 403
+    foreign_env = await _sign_rad_question(world.rad, q_text, thread_id=world.thread["thread_id"])
+    foreign_res = await world.client.post(
+        "/pr/v1/a2a/chart-qa",
+        json={
+            "question_envelope": foreign_env,
+            "patient_ref": "Patient/syn-patient-caseb",
+            "accession": "SYN-ACC-B001",
+            "question": q_text,
+        },
+    )
+    assert foreign_res.status_code == 403
+
+    # 4. Existing thread missing provider/covering participant fails closed with 403
+    saved_participants = list(world.thread["participants"])
+    try:
+        world.thread["participants"] = [RAD]
+        no_prov_env = await _sign_rad_question(world.rad, q_text, thread_id=world.thread["thread_id"])
+        no_prov_res = await world.client.post(
+            "/pr/v1/a2a/chart-qa",
+            json={
+                "question_envelope": no_prov_env,
+                "patient_ref": "Patient/syn-patient-casea",
+                "accession": "SYN-ACC-A001",
+                "question": q_text,
+            },
+        )
+        assert no_prov_res.status_code == 403
+    finally:
+        world.thread["participants"] = saved_participants
+
+    # 5. Unknown random thread_id without accession (and empty signed context) fails closed with 403
+    rand_no_acc = await _sign_rad_question(world.rad, q_text)
+    no_acc_res = await world.client.post(
+        "/pr/v1/a2a/chart-qa",
+        json={
+            "question_envelope": rand_no_acc,
+            "patient_ref": "Patient/syn-patient-caseb",
+            "accession": None,
+            "question": q_text,
+        },
+    )
+    assert no_acc_res.status_code == 403
+
+    # 6. Unknown random thread_id with accession belonging to another patient fails closed with 403
+    rand_bad_acc = await _sign_rad_question(world.rad, q_text)
+    bad_acc_res = await world.client.post(
+        "/pr/v1/a2a/chart-qa",
+        json={
+            "question_envelope": rand_bad_acc,
+            "patient_ref": "Patient/syn-patient-caseb",
+            "accession": "SYN-ACC-A001",
+            "question": q_text,
+        },
+    )
+    assert bad_acc_res.status_code == 403
+
+    # 7. JWKS-only unlisted key (absent from /v1/directory/agents) fails closed with 403
+    unlisted = Ed25519KeyPair.generate("jwks-only-non-dir-key")
+    unlisted_env = await _sign_rad_question(unlisted, q_text, thread_id=world.thread["thread_id"])
+    orig_relay = world.relay
+
+    import httpx
+
+    async def jwks_only_relay(req):
+        if req.url.path == "/v1/jwks":
+            return httpx.Response(
+                200,
+                json={"keys": [world.issuer.public_jwk(), world.rad.public_jwk(), unlisted.public_jwk(), world.service.public_key]},
+            )
+        return await orig_relay(req)
+
+    world.service.transport = httpx.MockTransport(jwks_only_relay)
+    try:
+        jwks_res = await world.client.post(
+            "/pr/v1/a2a/chart-qa",
+            json={
+                "question_envelope": unlisted_env,
+                "patient_ref": "Patient/syn-patient-casea",
+                "accession": "SYN-ACC-A001",
+                "question": q_text,
+            },
+        )
+        assert jwks_res.status_code == 403
+    finally:
+        world.service.transport = httpx.MockTransport(orig_relay)
+
+    # 8. Valid directory radiologist key with non-tr: idempotency_key fails closed with 403
+    non_tr_raw = dict(await _sign_rad_question(world.rad, q_text, thread_id=world.thread["thread_id"]))
+    non_tr_raw.pop("signature", None)
+    non_tr_raw["idempotency_key"] = "not-a-tr-receipt-key"
+    non_tr_env = sign_envelope(non_tr_raw, world.rad)
+    non_tr_res = await world.client.post(
+        "/pr/v1/a2a/chart-qa",
+        json={
+            "question_envelope": non_tr_env,
+            "patient_ref": "Patient/syn-patient-casea",
+            "accession": "SYN-ACC-A001",
+            "question": q_text,
+        },
+    )
+    assert non_tr_res.status_code == 403
+
+
+async def test_b4_07_inbox_single_pg_batch_summaries_and_docker_fhir_search_pagination(world, monkeypatch):
+    import httpx
+    import psycopg
+    from hilum.agents.provider.chart import Chart
+
+    # 1. Verify /pr/v1/inbox uses a single Postgres connection across N open threads
+    tids = [str(uuid4()) for _ in range(4)]
+    threads = [dict(world.thread, thread_id=t) for t in tids]
+    connect_calls = 0
+
+    class FakeCursor:
+        def __init__(self, rows):
+            self._rows = rows
+
+        async def fetchall(self):
+            return list(self._rows)
+
+        async def fetchone(self):
+            return self._rows[0] if self._rows else None
+
+    class FakeConn:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def execute(self, sql, params=()):
+            if "open_gates" in sql:
+                return FakeCursor([
+                    {"thread_id": tids[0], "gate_type": "finding_ack", "target_id": tids[0], "subject_hash": None, "category": 2},
+                ])
+            if "escalation_timers" in sql:
+                return FakeCursor([
+                    {"thread_id": tids[1], "category": 2, "timer_kind": "ack", "level": 0, "due_at": "2026-11-17T15:00:00Z", "status": "ACTIVE"},
+                ])
+            return FakeCursor([])
+
+    async def fake_connect(*args, **kwargs):
+        nonlocal connect_calls
+        connect_calls += 1
+        return FakeConn()
+
+    orig_relay = world.relay
+
+    async def multi_thread_relay(req):
+        if req.method == "GET" and req.url.path == "/v1/threads":
+            return httpx.Response(200, json={"threads": threads})
+        return await orig_relay(req)
+
+    monkeypatch.setattr(psycopg.AsyncConnection, "connect", fake_connect)
+    world.service.db_url = "postgresql://mock/hilum"
+    world.service.transport = httpx.MockTransport(multi_thread_relay)
+    try:
+        inbox_res = await world.client.get("/pr/v1/inbox")
+        assert inbox_res.status_code == 200, inbox_res.text
+        assert connect_calls == 1
+        out_threads = inbox_res.json()["threads"]
+        assert len(out_threads) == 4
+        assert len(out_threads[0]["open_gates"]) == 1
+        assert out_threads[1]["active_timer"]["timer_kind"] == "ack"
+        assert out_threads[2]["open_gates"] == [] and out_threads[2]["active_timer"] is None
+    finally:
+        world.service.db_url = None
+        world.service.transport = httpx.MockTransport(orig_relay)
+
+    # 2. Verify Chart.search() handles Docker HAPI host.docker.internal -> localhost _getpages next link
+    med1 = deepcopy(world.resources["MedicationRequest/syn-medreq-enoxaparin"])
+    med1.update(id="syn-medreq-page1", status="active")
+    med2 = deepcopy(med1)
+    med2.update(id="syn-medreq-page2", status="on-hold")
+
+    def paged_fhir(req: httpx.Request) -> httpx.Response:
+        if "_getpages" in str(req.url):
+            return httpx.Response(200, json={
+                "resourceType": "Bundle",
+                "type": "searchset",
+                "total": 2,
+                "link": [{"relation": "self", "url": "http://localhost:8888/fhir?_getpages=abc&page=2"}],
+                "entry": [{"resource": med2}],
+            })
+        if req.url.path == "/fhir/MedicationRequest":
+            return httpx.Response(200, json={
+                "resourceType": "Bundle",
+                "type": "searchset",
+                "total": 2,
+                "link": [
+                    {"relation": "self", "url": "http://localhost:8888/fhir/MedicationRequest?patient=syn-patient-casea"},
+                    {"relation": "next", "url": "http://localhost:8888/fhir?_getpages=abc&page=2"},
+                ],
+                "entry": [{"resource": med1}],
+            })
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(paged_fhir)) as hc:
+        chart = Chart(hc, "http://host.docker.internal:8888/fhir", "Patient/syn-patient-casea", False, {})
+        rows = await chart.search("MedicationRequest", "active,on-hold")
+        assert [r["id"] for r in rows] == ["syn-medreq-page1", "syn-medreq-page2"]
+

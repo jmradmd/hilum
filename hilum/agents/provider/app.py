@@ -186,17 +186,7 @@ async def handle_event(service, relay, thread, message):
         log.warning("Provider trigger %s rejected upstream (%d)", message["message_id"], exc.response.status_code)
 
 
-async def summaries(service, thread):
-    gates = thread["open_gates"]
-    timer = thread.get("active_timer")
-    if service.db_url:
-        async with await psycopg.AsyncConnection.connect(service.db_url, row_factory=dict_row) as conn:
-            cur = await conn.execute("""SELECT gate_type,target_id,subject_hash,category FROM open_gates
-                WHERE thread_id=%s AND status='OPEN' ORDER BY created_at,gate_id""", (thread["thread_id"],))
-            gates = await cur.fetchall()
-            cur = await conn.execute("""SELECT category,timer_kind,level,due_at,status FROM escalation_timers
-                WHERE thread_id=%s AND status='ACTIVE' ORDER BY due_at LIMIT 1""", (thread["thread_id"],))
-            timer = await cur.fetchone()
+def _summary_from_rows(thread, gates, timer):
     waiting = thread["state"] == "CREATED" and all(
         g["gate_type"] == "finding_ack" and g["target_id"] == thread["thread_id"] for g in gates)
     state = 2
@@ -206,6 +196,47 @@ async def summaries(service, thread):
         state = 1
     return dict(open_gates=gates, progressive_state=state, active_timer=timer,
                 urgency={"category": thread["category"], "due_at": timer["due_at"] if timer else None})
+
+
+async def batch_summaries(service, threads):
+    if not threads:
+        return []
+    gates_by_tid = {str(t["thread_id"]): list(t.get("open_gates") or []) for t in threads}
+    timer_by_tid = {str(t["thread_id"]): t.get("active_timer") for t in threads}
+    if service.db_url:
+        tids = [UUID(str(t["thread_id"])) for t in threads]
+        gates_by_tid = {str(t["thread_id"]): [] for t in threads}
+        timer_by_tid = {str(t["thread_id"]): None for t in threads}
+        async with await psycopg.AsyncConnection.connect(service.db_url, row_factory=dict_row) as conn:
+            cur = await conn.execute(
+                """SELECT thread_id, gate_type, target_id, subject_hash, category FROM open_gates
+                   WHERE thread_id = ANY(%s::uuid[]) AND status='OPEN'
+                   ORDER BY created_at, gate_id""",
+                (tids,),
+            )
+            for row in await cur.fetchall():
+                tid = str(row["thread_id"])
+                if tid in gates_by_tid:
+                    gates_by_tid[tid].append({k: v for k, v in row.items() if k != "thread_id"})
+            cur = await conn.execute(
+                """SELECT DISTINCT ON (thread_id) thread_id, category, timer_kind, level, due_at, status
+                   FROM escalation_timers
+                   WHERE thread_id = ANY(%s::uuid[]) AND status='ACTIVE'
+                   ORDER BY thread_id, due_at""",
+                (tids,),
+            )
+            for row in await cur.fetchall():
+                tid = str(row["thread_id"])
+                if tid in timer_by_tid:
+                    timer_by_tid[tid] = {k: v for k, v in row.items() if k != "thread_id"}
+    return [
+        _summary_from_rows(t, gates_by_tid[str(t["thread_id"])], timer_by_tid[str(t["thread_id"])])
+        for t in threads
+    ]
+
+
+async def summaries(service, thread):
+    return (await batch_summaries(service, [thread]))[0]
 
 
 def create_app(*, service=None):
@@ -271,7 +302,7 @@ def create_app(*, service=None):
             by_patient.setdefault(thread["patient_ref"], thread)
         patients_loaded, metas = await asyncio.gather(
             asyncio.gather(*(service.turn(relay, t).chart.open() for t in by_patient.values())),
-            asyncio.gather(*(summaries(service, t) for t in matched)),
+            batch_summaries(service, matched),
         )
         patients_by_ref = dict(zip(by_patient, patients_loaded, strict=True))
         threads = [
