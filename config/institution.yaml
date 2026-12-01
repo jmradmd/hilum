@@ -41,9 +41,40 @@ patient_phone:
     screen_all_inputs: true
     require_ack_for_every_symptom_report: true
     retain_review_timer_after_negative_confirmation: true
+direct_patient_contact_policy:
+  acute_outpatient_symptom_check_allowed: true
+  acute_ed_inpatient_clinical_only: true
+  first_time_malignancy:
+    require_clinician_outreach_first: true
+    hold_portal_release_until_clinician_contact: true
+    escalation_milestones: ["+3h", "+6h", "+24h"]
+proxy_contact_policy:
+  allow_consented_related_person: true
+  fhir_sources: ["RelatedPerson", "Patient.contact"]
+  discloses_diagnosis: false
+incidental_followup_presets:
+  default_preset: ACR
+  presets:
+    ACR:
+      label: ACR Actionable Findings Default
+      awareness_target: PT48H
+      radiology_responsibility_ends_at: verified_referrer_receipt
+      track_scheduling_readiness: true
+    NY:
+      label: New York Direct Notification Preset
+      awareness_target: PT48H
+      radiology_responsibility_ends_at: referrer_and_patient_letter_queued
+      track_scheduling_readiness: true
+    TX:
+      label: Texas Referrer-Led Follow-Up Preset
+      awareness_target: PT48H
+      radiology_responsibility_ends_at: verified_referrer_receipt
+      track_scheduling_readiness: true
 viewer:
   ct_window_units: HU
   ct_window_fields: [width, center]
+  # For Orthanc WADO-RS, send ct_windows [width, center] as window=center,width,linear.
+  orthanc_wado_window_tuple_order: [center, width, "linear"]
   ct_windows:
     liver: [150, 60]
     lung: [1500, -600]

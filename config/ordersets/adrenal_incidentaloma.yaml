@@ -27,3 +27,45 @@ orders:
   code: 1763-2
   status: draft
   intent: proposal
+protocol_choices:
+- order_key: adrenal_mri_chemical_shift
+  display: MR abdomen without IV contrast, chemical-shift adrenal protocol
+  resource_type: ServiceRequest
+  system: http://loinc.org
+  code: "30668-8"
+  status: draft
+  intent: proposal
+  interval: P6M
+  cautions:
+  - Mild claustrophobia on chart; patient tolerated 2024 abdominal MRI with mild oral anxiolytic prep (consider open-bore scanner).
+  - Noncontrast chemical-shift protocol avoids iodinated contrast (iohexol allergy) and preserves renal safety (eGFR 54).
+- order_key: adrenal_ct_12m_noncontrast  # gitleaks:allow public protocol identifier, not a credential
+  display: CT abdomen without IV contrast, 12-month adrenal follow-up
+  resource_type: ServiceRequest
+  system: http://loinc.org
+  code: "36953-8"
+  status: draft
+  intent: proposal
+  interval: P12M
+  cautions:
+  - Noncontrast protocol avoids iohexol contrast allergy.
+- order_key: adrenal_ct_washout
+  display: CT abdomen without and with IV contrast, adrenal washout protocol
+  resource_type: ServiceRequest
+  system: http://loinc.org
+  code: "36950-4"
+  status: draft
+  intent: proposal
+  interval: P6M
+  cautions:
+  - Active iodinated contrast allergy (iohexol) and CKD stage 3a (eGFR 54); requires steroid/antihistamine premedication review if selected over noncontrast MRI.
+- order_key: pancreatic_cyst_mrcp_6m  # gitleaks:allow public protocol identifier, not a credential
+  display: MRCP abdomen without IV contrast, 6-month pancreatic cyst follow-up
+  resource_type: ServiceRequest
+  system: http://loinc.org
+  code: "58740-2"
+  status: draft
+  intent: proposal
+  interval: P6M
+  cautions:
+  - Maternal endocrine/pancreatic family history noted; mild claustrophobia previously tolerated 2024 MRI with oral anxiolytic prep.
