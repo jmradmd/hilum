@@ -83,7 +83,7 @@ interface Props {
   onCollapse: () => void;
   onDock: () => void;
   policy: PolicyPreset;
-  onPolicy: (preset: PolicyPreset) => void;
+  onPolicy?: (preset: PolicyPreset) => void;
   onStats: (stats: WireStats) => void;
   onStatus: (text: string, error?: boolean) => void;
   demoMode?: string;
@@ -415,7 +415,7 @@ function WireFeed({
   async function submitNote(e: FormEvent) {
     e.preventDefault();
     const text = note.trim();
-    if (!text) return;
+    if (!text || closed) return;
     await run("note", async () => {
       const asRad = sender === "rad";
       const auth = asRad ? await tokenFor("rad") : token;
@@ -482,9 +482,10 @@ function WireFeed({
               key={p.message_id}
               proposal={p}
               busy={Boolean(busy)}
+              disabled={closed}
               onChoose={choose(p)}
               policy={policy}
-              onPolicy={onPolicy}
+              onPolicy={closed ? undefined : onPolicy}
               followUp={followUp(p)}
             />
           ))}
@@ -531,10 +532,11 @@ function WireFeed({
                   proposal={m}
                   answer={answerTo(events, m)}
                   busy={Boolean(busy)}
+                  disabled={closed}
                   held={mode === "reading" && bufferable(m) && !answerTo(events, m)}
                   onChoose={choose(m)}
                   policy={policy}
-                  onPolicy={onPolicy}
+                  onPolicy={closed ? undefined : onPolicy}
                   followUp={followUp(m)}
                 />
               ) : (
@@ -580,9 +582,10 @@ function WireFeed({
           placeholder="Add context or redirect..."
           value={note}
           maxLength={2000}
+          disabled={closed}
           onChange={(e) => setNote(e.target.value)}
         />
-        <button type="submit" className="wire-send" disabled={!note.trim() || Boolean(busy)}>
+        <button type="submit" className="wire-send" disabled={closed || !note.trim() || Boolean(busy)}>
           Send
         </button>
       </form>

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { reason } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { reason, RequestFailure } from "./api";
 import { timeWarp, warpHistory, type OutcomeHint, type WarpMilestone } from "./wire";
 
 const MILESTONES: readonly { id: WarpMilestone; label: string }[] = [
@@ -14,7 +14,7 @@ const MILESTONES: readonly { id: WarpMilestone; label: string }[] = [
 // Scenario 3B referrer responses. Each advances simulated time and tells the agents which outcome to play.
 export const REFERRER_OUTCOMES: readonly { id: OutcomeHint; label: string; milestone: WarpMilestone }[] = [
   { id: "aware_no_call", label: "3h: Aware, No Call Needed", milestone: "+3h" },
-  { id: "available_now", label: "Available Now (555-0198)", milestone: "+10m" },
+  { id: "available_now", label: "Available Now (555-0198)", milestone: "+3h" },
   { id: "callback_window", label: "Callback 1-3 PM", milestone: "+3h" },
 ];
 
@@ -33,8 +33,11 @@ export function TimeWarpBar({
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<OutcomeHint>();
   const [available, setAvailable] = useState(true);
+  const activeThread = useRef(threadId);
+  activeThread.current = threadId;
 
   useEffect(() => {
+    setAvailable(true);
     setElapsed("");
     setOutcome(undefined);
     if (!threadId) return;
@@ -45,8 +48,11 @@ export function TimeWarpBar({
         const last = res.milestones?.at(-1);
         if (!ctl.signal.aborted && last) setElapsed(last.simulated_elapsed_label);
       } catch (e) {
-        if (!ctl.signal.aborted && /\b404\b/.test(reason(e))) setAvailable(false);
-        else if (!ctl.signal.aborted) setElapsed("");
+        if (!ctl.signal.aborted && ((e instanceof RequestFailure && e.status === 404) || /\b404\b/.test(reason(e)))) {
+          setAvailable(false);
+        } else if (!ctl.signal.aborted) {
+          setElapsed("");
+        }
       }
     })();
     return () => ctl.abort();
@@ -56,15 +62,17 @@ export function TimeWarpBar({
   if (!available) return null;
 
   async function warp(milestone: WarpMilestone, hint?: OutcomeHint) {
-    if (busy || !threadId) return;
+    const startedThread = threadId;
+    if (busy || !startedThread) return;
     setBusy(true);
     try {
-      const res = await timeWarp(await getToken(), threadId, milestone, hint);
+      const res = await timeWarp(await getToken(), startedThread, milestone, hint);
+      if (activeThread.current !== startedThread) return;
       setElapsed(res.simulated_elapsed_label);
       if (hint) setOutcome(hint);
       onStatus(`Simulated ${res.simulated_elapsed_label}`);
     } catch (e) {
-      onStatus("Time warp unavailable: " + reason(e), true);
+      if (activeThread.current === startedThread) onStatus("Time warp unavailable: " + reason(e), true);
     } finally {
       setBusy(false);
     }

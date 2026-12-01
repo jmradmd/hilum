@@ -20,6 +20,7 @@ const { JUDGE_PRESETS } = await import("../../shared/index.ts");
 const { canReceive, config, createHero, heroAccession, personas, RequestFailure } = await import("../src/api.ts");
 const { approveDisclosure, disclosureRequest, eligibleDraft, instructionSubject, sendInstruction, signOrder } =
   await import("../src/approvals.ts");
+const { referenceLabel } = await import("../src/evidence.ts");
 const { quickPrompts } = await import("../src/Questions.tsx");
 const { receiptGate } = await import("../src/receiptGate.ts");
 hooks.deregister();
@@ -600,8 +601,8 @@ test("Seed #1: approveDisclosure verifies subject_hash, rejects tampered subject
     sender: { role: "radiologist", actor_type: "human", participant_id: "demo-radiologist" },
     body: { text: summary, context_items: [{ label: "to:ordering_provider", fhir_refs: sourceRefs }] },
   };
-  assert.equal(disclosureRequest([reqMsg, companion], gate, { "disc-req-cv": false }), undefined);
-  assert.deepEqual(disclosureRequest([reqMsg, companion], gate, { "disc-req-cv": true }), {
+  assert.equal(disclosureRequest([reqMsg, companion], gate, { "disc-req-cv": false, "disc-q-cv": true }), undefined);
+  assert.deepEqual(disclosureRequest([reqMsg, companion], gate, { "disc-req-cv": true, "disc-q-cv": true }), {
     request: reqMsg,
     summary,
     studyUid,
@@ -659,7 +660,7 @@ test("Seed #1: CaseView renders open verified disclosure gate card and approves 
     buttons: [],
     refreshed,
     feeds: [
-      { thread: caseDThread, events: [finding, reqMsg, companion], orderHashes: {}, verified: { "cv-disc-1": true } },
+      { thread: caseDThread, events: [finding, reqMsg, companion], orderHashes: {}, verified: { "cv-disc-1": true, "cv-disc-q": true } },
       undefined,
     ],
   };
@@ -785,4 +786,84 @@ test("#209: CaseView uses initialPatient demographics for Case B header before /
   assert.doesNotMatch(html, /SYNTHETIC-CASEB/);
   assert.ok(html.includes("DOB 1965-03-24"));
   assert.ok(html.includes("MRN SYN-MRN-000002"));
+});
+
+test("B4-08a evidence.ts: referenceLabel scopes cta/tka rules to order/procedure refs with token boundaries", () => {
+  const sr = "Service" + "Request";
+  assert.equal(referenceLabel("Observation/syn-obs-c-lactate"), "Clinical measurement");
+  assert.equal(referenceLabel("Observation/syn-obs-tka-note"), "Clinical measurement");
+  assert.equal(referenceLabel(sr + "/syn-sr-octa-1"), "Requested examination");
+  assert.equal(referenceLabel("Procedure/syn-proc-outkast"), "Surgical procedure");
+  assert.equal(referenceLabel("Procedure/syn-proc-tka"), "Surgical procedure (right TKA)");
+  assert.equal(referenceLabel(sr + "/syn-sr-cta-pe"), "CTA Pulmonary Arteries order");
+});
+
+test("B4-08a approvals.ts (F-02): disclosure requires verified radiologist companion and fails closed with 409 SUBJECT_CHANGED when absent", async (t) => {
+  const studyUid = "2.25.339812623941248221255554995207735409444";
+  const summary = "Stable liver lesion matching outside oncology report.";
+  const sourceRefs = ["DiagnosticReport/syn-dr-d-outside-onc"];
+  const subjectHash = await computeSubjectHash({
+    version: 1,
+    study_instance_uid: studyUid,
+    text: summary,
+    source_refs: sourceRefs,
+  });
+  const targetId = "disclosure:" + studyUid;
+  const gate = { gate_type: "disclosure", target_id: targetId, subject_hash: subjectHash };
+  const reqMsg = {
+    message_id: "disc-req-f02",
+    thread_id: threadId,
+    type: "approval_request",
+    sender: { role: "radiologist", actor_type: "human", participant_id: "demo-radiologist" },
+    body: { gate_type: "disclosure", target_id: targetId, subject_hash: subjectHash, summary },
+  };
+  const spoofedCompanion = {
+    message_id: "disc-q-spoof",
+    thread_id: threadId,
+    type: "question",
+    sender: { role: "ordering_provider", actor_type: "human", participant_id: "demo-provider" },
+    body: { text: summary, context_items: [{ label: "to:ordering_provider", fhir_refs: ["DiagnosticReport/spoof"] }] },
+  };
+  const validCompanion = {
+    message_id: "disc-q-f02",
+    thread_id: threadId,
+    type: "question",
+    sender: { role: "radiologist", actor_type: "human", participant_id: "demo-radiologist" },
+    body: { text: summary, context_items: [{ label: "to:ordering_provider", fhir_refs: sourceRefs }] },
+  };
+  // Unverified companion or spoofed non-radiologist companion must not be trusted.
+  assert.equal(
+    disclosureRequest([reqMsg, validCompanion], gate, { "disc-req-f02": true, "disc-q-f02": false }),
+    undefined,
+  );
+  assert.equal(
+    disclosureRequest([reqMsg, spoofedCompanion], gate, { "disc-req-f02": true, "disc-q-spoof": true }),
+    undefined,
+  );
+  // Valid verified radiologist companion succeeds even when a spoofed question appears later.
+  assert.deepEqual(
+    disclosureRequest([reqMsg, validCompanion, spoofedCompanion], gate, {
+      "disc-req-f02": true,
+      "disc-q-f02": true,
+      "disc-q-spoof": true,
+    }),
+    { request: reqMsg, summary, studyUid, sourceRefs },
+  );
+  // approveDisclosure must fail closed with 409 SUBJECT_CHANGED and 0 fetches when companion refs/studyUid are absent.
+  const noFetch = t.mock.method(globalThis, "fetch", async () => {
+    throw new Error("Unexpected fetch without verified companion");
+  });
+  for (const args of [
+    [gate, summary, studyUid, undefined],
+    [gate, summary, studyUid, []],
+    [gate, summary, undefined, sourceRefs],
+  ]) {
+    await assert.rejects(approveDisclosure(token, threadId, ...args), (error) => {
+      assert.ok(error instanceof RequestFailure);
+      assert.equal(error.status, 409);
+      assert.equal(error.code, "SUBJECT_CHANGED");
+      return true;
+    });
+  }
+  assert.equal(noFetch.mock.callCount(), 0);
 });

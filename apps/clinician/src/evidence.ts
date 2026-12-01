@@ -16,8 +16,10 @@ export function referenceLabel(ref: string) {
   const [type, id = ""] = ref.split("/");
   if (clinicalLabels[type] === "Medication order" && /enoxaparin/i.test(id))
     return "Medication order (enoxaparin)";
-  if (/tka/i.test(id)) return "Surgical procedure (right TKA)";
-  if (/cta/i.test(id)) return "CTA Pulmonary Arteries order";
+  if (clinicalLabels[type] === "Surgical procedure" && /(^|[-_.])tka([-_.]|$)/i.test(id))
+    return "Surgical procedure (right TKA)";
+  if (clinicalLabels[type] === "Requested examination" && /(^|[-_.])cta([-_.]|$)/i.test(id))
+    return "CTA Pulmonary Arteries order";
   return clinicalLabels[type] ?? "Clinical record";
 }
 // Ordinary English words ("Patient", "Procedure", "Observation") stay untouched in prose.

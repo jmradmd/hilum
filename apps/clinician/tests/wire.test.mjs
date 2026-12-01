@@ -21,7 +21,9 @@ const { Snapshot } = await import("./wire-feed.mjs");
 const { computeSubjectHash } = await import("../../shared/index.ts");
 const { AgentWire } = await import("../src/AgentWire.tsx");
 const { chooseOption } = await import("../src/OptionCards.tsx");
+const { ReadbackCard } = await import("../src/ReadbackCard.tsx");
 const { StageView, trustedLocalOrigin } = await import("../src/StageView.tsx");
+const { REFERRER_OUTCOMES, TimeWarpBar } = await import("../src/TimeWarpBar.tsx");
 const { engineLabel, engineOf, laneOf, loadTraces, optionsOf } = await import("../src/wire.ts");
 hooks.deregister();
 
@@ -658,7 +660,7 @@ test("Seed #1: AgentWire renders verified disclosure gate card and posts subject
         value: {
           thread: { thread_id: threadId, category: 2, state: "DELIVERED", open_gates: [gate], participants: [] },
           messages: [reqMsg, companion],
-          verified: { "disc-req-1": true },
+          verified: { "disc-req-1": true, "disc-q-1": true },
           traces: new Map(),
           orderHashes: {},
         },
@@ -813,5 +815,206 @@ test("StageView preserves Reading Study across case switch (F13), disables Patie
     mounted?.unmount();
     globalThis.location = prevLoc;
     window.location = prevLoc;
+  }
+});
+
+test("B4-02 + B4-08a: StageView shows Replay AI in replay mode, rolls back failed choosePolicy, skips mismatched reuse, and disables closed AgentWire controls", async (t) => {
+  let policyFails = true;
+  const createdThreads = [];
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    const p = String(path);
+    if (p === "/v1/dev/login") return Response.json({ token: "stage-tok" });
+    if (p === "/v1/demo/mode") return Response.json({ mode: "replay" });
+    if (p === "/v1/demo/chaos") return Response.json({ llm_chaos_offline: false });
+    if (p.startsWith("/v1/demo/time-warp/")) return Response.json({ milestones: [] });
+    if (p.startsWith("/v1/threads?accession=SYN-ACC-C001")) {
+      // Mismatched patient_ref thread must NOT be reused!
+      return Response.json({
+        threads: [
+          {
+            thread_id: "wrong-patient-thread",
+            accession: "SYN-ACC-C001",
+            scenario_id: "followup.incidental",
+            patient_ref: "Patient/syn-patient-other",
+            category: 3,
+            state: "DELIVERED",
+            open_gates: [],
+            updated_at: "2026-12-01T02:00:00Z",
+          },
+        ],
+      });
+    }
+    if (p.startsWith("/v1/threads?accession=")) return Response.json({ threads: [] });
+    if (p === "/v1/threads" && init?.method === "POST") {
+      const body = JSON.parse(init.body);
+      createdThreads.push(body);
+      return Response.json({ ...body, state: "DELIVERED", open_gates: [], updated_at: "2026-12-01T02:01:00Z" });
+    }
+    if (p === "/v1/human/actions") return Response.json({ message_id: "act-1" });
+    if (p === "/r/v1/demo/scenario-variant") {
+      if (policyFails) return Response.json({ error: { code: "THREAD_CLOSED", message: "Closed" } }, { status: 409 });
+      return Response.json({ ok: true });
+    }
+    return Response.json({});
+  });
+
+  const schedulerProposal = {
+    message_id: "sched-1",
+    thread_id: "t-c",
+    type: "proposal",
+    sender: sender("care_navigator", "agent"),
+    body: {
+      proposal_type: "scheduling_readiness",
+      summary: "Slots ready for review.",
+      details: { prompt_kind: "scheduler_slot_preauth", option_a: "Hold Thu 9:30 AM", policy_preset: "ACR" },
+    },
+  };
+  let mounted;
+  try {
+    mounted = mount(createElement(Snapshot.Provider, { value: undefined }, createElement(StageView)));
+    await flush();
+    // B4-02: replay mode shows "Replay AI", NOT "Live AI"
+    assert.ok(mounted.button("Replay AI"), "Expected Replay AI button in replay mode");
+    assert.equal(mounted.find((n) => n.tagName === "BUTTON" && n.text.trim() === "Live AI"), undefined);
+
+    // Switch to Case C -> must create a fresh thread instead of reusing wrong-patient-thread
+    flushSync(() => Simulate.click(mounted.byTestId("stage-case-c")));
+    await flush();
+    assert.equal(createdThreads.length, 1, "Expected new thread when existing thread patient_ref differs");
+    const cid = createdThreads[0].thread_id;
+
+    // Open thread: failed choosePolicy must roll back policy preset from NY back to ACR
+    const openSnap = {
+      thread: { thread_id: cid, accession: "SYN-ACC-C001", category: 3, state: "DELIVERED", open_gates: [], participants: [] },
+      messages: [{ ...schedulerProposal, thread_id: cid }],
+      verified: {},
+      traces: new Map(),
+      orderHashes: {},
+    };
+    mounted.render(createElement(Snapshot.Provider, { value: openSnap }, createElement(StageView)));
+    await flush();
+    flushSync(() => Simulate.click(mounted.button("NY Preset")));
+    await flush();
+    assert.equal(mounted.button("ACR Default").getAttribute("aria-pressed"), "true", "Failed choosePolicy must roll back to ACR");
+    assert.equal(mounted.button("NY Preset").getAttribute("aria-pressed"), "false");
+
+    // Closed thread: scheduler OptionCard policy pills, option buttons, and interject input/Send must all be disabled
+    const closedSnap = { ...openSnap, thread: { ...openSnap.thread, state: "CLOSED" } };
+    mounted.render(createElement(Snapshot.Provider, { value: closedSnap }, createElement(StageView)));
+    await flush();
+    const schedCard = mounted.byTestId("scheduler-preauth-card");
+    const cardPolicyBtns = [...schedCard.descendants()].filter((n) => n.tagName === "BUTTON");
+    assert.equal(cardPolicyBtns.length, 3);
+    for (const btn of cardPolicyBtns) assert.equal(btn.disabled, true, `Card policy ${btn.text} must be disabled when CLOSED`);
+    const optionBtn = mounted.button("Hold Thu 9:30 AM");
+    assert.equal(optionBtn.disabled, true, "OptionCard button must be disabled when CLOSED");
+    const noteInput = mounted.find((n) => n.tagName === "INPUT" && n.getAttribute("aria-label") === "Direct note to thread");
+    assert.equal(noteInput.disabled, true, "Interject input must be disabled when CLOSED");
+    assert.equal(mounted.button("Send").disabled, true, "Interject Send button must be disabled when CLOSED");
+  } finally {
+    mounted?.unmount();
+  }
+});
+
+test("B4-08a TimeWarpBar: available_now uses +3h, guards thread switch across await, and resets available after 404", async (t) => {
+  const avail = REFERRER_OUTCOMES.find((o) => o.id === "available_now");
+  assert.equal(avail?.milestone, "+3h");
+
+  const warpDeferred = Promise.withResolvers();
+  let mode = "404";
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    const p = String(path);
+    if (p.startsWith("/v1/demo/time-warp/t-404") && mode === "404") {
+      return Response.json({ error: { code: "NOT_FOUND", message: "Not found" } }, { status: 404 });
+    }
+    if (p.startsWith("/v1/demo/time-warp/")) return Response.json({ milestones: [] });
+    if (p === "/v1/demo/time-warp" && init?.method === "POST") {
+      return warpDeferred.promise;
+    }
+    return Response.json({});
+  });
+
+  const statuses = [];
+  const getToken = async () => "tok";
+  let mounted;
+  try {
+    mounted = mount(createElement(TimeWarpBar, { threadId: "t-404", getToken, outcomes: true, onStatus: (s) => statuses.push(s) }));
+    await flush();
+    assert.equal(mounted.find((n) => n.getAttribute("data-testid") === "time-warp-bar"), undefined);
+
+    // Switching to a new thread resets available=true and renders the bar again
+    mode = "ok";
+    mounted.render(createElement(TimeWarpBar, { threadId: "t-1", getToken, outcomes: true, onStatus: (s) => statuses.push(s) }));
+    await flush();
+    assert.ok(mounted.byTestId("time-warp-bar"), "TimeWarpBar must reset available on new threadId");
+
+    // Start warp on t-1, switch to t-2 before warp resolves -> stale t-1 response must not badge t-2
+    flushSync(() => Simulate.click(mounted.button("+3h")));
+    mounted.render(createElement(TimeWarpBar, { threadId: "t-2", getToken, outcomes: true, onStatus: (s) => statuses.push(s) }));
+    await flush();
+    warpDeferred.resolve(Response.json({ thread_id: "t-1", milestone: "+3h", simulated_elapsed_label: "+3 hours", milestones: [] }));
+    await flush();
+    assert.equal(mounted.byTestId("simulated-elapsed").text.trim(), "Real time");
+    assert.deepEqual(statuses, []);
+  } finally {
+    mounted?.unmount();
+  }
+});
+
+test("G4-3 ReadbackCard: empty HAPI searchset Bundle stays awaiting, bounds retries to 10, then exposes Retry", async (t) => {
+  const prevSetTimeout = window.setTimeout;
+  const prevClearTimeout = window.clearTimeout;
+  const scheduled = [];
+  window.setTimeout = (fn, ms) => {
+    const id = scheduled.length + 1;
+    scheduled.push({ id, fn, ms, cleared: false });
+    return id;
+  };
+  window.clearTimeout = (id) => {
+    const item = scheduled.find((s) => s.id === id);
+    if (item) item.cleared = true;
+  };
+  let fetches = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    fetches += 1;
+    return Response.json({ resourceType: "Bundle", type: "searchset", total: 0 });
+  });
+
+  let mounted;
+  try {
+    mounted = mount(
+      createElement(ReadbackCard, {
+        draftRef: "ServiceRequest/syn-sr-1/_history/1",
+        display: "MR Abdomen",
+        signed: true,
+        patient: "Patient/syn-patient-casec",
+        open: () => {},
+      }),
+    );
+    await flush();
+    assert.equal(fetches, 1);
+    assert.ok(
+      mounted.container.text.includes("Awaiting active order confirmation from the EHR."),
+      "Empty Bundle without entry must not render mismatch",
+    );
+    assert.ok(!mounted.container.text.includes("could not be matched"));
+
+    // Drain up to 10 scheduled 3s retries -> 11th empty response must stop polling and expose Retry readback
+    for (let i = 0; i < 10; i += 1) {
+      const next = scheduled.find((s) => !s.cleared && !s.ran);
+      assert.ok(next, `Expected retry timer #${i + 1}`);
+      assert.equal(next.ms, 3000);
+      next.ran = true;
+      flushSync(() => next.fn());
+      await flush();
+    }
+    assert.equal(fetches, 11);
+    assert.equal(scheduled.filter((s) => !s.cleared && !s.ran).length, 0, "Polling must stop after 10 retries");
+    assert.ok(mounted.container.text.includes("EHR readback unavailable."));
+    assert.ok(mounted.button("Retry readback"), "Retry readback button must appear after bounded retries");
+  } finally {
+    mounted?.unmount();
+    window.setTimeout = prevSetTimeout;
+    window.clearTimeout = prevClearTimeout;
   }
 });

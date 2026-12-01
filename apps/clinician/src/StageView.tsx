@@ -218,8 +218,9 @@ export function StageView() {
   const [policy, setPolicy] = useState<PolicyPreset>("ACR");
   const [variant, setVariant] = useState<ScenarioVariant>();
   const [variantPending, setVariantPending] = useState(false);
-  // Only the latest variant request may update the stage and the PACS; older replies are dropped.
+  // Only the latest variant or policy request may update the stage; older replies are dropped.
   const variantSeq = useRef(0);
+  const policySeq = useRef(0);
   // Synchronous latches: two clicks in one frame both see the same render-state `busy`.
   const caseInFlight = useRef(false);
   const chaosInFlight = useRef(false);
@@ -456,6 +457,9 @@ export function StageView() {
   // approved order also re-runs scheduling under the new preset. Before approval that is a 409
   // APPROVAL_REQUIRED, which is expected; any other refusal (such as a closed thread) is shown.
   async function choosePolicy(next: PolicyPreset) {
+    if (stats?.closed) return;
+    const prev = policy;
+    const seq = ++policySeq.current;
     setPolicy(next);
     if (!activeThread || (activeCase !== "c" && activeCase !== "d")) return;
     try {
@@ -467,6 +471,7 @@ export function StageView() {
         activeCase === "d" ? variant : null,
         next,
       );
+      if (seq !== policySeq.current) return;
       if (activeCase === "c") {
         try {
           await api(providerPath(activeThread) + "/request-scheduling", auth, { policy_preset: next });
@@ -474,9 +479,12 @@ export function StageView() {
           if (!(e instanceof RequestFailure && e.status === 409 && e.code === "APPROVAL_REQUIRED")) throw e;
         }
       }
-      setStatus(note);
+      if (seq === policySeq.current) setStatus(note);
     } catch (e) {
-      setStatus(reason(e), true);
+      if (seq === policySeq.current) {
+        setPolicy(prev);
+        setStatus(reason(e), true);
+      }
     }
   }
 
@@ -521,7 +529,7 @@ export function StageView() {
       });
       setChaosOffline(Boolean(res.llm_chaos_offline ?? next));
       setReloadKey((k) => k + 1);
-      setStatus(next ? "Chaos offline enabled" : "Live AI restored");
+      setStatus(next ? "Chaos offline enabled" : demoMode === "replay" ? "Replay AI restored" : "Live AI restored");
     } catch (e) {
       setStatus(reason(e), true);
     } finally {
@@ -556,6 +564,7 @@ export function StageView() {
     // A new case or a reset thread starts without a scenario variant, and drops any pending one.
     if (caseId !== activeCase || forceReset) {
       variantSeq.current += 1;
+      policySeq.current += 1;
       setVariantPending(false);
       setVariant(undefined);
     }
@@ -571,6 +580,8 @@ export function StageView() {
         .filter(
           (t) =>
             t.accession === spec.accession &&
+            t.patient_ref === spec.patientRef &&
+            t.scenario_id === spec.scenarioId &&
             t.category === spec.category &&
             t.state !== "CLOSED" &&
             t.state !== "EXPIRED",
@@ -717,7 +728,7 @@ export function StageView() {
             aria-pressed={chaosOffline}
             onClick={() => void toggleChaos()}
           >
-            {chaosOffline ? "Chaos Offline" : "Live AI"}
+            {chaosOffline ? "Chaos Offline" : demoMode === "replay" ? "Replay AI" : "Live AI"}
           </button>
           <div className="stage-links" aria-label="Standalone app links">
             <a href={viewerUrlFor(CASE_BY_ID[activeCase], false)} target="_blank" rel="noreferrer">
@@ -867,7 +878,7 @@ export function StageView() {
             setDrawerOpen(false);
           }}
           policy={policy}
-          onPolicy={(p) => void choosePolicy(p)}
+          onPolicy={stats?.closed ? undefined : (p) => void choosePolicy(p)}
           onStats={onWireStats}
           onStatus={setStatus}
           demoMode={demoMode}
