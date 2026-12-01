@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { withDemoPopover } from './stage-demo.cjs';
 import { expect, test, type FrameLocator, type Locator, type Page } from '@playwright/test';
 import { REPLAY_BADGE } from '../../apps/shared/clinical-strings';
 import {
@@ -113,15 +114,19 @@ async function selectCase(page: Page, id: keyof typeof accession) {
   ]);
   const { threads } = await json<{ threads: { state: string }[] }>(lookup);
   await expect(page.locator('.stage-status')).toHaveText(`Case ${id.toUpperCase()} ready`);
+  let resetThreadId: string | undefined;
   if (threads.some(t => !['CLOSED', 'EXPIRED'].includes(t.state))) {
     const [created] = await Promise.all([
       page.waitForResponse(r => isResponse(r, 'POST', '/v1/threads')),
       button(page, 'Reset').click(),
     ]);
-    const { thread_id } = await json<{ thread_id: string }>(created, 201);
-    await expect(page.getByRole('link', { name: 'Clinician', exact: true })).toHaveAttribute('href', new RegExp(thread_id));
+    resetThreadId = (await json<{ thread_id: string }>(created, 201)).thread_id;
   }
-  const url = await page.getByRole('link', { name: 'Clinician', exact: true }).getAttribute('href');
+  const url = await withDemoPopover(page, async () => {
+    const link = page.getByRole('link', { name: 'Clinician', exact: true });
+    if (resetThreadId) await expect(link).toHaveAttribute('href', new RegExp(resetThreadId));
+    return link.getAttribute('href');
+  });
   const tid = new URL(url!).searchParams.get('thread_id');
   if (!tid) throw new Error('Stage did not bind the case to a thread');
   const frame = page.frameLocator(pacs);
@@ -135,9 +140,11 @@ async function selectCase(page: Page, id: keyof typeof accession) {
 async function idlePatient(page: Page) {
   await expect(page.getByTestId('stage-patient-idle')).toContainText('Patient Portal Idle -- Clinical team coordinating first');
   await expect(page.locator('iframe[title="Patient Care Portal"]')).toHaveCount(0);
-  const links = page.locator('.stage-links');
-  await expect(links.getByRole('link', { name: 'Patient', exact: true })).toHaveCount(0);
-  await expect(links.locator('[aria-disabled="true"]')).toHaveText('Patient');
+  await withDemoPopover(page, async () => {
+    const links = page.locator('.stage-links');
+    await expect(links.getByRole('link', { name: 'Patient', exact: true })).toHaveCount(0);
+    await expect(links.locator('[aria-disabled="true"]')).toHaveText('Patient');
+  });
 }
 
 async function liveRow(row: Locator) {
@@ -272,17 +279,17 @@ test('stage keeps PACS open; live acute location check, narrative +10m and confi
   expectEd25519(answer!);
   await button(wire, 'All').click();
   const before = clockOffset(tid);
-  const [warped] = await Promise.all([
+  const [warped] = await withDemoPopover(page, () => Promise.all([
     page.waitForResponse(r => isResponse(r, 'POST', '/v1/demo/time-warp')),
     button(page.getByTestId('time-warp-bar'), '+10m').click(),
-  ]);
+  ]));
   const reminder = await json<{ thread_id: string; milestone: string; reminder_message_id: string }>(warped);
   expect(reminder).toMatchObject({ thread_id: tid, milestone: '+10m' });
   await expect(wire.locator('[data-prompt-kind="acute_10m"]')).toContainText('Wait 5 more minutes', live);
-  const [warpedAgain] = await Promise.all([
+  const [warpedAgain] = await withDemoPopover(page, () => Promise.all([
     page.waitForResponse(r => isResponse(r, 'POST', '/v1/demo/time-warp')),
     button(page.getByTestId('time-warp-bar'), '+10m').click(),
-  ]);
+  ]));
   const dupReminder = await json<{ thread_id: string; milestone: string; reminder_message_id: string; duplicate?: boolean }>(warpedAgain);
   expect(dupReminder).toMatchObject({
     thread_id: tid, milestone: '+10m', reminder_message_id: reminder.reminder_message_id, duplicate: true,
@@ -333,7 +340,7 @@ test('incidental follow-up buffers the radiology decision and signs only the sel
   await page.goto(`${env.clinicianUrl}/stage`);
   const { tid, sidebar, wire } = await selectCase(page, 'c');
   await idlePatient(page);
-  await button(page, 'Reading Study').click();
+  await page.getByRole('button', { name: /^Reading(?: Study)?$/ }).click();
   const phone = page.frameLocator('iframe[title="Clinician Mobile EHR"]');
   await sidebar.getByRole('tab', { name: 'Report' }).click();
   const [check] = await Promise.all([
@@ -346,7 +353,12 @@ test('incidental follow-up buffers the radiology decision and signs only the sel
   await phone.getByRole('tab', { name: 'Action' }).click();
   const consult = phone.locator('[data-prompt-kind="incidental_provider"]').getByRole('button', { name: /Not sure which protocol -- check with Radiology/i });
   await expect(consult).toBeVisible(live);
-  const count = async () => Number(/\| (\d+) background/.exec(await page.getByTestId('stage-counter').innerText())?.[1]);
+  const count = async () => {
+    const counter = await page.getByTestId('stage-counter').innerText();
+    const match = /(?:\|\s*(\d+)\s+background|·\s*(\d+)\s+handled)/.exec(counter);
+    if (!match) throw new Error(`Missing handled count in "${counter}"`);
+    return Number(match[1] ?? match[2]);
+  };
   const before = await count();
   const extraConsults: string[] = [];
   page.on('request', r => { if (r.url().endsWith('/consult-radiology')) extraConsults.push(r.method()); });
@@ -399,9 +411,11 @@ test('incidental follow-up buffers the radiology decision and signs only the sel
   }), 202);
   await expect.poll(async () => (await json<{ state: string }>(
     await page.request.get(`${env.relayUrl}/v1/threads/${tid}`, { headers: bearer(token) }))).state).toBe('CLOSED');
-  const policyGroup = page.getByRole('group', { name: 'Follow-up policy preset' });
-  await expect(button(policyGroup, 'Dual-Notice Safety-Net (Illustrative)')).toBeDisabled({ timeout: 10_000 });
-  await expect(button(policyGroup, 'Referrer-Led Follow-Up (Illustrative)')).toBeDisabled({ timeout: 10_000 });
+  await withDemoPopover(page, async () => {
+    const policyGroup = page.getByRole('group', { name: 'Follow-up policy preset' });
+    await expect(button(policyGroup, 'Dual-Notice Safety-Net (Illustrative)')).toBeDisabled({ timeout: 10_000 });
+    await expect(button(policyGroup, 'Referrer-Led Follow-Up (Illustrative)')).toBeDisabled({ timeout: 10_000 });
+  });
   const closedSched = await page.request.post(`${env.provAgentUrl}/pr/v1/threads/${tid}/request-scheduling`, {
     headers: bearer(token), data: { policy_preset: 'NY' },
   });
@@ -423,7 +437,7 @@ test('outside oncology history is isolated to 3A; disclosure gate, first-contact
   async function askVariant(variant: '3A' | '3B') {
     const [responses] = await Promise.all([
       Promise.all(['r', 'pr'].map(prefix => page.waitForResponse(r => isResponse(r, 'POST', `/${prefix}/v1/demo/scenario-variant`)))),
-      page.getByRole('button', { name: new RegExp(`^${variant}:`) }).click(),
+      page.getByRole('button', { name: new RegExp(`^${variant}(?::|$)`) }).click(),
     ]);
     const [rad, provider] = responses;
     expect(rad.status()).toBe(200);
@@ -535,10 +549,10 @@ test('outside oncology history is isolated to 3A; disclosure gate, first-contact
   await expect(button(sidebar, 'Hold in draft')).toHaveAttribute('aria-pressed', 'true');
   await expect(button(sidebar, 'Sign report')).toBeDisabled();
   await expect(sidebar.getByText('Held in draft -- awaiting clinician contact', { exact: true })).toBeVisible();
-  const [warp] = await Promise.all([
+  const [warp] = await withDemoPopover(page, () => Promise.all([
     page.waitForResponse(r => isResponse(r, 'POST', '/v1/demo/time-warp')),
     button(page.getByTestId('time-warp-bar'), 'Callback 1-3 PM').click(),
-  ]);
+  ]));
   expect(warp.status()).toBe(200);
   expect(warp.request().postDataJSON()).toMatchObject({ thread_id: activeTid, milestone: '+3h', outcome_hint: 'callback_window' });
   const callback = wire.getByTestId('callback-reminder-card');
@@ -560,6 +574,18 @@ test('all four interactive agentic chat inputs sit front-and-center above the fo
       await expect(page.locator('.stage-status')).toContainText('Case A ready', { timeout: 25_000 });
     }
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    const barBox = await page.locator('header.stage-bar').boundingBox();
+    expect(barBox).not.toBeNull();
+    expect(barBox!.height).toBeLessThanOrEqual(44);
+    await expect(page.getByTestId('stage-subbar')).toHaveCount(0);
+
+    if (vp.width === 1600) {
+      const counter = page.getByTestId('stage-counter');
+      await expect(counter).toHaveAttribute('data-cases-read', /^\d+$/);
+      const casesRead = Number(await counter.getAttribute('data-cases-read'));
+      await withDemoPopover(page, () => button(page, '+1 case').click());
+      await expect(counter).toHaveAttribute('data-cases-read', String(casesRead + 1));
+    }
 
     const expectInViewport = async (loc: Locator, label: string, maxBottom = vp.height) => {
       await expect(loc, `${label} visible at ${vp.width}x${vp.height}`).toBeVisible({ timeout: 20_000 });
@@ -579,6 +605,10 @@ test('all four interactive agentic chat inputs sit front-and-center above the fo
     expect(pacsInputBox.y).toBeGreaterThanOrEqual(60);
     await expectInViewport(button(sidebar, 'Send'), 'OpenPACS Send', 460);
 
+    const partnerLauncher = pacsFrame.getByTestId('openpacs-partner-launcher');
+    await expectInViewport(partnerLauncher, 'OpenPACS Reading Partner launcher');
+    await expect.poll(async () => Number(await partnerLauncher.evaluate(el => getComputedStyle(el).opacity))).toBeCloseTo(0.55, 2);
+
     // 2. Clinician phone (Acknowledge Receipt + single <Questions /> chat above the fold on default Alert tab!)
     const clinFrame = page.frameLocator('iframe[title="Clinician Mobile EHR"]');
     await expect(clinFrame.getByRole('button', { name: 'Acknowledge Receipt', exact: true })).toBeVisible({ timeout: 20_000 });
@@ -590,6 +620,8 @@ test('all four interactive agentic chat inputs sit front-and-center above the fo
     await expectInViewport(clinFrame.getByRole('textbox', { name: /question|ask/i }), 'Clinician question input');
     await expectInViewport(clinFrame.getByRole('button', { name: 'Ask', exact: true }), 'Clinician Ask');
 
+    await expectInViewport(clinFrame.getByTestId('clinician-chat-launcher'), 'Clinician chat launcher');
+
     // 3. Patient phone (Case A PortalHome: Start Urgent Symptom Check #1 + Care Companion chat above the fold!)
     const patFrame = page.frameLocator('iframe[title="Patient Care Portal"]');
     const startBtn = patFrame.getByRole('button', { name: /Start Urgent Symptom Check/i });
@@ -598,6 +630,17 @@ test('all four interactive agentic chat inputs sit front-and-center above the fo
     const patInputBox = await expectInViewport(homeInput, 'Patient #home-companion-question');
     expect(urgentBox.y).toBeLessThan(patInputBox.y);
     await expectInViewport(patFrame.getByTestId('home-companion-card').getByRole('button', { name: 'Send', exact: true }), 'Patient Companion Send');
+
+    const patientLauncher = patFrame.getByTestId('patient-companion-launcher');
+    await expect(patientLauncher).toBeHidden();
+    // A full-height portal can fit without overflow. Exercise a shorter window to scroll the real pane.
+    await page.setViewportSize({ width: vp.width, height: 460 });
+    const patientScroll = patFrame.locator('.phone-scroll');
+    await patientScroll.evaluate(el => el.scrollTo(0, el.scrollHeight));
+    await expect(patientLauncher).toBeInViewport();
+    await patientScroll.evaluate(el => el.scrollTo(0, 0));
+    await expect(patientLauncher).toBeHidden();
+    await page.setViewportSize(vp);
 
     // 4. AgentWire composer (inline at 1600x960; slide-over drawer at 1440x900)
     if (vp.width >= 1520) {
