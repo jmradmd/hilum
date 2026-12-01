@@ -26,6 +26,8 @@ RX = json.loads((ROOT / "hilum/protocol/v1/rxnorm-anticoagulants.json").read_tex
 ANTICOAG_CODES = ({m["rxcui"] for m in RX["members"]} | RX["scd_sbd_to_ingredient_map"].keys()
                   | RX["related_concept_to_ingredient_map"].keys())
 ANTICOAG_NAMES = {m["name"] for m in RX["members"]}
+CONTRAST_LOINC = frozenset({"79077-4", "24556-3", "36950-4"})
+NONCONTRAST_LOINC = frozenset({"30668-8", "36953-8", "58740-2"})
 THREAD_SQL = """
     SELECT t.thread_id, t.accession, g.category, m.envelope_json #>> '{body,summary}' AS summary,
            m.envelope_json #>> '{body,study_instance_uid}' AS study_uid
@@ -146,11 +148,19 @@ def _order_cards(orders, prefetch, patient):
         concept = r.get("medicationCodeableConcept", r.get("code"))
         text, codes = _concept(concept, "http://loinc.org")
         text = text.lower()
-        uses_contrast = ("79077-4" in codes or bool(re.search(r"\b(cta|ctpa|contrast)\b", text)))
-        excludes_contrast = re.search(r"\b(without|non[- ]?|no)\s*contrast\b", text)
-        if re.search(r"\b(with and without|without and with)\b", text):
-            excludes_contrast = False
-        contrast |= bool(uses_contrast and not excludes_contrast)
+        if codes & CONTRAST_LOINC:
+            contrast = True
+        elif not (codes & NONCONTRAST_LOINC):
+            uses_contrast = bool(re.search(r"\b(cta|ctpa|contrast)\b", text))
+            excludes_contrast = bool(
+                re.search(
+                    r"\b(?:(?:without|no)\s+(?:(?:iv|intravenous)\s+)?|non[- ]?(?:(?:iv|intravenous)\s+)?)contrast\b",
+                    text,
+                )
+            )
+            if re.search(r"\b(with and without|without and with)\b", text):
+                excludes_contrast = False
+            contrast |= uses_contrast and not excludes_contrast
         anticoag |= (_anticoag(text, _concept(concept, RX["system"])[1]) or "anticoagulation" in text
                      or "79077-4" in codes or "ctpa" in text)
     cards = []
