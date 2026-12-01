@@ -12,7 +12,13 @@ from numpy.typing import NDArray
 MODEL_NAME = "base.en"
 COMPUTE_TYPE = "int8"
 TRANSCRIPTION_TIMEOUT_SECONDS = 12.0
-RADIOLOGY_INITIAL_PROMPT = "Radiology hanging protocol dictation: hang liver MRI multiphasic with prior linked, hang chest CT PE 1 by 2 axial angio and coronal MIP, abdominal CT with prior, liver window, lung window, bone window, soft tissue window, undo."
+RADIOLOGY_INITIAL_PROMPT = (
+    "Radiology viewer dictation: open right great saphenous vein, popliteal vein, "
+    "common femoral vein, find focal liver observation, arterial phase, portal venous phase, "
+    "delayed phase, CTPA, cine, hang liver MRI multiphasic with prior linked, "
+    "hang chest CT PE 1 by 2 axial angio and coronal MIP, abdominal CT with prior, "
+    "liver window, lung window, bone window, soft tissue window, undo."
+)
 _DEFAULT_CACHE = Path("/cache/whisper")
 _SNAPSHOT_ROOT = "models--Systran--faster-whisper-base.en"
 
@@ -102,6 +108,13 @@ class WhisperTranscriber:
             )
         except (OSError, RuntimeError, ValueError) as exc:
             raise ModelUnavailableError("The cached base.en model could not be loaded") from exc
+
+    def preload(self) -> bool:
+        """Warm the local model cache before requests enter the transcription timeout."""
+        with self._lock:
+            if self._model is None:
+                self._model = self._load_model()
+        return True
 
     def transcribe(self, samples: NDArray[np.float32]) -> Transcription:
         # The request can time out while native inference finishes. Keep subsequent
