@@ -1,6 +1,7 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { api, demoRadiologist, resolvePatientBaseUrl } from './api';
+import { currentStudy } from './hanging';
 import { envelope, Viewer } from './viewerCommands';
 
 type CaseConfig = {
@@ -71,6 +72,23 @@ export function Finding({
 }) {
   const config = cases[accession];
   const attempt = useRef(viewer.dispatches.get(study));
+  const mounted = useRef(true);
+  const liveStudy = useRef(study);
+  liveStudy.current = study;
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    []
+  );
+  const stillActive = () => {
+    if (!mounted.current || liveStudy.current !== study) return false;
+    try {
+      return currentStudy(viewer.imaging) === study;
+    } catch {
+      return false;
+    }
+  };
   const [summary, setSummary] = useState(attempt.current?.body.summary ?? config?.summary ?? ''),
     [category, setCategory] = useState(attempt.current?.body.category ?? config?.category ?? 2);
   const [keyImage, setImage] = useState<any>(attempt.current?.body.key_image),
@@ -165,8 +183,10 @@ export function Finding({
         idempotency_key: a.actionId,
       });
       a.posted = true;
-      onThread(a.id);
-      setNote('Finding sent.');
+      if (stillActive()) {
+        onThread(a.id);
+        setNote('Finding sent.');
+      }
     }
     if (enroll) {
       a.enrollment ??= await api('/v1/enrollments', {
@@ -188,11 +208,13 @@ export function Finding({
       const svg = await QRCode.toString(url.href, { type: 'svg', margin: 4, width: 176 });
       a.link = url.href;
       a.qr = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
-      setLink(a.link);
-      setQr(a.qr);
+      if (stillActive()) {
+        setLink(a.link);
+        setQr(a.qr);
+      }
     }
     a.done = true;
-    setSent(true);
+    if (stillActive()) setSent(true);
   }
   function logReadback() {
     const text = readback.trim();

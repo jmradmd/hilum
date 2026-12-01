@@ -551,7 +551,13 @@ function installOpenPACSStageSync() {
   if (!window.__OPENPACS_STAGE_RESIZE_CONFIG__) {
     window.__OPENPACS_STAGE_RESIZE_CONFIG__ = true;
     window.addEventListener('message', function (event) {
-      if (event && event.data && event.data.type === 'hilum:stage-resize') scheduleStageResize();
+      if (
+        event &&
+        event.origin === hilumStageOrigin() &&
+        event.data &&
+        event.data.type === 'hilum:stage-resize'
+      )
+        scheduleStageResize();
     });
   }
   observeStageResize();

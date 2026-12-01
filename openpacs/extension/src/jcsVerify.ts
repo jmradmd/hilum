@@ -4,7 +4,7 @@ import {
   formatClinicalString,
   formatCommunicationReceipt,
 } from '../../apps/shared/clinical-strings';
-import { api } from './api';
+import { api, HttpError } from './api';
 
 function canonical(value: any): string {
   if (typeof value === 'string' && /[\uD800-\uDFFF]/u.test(value))
@@ -56,6 +56,37 @@ export async function verifyDetached(obj: any, jwk: any) {
     enc.encode(header + '.' + base64url(enc.encode(canonical(unsigned))))
   );
 }
+const accountableCredentials = ['MD', 'DO', 'PA', 'NP'];
+
+/**
+ * Selects the identity signing key id from the active JWKS registry.
+ * Uses the configured `identityKeyId` when pinned; otherwise excludes registered agent kids
+ * from `/v1/directory/agents` so an agent key can never spoof the identity key while
+ * ephemeral JWKS keys at index 0 continue to verify cleanly.
+ */
+async function resolveIdentityKeyId(
+  registry: any[],
+  signal?: AbortSignal
+): Promise<string | undefined> {
+  const pinned = window.config?.openpacs?.identityKeyId;
+  if (pinned) return pinned;
+  let agentKids = new Set<string>();
+  try {
+    const dir = await api('/v1/directory/agents', undefined, signal);
+    const agents = Array.isArray(dir?.agents) ? dir.agents : [];
+    agentKids = new Set(
+      agents
+        .map((a: any) => a?.kid)
+        .filter((kid: unknown): kid is string => typeof kid === 'string' && kid.length > 0)
+    );
+  } catch (err) {
+    if (!(err instanceof HttpError && [404, 405].includes(err.status))) throw err;
+    agentKids = new Set<string>();
+  }
+  const nonAgent = registry.filter((k) => !agentKids.has(k.kid));
+  return nonAgent[0]?.kid;
+}
+
 export async function communicationDetail(
   threadId: string,
   requiredId?: string,
@@ -110,8 +141,11 @@ export async function communicationDetail(
     ),
     api('/v1/jwks', undefined, signal),
   ]);
-  const identityKeyId = window.config?.openpacs?.identityKeyId ?? keys.keys?.[0]?.kid;
-  const eligible = keys.keys.filter((k) => k.kid === identityKeyId && !k.revoked_at);
+  const registry = (Array.isArray(keys?.keys) ? keys.keys : []).filter(
+    (k) => k && !k.revoked_at && !k.d
+  );
+  const identityKeyId = await resolveIdentityKeyId(registry, signal);
+  const eligible = registry.filter((k) => k.kid === identityKeyId);
   if (
     eligible.length !== 1 ||
     !(await verifyDetached(proof, eligible[0])) ||
@@ -121,7 +155,7 @@ export async function communicationDetail(
     proof.message_id !== id ||
     proof.category !== thread.category ||
     ![1, 2, 3].includes(proof.category) ||
-    !['MD', 'DO', 'PA', 'NP'].includes(proof.actor_credential) ||
+    !accountableCredentials.includes(proof.actor_credential) ||
     proof.actor_role !== ack.sender.role ||
     !proof.actor_display?.trim() ||
     proof.actor_display !== ack.body.actor_display ||
@@ -218,7 +252,7 @@ export async function verifiedCommunicationTimeline(
   const registry = (Array.isArray(keys?.keys) ? keys.keys : []).filter(
     (k) => k && !k.revoked_at && !k.d
   );
-  const identityKeyId = window.config?.openpacs?.identityKeyId ?? registry[0]?.kid;
+  const identityKeyId = await resolveIdentityKeyId(registry, signal);
   for (const m of relevant) {
     const kid = m.signature?.kid;
     const eligible = registry.filter(
@@ -244,6 +278,7 @@ export async function verifiedCommunicationTimeline(
   const minutes = (ms: number) =>
     outreach ? Math.max(0, Math.round((ms - outreach.at.ms) / 60000)) : null;
   const events: CommunicationEvent[] = [];
+  const ackTargets = new Map<string, string>();
   for (const { m, at } of ordered) {
     const code = m.type === 'status' ? m.body.code : m.type;
     const human = m.sender?.actor_type === 'human' && !!m.authn;
@@ -251,10 +286,11 @@ export async function verifiedCommunicationTimeline(
     let actor = '';
     if (m === outreach?.m) kind = 'outreach';
     else if (code === 'acknowledged') {
-      // Only clinician acknowledgments count; radiologist review notes are not contact.
+      // Only accountable LIP clinician acknowledgments count; radiologist review notes are not contact.
       if (
         human &&
         clinicianRoles.includes(m.sender.role) &&
+        accountableCredentials.includes(m.body?.actor_credential) &&
         !/^rad_noted:/i.test(m.body?.note ?? '') &&
         String(m.body?.actor_display ?? '').trim()
       ) {
@@ -262,6 +298,8 @@ export async function verifiedCommunicationTimeline(
         actor = [String(m.body.actor_display).trim(), m.body.actor_credential]
           .filter(Boolean)
           .join(', ');
+        if (typeof m.body?.target_message_id === 'string' && m.body.target_message_id)
+          ackTargets.set(m.message_id, m.body.target_message_id);
       }
     } else if (code === 'result_communicated') {
       if (human) kind = 'result_communicated';
@@ -281,7 +319,26 @@ export async function verifiedCommunicationTimeline(
   const when = (e: CommunicationEvent) =>
     stamp(e.at).time +
     (e.minutes_after_outreach !== null ? ' (' + delay(e.minutes_after_outreach) + ')' : '');
-  const acks = events.filter((e) => e.kind === 'acknowledged');
+  const latestSafetyNetIndex = events.map((e) => e.kind === 'safety_net').lastIndexOf(true);
+  const latestSafetyNet = latestSafetyNetIndex >= 0 ? events[latestSafetyNetIndex] : undefined;
+  const openCat1Gate = Array.isArray(thread?.open_gates)
+    ? thread.open_gates.find(
+        (g: any) =>
+          g?.gate_type === 'safety_net_ack' ||
+          (g?.category === 1 && /ack/.test(String(g?.gate_type ?? '')))
+      )
+    : undefined;
+  const ackCandidates =
+    latestSafetyNetIndex >= 0 ? events.slice(latestSafetyNetIndex + 1) : events;
+  const acks = openCat1Gate
+    ? []
+    : ackCandidates.filter(
+        (e) =>
+          e.kind === 'acknowledged' &&
+          (!latestSafetyNet ||
+            !ackTargets.has(e.message_id) ||
+            ackTargets.get(e.message_id) === latestSafetyNet.message_id)
+      );
   const latestAck = acks.at(-1);
   let timeline = '';
   if (outreach) {
@@ -345,7 +402,7 @@ export async function verifiedReportSigned(threadId: string, signal?: AbortSigna
   const registry = (Array.isArray(keys?.keys) ? keys.keys : []).filter(
     (k) => k && !k.revoked_at && !k.d
   );
-  const identityKeyId = window.config?.openpacs?.identityKeyId ?? registry[0]?.kid;
+  const identityKeyId = await resolveIdentityKeyId(registry, signal);
   const identity = registry.filter((k) => k.kid === identityKeyId);
   if (identity.length !== 1) return false;
   for (const m of rows.map((row) => row?.envelope ?? row))

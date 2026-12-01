@@ -58,9 +58,10 @@ const hooks = registerHooks({
 
 const { CockpitSidebar } = await import('../src/CockpitSidebar.tsx');
 const { Report, bindReport, reportState } = await import('../src/Report.tsx');
-const { cases } = await import('../src/Finding.tsx');
+const { Finding, cases } = await import('../src/Finding.tsx');
 const { Viewer, envelope } = await import('../src/viewerCommands.ts');
 const { serializeMeasurements } = await import('../src/api.ts');
+const { communicationDetail, verifiedCommunicationTimeline, verifiedReportSigned } = await import('../src/jcsVerify.ts');
 const { computeSubjectHash } = await import(sharedJcs.href);
 const { formatCommunicationReceipt } = await import(clinicalStrings.href);
 hooks.deregister();
@@ -947,4 +948,272 @@ test('Finding.tsx + api.ts: Case D uses category 2, clinical-only B/C/D omit dob
   assert.equal('referenced_sop_instance_uid' in out[1], false);
   assert.equal('referenced_sop_class_uid' in out[1], false);
   assert.equal('frame_number' in out[1], false);
+});
+
+test('B4-08b CockpitSidebar: chartQa forwards scenario_variant and guards late responses on variant change', async (t) => {
+  const { doc, win, parentWin } = makeDom(t, 'http://localhost:3000/openpacs?StudyInstanceUIDs=' + STUDY_A + '&variant=3A');
+  const { viewer } = makeViewer([displaySet(1, { Modality: 'US' })]);
+  const qaPayloads = [];
+  let resolveQa;
+  let resolveTurn;
+
+  setTestGlobal(t, 'fetch', async (url, init = {}) => {
+    const path = String(url);
+    if (path === '/v1/demo/mode') return Response.json({ mode: 'live' });
+    if (path === '/v1/demo/chaos') return Response.json({ llm_chaos_offline: false });
+    if (path === '/r/v1/models') return Response.json({ models: [] });
+    if (path === '/v1/dev/login') return Response.json({ token: 'demo-rad-token' });
+    if (path.startsWith('/v1/threads?accession=')) return Response.json({ threads: [] });
+    if (path === '/r/v1/chart-qa') {
+      qaPayloads.push(JSON.parse(init.body));
+      return new Promise((r) => { resolveQa = r; });
+    }
+    if (path.startsWith('/r/v1/pacs-agent/turn')) {
+      return new Promise((r) => { resolveTurn = r; });
+    }
+    return Response.json({ messages: [], keys: [] });
+  });
+
+  const ui = mount(CockpitSidebar, { viewer }, doc);
+  try {
+    // Question shortcut chip triggers chartQa and must include scenario_variant: '3A'.
+    let chip;
+    await t.waitFor(() => {
+      chip = [...ui.container.descendants()].find((n) => n.tagName === 'BUTTON' && /\?\s*$/.test(n.textContent));
+      assert.ok(chip, 'Expected at least one question shortcut chip');
+    });
+    flushSync(() => Simulate.click(chip));
+    await t.waitFor(() => assert.equal(qaPayloads.length, 1));
+    assert.equal(qaPayloads[0].scenario_variant, '3A');
+
+    // Switch variant to 3B while chartQa is still in flight; late 3A response must NOT render.
+    const switchTo3B = Object.assign(new Event('message'), {
+      origin: 'http://localhost:3100',
+      source: parentWin,
+      data: { type: 'hilum:scenario-variant', variant: '3B' },
+    });
+    flushSync(() => win.dispatchEvent(switchTo3B));
+    resolveQa(Response.json({ answer: 'STALE_3A_CHART_QA', cited_refs: [] }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(ui.paragraphs().some((p) => p.includes('STALE_3A_CHART_QA')), false);
+
+    // Trigger agentTurn under 3B, switch back to 3A while in flight; late 3B reply must NOT render.
+    const input = [...ui.container.descendants()].find((n) => n.tagName === 'TEXTAREA' && n.getAttribute('id') === 'openpacs-input');
+    flushSync(() => Simulate.change(input, { target: { value: 'Check liver mass' } }));
+    ui.click('Send');
+    await t.waitFor(() => assert.ok(resolveTurn));
+    const switchTo3A = Object.assign(new Event('message'), {
+      origin: 'http://localhost:3100',
+      source: parentWin,
+      data: { type: 'hilum:scenario-variant', variant: '3A' },
+    });
+    flushSync(() => win.dispatchEvent(switchTo3A));
+    resolveTurn(Response.json({ reply_text: 'STALE_3B_TURN', cited_refs: [], commands: [], proposed_actions: [] }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(ui.paragraphs().some((p) => p.includes('STALE_3B_TURN')), false);
+  } finally {
+    ui.unmount();
+  }
+});
+
+test('B4-08b CockpitSidebar: ?thread_id waits for verified match before bindThread', async (t) => {
+  const { doc } = makeDom(t, 'http://localhost:3000/openpacs?StudyInstanceUIDs=' + STUDY_A + '&thread_id=verified-tid-1');
+  const { viewer } = makeViewer([displaySet(1)]);
+  let resolveThreads;
+
+  setTestGlobal(t, 'fetch', async (url) => {
+    const path = String(url);
+    if (path === '/v1/demo/mode') return Response.json({ mode: 'live' });
+    if (path === '/v1/demo/chaos') return Response.json({ llm_chaos_offline: false });
+    if (path === '/r/v1/models') return Response.json({ models: [] });
+    if (path === '/v1/dev/login') return Response.json({ token: 'demo-rad-token' });
+    if (path.startsWith('/v1/threads?accession=')) {
+      return new Promise((r) => { resolveThreads = r; });
+    }
+    return Response.json({ messages: [], keys: [] });
+  });
+
+  const ui = mount(CockpitSidebar, { viewer }, doc);
+  try {
+    await t.waitFor(() => assert.ok(resolveThreads));
+    // Must NOT optimistically bind requested thread_id before server verification finishes.
+    assert.equal(viewer.threadId, '');
+    resolveThreads(
+      Response.json({
+        threads: [
+          {
+            thread_id: 'verified-tid-1',
+            accession: 'SYN-ACC-D002',
+            patient_ref: 'Patient/syn-patient-cased',
+            updated_at: '2026-12-01T01:00:00Z',
+          },
+        ],
+      })
+    );
+    await t.waitFor(() => assert.equal(viewer.threadId, 'verified-tid-1'));
+  } finally {
+    ui.unmount();
+  }
+});
+
+test('B4-08b Finding.tsx (F-01): late send() completion does not call onThread after study switch', async (t) => {
+  const { doc, win } = makeDom(t);
+  const dsA = displaySet(1, { StudyInstanceUID: STUDY_A, AccessionNumber: 'SYN-ACC-D002', PatientID: 'SYN-MRN-000004' });
+  const dsB = displaySet(2, { StudyInstanceUID: STUDY_B, AccessionNumber: 'SYN-ACC-C001', PatientID: 'SYN-MRN-000003' });
+  const { viewer, grid } = makeViewer([dsA, dsB]);
+  let resolveAction;
+  const boundThreads = [];
+
+  setTestGlobal(t, 'fetch', async (url) => {
+    const path = String(url);
+    if (path === '/v1/dev/login') return Response.json({ token: 'demo-rad-token' });
+    if (path === '/v1/threads') return Response.json({ thread_id: 'tid-study-a' });
+    if (path === '/v1/human/actions') return new Promise((r) => { resolveAction = r; });
+    return Response.json({});
+  });
+
+  const ui = mount(
+    Finding,
+    {
+      viewer,
+      accession: 'SYN-ACC-D002',
+      study: STUDY_A,
+      patient: 'SYN-MRN-000004',
+      busy: false,
+      thread: '',
+      onThread: (id) => boundThreads.push(id),
+    },
+    doc
+  );
+  try {
+    const sendPromise = ui.click('Send');
+    await t.waitFor(() => assert.ok(resolveAction));
+    // Switch the active study in OHIF while POST /v1/human/actions is still in flight.
+    win.location.search = '?StudyInstanceUIDs=' + STUDY_B;
+    grid.viewports.get(VIEWPORT_ID).displaySetInstanceUIDs = [dsB.displaySetInstanceUID];
+    ui.render({ study: STUDY_B, accession: 'SYN-ACC-C001', patient: 'SYN-MRN-000003' });
+    resolveAction(Response.json({ message_id: 'msg-finding-a' }));
+    await sendPromise;
+    assert.deepEqual(boundThreads, []);
+  } finally {
+    ui.unmount();
+  }
+});
+
+test('B4-08b jcsVerify.ts: requires LIP credential, post-safety_net ack ordering, and excludes agent kids from relay key selection', async (t) => {
+  const { doc, win } = makeDom(t);
+  void doc;
+  // Unset static identityKeyId to exercise dynamic relay key selection from /v1/jwks + /v1/directory/agents.
+  win.config = { openpacs: { demoRadiologist: 'demo-radiologist' } };
+
+  const makeSigner = (kid) => {
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const jwk = { ...publicKey.export({ format: 'jwk' }), alg: 'EdDSA', kid };
+    const canon = (v) =>
+      v === null || typeof v !== 'object'
+        ? JSON.stringify(v)
+        : Array.isArray(v)
+          ? '[' + v.map(canon).join(',') + ']'
+          : '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}';
+    const b64u = (buf) => Buffer.from(buf).toString('base64url');
+    const signObj = (obj) => {
+      const hdr = b64u(canon({ alg: 'EdDSA', kid }));
+      const payload = b64u(canon(obj));
+      const sig = sign(null, Buffer.from(hdr + '.' + payload), privateKey).toString('base64url');
+      return { ...obj, signature: { alg: 'EdDSA', kid, jws: hdr + '..' + sig } };
+    };
+    return { jwk, signObj };
+  };
+
+  const relay = makeSigner('ephemeral-relay-001');
+  const agent = makeSigner('agent-kid-999');
+  const threadId = randomUUID();
+  const ackId = randomUUID();
+  const safetyNetId = randomUUID();
+  const authn = { issuer: 'hilum-relay', method: 'dev_jwt', auth_time: '2026-12-01T00:00:00Z', subject_sha256: 'a'.repeat(64) };
+
+  const findingEnv = relay.signObj({
+    thread_id: threadId, message_id: randomUUID(), sequence: 1, created_at: '2026-12-01T01:00:00Z',
+    type: 'finding', sender: { actor_type: 'human', role: 'radiologist', participant_id: 'rad-1' }, authn,
+    body: { category: 2, summary: 'Finding' },
+  });
+  // Pre-safety_net ack with valid MD credential, followed by safety_net, with NO post-safety_net ack.
+  const preAckEnv = relay.signObj({
+    thread_id: threadId, message_id: ackId, sequence: 2, created_at: '2026-12-01T01:02:00Z',
+    type: 'status', sender: { actor_type: 'human', role: 'ordering_provider', participant_id: 'prov-1' }, authn,
+    body: { code: 'acknowledged', actor_display: 'Dr. Rostova', actor_credential: 'MD' },
+  });
+  const safetyEnv = relay.signObj({
+    thread_id: threadId, message_id: safetyNetId, sequence: 3, created_at: '2026-12-01T01:05:00Z',
+    type: 'safety_net', sender: { actor_type: 'system', role: 'relay', participant_id: 'hilum-relay' }, authn,
+    body: { escalated_to_category: 1 },
+  });
+  // Post-safety_net ack with NON-LIP credential ('RN') -- must NOT count as accountable acknowledgment.
+  const rnAckEnv = relay.signObj({
+    thread_id: threadId, message_id: randomUUID(), sequence: 4, created_at: '2026-12-01T01:06:00Z',
+    type: 'status', sender: { actor_type: 'human', role: 'ordering_provider', participant_id: 'prov-1' }, authn,
+    body: { code: 'acknowledged', actor_display: 'Nurse Example', actor_credential: 'RN' },
+  });
+  const reportSignedEnv = relay.signObj({
+    thread_id: threadId, message_id: randomUUID(), sequence: 5, created_at: '2026-12-01T01:07:00Z',
+    type: 'status', sender: { actor_type: 'human', role: 'radiologist', participant_id: 'rad-1' }, authn,
+    body: { code: 'report_signed', note: 'Signed' },
+  });
+
+  // Deliberately put agent.jwk at index 0 of /v1/jwks so naive keys[0] would pick the agent key!
+  let jwksKeys = [agent.jwk, relay.jwk];
+  let messages = [findingEnv, preAckEnv, safetyEnv, rnAckEnv, reportSignedEnv];
+
+  setTestGlobal(t, 'fetch', async (url) => {
+    const path = String(url);
+    if (path === '/v1/dev/login') return Response.json({ token: 'demo-rad-token' });
+    if (path === '/v1/jwks') return Response.json({ keys: jwksKeys });
+    if (path === '/v1/directory/agents') return Response.json({ agents: [{ kid: agent.jwk.kid, role: 'radiologist' }] });
+    if (path === `/v1/threads/${threadId}`) return Response.json({ thread_id: threadId, category: 1, open_gates: [] });
+    if (path === `/v1/threads/${threadId}/messages`) {
+      return Response.json({ messages: messages.map((envelope) => ({ envelope })) });
+    }
+    if (path.startsWith(`/ext/openpacs/v1/threads/${threadId}/acknowledgment-identity/`)) {
+      const id = path.split('/').pop();
+      const proof = relay.signObj({
+        thread_id: threadId, ack_id: id, message_id: id, category: 1,
+        actor_role: 'ordering_provider', actor_display: 'Dr. Rostova', actor_credential: 'MD',
+        acknowledged_at: '2026-12-01T01:08:00Z',
+      });
+      return Response.json(proof);
+    }
+    return Response.json({});
+  });
+
+  // 1. Agent kid at JWKS[0] is excluded; ephemeral relay key verifies report_signed and timeline!
+  assert.equal(await verifiedReportSigned(threadId), true);
+  const tl = await verifiedCommunicationTimeline(threadId);
+  // Pre-safety_net MD ack and post-safety_net RN ack must NOT satisfy acknowledgment!
+  assert.match(tl.timeline, /acknowledgment pending/);
+  assert.doesNotMatch(tl.timeline, /acknowledged by/);
+
+  // 2. Valid post-safety_net MD ack DOES satisfy acknowledgment and verifies via ephemeral relay key.
+  const validAckId = randomUUID();
+  const validPostAck = relay.signObj({
+    thread_id: threadId, message_id: validAckId, sequence: 6, created_at: '2026-12-01T01:08:00Z',
+    type: 'status', sender: { actor_type: 'human', role: 'ordering_provider', participant_id: 'prov-1' }, authn,
+    body: { code: 'acknowledged', actor_display: 'Dr. Rostova', actor_credential: 'MD', target_message_id: safetyNetId },
+  });
+  messages = [...messages, validPostAck];
+  const tl2 = await verifiedCommunicationTimeline(threadId);
+  assert.match(tl2.timeline, /acknowledged by Dr\. Rostova, MD \(ordering provider\)/);
+  const detail = await communicationDetail(threadId);
+  assert.equal(detail.ackId, validAckId);
+
+  // 3. Ephemeral relay key at index 0 (no agent keys) still verifies cleanly.
+  jwksKeys = [relay.jwk];
+  assert.equal(await verifiedReportSigned(threadId), true);
+});
+
+test('B4-08b app-config.js: hilum:stage-resize verifies event.origin === hilumStageOrigin()', () => {
+  const srcText = readFileSync(new URL('../../viewer/app-config.js', import.meta.url), 'utf8');
+  assert.match(
+    srcText,
+    /event\.origin\s*===\s*hilumStageOrigin\(\)[\s\S]{0,120}hilum:stage-resize|hilum:stage-resize[\s\S]{0,120}event\.origin\s*===\s*hilumStageOrigin\(\)/
+  );
 });

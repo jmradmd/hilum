@@ -355,6 +355,8 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   const [variant, setVariant] = useState<string | null>(() =>
     parseVariant(new URLSearchParams(location.search).get('variant'))
   );
+  const liveContext = useRef({ study: '', variant: null as string | null });
+  liveContext.current = { study, variant };
   const summary = useCommunicationSummary(thread, tab === 'Assistant');
   const onError = useCallback(
     (e) => setError(e instanceof Error ? e.message : 'Request unavailable.'),
@@ -412,8 +414,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     const subject = cases[accession];
     if (subject && patient === subject.patient) {
       const requested = new URLSearchParams(location.search).get('thread_id')?.trim() ?? '';
-      // Bind a deep-linked thread optimistically, then confirm it belongs to this study.
-      if (requested) bindThread(requested);
+      // Confirm a deep-linked thread belongs to this study before binding it to the viewer.
       api('/v1/threads?accession=' + encodeURIComponent(accession), undefined, controller.signal)
         .then(({ threads }) => {
           if (controller.signal.aborted) return;
@@ -423,7 +424,9 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
               t.patient_ref === 'Patient/syn-patient-case' + subject.letter
           );
           if (requested) {
-            if (!matching.some((t) => t.thread_id === requested)) {
+            if (matching.some((t) => t.thread_id === requested)) {
+              bindThread(requested);
+            } else {
               bindThread('');
               onError(
                 Error('This case link does not match the open study. Reopen it from the worklist.')
@@ -494,6 +497,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   async function chartQa(text: string) {
     // The chart service answers only within a loaded study's context.
     if (!study && !accession) throw Error(NO_STUDY_QUESTION);
+    const snap = { study, variant };
     const r = await api(
       '/r/v1/chart-qa',
       {
@@ -501,9 +505,12 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         ...(accession ? { accession } : {}),
         ...(study ? { study_instance_uid: study } : {}),
         ...(thread ? { thread_id: thread } : {}),
+        ...(variant ? { scenario_variant: variant } : {}),
       },
       AbortSignal.timeout(TURN_TIMEOUT_MS)
     );
+    if (liveContext.current.study !== snap.study || liveContext.current.variant !== snap.variant)
+      return false;
     if (typeof r.answer !== 'string' || !r.answer.trim()) throw Error('No chart answer returned.');
     const matches = (r.record_matches ?? (r.record_match ? [r.record_match] : []))
       .map(matchText)
@@ -690,6 +697,9 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     update();
   }
   async function agentTurn(text: string, origin: Origin) {
+    const snap = { study, variant };
+    const stale = () =>
+      liveContext.current.study !== snap.study || liveContext.current.variant !== snap.variant;
     setAnswer(null);
     setTurn(null);
     setDoneActions([]);
@@ -712,13 +722,14 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         TURN_PATH,
         payload,
         (event, data) => {
-          if (event !== 'step') return;
+          if (event !== 'step' || stale()) return;
           const next = firstText(typeof data === 'string' ? data : data?.step);
           if (next) setStep(next);
         },
         TURN_TIMEOUT_MS
       );
     } catch (e) {
+      if (stale()) return false;
       if (unreachable(e)) {
         // Never turn a failed live LLM call into a silent local regex success; surface honest degraded state.
         setDegraded(true);
@@ -740,6 +751,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     } finally {
       setStep('');
     }
+    if (stale()) return false;
     if (!result || typeof result !== 'object') throw Error('No assistant response returned.');
     if (result.chaos_offline) {
       setDegraded(true);
