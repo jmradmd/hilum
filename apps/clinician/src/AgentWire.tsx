@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { EMS_SUMMARY_CARD, SN_EMERGENCY_NOW } from "../../shared";
+import { EMS_SUMMARY_CARD, RADIOLOGIST_AGENT_NAME, SN_EMERGENCY_NOW } from "../../shared";
 import { api, humanize, reason, RequestFailure, type Gate, type Message } from "./api";
 import {
   approveDisclosure,
@@ -101,6 +101,7 @@ const HUMAN_LABEL: Record<Side, string> = {
 function senderLabel(m: Message) {
   const side = sideOf(m.sender.role);
   if (m.sender.actor_type === "system" || !side) return "Hilum network";
+  if (m.sender.actor_type === "agent" && side === "rad") return RADIOLOGIST_AGENT_NAME;
   return m.sender.actor_type === "agent" ? SIDE_LABEL[side] + " agent" : HUMAN_LABEL[side];
 }
 

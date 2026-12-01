@@ -20,18 +20,18 @@ export type PolicyPreset = "ACR" | "NY" | "TX";
 export const POLICY_PRESETS: readonly { id: PolicyPreset; label: string; note: string }[] = [
   {
     id: "ACR",
-    label: "ACR Default",
-    note: "48h awareness target. Radiology responsibility ends at verified referrer receipt.",
+    label: "ACR Default (Referrer Receipt)",
+    note: "Illustrative institutional policy preset (48h target). Radiology duty ends at verified referrer receipt; ordering clinic + Care Navigator coordinate scheduling once signed.",
   },
   {
     id: "NY",
-    label: "NY Preset",
-    note: "48h awareness target. Radiology responsibility ends once the referrer is notified and the patient letter is queued.",
+    label: "Dual-Notice Safety-Net (Illustrative)",
+    note: "Illustrative institutional policy preset (48h target). Referrer notice, direct patient letter queued, and safety-net scheduling tracking.",
   },
   {
     id: "TX",
-    label: "TX Preset",
-    note: "48h awareness target. Referrer-led follow-up after verified referrer receipt.",
+    label: "Referrer-Led Follow-Up (Illustrative)",
+    note: "Illustrative institutional policy preset (48h target). Referrer-owned follow-up after verified referrer receipt.",
   },
 ];
 
@@ -227,7 +227,7 @@ export function OptionCard({
               ))}
           </dl>
           <div className="policy-preset">
-            <span className="policy-preset-label">Institutional policy preset</span>
+            <span className="policy-preset-label">Illustrative institutional policy preset</span>
             <div className="policy-preset-pills" role="group" aria-label="Institutional policy preset">
               {POLICY_PRESETS.map((p) => (
                 <button

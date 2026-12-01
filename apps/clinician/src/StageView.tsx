@@ -136,7 +136,7 @@ const STAGE_CASES: readonly StageCaseSpec[] = [
     scenarioId: "critical.two-party",
     patientRef: "Patient/syn-patient-caseb",
     category: 1,
-    summary: "Bilateral central pulmonary embolism with right ventricular strain",
+    summary: "Acute bilateral central pulmonary embolism; RV risk stratification advised",
   },
   {
     id: "c",
@@ -463,11 +463,35 @@ export function StageView() {
     const seq = ++variantSeq.current;
     setVariantPending(true);
     try {
-      const note = await setScenarioVariant(await ensureToken(), activeThread, CASE_BY_ID[activeCase].accession, next, policy);
+      let threadId = activeThread;
+      if (activeCase === "d" && variant !== undefined && variant !== next) {
+        const radAuth = await ensureRadToken();
+        const newThreadId = crypto.randomUUID();
+        const spec = CASE_BY_ID.d;
+        await api<Thread>("/v1/threads", radAuth, {
+          thread_id: newThreadId,
+          accession: spec.accession,
+          scenario_id: spec.scenarioId,
+          patient_ref: spec.patientRef,
+          category: spec.category,
+          participants: stageThreadParticipants("d", newThreadId),
+        });
+        await postStageFinding(radAuth, newThreadId, spec);
+        threadId = newThreadId;
+        if (seq !== variantSeq.current) return;
+        setActiveThread(newThreadId);
+        setClinicianSrc(`${clinicianOrigin}/?thread_id=${part(newThreadId)}&embed=1`);
+        setPatientSrc(patientUrlFor(spec, true, newThreadId));
+        setPatientCase("d");
+      }
+      const auth = await ensureToken();
+      const note = await setScenarioVariant(auth, threadId, CASE_BY_ID[activeCase].accession, next, policy);
       if (seq !== variantSeq.current) return;
-      // The agents hold the new variant now, so the stage and the PACS may follow.
       setVariant(next);
-      pacsFrameRef.current?.contentWindow?.postMessage({ type: "hilum:scenario-variant", variant: next }, viewerOrigin);
+      pacsFrameRef.current?.contentWindow?.postMessage(
+        { type: "hilum:scenario-variant", variant: next, threadId },
+        viewerOrigin,
+      );
       setStatus(note);
     } catch (e) {
       if (seq === variantSeq.current) setStatus(reason(e), true);
@@ -834,6 +858,7 @@ export function StageView() {
         )}
         {activeCase === "c" && (
           <div className="stage-variants" role="group" aria-label="Follow-up policy preset">
+            <span className="stage-preset-caption">Illustrative institutional policy preset</span>
             {POLICY_PRESETS.map((p) => (
               <button
                 key={p.id}

@@ -505,7 +505,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
             ))}
           </div>
           <div {...panel("alert")}>
-            <section className="panel finding-card">
+            <section className="panel finding-card compact">
               <h3>
                 {finding?.body.summary
                   ? readable(finding.body.summary)
@@ -521,7 +521,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
                 {needsAck && due && " · Due " + due}
               </p>
             </section>
-            <section className="panel receipt-card">
+            <section className="panel receipt-card compact">
               <h3>Accountable receipt</h3>
               {needsAck && received?.target !== target && (
                 <>
@@ -576,7 +576,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
               {!needsAck && !ackId && <p className="muted">No receipt required.</p>}
             </section>
           </div>
-          <div {...panel("assistant")}>
+          {tab !== "action" && (
             <Questions
               id={id}
               token={token}
@@ -586,6 +586,8 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
               onProvenance={onProvenance}
               open={(ref, detail) => setDrawer({ ref, detail })}
             />
+          )}
+          <div {...panel("assistant")}>
             {traceButton}
           </div>
           <div {...panel("action")}>

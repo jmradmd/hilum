@@ -9,7 +9,7 @@ const CASE_PROMPTS: Record<string, readonly (readonly [string, string])[]> = {
   "SYN-ACC-B001": [
     ["Medication", "Why was apixaban held?"],
     ["Labs", "What are the latest troponin and NT-proBNP results?"],
-    ["Imaging", "Which CTA series shows the central emboli and right ventricular strain?"],
+    ["Imaging", "Which CTA series best demonstrates the central pulmonary emboli, and is there CT evidence of right heart enlargement?"],
   ],
   "SYN-ACC-C001": [
     ["Medication", "Why is metformin on hold?"],
