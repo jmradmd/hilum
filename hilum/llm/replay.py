@@ -30,9 +30,22 @@ def request_sha256(request: LLMRequest) -> str:
             row["tool_call_id"] = m.tool_call_id
         if m.name is not None:
             row["name"] = m.name
+        if m.images:
+            # Descriptor only: pixels never enter the hash, and image-free rows keep
+            # the exact pre-vision shape so existing cassette digests are unchanged.
+            row["images"] = [scrub_volatile_fields(img.descriptor) for img in m.images]
         messages.append(row)
     return sha256_jcs({"cassette_name": request.cassette_name, "messages": messages,
                        "tools": [asdict(t) for t in request.tools]})
+
+
+def strip_pixel_payloads(value):
+    """Return a copy of JSON-like data with every `data_b64` field removed."""
+    if isinstance(value, dict):
+        return {k: strip_pixel_payloads(v) for k, v in value.items() if k != "data_b64"}
+    if isinstance(value, list):
+        return [strip_pixel_payloads(v) for v in value]
+    return value
 
 
 def _publish(path, data):
@@ -126,7 +139,7 @@ class ReplayStore:
                 raise ReplayMissError("missing previously recorded cassette")
             if digest in entries:
                 return
-            entries[digest] = {"request_sha256": digest, "response": asdict(response)}
+            entries[digest] = {"request_sha256": digest, "response": strip_pixel_payloads(asdict(response))}
             data = canonicalize({"cassette_name": request.cassette_name, "exchanges": entries})
             if row is None:
                 row = {"path": str(path)}

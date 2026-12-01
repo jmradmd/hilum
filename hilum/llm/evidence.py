@@ -34,9 +34,56 @@ FHIR_REF = re.compile(rf"\b(?:{_FHIR_RESOURCE_TYPES})/[A-Za-z0-9.-]{{1,64}}(?:/_
 _DICOM_UID = re.compile(r"(?<![.\w])[012](?:\.[0-9]+){2,}(?!\w)")
 _FRAME = re.compile(r"^\s*[,;:(-]?\s*frame\s+(\d+)\b", re.IGNORECASE)
 _GUIDELINES = _PROTOCOL.parents[2] / "config/guidelines"
+# Lowercase common words an agent may glue onto a FHIR type in prose ("Appointment/slot").
+# Real cited IDs (syn-patient-casea, 123, example-1) are not on this list and stay intact.
+_PROSE_SLASH_WORDS = frozenset("""
+    proxy caregiver guardian family relative representative surrogate spouse parent partner
+    contact contacts slot slots visit visits reminder reminders prior authorization auth
+    insurance plan provider physician clinician doctor nurse team member staff referrer
+    appointment schedule scheduling order orders request requests referral consult
+    consultation followup follow outreach callback call phone portal message messages
+    notification alert update updates note notes record records chart summary status
+    result results report reports location transport mobility barrier barriers task tasks
+    todo readiness info information details context history window time date day
+""".split())
+# A "/" between two alternative people reads as "or" ("Patient/Proxy" -> "patient or proxy").
+_PERSON_TYPES = frozenset({"Patient", "Person", "RelatedPerson", "Practitioner", "PractitionerRole"})
+_PERSON_WORDS = frozenset({"proxy", "caregiver", "guardian", "family", "relative",
+                           "representative", "surrogate", "spouse", "parent", "partner",
+                           "contact", "contacts", "provider", "physician", "clinician",
+                           "doctor", "nurse", "staff", "referrer"})
+_PROSE_SLASH = re.compile(
+    rf"(?<![\w/.-])({_FHIR_RESOURCE_TYPES})/([A-Za-z]+)(?![\w-]|\.\w|/)")
+_EM_DASH = re.compile("[ \t]*,?[ \t]*\u2014[ \t]*")
 ALLOWED_RESOURCE_CHECKS = frozenset(
     {"laterality", "status", "active_anticoagulant", "active_med_search_complete"}
 )
+
+
+def _humanize_type(resource_type):
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", resource_type).lower()
+
+
+def _prose_slash(match):
+    resource_type, word = match.group(1), match.group(2)
+    lowered = word.lower()
+    if lowered not in _PROSE_SLASH_WORDS:
+        return match.group(0)
+    joiner = " or " if resource_type in _PERSON_TYPES and lowered in _PERSON_WORDS else " "
+    return _humanize_type(resource_type) + joiner + lowered
+
+
+def sanitize_agent_prose(text: str) -> str:
+    """Rewrite accidental `<FhirType>/word` prose and Unicode em dashes before signing.
+
+    `Patient/Proxy` -> `patient or proxy`, `Appointment/slot` -> `appointment slot`.
+    Cited references such as `Patient/syn-patient-casea`, `Observation/123` and
+    `ServiceRequest/1350/_history/1` are left unchanged.
+    """
+    text = _PROSE_SLASH.sub(_prose_slash, text)
+    text = _EM_DASH.sub(", ", text)
+    # A dash that opened a line or the text has no clause to join.
+    return re.sub(r"(?m)^, ", "", text)
 
 
 def require(condition, reason):
