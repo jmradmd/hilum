@@ -80,6 +80,16 @@ SAFE_FALLBACKS = {
     ),
 }
 
+# Reply to input the English guards cannot vet. Companion text is not forwarded to the care
+# team unless it is a red flag, so this reply must not promise that anyone will read it.
+# The Japanese line is a draft and needs the same clinical review as locales/ja.yaml.
+SAFE_FALLBACKS["unsupported_language"] = (
+    "This assistant can only answer in English. For questions, call 555-0100. "
+    "If this is an emergency, call 911. "
+    "このアシスタントは英語のみ対応しています。ご質問は 555-0100 にお電話ください。"
+    "緊急の場合は911に電話してください。"
+)
+
 SYSTEM_PROMPT = (
     "You are a calm, plain-English patient logistics helper. "
     "Answer only non-emergency scheduling, arrival, preparation, parking, or what-happens-next questions in 55 to 80 words. "
@@ -106,6 +116,18 @@ def _normalize(text: str) -> str:
     return unicodedata.normalize("NFKC", text or "").strip()
 
 
+def has_non_latin_letters(text: str) -> bool:
+    """True when the text has letters outside the Latin script (Japanese, Chinese, Korean, ...).
+
+    The result, medication and jargon guards below are English patterns. They cannot vet
+    other scripts, so such text never reaches a model and such replies are never shown.
+    """
+    return any(
+        unicodedata.category(ch).startswith("L") and not unicodedata.name(ch, "").startswith("LATIN ")
+        for ch in _normalize(text)
+    )
+
+
 def _word_count(text: str) -> int:
     return len(re.findall(r"\b\w+(?:'\w+)?\b", text))
 
@@ -113,6 +135,8 @@ def _word_count(text: str) -> int:
 def is_safe_reply(text: str) -> bool:
     clean = _normalize(text)
     if not clean:
+        return False
+    if has_non_latin_letters(clean):
         return False
     if RESULT_OR_DIAGNOSIS_PATTERN.search(clean):
         return False
@@ -233,6 +257,7 @@ async def respond(
     demo_mode: str | None = None,
     http_client: httpx.AsyncClient | None = None,
     model_caller=None,
+    locale: str | None = None,
 ) -> CompanionReply:
     """Screen input first, enforce breaker/offline gates, and guard output with discloses_result=False."""
     lib = gateway.load_question_library() if library is None else library
@@ -290,6 +315,23 @@ async def respond(
 
     # Step 3: Pre-guard refuses diagnostic/result or medication-dosing traps without calling any LLM.
     normalized = _normalize(text)
+    # Non-Latin input (for example Japanese) cannot be vetted by the English guards: make no model
+    # call and answer with fixed copy. The red-flag screen above has already run on this text.
+    # A patient who chose another language on the phone also gets no model call, even in Latin script
+    # (French, Portuguese, ...): the guards are English only.
+    if has_non_latin_letters(normalized) or locale not in (None, "en"):
+        return CompanionReply(
+            reply=SAFE_FALLBACKS["unsupported_language"],
+            discloses_result=False,
+            circuit_breaker_open=False,
+            companion_banner=None,
+            red_flag_triggered=False,
+            matched_terms=[],
+            chaos_offline=False,
+            llm_calls=0,
+            mode=mode,
+            guarded=True,
+        )
     if RESULT_OR_DIAGNOSIS_PATTERN.search(normalized):
         return CompanionReply(
             reply=SAFE_FALLBACKS["results"],

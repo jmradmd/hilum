@@ -1,0 +1,151 @@
+# Chinese (Simplified) locale pack (zh-Hans). DRAFT: machine translation, held until clinical review.
+#
+# Same rules as locales/ja.yaml: this file replaces wording only. Item ids, option ids,
+# red_flag flags and {slots} come from core.v1.yaml and cannot change here.
+# The app is used in the United States, so the emergency number is 911 in every language.
+# The 911 dispatcher card (ems_summary_card.field_templates) stays English.
+#
+# free_text_screen.terms are matched as substrings after NFKC, lowercase, removal of
+# accents and other combining marks, and removal of spaces and punctuation. Write stems
+# or short phrases so that every inflection still matches.
+#
+# Enable only after a qualified medical translator and a clinician approve it:
+#   1. set review.status: approved, approved_by and approved_on below
+#   2. add "zh-Hans" to supported_locales in core.v1.yaml
+locale: zh-Hans
+base_library: hilum.core
+base_version: 1.1.0
+emergency_number: '911'
+review:
+  status: draft_pending_clinical_review
+  translated_by: machine_draft
+  approved_by: null
+  approved_on: null
+  notes: Machine draft. Needs review by a qualified medical translator and a clinician, including coverage of the red-flag terms (colloquial and unaccented spellings).
+items:
+  pe.symptom_check:
+    prompt: 请选择您现在有的所有症状：
+    options:
+    - id: chest_pain
+      label: 胸痛
+    - id: difficulty_breathing
+      label: 呼吸困难
+    - id: fainting
+      label: 昏倒或感觉快要昏倒
+    - id: coughing_up_blood
+      label: 咳血
+    - id: racing_heart
+      label: 心跳很快
+    - id: none
+      label: 以上都没有
+    free_text_link:
+      label: 用我自己的话说明
+      prompt: 如果是紧急情况，请立即拨打911。否则，请用您自己的话告诉我们更多情况。您的医疗团队会阅读。
+    after_text:
+      none: 谢谢。您的回答已发送给您的医疗团队。如果出现胸痛、呼吸困难、昏倒、咳血或心跳很快，请立即拨打911。
+  sn.emergency_now:
+    title: 请立即拨打911
+    instruction: 请拨打911或前往最近的急诊室。不要自己开车。不要等待回电。
+    button_label: 拨打911
+    status_sending: 正在通知您的医疗团队…
+    status_confirmed: 已通知您的医疗团队。
+  pe.symptom_confirm:
+    prompt: 您提到的症状可能很紧急。您现在是否有胸痛、呼吸困难、昏倒、咳血或心跳很快？
+    options:
+    - id: 'yes'
+      label: 是，我需要紧急帮助
+    - id: 'no'
+      label: 否
+    after_text:
+      'no': 谢谢。您的回答已发送给您的医疗团队。如果出现胸痛、呼吸困难、昏倒、咳血或心跳很快，请立即拨打911。
+  instr.go_for_imaging_now:
+    instruction: 您的医生希望您今天做检查。请前往{location}。请在此时间前到达：{arrive_by}。如果途中出现胸痛、呼吸困难、昏倒、咳血或心跳很快，请拨打911。
+  instr.go_to_ed_now:
+    instruction: 如果您已拨打911，请听从急救人员的指示。否则，您的医生希望您现在就前往最近的急诊室（{nearest_er_name}，{nearest_er_address}）。不要自己开车。如果感觉更糟，请拨打911。
+  screen.contrast_allergy:
+    prompt: 您以前是否对X光造影剂（显影剂）有过不良反应？
+    options:
+    - id: 'yes'
+      label: 是
+    - id: 'no'
+      label: 否
+    - id: not_sure
+      label: 不确定
+  status.scan_complete:
+    text: 您的检查已完成。如有疑问，请拨打 555-0100。
+  notice.handoff_human:
+    text: 您的医疗团队成员会直接与您联系。您也可以拨打 555-0100。如果是紧急情况，请拨打911。
+  notice.thread_closed:
+    text: 此对话已结束。如有疑问，请拨打 555-0100。如果是紧急情况，请拨打911。
+free_text_screen:
+  terms:
+  - 胸痛
+  - 胸口
+  - 胸部疼
+  - 胸闷
+  - 胸部压迫
+  - 胸口发紧
+  - 喘不过气
+  - 呼吸困难
+  - 呼吸急促
+  - 气短
+  - 气喘
+  - 憋气
+  - 透不过气
+  - 咳血
+  - 咯血
+  - 吐血
+  - 痰中带血
+  - 痰里有血
+  - 昏倒
+  - 晕倒
+  - 昏厥
+  - 晕厥
+  - 失去意识
+  - 快要晕
+  - 头晕
+  - 眩晕
+  - 心悸
+  - 心跳很快
+  - 心跳加速
+  - 心慌
+companion_banners:
+  paused_emergency: 助手已暂停。请按照上面的紧急说明操作。
+  offline: 助手不可用
+patient_ui:
+  check_in_title: 健康状况签到
+  page_heading: 患者签到
+  back: 返回
+  close: 关闭
+  large_print_on: 使用大字体
+  large_print_off: 使用标准字体
+  language: 语言
+  emergency_strip: 如有紧急情况，请拨打911。
+  opening: 正在打开您的签到…
+  unavailable_title: 无法打开签到
+  try_again: 重试
+  dob_title: 请确认您的出生日期
+  dob_label: 出生日期
+  continue: 继续
+  dob_error: 请检查您的出生日期后重试。
+  retry_error: 请重试。
+  open_error: 无法打开您的签到。请重试。
+  updates_error: 暂时无法获取更新，正在重试。
+  send_response: 发送回答
+  send_to_care_team: 发送给医疗团队
+  response_sent: 回答已发送。
+  sending: 正在发送您的回答…
+  waiting_connection: 正在等待网络连接。请保持此页面打开。
+  storage_issue: 此浏览器无法保存您的签到。请保持此页面打开。
+  rejected: 您的回答未能发送。
+  companion_label: 关于就诊的问题？
+  companion_hint: 可以询问停车、签到或就诊流程（仅限英文）。如有紧急症状，请使用上面的清单或拨打911。
+  ask_button: 提问
+  asking: 正在获取回答…
+  question_error: 无法回答您的问题。请重试。
+ems_summary_card:
+  button_label: 给911调度员看或读给他们听（以英文显示）
+regulatory_notice: 未获FDA批准，仅供研究和评估使用。
+synthetic_badge: 合成数据
+replay_badge: 回放
+chaos_offline_badge: AI离线（确定性运行）

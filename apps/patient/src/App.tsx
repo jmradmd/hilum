@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { CLINICAL_STRINGS, REGULATORY_NOTICE, REPLAY_BADGE, SN_EMERGENCY_NOW, SYNTHETIC_BADGE } from "../../shared/clinical-strings";
 import { CheckIn } from "./CheckIn";
 import { ContactText, SafeTelLink } from "./SafeTelLink";
+import { emergencyNumber } from "./safety";
+import { availableLocales, LANGUAGE_NAMES, readRequestedLocale, rememberLocale, resolveLocale, stringsFor, textDirection, type PatientStrings } from "./i18n";
 import { readConfig, type Config } from "./config";
 import { readReply } from "./gateway";
 import { linkPath } from "./outbox";
@@ -93,7 +94,11 @@ function PortalHome() {
   </>;
 }
 
-function Enrollment({ token, config, onReplay }: { token: string; config: Config; onReplay: () => void }) {
+function Enrollment({ token, config, onReplay, strings, locale }: {
+  token: string; config: Config; onReplay: () => void; strings: PatientStrings; locale: string;
+}) {
+  const ui = strings.patient_ui;
+  const emergencyNow = strings.items["sn.emergency_now"];
   const [stage, setStage] = useState<"loading" | "dob" | "ready" | "locked" | "unavailable">("loading");
   const [data, setData] = useState<Record<string, unknown>>({});
   const [dob, setDob] = useState("");
@@ -155,7 +160,7 @@ function Enrollment({ token, config, onReplay }: { token: string; config: Config
           apply(reply);
           setError("");
         }
-      } catch { if (!controller.signal.aborted) setError("Updates are unavailable. Trying again."); }
+      } catch { if (!controller.signal.aborted) setError(ui.updates_error); }
       finally { pending = false; }
     }
     void poll();
@@ -174,38 +179,39 @@ function Enrollment({ token, config, onReplay }: { token: string; config: Config
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dob }) });
       if (response.status === 423) return access(423);
       if (!response.ok) {
-        setError([401, 403, 422].includes(response.status) ? "Check your date of birth and try again." : "Please try again.");
+        setError([401, 403, 422].includes(response.status) ? ui.dob_error : ui.retry_error);
         return;
       }
       const reply = await readReply(response);
       if (reply.locked === true) return access(423);
-      if (reply.verified === false || reply.dob_verified === false) { setError("Check your date of birth and try again."); return; }
+      if (reply.verified === false || reply.dob_verified === false) { setError(ui.dob_error); return; }
       apply(reply);
       setDob("");
       setStage("ready");
-    } catch { setError("Your check-in could not be opened. Please try again."); }
+    } catch { setError(ui.open_error); }
     finally { setBusy(false); }
   }
 
   if (stage === "ready") return <>
-    <CheckIn token={token} config={config} data={data} onAccess={access} onEmergency={rememberEmergency} />
+    <CheckIn token={token} config={config} data={data} onAccess={access} onEmergency={rememberEmergency}
+      strings={strings} locale={locale} />
     {error && <p role="status">{error}</p>}
   </>;
   return <>
-    {urgent && <section className="emergency" role="alert"><h2>{SN_EMERGENCY_NOW.title}</h2>
-      <p>{SN_EMERGENCY_NOW.instruction}</p><SafeTelLink phone="911" config={config} label={SN_EMERGENCY_NOW.button_label} className="dial" />
+    {urgent && <section className="emergency" role="alert"><h2>{emergencyNow.title}</h2>
+      <p>{emergencyNow.instruction}</p><SafeTelLink phone={emergencyNumber()} config={config} label={emergencyNow.button_label} className="dial" />
     </section>}
-    {stage === "loading" && <p role="status">Opening your check-in...</p>}
-    {stage === "unavailable" && <section className="sheet"><h2>Check-in unavailable</h2>
-      <button className="primary" onClick={() => { setStage("loading"); setRefresh(n => n + 1); }}>Try again</button></section>}
+    {stage === "loading" && <p role="status">{ui.opening}</p>}
+    {stage === "unavailable" && <section className="sheet"><h2>{ui.unavailable_title}</h2>
+      <button className="primary" onClick={() => { setStage("loading"); setRefresh(n => n + 1); }}>{ui.try_again}</button></section>}
     {stage === "locked" && <section className="sheet" role="alert">
-      <ContactText text={CLINICAL_STRINGS.items["notice.handoff_human"].text} config={config} /></section>}
+      <ContactText text={strings.items["notice.handoff_human"].text} config={config} /></section>}
     {stage === "dob" && <form onSubmit={verify} className="sheet">
-      <h2>Confirm your date of birth</h2>
-      <label htmlFor="dob-input">Date of birth</label>
+      <h2>{ui.dob_title}</h2>
+      <label htmlFor="dob-input">{ui.dob_label}</label>
       <input id="dob-input" type="date" autoComplete="bday" value={dob} required onChange={e => setDob(e.target.value)} />
       {error && <p role="alert">{error}</p>}
-      <button className="primary" disabled={busy}>Continue</button>
+      <button className="primary" disabled={busy}>{ui.continue}</button>
     </form>}
   </>;
 }
@@ -217,18 +223,29 @@ export default function App() {
   const [large, setLarge] = useState(false);
   const onReplay = useCallback(() => setReplay(true), []);
   const goHome = () => window.location.assign("/");
+  // The check-in link may carry ?lang=ja. Only clinically approved languages are offered.
+  const [locale, setLocale] = useState(() => resolveLocale(readRequestedLocale()));
+  const strings = stringsFor(locale);
+  const ui = strings.patient_ui;
+  const locales = availableLocales();
+  useEffect(() => {
+    document.documentElement.lang = locale;
+    document.documentElement.dir = textDirection(locale);
+  }, [locale]);
+  const chooseLocale = (next: string) => { rememberLocale(next); setLocale(next); };
+  const largePrint = <button type="button" className="font-toggle" aria-label={large ? ui.large_print_off : ui.large_print_on}
+    aria-pressed={large} onClick={() => { document.documentElement.classList.toggle("large-print", !large); setLarge(!large); }}>Aa</button>;
   return <main data-testid="page-shell">
     <header className="portal-header">
       {token ? <div className="app-bar sub-bar">
-        <button type="button" className="bar-pill" onClick={goHome}>Back</button>
+        <button type="button" className="bar-pill" onClick={goHome}>{ui.back}</button>
         <div className="bar-center">
           <span className="avatar patient-avatar" aria-hidden="true">M</span>
-          <span className="bar-title">Care Check-In</span>
+          <span className="bar-title">{ui.check_in_title}</span>
         </div>
         <div className="bar-actions">
-          <button type="button" className="font-toggle" aria-label={large ? "Use standard print" : "Use large print"} aria-pressed={large}
-            onClick={() => { document.documentElement.classList.toggle("large-print", !large); setLarge(!large); }}>Aa</button>
-          <button type="button" className="bar-pill" onClick={goHome}>Close</button>
+          {largePrint}
+          <button type="button" className="bar-pill" onClick={goHome}>{ui.close}</button>
         </div>
       </div> : <div className="app-bar">
         <div className="identity">
@@ -238,20 +255,25 @@ export default function App() {
             <span className="hilum-pill">Powered by Hilum</span>
           </div>
         </div>
-        <button type="button" className="font-toggle" aria-label={large ? "Use standard print" : "Use large print"} aria-pressed={large}
-          onClick={() => { document.documentElement.classList.toggle("large-print", !large); setLarge(!large); }}>Aa</button>
+        {largePrint}
       </div>}
       <div className="subhead">
-        <h1>{token ? "Patient check-in" : "Welcome, Maribel"}</h1>
+        <h1>{token ? ui.page_heading : "Welcome, Maribel"}</h1>
+        {token && locales.length > 1 && <label className="language-switch">
+          <span>{ui.language}</span>
+          <select value={locale} onChange={e => chooseLocale(e.target.value)}>
+            {locales.map(code => <option key={code} value={code} lang={code}>{LANGUAGE_NAMES[code] ?? code}</option>)}
+          </select>
+        </label>}
         <div className="badges">
-          <span className="badge synthetic">{SYNTHETIC_BADGE}</span>
-          {replay && <span className="badge replay">{REPLAY_BADGE}</span>}
+          <span className="badge synthetic">{strings.synthetic_badge}</span>
+          {replay && <span className="badge replay">{strings.replay_badge}</span>}
           {token && <span className="hilum-chip">Powered by Hilum</span>}
         </div>
-        <p className="regulatory">{REGULATORY_NOTICE}</p>
-        {token && <p className="emergency-strip">Call 911 if you have an emergency.</p>}
+        <p className="regulatory">{strings.regulatory_notice}</p>
+        {token && <p className="emergency-strip">{ui.emergency_strip}</p>}
       </div>
     </header>
-    {token ? <Enrollment token={token} config={config} onReplay={onReplay} /> : <PortalHome />}
+    {token ? <Enrollment token={token} config={config} onReplay={onReplay} strings={strings} locale={locale} /> : <PortalHome />}
   </main>;
 }

@@ -33,6 +33,31 @@ BARRIERS = {
 }
 
 
+# Japanese has no spaces between words, so these match as substrings (no \b). Draft terms for
+# review with locales/ja.yaml. Proposals stay English because the care team reads them.
+BARRIERS_JA = {
+    "transport": r"送迎|迎え|車(?!いす|椅子)|運転|バス|タクシー|駐車|交通手段|足がない",
+    "mobility": r"車いす|車椅子|歩けな|歩くのが|杖|つえ|階段|膝|ひざ|足が不自由",
+    "caregiving": r"子ども|子供|育児|保育|介護|世話|仕事|休めな",
+    "contrast_worry": r"造影剤|アレルギー|腎臓|点滴|不安|怖い|こわい|閉所",
+}
+
+
+# Design decision B (2026-12-01): patient free text in a language other than English is NOT
+# machine-translated. The care team cannot read it, so it is raised as a "language" barrier
+# and a qualified medical interpreter is arranged (US language-access rules such as Section 1557).
+LANGUAGE_BARRIER = (
+    "Patient wrote in a language other than English. Arrange a qualified medical interpreter "
+    "to review the message with the patient. No machine translation is provided."
+)
+
+
+def has_non_latin_letters(text):
+    """True when the text has letters outside the Latin script (Japanese, Chinese, Korean, ...)."""
+    return any(unicodedata.category(ch).startswith("L") and not unicodedata.name(ch, "").startswith("LATIN ")
+               for ch in text)
+
+
 def patient_input(message):
     return (
         message.get("type") in {"answer", "symptom_report"}
@@ -55,12 +80,18 @@ def flagged(body):
     )
 
 
-def analyze(text, *, possible_red_flag=False):
+def analyze(text, *, possible_red_flag=False, locale=None):
     if flagged({"text": text, "possible_red_flag": possible_red_flag}):
         return {"possible_red_flag": True}
     text = unicodedata.normalize("NFKC", text).casefold()
-    barriers = [key for key, (terms, _) in BARRIERS.items() if re.search(rf"\b(?:{terms})\b", text)]
+    barriers = [key for key, (terms, _) in BARRIERS.items()
+                if re.search(rf"\b(?:{terms})\b", text) or re.search(BARRIERS_JA[key], text)]
     details = {key: BARRIERS[key][1] for key in barriers}
+    # Design decision B: interpreter, not machine translation. The phone's language catches
+    # Latin-script languages (French, Portuguese, ...); the script check catches the rest.
+    if has_non_latin_letters(text) or locale not in (None, "en"):
+        barriers.append("language")
+        details["language"] = LANGUAGE_BARRIER
     details["arrival"] = "Confirm appointment, arrival time and preparation with the imaging team."
     return {
         "barriers": barriers,

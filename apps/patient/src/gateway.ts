@@ -1,5 +1,6 @@
 import { CLINICAL_STRINGS, formatClinicalString } from "../../shared/clinical-strings";
 import { record } from "./emsCard";
+import type { PatientStrings } from "./i18n";
 import { isPatientText } from "./safety";
 
 export async function readReply(response: Response) {
@@ -53,16 +54,18 @@ export function pendingConfirmId(data: Record<string, unknown>): string | undefi
   return undefined;
 }
 
-export function deliveredText(value: unknown) {
+// Delivered items are rendered on the handset from their item id and slots, so the clinician
+// approves the English wire text while the patient reads the reviewed text of their language.
+export function deliveredText(value: unknown, strings: PatientStrings = CLINICAL_STRINGS) {
   const envelope = record(value);
   if (!visibleToPatient(envelope) || envelope.discloses_result === true ||
       envelope.status === "draft" || envelope.approved === false) return;
   const message = "body" in envelope ? record(envelope.body) : envelope;
   if (message.discloses_result === true || message.approved === false || message.status === "draft") return;
   if (envelope.type !== undefined && !["patient_instruction", "status", "notice"].includes(String(envelope.type))) return;
-  if (envelope.type === "status" && message.code === "exam_completed") return CLINICAL_STRINGS.items["status.scan_complete"].text;
+  if (envelope.type === "status" && message.code === "exam_completed") return strings.items["status.scan_complete"].text;
   const id = typeof value === "string" ? value : message.item_id;
-  const items = CLINICAL_STRINGS.items;
+  const items = strings.items;
   switch (id) {
     case "notice.handoff_human":
     case "notice.thread_closed":
@@ -83,8 +86,8 @@ export function deliveredText(value: unknown) {
   }
 }
 
-export function notices(data: Record<string, unknown>) {
+export function notices(data: Record<string, unknown>, strings: PatientStrings = CLINICAL_STRINGS) {
   const items = [data.patient_instruction, data.status, data.notice,
     ...messages(data), ...(Array.isArray(data.instructions) ? data.instructions : [])];
-  return [...new Set(items.map(deliveredText).filter((text): text is string => !!text))];
+  return [...new Set(items.map(item => deliveredText(item, strings)).filter((text): text is string => !!text))];
 }

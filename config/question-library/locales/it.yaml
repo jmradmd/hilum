@@ -1,0 +1,148 @@
+# Italian locale pack (it). DRAFT: machine translation, held until clinical review.
+#
+# Same rules as locales/ja.yaml: this file replaces wording only. Item ids, option ids,
+# red_flag flags and {slots} come from core.v1.yaml and cannot change here.
+# The app is used in the United States, so the emergency number is 911 in every language.
+# The 911 dispatcher card (ems_summary_card.field_templates) stays English.
+#
+# free_text_screen.terms are matched as substrings after NFKC, lowercase, removal of
+# accents and other combining marks, and removal of spaces and punctuation. Write stems
+# or short phrases so that every inflection still matches.
+#
+# Enable only after a qualified medical translator and a clinician approve it:
+#   1. set review.status: approved, approved_by and approved_on below
+#   2. add "it" to supported_locales in core.v1.yaml
+locale: it
+base_library: hilum.core
+base_version: 1.1.0
+emergency_number: '911'
+review:
+  status: draft_pending_clinical_review
+  translated_by: machine_draft
+  approved_by: null
+  approved_on: null
+  notes: Machine draft. Needs review by a qualified medical translator and a clinician, including coverage of the red-flag terms (colloquial and unaccented spellings).
+items:
+  pe.symptom_check:
+    prompt: 'Seleziona tutti i sintomi che hai in questo momento:'
+    options:
+    - id: chest_pain
+      label: Dolore al petto
+    - id: difficulty_breathing
+      label: Difficoltà a respirare
+    - id: fainting
+      label: Svenimento o sensazione di stare per svenire
+    - id: coughing_up_blood
+      label: Tosse con sangue
+    - id: racing_heart
+      label: Battito cardiaco accelerato
+    - id: none
+      label: Nessuno di questi
+    free_text_link:
+      label: Spiega con parole tue
+      prompt: Se è un'emergenza, chiama subito il 911. Altrimenti, raccontaci di più con parole tue. Qualcuno del tuo team di cura lo leggerà.
+    after_text:
+      none: Grazie. La tua risposta è stata inviata al tuo team di cura. Se hai dolore al petto, difficoltà a respirare, svenimento, tosse con sangue o battito accelerato, chiama subito il 911.
+  sn.emergency_now:
+    title: Chiama subito il 911
+    instruction: Chiama il 911 o vai al pronto soccorso più vicino. Non guidare da solo. Non aspettare di essere richiamato.
+    button_label: Chiama il 911
+    status_sending: Stiamo avvisando il tuo team di cura...
+    status_confirmed: Il tuo team di cura è stato avvisato.
+  pe.symptom_confirm:
+    prompt: Hai indicato sintomi che potrebbero essere urgenti. In questo momento hai dolore al petto, difficoltà a respirare, svenimento, tosse con sangue o battito accelerato?
+    options:
+    - id: 'yes'
+      label: Sì, ho bisogno di aiuto d'emergenza
+    - id: 'no'
+      label: 'No'
+    after_text:
+      'no': Grazie. La tua risposta è stata inviata al tuo team di cura. Se hai dolore al petto, difficoltà a respirare, svenimento, tosse con sangue o battito accelerato, chiama subito il 911.
+  instr.go_for_imaging_now:
+    instruction: 'Il tuo medico vuole che tu faccia un esame oggi. Vai a {location}. Arrivo entro: {arrive_by}. Se lungo la strada hai dolore al petto, difficoltà a respirare, svenimento, tosse con sangue o battito accelerato, chiama il 911.'
+  instr.go_to_ed_now:
+    instruction: Se hai chiamato il 911, segui le indicazioni dei soccorritori. Altrimenti, il tuo medico vuole che tu vada subito al pronto soccorso più vicino ({nearest_er_name}, {nearest_er_address}). Non guidare da solo. Se ti senti peggio, chiama il 911.
+  screen.contrast_allergy:
+    prompt: Hai mai avuto una brutta reazione al mezzo di contrasto per radiografie o TAC?
+    options:
+    - id: 'yes'
+      label: Sì
+    - id: 'no'
+      label: 'No'
+    - id: not_sure
+      label: Non so
+  status.scan_complete:
+    text: Il tuo esame è terminato. Per domande, chiama il 555-0100.
+  notice.handoff_human:
+    text: Un membro del tuo team di cura ti contatterà direttamente. Puoi anche chiamare il 555-0100. In caso di emergenza, chiama il 911.
+  notice.thread_closed:
+    text: Questa conversazione è chiusa. Per domande, chiama il 555-0100. In caso di emergenza, chiama il 911.
+free_text_screen:
+  terms:
+  - dolore al petto
+  - dolori al petto
+  - male al petto
+  - al petto
+  - petto stretto
+  - peso sul petto
+  - fiato corto
+  - affanno
+  - a respirare
+  - manca il respiro
+  - senza fiato
+  - tosse con sangue
+  - tossisco sangue
+  - tossito sangue
+  - sputo sangue
+  - sputato sangue
+  - vomitato sangue
+  - sveni
+  - svenut
+  - perso i sensi
+  - giramento di testa
+  - vertigini
+  - capogiro
+  - battito accelerato
+  - cuore che batte forte
+  - palpitazion
+  - tachicardia
+companion_banners:
+  paused_emergency: Assistente in pausa. Segui le istruzioni di emergenza qui sopra.
+  offline: Assistente non disponibile
+patient_ui:
+  check_in_title: Check-in di salute
+  page_heading: Check-in del paziente
+  back: Indietro
+  close: Chiudi
+  large_print_on: Usa caratteri grandi
+  large_print_off: Usa caratteri normali
+  language: Lingua
+  emergency_strip: In caso di emergenza, chiama il 911.
+  opening: Apertura del check-in...
+  unavailable_title: Check-in non disponibile
+  try_again: Riprova
+  dob_title: Conferma la tua data di nascita
+  dob_label: Data di nascita
+  continue: Continua
+  dob_error: Controlla la tua data di nascita e riprova.
+  retry_error: Riprova.
+  open_error: Non è stato possibile aprire il check-in. Riprova.
+  updates_error: Aggiornamenti non disponibili. Nuovo tentativo in corso.
+  send_response: Invia risposta
+  send_to_care_team: Invia al team di cura
+  response_sent: Risposta inviata.
+  sending: Invio della risposta...
+  waiting_connection: In attesa di connessione. Tieni aperta questa pagina.
+  storage_issue: Questo browser non è riuscito a salvare il check-in. Tieni aperta questa pagina.
+  rejected: Non è stato possibile inviare la tua risposta.
+  companion_label: Domande sulla visita?
+  companion_hint: Chiedi informazioni su parcheggio, accettazione o svolgimento della visita (solo in inglese). Per sintomi urgenti, usa l'elenco qui sopra o chiama il 911.
+  ask_button: Fai una domanda
+  asking: Ricerca della risposta...
+  question_error: Non è stato possibile rispondere alla tua domanda. Riprova.
+ems_summary_card:
+  button_label: Mostra o leggi all'operatore del 911 (visualizzato in inglese)
+regulatory_notice: Non approvato dalla FDA. Solo per ricerca e valutazione.
+synthetic_badge: DATI SINTETICI
+replay_badge: RIPRODUZIONE
+chaos_offline_badge: IA offline (modalità deterministica)

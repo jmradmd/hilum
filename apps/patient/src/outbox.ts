@@ -6,6 +6,8 @@ export interface Answer {
   text?: string;
   possible_red_flag?: boolean;
   matched_terms?: string[];
+  // Design decision B: free text carries the patient's language so the team arranges an interpreter.
+  locale?: string;
 }
 
 interface Entry {

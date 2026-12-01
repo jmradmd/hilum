@@ -4,10 +4,16 @@ import unicodedata
 
 import yaml
 
+from hilum.protocol import locales
+
 from .errors import RelayError, require
 from .validator import LIBRARY, LOOP, MATRIX, ROLES, validate
 
 ITEMS = LIBRARY["items"]
+# Fail closed at import: every supported locale must load and pass clinical review.
+LOCALE_ITEMS = {loc: lib["items"] for loc, lib in locales.check_enabled_locales(LIBRARY).items()}
+RED_FLAG_TERMS = locales.red_flag_terms(LIBRARY)
+EMERGENCY_NUMBER = locales.check_institution_emergency_number(LIBRARY)
 ACK_ROLES = set(LOOP["patient_safety"]["accountable_roles"])
 LIP = set(LOOP["patient_safety"]["credentials"])
 _INSTITUTION = yaml.safe_load((Path(__file__).resolve().parents[2] / "config/institution.yaml").read_text())
@@ -120,11 +126,30 @@ def red_flag(body):
 
 def screen(text):
     def normalize(value):
-        cleaned = unicodedata.normalize("NFKC", value).lower().translate(str.maketrans("", "", "'‘’ʼ\u00ad"))
+        # NFKD after NFKC: accents and other combining marks are dropped below (not alphanumeric),
+        # the same folding as locales.normalize_for_screen and apps/patient/src/safety.ts.
+        cleaned = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", value).lower())
+        cleaned = cleaned.translate(str.maketrans("", "", "'‘’ʼ\u00ad"))
         return "".join(ch for ch in cleaned if ch.isalnum())
 
     normalized = normalize(text)
-    return [term for term in LIBRARY["free_text_screen"]["terms"] if normalize(term) in normalized]
+    return [term for term in RED_FLAG_TERMS if normalize(term) in normalized]
+
+
+def instruction_check(body, locale_items=None):
+    """A patient instruction must render its approved template in an enabled locale."""
+    locale_items = LOCALE_ITEMS if locale_items is None else locale_items
+    locale = body.get("locale", locales.BASE_LOCALE)  # the schema requires it; English if absent
+    library_check(locale in locale_items)
+    template = locale_items[locale].get(body["item_id"], {}).get("instruction")
+    library_check(template and body["item_id"].startswith("instr.") and body["discloses_result"] is False)
+    slots = {name for _, name, _, _ in string.Formatter().parse(template) if name}
+    library_check(
+        slots == set(body["slots"]) and template.format(**body["slots"]) == body["rendered_text"]
+    )
+    if {"nearest_er_name", "nearest_er_address"} <= slots:
+        pair = (body["slots"]["nearest_er_name"], body["slots"]["nearest_er_address"])
+        library_check(pair in CURATED_ERS)
 
 
 def authorize(envelope, definition):
@@ -153,15 +178,7 @@ def authorize(envelope, definition):
         library_check("options" in item and choices(body) <= {o["id"] for o in item["options"]})
         library_check(item.get("allow_multi_select") or len(choices(body)) <= 1)
     elif rule == "patient_instruction":
-        template = ITEMS.get(body["item_id"], {}).get("instruction")
-        library_check(template and body["item_id"].startswith("instr.") and body["discloses_result"] is False)
-        slots = {name for _, name, _, _ in string.Formatter().parse(template) if name}
-        library_check(
-            slots == set(body["slots"]) and template.format(**body["slots"]) == body["rendered_text"]
-        )
-        if {"nearest_er_name", "nearest_er_address"} <= slots:
-            pair = (body["slots"]["nearest_er_name"], body["slots"]["nearest_er_address"])
-            library_check(pair in CURATED_ERS)
+        instruction_check(body)
     elif rule == "close" and body["reason"] == "human_withdraw":
         require(actor == "clinical_human")
     return actor

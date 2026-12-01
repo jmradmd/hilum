@@ -3,11 +3,15 @@
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from hilum.protocol import locales  # noqa: E402
 SOURCE = ROOT / "config/question-library/core.v1.yaml"
 OUTPUT = ROOT / "apps/shared/clinical-strings.ts"
 
@@ -16,6 +20,7 @@ EXPORTS = {
     "SN_EMERGENCY_NOW": 'items["sn.emergency_now"]',
     "EMS_SUMMARY_CARD": "ems_summary_card",
     "COMPANION_BANNERS": "companion_banners",
+    "PATIENT_UI": "patient_ui",
     "RECORD_MATCH_TEMPLATES": "record_match_templates",
     "ORDER_CAUTIONS": "order_cautions",
     "JOINT_COMMISSION_REPORT_TEMPLATE": "joint_commission_report_template",
@@ -65,11 +70,23 @@ export function formatCommunicationReceipt(receipt: {
 def render() -> bytes:
     library = yaml.safe_load(SOURCE.read_text(encoding="utf-8"))
     data = json.dumps(library, sort_keys=True, ensure_ascii=False, indent=2, allow_nan=False)
+    # Only enabled, clinically approved packs reach the apps. Held drafts never ship.
+    enabled = {loc: lib for loc, lib in locales.check_enabled_locales(library).items() if loc != locales.BASE_LOCALE}
+    packs = json.dumps(enabled, sort_keys=True, ensure_ascii=False, indent=2, allow_nan=False)
+    extra_terms = json.dumps(locales.locale_red_flag_terms(library), ensure_ascii=False, indent=2)
+    emergency = json.dumps(locales.check_institution_emergency_number(library))
     lines = [
         "// AUTO-GENERATED FROM config/question-library/core.v1.yaml -- DO NOT EDIT MANUALLY",
         "export const CLINICAL_STRINGS = " + data + " as const;",
         "",
         *(f"export const {key} = CLINICAL_STRINGS.{EXPORTS[key]};" for key in sorted(EXPORTS)),
+        "",
+        "// AUTO-GENERATED FROM config/question-library/locales/*.yaml (enabled packs only)",
+        "export const LOCALE_LIBRARIES = " + packs + " as const;",
+        "export const LOCALE_RED_FLAG_TERMS: readonly string[] = " + extra_terms + ";",
+        "export const ALL_RED_FLAG_TERMS: readonly string[] = [...new Set([...FREE_TEXT_RED_FLAG_TERMS, ...LOCALE_RED_FLAG_TERMS])];",
+        "// AUTO-GENERATED FROM config/institution.yaml emergency_number (the facility's country)",
+        "export const EMERGENCY_NUMBER = " + emergency + ";",
         FORMATTERS,
     ]
     return "\n".join(lines).encode("utf-8")
