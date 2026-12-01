@@ -22,7 +22,9 @@ EMERGENCY = "sn.emergency_now"
 ITEM_IDS = (SYMPTOM_CHECK, EMERGENCY, CONFIRM)
 DIAGNOSTIC = re.compile(
     r"\b(?:dvt|pe|deep[\W_]*vein[\W_]*thrombosis|pulmonary[\W_]*embol\w*|diagnos\w*|"
-    r"embolus|thrombus)\b",
+    r"embolus|thrombus|nodule\w*|cyst\w*|mass(?:es)?|tumor\w*|cancer\w*|malignan\w*|"
+    r"lesion\w*|adenoma\w*|adrenal\w*|pancreatic[\W_]*cyst\w*|carcinoma\w*|"
+    r"hepatocellular|hcc|li[\W_]*rads|incidentaloma\w*|metastas\w*)\b",
     re.IGNORECASE,
 )
 WIRE_KEY = re.compile(r"[A-Za-z0-9_.:-]{16,128}")

@@ -1,13 +1,51 @@
 """State-gated, plain-English patient logistics helper (pure httpx, zero LLM SDK imports)."""
 
+import json
 import os
 import re
+import time
 import unicodedata
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import Lock
 
 import httpx
 
 from . import gateway
+
+
+class LiveBudgetExceeded(Exception):
+    pass
+
+
+_SPEND_LOCK = Lock()
+_SPEND_COUNT = 0
+
+
+def _record_live_spend(provider: str, model: str, caller: str) -> None:
+    """Enforce optional LIVE_CALL_BUDGET and append JSONL telemetry to LLM_SPEND_LOG without importing hilum.llm."""
+    global _SPEND_COUNT
+    raw_budget = os.getenv("LIVE_CALL_BUDGET", "").strip()
+    budget = int(raw_budget) if raw_budget.isdigit() else None
+    log_path = os.getenv("LLM_SPEND_LOG", "").strip()
+    with _SPEND_LOCK:
+        if budget is not None and _SPEND_COUNT >= budget:
+            raise LiveBudgetExceeded(f"Live call budget ({budget}) exceeded")
+        _SPEND_COUNT += 1
+        count = _SPEND_COUNT
+        if log_path:
+            entry = {
+                "ts": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "provider": provider,
+                "model": model,
+                "caller": caller,
+                "count": count,
+            }
+            path = Path(log_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, sort_keys=True) + "\n")
 
 PAUSED_MESSAGE = "Assistant paused. Follow the emergency instructions above."
 OFFLINE_MESSAGE = "Assistant offline"
@@ -174,6 +212,16 @@ async def _call_local_ollama(question: str, client: httpx.AsyncClient) -> tuple[
         return None, 1  # DETERMINISTIC_FALLBACK: local model unavailable, use vetted plain-English reply
 
 
+def effective_demo_mode(demo_mode: str | None = None) -> str:
+    if demo_mode is not None and demo_mode.strip():
+        mode = demo_mode.strip().lower()
+    elif os.getenv("AGENT_RUNTIME", "").strip().lower() == "replay":
+        mode = "replay"
+    else:
+        mode = os.getenv("DEMO_MODE", "live").strip().lower()
+    return mode if mode in {"live", "replay", "local"} else "replay"
+
+
 async def _call_live_http(question: str, client: httpx.AsyncClient) -> tuple[str | None, int]:
     provider = os.getenv("LIVE_LLM_PROVIDER", "").strip().lower()
     auto_anthropic = bool(os.getenv("ANTHROPIC_API_KEY", "").strip()) and (
@@ -184,35 +232,58 @@ async def _call_live_http(question: str, client: httpx.AsyncClient) -> tuple[str
         return None, 0
     if provider == "openai" and (key := os.getenv("OPENAI_API_KEY", "").strip()):
         base = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-        model = os.getenv("LIVE_LLM_MODEL", "gpt-6.2-sol")
-        try:
-            resp = await client.post(
-                f"{base}/chat/completions",
-                headers={"Authorization": f"Bearer {key}"},
-                json={
-                    "model": model,
-                    "reasoning_effort": os.getenv("LLM_REASONING_EFFORT", "low"),
-                    "service_tier": os.getenv("LLM_SERVICE_TIER", "default"),
-                    "max_completion_tokens": 180,
-                    "messages": [
-                        {"role": "system", "content": SYSTEM_PROMPT},
-                        {"role": "user", "content": question},
-                    ],
-                },
-                timeout=6.0,
-            )
-            resp.raise_for_status()
-            choices = resp.json().get("choices") or []
-            content = choices[0]["message"]["content"] if choices else None
-            return (content if isinstance(content, str) else None), 1
-        except (httpx.HTTPError, ValueError, KeyError, IndexError):
-            return None, 1  # DETERMINISTIC_FALLBACK: live HTTP error falls back to vetted logistics copy
+        model = os.getenv("LIVE_LLM_MODEL", "gpt-6.2-sol").strip() or "gpt-6.2-sol"
+        effort = os.getenv("LLM_REASONING_EFFORT", "low").strip() or "low"
+        tier = os.getenv("LLM_SERVICE_TIER", "default").strip().lower() or "default"
+        attempts: list[tuple[str, str, str]] = [(model, effort, tier)]
+        if tier == "priority":
+            attempts.append((model, effort, "default"))
+        if model != "gpt-6.1-terra":
+            attempts.append(("gpt-6.1-terra", "low", "default"))
+        deadline = time.monotonic() + 6.0
+        calls = 0
+        for attempt_model, attempt_effort, attempt_tier in attempts:
+            remaining = deadline - time.monotonic()
+            if remaining < 0.5:
+                break
+            try:
+                _record_live_spend("openai", attempt_model, "patient_companion")
+            except LiveBudgetExceeded:
+                return None, calls
+            calls += 1
+            try:
+                resp = await client.post(
+                    f"{base}/chat/completions",
+                    headers={"Authorization": f"Bearer {key}"},
+                    json={
+                        "model": attempt_model,
+                        "reasoning_effort": attempt_effort,
+                        "service_tier": attempt_tier,
+                        "max_completion_tokens": 180,
+                        "messages": [
+                            {"role": "system", "content": SYSTEM_PROMPT},
+                            {"role": "user", "content": question},
+                        ],
+                    },
+                    timeout=min(remaining, 6.0),
+                )
+                resp.raise_for_status()
+                choices = resp.json().get("choices") or []
+                content = choices[0]["message"]["content"] if choices else None
+                return (content if isinstance(content, str) else None), calls
+            except (httpx.HTTPError, ValueError, KeyError, IndexError):
+                continue  # DETERMINISTIC_FALLBACK: retry default tier / fallback model or vetted logistics copy
+        return None, calls
     if provider == "anthropic" and (key := os.getenv("ANTHROPIC_API_KEY", "").strip()):
         # Never forward an Anthropic key to a base URL configured for the other provider.
         base, model = "https://api.anthropic.com", "claude-sonnet-4-6"
         if not auto_anthropic:
             base = os.getenv("LLM_BASE_URL", base).rstrip("/")
             model = os.getenv("LIVE_LLM_MODEL", model)
+        try:
+            _record_live_spend("anthropic", model, "patient_companion")
+        except LiveBudgetExceeded:
+            return None, 0
         try:
             resp = await client.post(
                 f"{base}/v1/messages",
@@ -243,15 +314,14 @@ async def respond(
     demo_mode: str | None = None,
     http_client: httpx.AsyncClient | None = None,
     model_caller=None,
+    rate_limited: bool = False,
 ) -> CompanionReply:
     """Screen input first, enforce breaker/offline gates, and guard output with discloses_result=False."""
     lib = gateway.load_question_library() if library is None else library
     banners = lib["companion_banners"]
     paused_banner = banners.get("paused_emergency", PAUSED_MESSAGE)
     offline_banner = banners.get("offline", OFFLINE_MESSAGE)
-    mode = (demo_mode or os.getenv("DEMO_MODE", "live")).strip().lower()
-    if mode not in {"live", "replay", "local"}:
-        mode = "replay"
+    mode = effective_demo_mode(demo_mode)
 
     # Step 1: Mandatory 34-term deterministic red-flag screen BEFORE any model call.
     matches = gateway.screen_free_text(text, lib)
@@ -329,6 +399,19 @@ async def respond(
 
     candidate: str | None = None
     llm_calls = 0
+    if rate_limited:
+        return CompanionReply(
+            reply=deterministic_reply(normalized),
+            discloses_result=False,
+            circuit_breaker_open=False,
+            companion_banner=None,
+            red_flag_triggered=False,
+            matched_terms=[],
+            chaos_offline=False,
+            llm_calls=0,
+            mode=mode,
+            guarded=True,
+        )
     if model_caller is not None and mode != "replay":
         candidate = await model_caller(normalized)
         llm_calls = 1

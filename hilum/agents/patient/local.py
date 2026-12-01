@@ -56,8 +56,13 @@ class LocalStore:
         with self.lock:
             tokens = self.demo_tokens.setdefault((patient_ref, accession, dob), [])
             available = [t for t in tokens if self.enrollments[digest(t)].failed_attempts < 5]
+            if thread_id:
+                match = next((t for t in available if self.enrollments[digest(t)].thread_id == thread_id), None)
+                if match is None:
+                    raise PatientError(409, "NOT_ENROLLED", "Patient check-in is not enrolled for this thread")
+                return match
             if available:
-                return next((t for t in available if self.enrollments[digest(t)].thread_id == thread_id), available[0])
+                return available[0]
             token = "demo-active" if not self.enrollments else f"demo-active-{uuid4().hex}"
             record = LocalEnrollment(dob, patient_ref=patient_ref, accession=accession, category=category)
             tokens.append(token)

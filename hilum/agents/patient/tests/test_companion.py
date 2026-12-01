@@ -75,3 +75,84 @@ async def test_concurrent_red_flag_suppresses_an_inflight_answer_across_workers(
     assert result["llm_calls"] == 1
     assert result["guarded"] and result["circuit_breaker_open"] and result["emergency_now"]
     assert result["reply"] == result["companion_banner"] == companion.PAUSED_MESSAGE
+
+
+async def test_companion_honors_agent_runtime_replay_over_demo_mode_live(monkeypatch):
+    monkeypatch.setenv("DEMO_MODE", "live")
+    monkeypatch.setenv("AGENT_RUNTIME", "replay")
+    called = 0
+
+    async def model(_question):
+        nonlocal called
+        called += 1
+        return "transport"
+
+    result = await companion.respond("Where should I park?", model_caller=model)
+    assert result.mode == "replay"
+    assert result.llm_calls == 0
+    assert called == 0
+    assert result.reply == companion.SAFE_FALLBACKS["transport"]
+
+
+async def test_companion_openai_retries_default_tier_and_falls_back_to_terra(monkeypatch):
+    monkeypatch.setenv("LIVE_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-test-only")
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai")
+    monkeypatch.setenv("LIVE_LLM_MODEL", "gpt-6.2-sol")
+    monkeypatch.setenv("LLM_SERVICE_TIER", "priority")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "low")
+    monkeypatch.delenv("AGENT_RUNTIME", raising=False)
+    monkeypatch.setenv("DEMO_MODE", "live")
+
+    seen = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        seen.append((body["model"], body["service_tier"]))
+        if body["service_tier"] == "priority":
+            return httpx.Response(400, json={"error": {"message": "priority unavailable"}})
+        if body["model"] == "gpt-6.2-sol":
+            return httpx.Response(503, json={"error": {"message": "sol overloaded"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "prep"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        result = await companion.respond("How should I get ready?", http_client=http)
+    assert seen == [
+        ("gpt-6.2-sol", "priority"),
+        ("gpt-6.2-sol", "default"),
+        ("gpt-6.1-terra", "default"),
+    ]
+    assert result.llm_calls == 3
+    assert result.reply == companion.SAFE_FALLBACKS["prep"]
+
+
+async def test_companion_live_budget_exceeded_degrades_cleanly_to_deterministic(monkeypatch, tmp_path):
+    monkeypatch.setenv("LIVE_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-test-only")
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai")
+    monkeypatch.setenv("LIVE_LLM_MODEL", "gpt-6.2-sol")
+    monkeypatch.setenv("LLM_SERVICE_TIER", "default")
+    monkeypatch.delenv("AGENT_RUNTIME", raising=False)
+    monkeypatch.setenv("DEMO_MODE", "live")
+    spend_log = tmp_path / "spend.jsonl"
+    monkeypatch.setenv("LLM_SPEND_LOG", str(spend_log))
+    monkeypatch.setenv("LIVE_CALL_BUDGET", "1")
+    monkeypatch.setattr(companion, "_SPEND_COUNT", 0)
+
+    http_called = 0
+
+    def handler(_request):
+        nonlocal http_called
+        http_called += 1
+        return httpx.Response(200, json={"choices": [{"message": {"content": "transport"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        first = await companion.respond("Where should I park?", http_client=http)
+        second = await companion.respond("Where should I park?", http_client=http)
+    assert http_called == 1
+    assert first.llm_calls == 1
+    assert second.llm_calls == 0
+    assert second.reply == companion.SAFE_FALLBACKS["transport"]
+    lines = [json.loads(line) for line in spend_log.read_text(encoding="utf-8").splitlines()]
+    assert len(lines) == 1
+    assert lines[0]["provider"] == "openai" and lines[0]["caller"] == "patient_companion"
