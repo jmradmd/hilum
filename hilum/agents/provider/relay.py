@@ -23,9 +23,8 @@ from hilum.sdk.py import Ed25519KeyPair, HilumClient, b64url_decode, generate_no
 from .chart import Chart
 from .orders import Orders
 from .store import Store
-from .settings import INSTITUTION, ProviderError, forbidden
+from .settings import INSTITUTION, SENDER, ProviderError, forbidden
 
-SENDER = dict(participant_id="provider-agent", role="ordering_provider", actor_type="agent")
 AUDIENCE = {"scope": "clinical_only"}
 current_turn = ContextVar("provider_turn")
 
@@ -177,6 +176,8 @@ class Service:
                 variant = next((v for entry in reversed(messages) if
                                 entry["envelope"]["visibility"] == AUDIENCE and
                                 (v := variant_label(entry["envelope"]["body"]))), None)
+            if not variant and thread.get("accession"):
+                variant = await self.store.variant(thread["accession"], by_accession=True)
         return self.turn(relay, thread, identity, scenario_variant=variant)
 
 

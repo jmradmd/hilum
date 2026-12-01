@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -7,12 +8,16 @@ import httpx
 import pytest
 
 from hilum.agents.provider.app import activate_event
+from hilum.agents.provider.chart import patient_first_name
 from hilum.agents.provider.relay import AUDIENCE, SENDER, draft_for
 from hilum.agents.runner import ClinicalGroundingGate, count_autonomous_hops
 from hilum.llm import LLMProviderError, LLMResponse, LLMRouter
 from hilum.llm.jcs import sha256_jcs
+from hilum.relay.engine import SYSTEM
 from hilum.sdk.py import HilumClient, generate_nonce, sign_envelope, verify_envelope_or_raise
 from .conftest import AUTHN, HUMAN, RAD
+
+DISALLOWED_COPY = re.compile(r"[\u2014]|\bstag[e]d\b", re.I)
 
 
 def case(w, letter):
@@ -32,13 +37,15 @@ def accepted(w, kind, body, *, sender=HUMAN, parent=None):
     return msg
 
 
-async def rad_reply(w, parent, key, *, answer=False):
+async def rad_reply(w, parent, key, *, answer=False, prompt_kind=None):
     context = [{"label": "to:ordering_provider", "fhir_refs": ["Observation/syn-obs-c-egfr"]}]
     if answer:
         body = dict(text=key, answered_by="agent_proposed", context_items=context)
     else:
         body = dict(summary="Selected protocol for provider review.", proposal_type="protocol_recommendation",
                     details={"recommended_order_key": key}, context_items=context)
+        if prompt_kind:
+            body["details"] = {"prompt_kind": prompt_kind, "option_a": "Discuss by phone"}
     draft = draft_for("answer" if answer else "proposal", body, parent["message_id"])
     gate = ClinicalGroundingGate(w.rad.private_jwk(), w.rad.kid, trace_recorder=w.service.traces,
                                  fhir_verifier=w.resources.__getitem__)
@@ -126,6 +133,142 @@ async def test_outside_reports_and_callback_bindings_are_thread_scoped(flow, off
     assert not await reports()
 
 
+@pytest.mark.parametrize("explicit_null", [False, True])
+async def test_unstarted_variant_fallback_and_thread_override(flow, explicit_null):
+    w = flow
+    case(w, "d")
+    path = "/pr/v1/demo/scenario-variant"
+    payload = {"scenario_variant": "3A", "accession": "SYN-ACC-D002", "policy_preset": "TX"}
+    if explicit_null:
+        payload["thread_id"] = None
+    calls = []
+    async def observe(req):
+        calls.append((req.method, req.url.path))
+        return await w.relay(req)
+    w.service.transport = httpx.MockTransport(observe)
+    response = await w.client.post(path, json=payload)
+    assert response.status_code == 200 and response.json() == {"thread_id": None, "scenario_variant": "3A"}
+    assert calls == [("GET", "/v1/jwks")] and not w.writes and not w.posts
+
+    async def variant():
+        async with w.service.session(w.token()) as client:
+            return (await w.service.scoped_turn(client, w.thread)).chart.scenario_variant
+
+    assert await variant() == "3A"
+    assert (await w.client.post(path, json=dict(payload, scenario_variant="3B",
+                                                thread_id=w.thread["thread_id"]))).status_code == 200
+    assert await variant() == "3B"
+    w.thread["thread_id"] = str(uuid4())
+    assert await variant() == "3A"
+    assert (await w.client.post(path, json=dict(payload, accession="SYN-ACC-C001"))).status_code == 409
+
+
+@pytest.mark.parametrize("accession,letter,expected", [
+    ("SYN-ACC-A001", "a", "Maribel"), ("SYN-ACC-B001", "b", "Desmond"),
+    ("SYN-ACC-C001", "c", "Corinne"), ("SYN-ACC-D002", "d", "Leonard"),
+])
+def test_first_name_prefers_current_patient_and_falls_back_to_matching_study(accession, letter, expected):
+    patient = {"id": "syn-patient-case" + letter, "name": [{"given": ["  Robin ", "Mary"]}]}
+    assert patient_first_name(patient, accession) == "Robin"
+    patient["name"] = []
+    assert patient_first_name(patient, accession) == expected
+    assert patient_first_name(patient, "unknown") == ""
+    assert patient_first_name({"id": "unrelated"}, accession) == ""
+
+
+@pytest.mark.parametrize("radiology", [True, False])
+@pytest.mark.parametrize("request_text,selection,key", [
+    ("Chemical-shift adrenal MRI without dye in six months",
+     {"order_key": "adrenal_mri_chemical_shift", "modality": "MRI", "contrast": "without IV contrast",
+      "interval": "P6M"}, "adrenal_mri_chemical_shift"),
+    ("Repeat adrenal MRI with and without IV contrast next year",
+     {"order_key": "adrenal_mri_or_ct_followup", "modality": "MRI", "contrast": "without and with IV contrast",
+      "interval": "P12M"}, "adrenal_mri_or_ct_followup"),
+    ("Adrenal PET in four weeks", None, None),
+    ("Adrenal MRI in two weeks", {"order_key": "adrenal_mri_chemical_shift", "modality": "MRI",
+                                  "contrast": "without IV contrast", "interval": "P2W"}, None),
+    ("Noncontrast adrenal MRI in 3 months", {"order_key": "adrenal_mri_chemical_shift", "modality": "MRI",
+                                            "contrast": "without IV contrast", "interval": "P6M"}, None),
+    ("Whole-body PET", {"order_key": "invented_pet_code"}, None),
+])
+async def test_custom_protocol_consult_or_version_bound_confirmation(flow, monkeypatch, radiology, request_text,
+                                                                    selection, key):
+    w = flow
+    card = (await w.client.post(w.path + "/incidental-review")).json()
+    sender = HUMAN
+    if radiology:
+        sender = {**RAD, "actor_type": "human", "participant_id": "reading-clinician"}
+        w.thread["participants"].append(sender)
+        card = await rad_reply(w, card, None, prompt_kind="incidental_rad_protocol")
+    picks = []
+    async def choose(req):
+        assert req.cassette_name == "provider.followup.custom_protocol"
+        payload = json.loads(req.messages[-1].content)
+        assert payload["request"] == request_text and payload["patient_first_name"] == "Corinne"
+        assert "adrenal_mri_chemical_shift" in payload["catalog"] and "cta_pe" not in payload["catalog"]
+        picks.append(req)
+        return LLMResponse(json.dumps(selection), [], "openai", "gpt-6.2-sol", 15, {})
+    monkeypatch.setattr(w.service.router, "complete", choose)
+    answer = accepted(w, "answer", {"text": "Other: " + request_text}, parent=card, sender=sender)
+    async with w.service.session(w.token(SENDER)) as client:
+        if key and not radiology:
+            prepare = w.service.orders.stage
+
+            async def interrupted(*args, **kwargs):
+                await prepare(*args, **kwargs)
+                raise httpx.ReadTimeout("Interrupted before confirmation")
+
+            with monkeypatch.context() as retry:
+                retry.setattr(w.service.orders, "stage", interrupted)
+                with pytest.raises(httpx.ReadTimeout):
+                    await activate_event(w.service, client, w.thread, answer)
+            assert len(w.writes) == 1
+        result = await activate_event(w.service, client, w.thread, answer)
+        assert await activate_event(w.service, client, w.thread, answer) == result
+        if radiology and key:
+            peer = await rad_reply(w, answer, key)
+            assert await activate_event(w.service, client, w.thread, peer) == result
+    assert len(picks) == 1 and result["in_reply_to"] == answer["message_id"]
+    if key:
+        draft, = [m["body"] for m in w.posts if m["type"] == "order_draft"]
+        body = result["body"]
+        details = body["details"]
+        resource, = w.writes
+        assert resource["status"] == "draft" and resource["intent"] == "proposal"
+        assert resource["occurrenceTiming"]["code"]["text"] == details["interval"] == selection["interval"]
+        assert body["proposal_type"] == "provider_sign_recommended_order"
+        assert details["subject_hash"] == sha256_jcs(draft) and details["fhir_draft_ref"] == draft["fhir_draft_ref"]
+        assert details["target_id"] == draft["order_key"] == key
+        assert details["modality"] == selection["modality"] and selection["contrast"] in body["summary"]
+        assert draft["display"] in body["summary"] and "months" in body["summary"]
+    else:
+        assert result["type"] == "question" and "catalog protocol" in result["body"]["text"]
+        assert not w.writes and not any(m["type"] == "order_draft" for m in w.posts)
+    await w.audit()
+
+
+async def test_safety_net_cta_card_requires_verified_draft_and_allergy(world):
+    w = world
+    accepted(w, "safety_net", {"item_id": "sn.emergency_now", "escalated_to_category": 1,
+             "title": "Emergency", "instruction": "Call 911", "discloses_result": False,
+             "trigger_message_id": str(uuid4())}, sender=SYSTEM)
+    path = w.path + "/draft-orders"
+    response = await w.client.post(path, json={"orderset": "pe"})
+    assert response.status_code == 201, response.text
+    draft = response.json()["order_drafts"][0]
+    card, = [m["body"] for m in w.posts if m["type"] == "proposal"]
+    assert card["proposal_type"] == "provider_sign_recommended_order"
+    assert card["details"]["subject_hash"] == sha256_jcs(draft)
+    assert card["details"]["fhir_draft_ref"] == draft["fhir_draft_ref"]
+    assert all(term in card["summary"] for term in ("Maribel", "CTA PE", "prepared", "iodinated contrast allergy",
+                                                     "premedicate", "V/Q"))
+    assert not DISALLOWED_COPY.search(card["summary"])
+    assert (await w.client.post(path, json={"orderset": "pe"})).json() == response.json()
+    assert sum(m["type"] == "proposal" for m in w.posts) == 1
+    assert all(r["status"] == "draft" for r in w.writes)
+    await w.audit()
+
+
 async def test_report_to_approval_and_preclosure_handoff_via_role_feed(flow, monkeypatch):
     w = flow
     root = accepted(w, "status", {"code": "report_signed"}, sender={**RAD, "actor_type": "human"})
@@ -185,6 +328,11 @@ async def test_report_to_approval_and_preclosure_handoff_via_role_feed(flow, mon
         assert f"Model turn {i}:" in (msg["body"].get("summary") or msg["body"]["text"])
         assert msg["visibility"] == AUDIENCE
     consult_facts = w.requests[1].messages[-1].content.lower()
+    assert "patient first name: corinne" in consult_facts
+    for req in w.requests:
+        prompt = req.messages[0].content
+        assert len(prompt.splitlines()) == 4 and all(line.startswith("- ") for line in prompt.splitlines())
+        assert not DISALLOWED_COPY.search(prompt)
     assert all(term in consult_facts for term in ("iohexol", "54", "claustrophobia", "2024", "tolerated",
                                                  "maternal", "genetic", "not previously performed"))
     await w.audit()

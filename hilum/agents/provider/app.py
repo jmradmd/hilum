@@ -21,6 +21,7 @@ from hilum.agents.runner import DETERMINISTIC_FALLBACK
 from hilum.llm import ReplayMissError
 from hilum.llm.jcs import canonicalize
 from .ask import Ask, a2a_chart_qa
+from .chart import patient_first_name
 from .followup import PRESETS, activate_order, coordinate, incidental, react
 from .relay import SENDER, Service, current_turn
 from .settings import ER, ProviderError, forbidden
@@ -72,7 +73,9 @@ class ActivateRequest(BaseModel):
 
 class VariantRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    thread_id: UUID
+    thread_id: UUID | None = None
+    accession: str | None = None
+    policy_preset: Literal["ACR", "NY", "TX"] | None = None
     scenario_variant: Literal["3A", "3B"]
 
 
@@ -286,6 +289,8 @@ def create_app(*, service=None):
     @app.get("/healthz")
     async def health():
         return dict(ok=True, service="provider-agent", contract_version="1.1.0", role=SENDER["role"],
+                    demo_mode="replay" if service.router.mode == "replay" else "live",
+                    agent_runtime=os.getenv("AGENT_RUNTIME", "native"),
                     agent_id=SENDER["participant_id"], kid=service.gate.kid)
 
     @app.get("/pr/v1/inbox")
@@ -310,6 +315,7 @@ def create_app(*, service=None):
                 **thread,
                 **meta,
                 "chaos_offline": offline,
+                "patient_first_name": patient_first_name(patients_by_ref[thread["patient_ref"]], thread["accession"]),
                 "patient": {k: patients_by_ref[thread["patient_ref"]].get(k)
                             for k in ("id", "name", "birthDate", "gender", "identifier")},
             }
@@ -335,6 +341,7 @@ def create_app(*, service=None):
             if claim.get("fhir_refs")
         ]
         return {**turn.thread, **meta, "patient": patient,
+                "patient_first_name": patient_first_name(patient, turn.thread["accession"]),
                 "chart_source": source, "fhir_source": source,
                 "nearest_er": ER, "claims": claims, "record_matches": matches,
                 "chaos_offline": offline, "llm_chaos_offline": offline,
@@ -356,7 +363,7 @@ def create_app(*, service=None):
     @app.post(PREFIX + "/ask")
     async def ask(body: AskRequest, request: Request, turn=Depends(clinical_turn)):
         ask_turn = Ask(turn, body.question, body.client_request_id, request.state.start)
-        result = await service.store.ask(turn.id, body.client_request_id, ask_turn.run)
+        result = await service.store.cached_response(turn.id, body.client_request_id, ask_turn.run)
         return Response(canonicalize(result), media_type="application/json")
 
     @app.post(PREFIX + "/draft-orders", status_code=201)
@@ -373,11 +380,18 @@ def create_app(*, service=None):
     async def scenario_variant(body: VariantRequest, auth=Depends(authorized)):
         if not service.demo:
             raise ProviderError(404, "NOT_FOUND", "Demo endpoint unavailable")
-        thread = await member_thread(*auth, body.thread_id)
-        if thread["patient_ref"] != "Patient/syn-patient-cased":
+        accession = "SYN-ACC-D002"
+        if body.accession not in (None, accession):
             raise ProviderError(409, "VARIANT_MISMATCH", "Scenario variants require Case D")
-        variant = await service.store.variant(thread["thread_id"], body.scenario_variant)
-        return {"thread_id": thread["thread_id"], "scenario_variant": variant}
+        if body.thread_id is None:
+            if body.accession:
+                await service.store.variant(accession, body.scenario_variant, by_accession=True)
+        else:
+            thread = await member_thread(*auth, body.thread_id)
+            if thread["patient_ref"] != "Patient/syn-patient-cased" or thread["accession"] != accession:
+                raise ProviderError(409, "VARIANT_MISMATCH", "Scenario variants require Case D")
+            await service.store.variant(thread["thread_id"], body.scenario_variant)
+        return {"thread_id": body.thread_id, "scenario_variant": body.scenario_variant}
 
     @app.post(PREFIX + "/incidental-review")
     async def incidental_review(turn=Depends(clinical_turn)):

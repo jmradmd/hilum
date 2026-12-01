@@ -4,6 +4,7 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 
 import psycopg
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 _SCHEMA = """
@@ -16,8 +17,11 @@ CREATE INDEX IF NOT EXISTS provider_activation_subject
 CREATE TABLE IF NOT EXISTS provider_ask_responses (
     thread_id uuid NOT NULL, client_request_id text NOT NULL, response jsonb NOT NULL,
     PRIMARY KEY(thread_id,client_request_id));
+CREATE TABLE IF NOT EXISTS provider_protocol_matches (LIKE provider_ask_responses INCLUDING ALL);
 CREATE TABLE IF NOT EXISTS provider_scenario_variants (
     thread_id uuid PRIMARY KEY, variant text NOT NULL CHECK (variant IN ('3A', '3B')));
+CREATE TABLE IF NOT EXISTS provider_accession_variants (
+    accession text PRIMARY KEY, variant text NOT NULL CHECK (variant IN ('3A', '3B')));
 CREATE TABLE IF NOT EXISTS provider_policy_presets (
     thread_id uuid PRIMARY KEY, preset text NOT NULL CHECK (preset IN ('ACR', 'NY', 'TX')))
 """
@@ -48,17 +52,22 @@ class Store:
                                    (f"{thread}/{operation}",))
                 yield conn
 
-    async def variant(self, thread, select=None):
-        async with self.locked(thread, "variant") as conn:
+    async def variant(self, scope, select=None, *, by_accession=False):
+        async with self.locked(scope, "variant") as conn:
             if conn is None:
                 if select:
-                    self.variants[thread] = select
-                return self.variants.get(thread)
+                    self.variants[scope] = select
+                return self.variants.get(scope)
+            table, column = (("provider_accession_variants", "accession") if by_accession
+                             else ("provider_scenario_variants", "thread_id"))
+            identifiers = {"table": sql.Identifier(table), "column": sql.Identifier(column)}
             if select:
-                await conn.execute("""INSERT INTO provider_scenario_variants VALUES (%s,%s)
-                    ON CONFLICT (thread_id) DO UPDATE SET variant=EXCLUDED.variant""", (thread, select))
+                await conn.execute(sql.SQL("""INSERT INTO {table} ({column}, variant) VALUES (%s,%s)
+                    ON CONFLICT ({column}) DO UPDATE SET variant=EXCLUDED.variant""").format(**identifiers),
+                                   (scope, select))
                 return select
-            cursor = await conn.execute("SELECT variant FROM provider_scenario_variants WHERE thread_id=%s", (thread,))
+            cursor = await conn.execute(sql.SQL("SELECT variant FROM {table} WHERE {column}=%s").format(**identifiers),
+                                        (scope,))
             row = await cursor.fetchone()
             return row[0] if row else None
 
@@ -76,17 +85,19 @@ class Store:
             row = await cursor.fetchone()
             return row[0] if row else None
 
-    async def ask(self, thread, request_id, run):
-        key = thread, request_id
-        async with self.locked(thread, "ask:" + request_id) as conn:
+    async def cached_response(self, thread, request_id, run, *, protocol_match=False):
+        table = "provider_protocol_matches" if protocol_match else "provider_ask_responses"
+        key = table, thread, request_id
+        async with self.locked(thread, ("protocol:" if protocol_match else "ask:") + request_id) as conn:
             if conn is None:
                 if key not in self.responses:
                     self.responses[key] = await run()
                 return self.responses[key]
-            cursor = await conn.execute("""SELECT response FROM provider_ask_responses
-                WHERE thread_id=%s AND client_request_id=%s""", key)
+            name = sql.Identifier(table)
+            cursor = await conn.execute(sql.SQL("""SELECT response FROM {}
+                WHERE thread_id=%s AND client_request_id=%s""").format(name), (thread, request_id))
             if row := await cursor.fetchone():
                 return row[0]
             result = await run()
-            await conn.execute("INSERT INTO provider_ask_responses VALUES (%s,%s,%s)", (*key, Jsonb(result)))
+            await conn.execute(sql.SQL("INSERT INTO {} VALUES (%s,%s,%s)").format(name), (thread, request_id, Jsonb(result)))
             return result
