@@ -295,7 +295,7 @@ main.embedded-shell .phone-scroll {
 @container shell (max-width: 310px) {
   .phone-scroll { --gutter: 10px; }
   .bar-lead { gap: 5px; }
-  .bar-title { font-size: 13.5px; }
+  .bar-title { font-size: 12.2px; }
   .bar-back { padding: 0 4px 0 2px; }
   .bar-back-label {
     position: absolute; width: 1px; height: 1px; overflow: hidden;
@@ -310,10 +310,11 @@ main.embedded-shell .phone-scroll {
   .urgent-icon { width: 16px; height: 16px; }
   .urgent-title h2 { font-size: .85rem; letter-spacing: -.015em; }
   .urgent-prompt { margin: 3px 0 8px; font-size: .8rem; }
+  .urgent-cta { padding: 9px 6px; font-size: 11px; white-space: normal; text-overflow: clip; }
   .tile-grid { gap: 6px; margin-bottom: 10px; }
   .portal-tile { min-height: 58px; padding: 7px 1px 6px; gap: 4px; border-radius: 12px; }
   .tile-icon svg { width: 19px; height: 19px; }
-  .tile-label { font-size: 9.5px; letter-spacing: -.022em; }
+  .tile-label { font-size: 8.8px; letter-spacing: -.025em; overflow-wrap: normal; }
   .updates-feed { margin-bottom: 4px; }
   .feed-title { font-size: .92rem; margin-bottom: 6px; }
   .portal-card { padding: 9px 10px; gap: 9px; border-radius: 12px; }
