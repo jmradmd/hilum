@@ -81,7 +81,8 @@ function InboxCard({ row, unread, open }: { row: ClinicalSession; unread: boolea
           <span className={"inbox-chip priority-" + row.rank}>{row.status}</span>
         </span>
         <span className="inbox-study">{row.study} <span className={"category cat" + row.category}>Cat {row.category}</span></span>
-        {row.summary && <span className="inbox-finding">{row.summary}</span>}
+        {row.summary ? <span className="inbox-finding">{row.summary}</span>
+          : row.status === "Not started" && <span className="inbox-finding">Pending radiology read</span>}
         {row.time && <small className="inbox-card-meta">{row.thread ? "Updated" : "Study"} · {row.time}</small>}
       </button>
     </div>
@@ -114,7 +115,6 @@ function Inbox({
     [detail, setDetail] = useState(Boolean(requested || (embedded && !unstarted))),
     [creating, setCreating] = useState(false),
     [err, setErr] = useState("");
-  const [links] = useState(() => new Map<string, Promise<string>>());
   // An unstarted stage episode has no thread yet, so it never reads or binds an earlier one.
   const load = useCallback(async (signal: AbortSignal) => unstarted ? [] :
     list<Thread>(await api("/v1/threads", token, undefined, signal), "threads"), [token, unstarted]);
@@ -128,8 +128,9 @@ function Inbox({
   const all = feed.data ?? [];
   const indexed = indexSessions(all, patients);
   const earlier = indexed.earlier;
+  // Before the radiologist sends a finding, the inbox never previews it.
   const sessions = unstarted
-    ? indexed.sessions.map((row) => ({ ...row, status: "Not started", rank: 3 }))
+    ? indexed.sessions.map((row) => ({ ...row, status: "Not started", rank: 4, summary: undefined }))
     : indexed.sessions;
   const threads = accession ? all.filter(t => t.accession === accession)
     .sort((a, b) => Number(isOpenThread(b)) - Number(isOpenThread(a)) || b.updated_at.localeCompare(a.updated_at)) : all;
@@ -150,7 +151,8 @@ function Inbox({
     if (current && !children) markRead(current);
   }, [current, children, markRead]);
   const unread = (s: ClinicalSession) => s.thread
-    ? isOpenThread(s.thread) && seen.get(s.thread.thread_id) !== s.thread.updated_at : s.rank < 2;
+    ? isOpenThread(s.thread) && seen.get(s.thread.thread_id) !== s.thread.updated_at
+    : s.status === "Urgent" || s.status === "1 click needed";
   const count = sessions.filter(s => s.thread && unread(s)).length;
   useEffect(() => { onUnreadCount(count); }, [count, onUnreadCount]);
   // Inside /stage the radiologist starts every episode from OpenPACS; the clinician pane only opens one.
@@ -190,7 +192,6 @@ function Inbox({
       id={activeId}
       offline={offline}
       onProvenance={onProvenance}
-      links={links}
       focusRequest={focusRequest}
       initialPatient={patients?.get(activeId) ?? sessions.find(s => s.thread?.thread_id === activeId)?.chart}
     />
@@ -205,7 +206,7 @@ function Inbox({
       {!feed.data && !feed.error && !activeId && <p role="status">Loading cases…</p>}
     </>
   );
-  const chat = <ClinicianChat sessions={sessions} activeId={activeId} unread={unread} resolve={resolve} markRead={markRead}
+  const chat = <ClinicianChat sessions={sessions} history={earlier} activeId={activeId} unread={unread} resolve={resolve} markRead={markRead}
     token={token} personaId={persona.participant_id} autoExpand={!embedded && !requested && !accession && !children}
     startable={!embedded}
     openChart={thread => {

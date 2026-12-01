@@ -273,12 +273,6 @@ export function StageView() {
         if (fromPacs && typeof data.threadId === "string" && data.threadId) {
           episodeStarted(data.threadId, data.caseId, data.patientEnrolled === true);
         }
-      } else if (data.type === "hilum:toggle-wire") {
-        if (!fromPacs) return;
-        if (wireDisplay === "inline") {
-          setDocked(false);
-          setDrawerOpen(true);
-        } else setDrawerOpen((v) => !v);
       } else if (data.type === "hilum:select-case" && (e.origin === viewerOrigin || e.origin === clinicianOrigin)) {
         if (data.caseId === "a" || data.caseId === "b" || data.caseId === "c" || data.caseId === "d") {
           selectCase(data.caseId, false);
@@ -329,6 +323,14 @@ export function StageView() {
   const pacsVisible = effective.pacs;
   const stats = wireStats && wireStats.threadId === activeThread ? wireStats : undefined;
   const wireDisplay: "inline" | "drawer" = wide && docked && solo === null ? "inline" : "drawer";
+  // The dock's Coordination Feed toggle: an inline feed collapses, a drawer opens or closes.
+  const feedShown = wireDisplay === "inline" || drawerOpen;
+  const toggleFeed = () => {
+    if (wireDisplay === "inline") {
+      setDocked(false);
+      setDrawerOpen(false);
+    } else setDrawerOpen((v) => !v);
+  };
   // Case A shows the calm portal home until the episode starts. Clinical-only cases keep the patient
   // portal idle until a patient is enrolled on the thread and a person approves outreach or disclosure.
   // An approved disclosure without a patient stays a note.
@@ -769,14 +771,23 @@ export function StageView() {
             type="button"
             className={"stage-btn " + (chaosOffline || (demoMode === "replay" && !mixedMode) ? "stage-btn-chaos" : mixedMode ? "stage-btn-mixed" : "stage-btn-live")}
             data-testid={mixedMode && !chaosOffline ? "stage-mixed-mode-badge" : undefined}
+            aria-label={!chaosOffline && !mixedMode && demoMode === "replay" ? "Replay AI" : undefined}
             title={mixedMode && !chaosOffline ? "Coordination service and radiologist agent report different AI modes" : undefined}
             disabled={busy}
             aria-pressed={chaosOffline}
             onClick={() => void toggleChaos()}
           >
-            {chaosOffline ? "Chaos Offline" : mixedMode ? "Mixed / Replay" : demoMode === "replay" ? "Replay AI" : "Live AI"}
+            {chaosOffline ? (
+              "Chaos Offline"
+            ) : mixedMode ? (
+              "Mixed / Replay"
+            ) : demoMode === "replay" ? (
+              // One replay indicator: the mode button itself carries the approved replay badge text.
+              <span data-testid="stage-replay-badge">{REPLAY_BADGE}</span>
+            ) : (
+              "Live AI"
+            )}
           </button>
-          {demoMode === "replay" && <span className="badge replay" data-testid="stage-replay-badge">{REPLAY_BADGE}</span>}
         </div>
       </header>
       <div className={"stage-grid " + layout + (wireDisplay === "inline" ? " wire-inline" : "")}>
@@ -879,17 +890,6 @@ export function StageView() {
           </div>
         </section>
       </div>
-      {wireDisplay === "drawer" && !drawerOpen && (
-        <button
-          type="button"
-          className={"stage-wire-pill" + (stats?.unread ? " has-unread" : "")}
-          data-testid="stage-wire-pill"
-          onClick={() => setDrawerOpen(true)}
-        >
-          <span className="stage-wire-pill-dot" aria-hidden="true" />
-          {stats?.unread ? `${stats.unread} new · Coordination feed` : "Coordination feed"}
-        </button>
-      )}
       <nav className="stage-dock" aria-label="Stage panes">
         {PANES.map((pane) => {
           const shown = effective[pane];
@@ -913,6 +913,19 @@ export function StageView() {
         })}
         <button type="button" className="stage-dock-all" data-testid="stage-show-all" onClick={showAll}>
           Show All
+        </button>
+        {/* Clinical coordination between Radiology and the ordering team; never part of the patient pane. */}
+        <button
+          type="button"
+          className={"stage-wire-pill" + (stats?.unread ? " has-unread" : "")}
+          data-testid="stage-wire-pill"
+          aria-pressed={feedShown}
+          title={feedShown ? "Hide the coordination feed" : "Show the coordination feed"}
+          onClick={toggleFeed}
+        >
+          <span className="stage-wire-pill-dot" aria-hidden="true" />
+          Coordination Feed
+          {stats?.unread ? <span className="stage-wire-pill-count">{stats.unread}</span> : null}
         </button>
         <span className="stage-dock-hint" aria-hidden="true">
           1 2 3 solo · 0 restore

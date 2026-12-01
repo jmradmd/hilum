@@ -1,4 +1,10 @@
-import { canonicalizeJcs, computeSubjectHash, verifyDetachedEd25519Jws, type Ed25519PublicJwk } from "../../shared";
+import {
+  CLINICAL_STRINGS,
+  canonicalizeJcs,
+  computeSubjectHash,
+  verifyDetachedEd25519Jws,
+  type Ed25519PublicJwk,
+} from "../../shared";
 import {
   api,
   keys,
@@ -11,6 +17,7 @@ import {
   type Message,
   type Thread,
 } from "./api";
+import { draftHashes, verifiedSignedOrders, type SignedOrder } from "./approvals";
 
 // Coordination feed helpers shared by the /stage AgentWire column and the clinician case mirror.
 
@@ -199,6 +206,8 @@ export interface WireSnapshot {
   orderHashes: Record<string, string>;
   verified: Record<string, boolean>;
   verifyError?: string;
+  // Orders whose verified human approval binds a verified draft (see verifiedSignedOrders).
+  signedOrders: SignedOrder[];
 }
 
 export interface TraceSnapshot {
@@ -217,10 +226,12 @@ export async function loadWire(id: string, token: string, signal: AbortSignal): 
   const orderHashes: Record<string, string> = {};
   for (const [key, m] of latest) orderHashes[key] = await computeSubjectHash(m.body);
   try {
-    return { thread, messages: events, orderHashes, verified: await verifyAll(events, token, signal) };
+    const verified = await verifyAll(events, token, signal);
+    const signedOrders = verifiedSignedOrders(events, await draftHashes(events), verified);
+    return { thread, messages: events, orderHashes, verified, signedOrders };
   } catch (e) {
     if (signal.aborted) throw e;
-    return { thread, messages: events, orderHashes, verified: {}, verifyError: describe(e) };
+    return { thread, messages: events, orderHashes, verified: {}, verifyError: describe(e), signedOrders: [] };
   }
 }
 
@@ -419,6 +430,25 @@ export async function setScenarioVariant(
     throw new Error(`${what} not applied on every agent: ${detail}`);
   }
   return variant ? `Scenario ${variant} set · ${policyPreset}` : `Policy preset ${policyPreset} set`;
+}
+
+// Network timer bookkeeping (timer fired, reminder, escalated) posted by the coordination service itself.
+// Agent proposals triggered by a milestone are agent-sent and never match.
+const TIMER_CODES = new Set(["timer_fired", "reminder", "escalated"]);
+export function isTimerChurn(m: Message) {
+  return m.type === "status" && m.sender.actor_type === "system" && TIMER_CODES.has(m.body.code ?? "");
+}
+
+// A patient's recorded answer as the clinician should read it: the approved option labels, else the text.
+export function reportedLabel(m: Message): string | undefined {
+  if (sideOf(m.sender.role) !== "patient" || (m.type !== "answer" && m.type !== "symptom_report")) return undefined;
+  const item = m.body.item_id ? CLINICAL_STRINGS.items[m.body.item_id as keyof typeof CLINICAL_STRINGS.items] : undefined;
+  const options: readonly { id: string; label: string }[] =
+    item && "options" in item && Array.isArray(item.options) ? item.options : [];
+  const ids = m.body.selected_option_ids ?? (m.body.selected_option_id ? [m.body.selected_option_id] : []);
+  const labels = ids.map((id) => options.find((o) => o.id === id)?.label).filter((l): l is string => Boolean(l));
+  const text = labels.length ? labels.join(", ") : m.body.text?.trim();
+  return text ? "Reported: " + text : undefined;
 }
 
 // Cat 1 and safety-net traffic always breaks through the reading buffer.

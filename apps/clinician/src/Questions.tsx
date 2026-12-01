@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CHAOS_OFFLINE_BADGE, JUDGE_PRESETS } from "../../shared";
 import { api, heroAccession, list, providerPath, reason, type Answer, type Context } from "./api";
+import { ClinicalText } from "./ClinicalText";
 import { matchLabel, readable } from "./evidence";
 
 // Case A keeps the approved judge presets verbatim. Other synthetic cases get prompts that
@@ -42,12 +43,15 @@ export function Questions({
   open,
   onProvenance,
   focusRequest,
+  showPresets = true,
 }: {
   id: string;
   token: string;
   accession?: string;
   context?: Context;
   focusRequest?: number;
+  // Quick-ask chips belong to the Assistant tab; the Alert tab keeps only the question box.
+  showPresets?: boolean;
   offline: boolean;
   open: (ref: string, detail: string) => void;
   onProvenance: (model?: string, fallback?: boolean) => void;
@@ -87,11 +91,16 @@ export function Questions({
     });
     return () => ctl.abort();
   }, [missingModel, id, token, onProvenance]);
-  async function ask(question: string, typed = false) {
+  // A chip only fills the question box; nothing is sent until the clinician presses Ask.
+  function fill(prompt: string) {
+    setInput(prompt);
+    inputRef.current?.focus();
+  }
+  async function ask(question: string) {
     if (!question.trim() || pending) return;
     setPending(true);
     setError("");
-    if (typed) setInput("");
+    setInput("");
     try {
       const reply = await api<Answer>(providerPath(id) + "/ask", token, {
         client_request_id: crypto.randomUUID(),
@@ -111,8 +120,8 @@ export function Questions({
       );
     } catch (e) {
       setError(reason(e));
-      // Give a failed typed question back so the clinician can retry it.
-      if (typed) setInput((current) => current || question);
+      // Give a failed question back so the clinician can retry it.
+      setInput((current) => current || question);
     } finally {
       setPending(false);
     }
@@ -123,7 +132,7 @@ export function Questions({
         className="ask-form"
         onSubmit={(e) => {
           e.preventDefault();
-          void ask(input, true);
+          void ask(input);
         }}
       >
         <input
@@ -137,21 +146,23 @@ export function Questions({
           Ask
         </button>
       </form>
-      <div className="presets" aria-label="Quick clinical prompts">
-        <span className="presets-label">Quick ask</span>
-        {quickPrompts(accession).map(([label, prompt]) => (
-          <button type="button" disabled={pending} key={label} title={prompt} onClick={() => void ask(prompt)}>
-            {label}
-          </button>
-        ))}
-      </div>
+      {showPresets && (
+        <div className="presets" aria-label="Quick clinical prompts">
+          <span className="presets-label">Quick ask</span>
+          {quickPrompts(accession).map(([label, prompt]) => (
+            <button type="button" disabled={pending} key={label} title={prompt} onClick={() => fill(prompt)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       {pending && <p role="status">Looking up the answer…</p>}
       {error && <p role="alert">{error}</p>}
       {result && (
         <article className="assistant-reply">
           {/* The clinician's own words are shown exactly as typed. */}
           <p className="reply-question">{result.question}</p>
-          <p className="reply-answer">{readable(result.reply.answer)}</p>
+          <p className="reply-answer"><ClinicalText text={readable(result.reply.answer)} /></p>
           <div className="reply-footer">
             {result.reply.cited_refs.length > 0 && (
               <button
