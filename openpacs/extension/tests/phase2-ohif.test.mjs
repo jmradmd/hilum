@@ -57,6 +57,9 @@ const hooks = registerHooks({
 });
 
 const { CockpitSidebar } = await import('../src/CockpitSidebar.tsx');
+const { Composer, stripWakeWord } = await import('../src/Composer.tsx');
+const { PartnerLauncher } = await import('../src/PartnerLauncher.tsx');
+const { ReadingSessions } = await import('../src/readingSessions.ts');
 const { Report, bindReport, reportState } = await import('../src/Report.tsx');
 const { Finding, cases } = await import('../src/Finding.tsx');
 const { Viewer, envelope } = await import('../src/viewerCommands.ts');
@@ -163,6 +166,7 @@ function makeDom(t, href = 'http://localhost:3000/openpacs?StudyInstanceUIDs=' +
     new SyntheticElement(doc, tag, (el) => {
       if (el.tagName === 'A') downloads.push({ href: el.href, download: el.download });
     });
+  doc.createElementNS = (_ns, tag) => doc.createElement(tag);
   doc.createTextNode = (nodeValue) => ({ nodeType: 3, nodeValue });
   const location = new URL(href);
   const parentWin = {};
@@ -1219,13 +1223,16 @@ test('B4-08b app-config.js: hilum:stage-resize verifies event.origin === hilumSt
 });
 
 test('Phase-4 A1 + 4.2 + 4.5 + 3A<->3B: Hilum Reading Partner, Composer at top of Assistant, Case B wording, and in-place threadId sync', async (t) => {
-  const { cases } = await import(new URL('Finding.tsx', src).href);
   assert.equal(
     cases['SYN-ACC-B001'].summary,
     'Acute bilateral central pulmonary embolism; RV risk stratification advised'
   );
 
-  const { doc, win } = makeDom(t, 'http://localhost:3000/openpacs?StudyInstanceUIDs=' + STUDY_A + '&embed=1');
+  // Use ?embed=1&dev=1&thread_id=tid-3a-initial to verify deep-link binding, dev-mode shortcuts order, and 3A<->3B sync.
+  const { doc, win } = makeDom(
+    t,
+    'http://localhost:3000/openpacs?StudyInstanceUIDs=' + STUDY_A + '&embed=1&dev=1&thread_id=tid-3a-initial'
+  );
   const parentWin = { postMessage() {} };
   Object.defineProperty(win, 'parent', { value: parentWin, configurable: true });
   Object.defineProperty(win, 'top', { value: parentWin, configurable: true });
@@ -1304,6 +1311,527 @@ test('Phase-4 A1 + 4.2 + 4.5 + 3A<->3B: Hilum Reading Partner, Composer at top o
     flushSync(() => win.dispatchEvent(switchMsg));
     await t.waitFor(() => assert.equal(viewer.threadId, 'tid-3b-clean'));
     assert.equal(ui.paragraphs().some((p) => p.includes('TURN_REPLY_1')), false);
+
+    // 4. Phase-5: unstarted 3A<->3B toggle (resetEpisode: true, threadId: '') clears threadId with zero writes.
+    const resetMsg = Object.assign(new Event('message'), {
+      origin: 'http://localhost:3100',
+      source: parentWin,
+      data: { type: 'hilum:scenario-variant', variant: '3A', threadId: '', resetEpisode: true },
+    });
+    flushSync(() => win.dispatchEvent(resetMsg));
+    await t.waitFor(() => assert.equal(viewer.threadId, ''));
+  } finally {
+    ui.unmount();
+  }
+});
+
+test('Phase-5 (1.1 + 1.6): embedded cockpit starts unbound with zero stale thread fetch and hides dev clutter unless ?dev=1', async (t) => {
+  const { doc } = makeDom(t, 'http://localhost:3000/openpacs?StudyInstanceUIDs=' + STUDY_A + '&embed=1&episode=ep-1');
+  const { viewer } = makeViewer([displaySet(1)]);
+  const threadCalls = [];
+
+  setTestGlobal(t, 'fetch', async (url, opts = {}) => {
+    const path = String(url);
+    if (path.startsWith('/v1/threads') || path === '/v1/human/actions') {
+      threadCalls.push({ method: opts.method ?? 'GET', path });
+    }
+    if (path === '/v1/demo/mode') return Response.json({ mode: 'live' });
+    if (path === '/v1/demo/chaos') return Response.json({ llm_chaos_offline: false });
+    if (path === '/r/v1/models') return Response.json({ models: [] });
+    if (path === '/v1/dev/login') return Response.json({ token: 'demo-rad-token' });
+    return Response.json({ messages: [], keys: [] });
+  });
+
+  const ui = mount(CockpitSidebar, { viewer }, doc);
+  try {
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(viewer.threadId, '');
+    assert.deepEqual(threadCalls, []);
+
+    const descendants = [...ui.container.descendants()];
+    assert.equal(
+      descendants.find((n) => n.getAttribute?.('data-testid') === 'openpacs-session-switcher'),
+      undefined,
+      'Duplicate patient session switcher must be hidden when embedded'
+    );
+    assert.equal(
+      descendants.find((n) => n.getAttribute?.('class') === 'chips'),
+      undefined,
+      'Viewer shortcuts (.chips) must be hidden when embedded'
+    );
+    assert.equal(ui.findButton('Play WAV command'), undefined);
+    assert.equal(ui.findButton('Upload WAV'), undefined);
+    assert.equal(ui.findButton('Chaos off'), undefined);
+    const sendTab = descendants.find((n) => n.tagName === 'BUTTON' && n.textContent === 'Send finding');
+    assert.ok(sendTab && sendTab.attributes.has('hidden'), 'Send finding tab must be hidden when embedded');
+    const pill = descendants.find((n) => n.getAttribute?.('class') === 'hilum-protocol-pill');
+    assert.equal(pill?.textContent.trim(), 'Hilum Reading Partner');
+    assert.ok(descendants.find((n) => n.getAttribute?.('data-testid') === 'openpacs-more-menu'));
+  } finally {
+    ui.unmount();
+  }
+});
+
+test('Phase-5 (1.3): propose_finding_dispatch opens single episode-bound confirmation popup, respects strict notify_patient, and supports overflow fallback', async (t) => {
+  const { doc, win } = makeDom(
+    t,
+    'http://localhost:3000/openpacs?StudyInstanceUIDs=' + STUDY_A + '&embed=1&stage_origin=http%3A%2F%2Flocalhost%3A3100'
+  );
+  const postedToParent = [];
+  const parentWin = { postMessage: (msg, target) => postedToParent.push({ msg, target }) };
+  Object.defineProperty(win, 'parent', { value: parentWin, configurable: true });
+  Object.defineProperty(win, 'top', { value: parentWin, configurable: true });
+  const { viewer } = makeViewer([
+    displaySet(1, {
+      StudyInstanceUID: STUDY_A,
+      AccessionNumber: 'SYN-ACC-A001',
+      PatientID: 'SYN-MRN-000001',
+      Modality: 'US',
+    }),
+  ]);
+
+  const createdThreads = [];
+  const postedActions = [];
+  const enrollments = [];
+  let turnSeq = 0;
+
+  setTestGlobal(t, 'fetch', async (url, opts = {}) => {
+    const path = String(url);
+    const method = (opts.method ?? 'GET').toUpperCase();
+    if (path === '/v1/demo/mode') return Response.json({ mode: 'live' });
+    if (path === '/v1/demo/chaos') return Response.json({ llm_chaos_offline: false });
+    if (path === '/r/v1/models') return Response.json({ models: [] });
+    if (path === '/v1/dev/login') return Response.json({ token: 'demo-rad-token' });
+    if (path === '/openpacs-env.json') return Response.json({ publicPatientBaseUrl: 'http://localhost:3200' });
+    if (path === '/v1/threads' && method === 'POST') {
+      const body = JSON.parse(opts.body);
+      createdThreads.push(body);
+      return Response.json({ thread_id: body.thread_id }, { status: 201 });
+    }
+    if (path === '/v1/human/actions' && method === 'POST') {
+      const body = JSON.parse(opts.body);
+      postedActions.push(body);
+      return Response.json({ message_id: randomUUID() }, { status: 202 });
+    }
+    if (path === '/v1/enrollments' && method === 'POST') {
+      const body = JSON.parse(opts.body);
+      enrollments.push(body);
+      return Response.json({ token: 'tok-' + enrollments.length, url: '/l/tok-' + enrollments.length });
+    }
+    if (path.startsWith('/r/v1/pacs-agent/turn') && method === 'POST') {
+      turnSeq += 1;
+      const body =
+        'event: result\ndata: ' +
+        JSON.stringify({
+          ok: true,
+          reply_text: 'Prepared finding notification for your confirmation.',
+          cited_refs: ['ImagingStudy/syn-img-a001'],
+          commands: [],
+          proposed_actions: [
+            {
+              id: 'disp-' + turnSeq,
+              kind: 'dispatch_finding',
+              label: 'Review & notify',
+              text: 'Acute right popliteal vein DVT',
+              category: 2,
+              notify_provider: true,
+              notify_patient: false,
+              study_instance_uid: STUDY_A,
+              accession: 'SYN-ACC-A001',
+              source_refs: ['ImagingStudy/syn-img-a001'],
+              human_confirmation_required: true,
+            },
+          ],
+          grounding_gate: 'UNLOCKED',
+        }) +
+        '\n\n';
+      return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } });
+    }
+    return Response.json({ messages: [], keys: [] });
+  });
+
+  const ui = mount(CockpitSidebar, { viewer }, doc);
+  try {
+    const input = [...ui.container.descendants()].find((n) => n.getAttribute?.('id') === 'openpacs-input');
+    const findTestId = (id) => [...ui.container.descendants()].find((n) => n.getAttribute?.('data-testid') === id);
+    // Allow initial mount useEffect to hydrate study/accession identity from viewer displaySets.
+    await new Promise((r) => setTimeout(r, 15));
+
+    // 1. Agent proposes provider-only dispatch -> Cancel closes card with zero writes.
+    flushSync(() => Simulate.change(input, { target: { value: 'patient has a DVT, notify the provider' } }));
+    ui.click('Send');
+    await t.waitFor(() => assert.ok(findTestId('finding-dispatch-confirm')));
+    const card1 = findTestId('finding-dispatch-confirm');
+    const ddText1 = [...card1.descendants()].filter((n) => n.tagName === 'DD').map((n) => n.textContent);
+    assert.ok(ddText1.some((text) => text.includes('Maribel Reyes · SYN-ACC-A001')));
+    assert.ok(ddText1.includes('Ordering Provider'));
+    assert.equal(ddText1.includes('Ordering Provider + Patient Check-In'), false);
+    flushSync(() => Simulate.click(findTestId('cancel-finding-dispatch')));
+    assert.equal(findTestId('finding-dispatch-confirm'), undefined);
+    assert.equal(createdThreads.length, 0);
+    assert.equal(postedActions.length, 0);
+
+    // 2. Propose again and Confirm & Notify -> clinical-only thread (NO patient enrollment!) + hilum:episode-started.
+    flushSync(() => Simulate.change(input, { target: { value: 'patient has a DVT, notify the provider' } }));
+    ui.click('Send');
+    await t.waitFor(() => assert.ok(findTestId('finding-dispatch-confirm')));
+    flushSync(() => Simulate.click(findTestId('confirm-finding-dispatch')));
+    await t.waitFor(() => assert.equal(postedActions.length, 1));
+    assert.equal(createdThreads.length, 1);
+    assert.equal(
+      createdThreads[0].participants.some((p) => p.role === 'patient'),
+      false,
+      'notify_patient=false must never silently enroll a patient'
+    );
+    assert.equal(enrollments.length, 0);
+    assert.match(postedActions[0].idempotency_key, /^pacs-finding:[0-9a-f]{64}$/);
+    assert.equal(viewer.threadId, createdThreads[0].thread_id);
+    assert.deepEqual(postedToParent.at(-1), {
+      msg: {
+        type: 'hilum:episode-started',
+        caseId: 'a',
+        threadId: createdThreads[0].thread_id,
+        studyUid: STUDY_A,
+        accession: 'SYN-ACC-A001',
+        patientEnrolled: false,
+      },
+      target: 'http://localhost:3100',
+    });
+
+    // 3. Reset episode -> discreet overflow menu (...) -> Send finding defaults Case A to provider + patient check-in.
+    flushSync(() =>
+      win.dispatchEvent(
+        Object.assign(new Event('message'), {
+          origin: 'http://localhost:3100',
+          source: parentWin,
+          data: { type: 'hilum:scenario-variant', variant: null, threadId: '', resetEpisode: true },
+        })
+      )
+    );
+    await t.waitFor(() => assert.equal(viewer.threadId, ''));
+    flushSync(() => Simulate.click(findTestId('openpacs-more-menu')));
+    flushSync(() => Simulate.click(findTestId('openpacs-send-finding-fallback')));
+    await t.waitFor(() => assert.ok(findTestId('finding-dispatch-confirm')));
+    const card2 = findTestId('finding-dispatch-confirm');
+    const ddText2 = [...card2.descendants()].filter((n) => n.tagName === 'DD').map((n) => n.textContent);
+    assert.ok(ddText2.includes('Ordering Provider + Patient Check-In'));
+    flushSync(() => Simulate.click(findTestId('confirm-finding-dispatch')));
+    await t.waitFor(() => assert.equal(enrollments.length, 1));
+    assert.equal(createdThreads.length, 2);
+    assert.equal(postedActions.length, 2);
+    assert.notEqual(
+      postedActions[1].idempotency_key,
+      postedActions[0].idempotency_key,
+      'New episode + audience must derive a distinct idempotency key'
+    );
+    assert.ok(
+      createdThreads[1].participants.some((p) => p.role === 'patient' && p.participant_id.startsWith('patient-maribel-'))
+    );
+    assert.equal(enrollments[0].dob, '1958-03-14');
+    assert.equal(postedToParent.at(-1).msg.patientEnrolled, true);
+  } finally {
+    ui.unmount();
+  }
+});
+
+test('Phase-5 (1.1): Case C unstarted Sign report atomically opens Cat 3 thread, preserves signKey across retry, and emits hilum:episode-started', async (t) => {
+  const { doc, win } = makeDom(
+    t,
+    'http://localhost:3000/openpacs?StudyInstanceUIDs=' + STUDY_A + '&embed=1&stage_origin=http%3A%2F%2Flocalhost%3A3100'
+  );
+  const postedToParent = [];
+  const parentWin = { postMessage: (msg, target) => postedToParent.push({ msg, target }) };
+  Object.defineProperty(win, 'parent', { value: parentWin, configurable: true });
+  Object.defineProperty(win, 'top', { value: parentWin, configurable: true });
+  const { viewer } = makeViewer([
+    displaySet(1, {
+      StudyInstanceUID: STUDY_A,
+      AccessionNumber: 'SYN-ACC-C001',
+      PatientID: 'SYN-MRN-000003',
+      Modality: 'CT',
+    }),
+  ]);
+  const realTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (cb, ms, ...args) => {
+    if (ms === 2500 || ms === 3000 || ms === 10000) return 0;
+    return realTimeout(cb, ms, ...args);
+  });
+
+  const threadsCreated = [];
+  const findingPosts = [];
+  const signPosts = [];
+  const boundThreads = [];
+  let failFirstSign = true;
+
+  setTestGlobal(t, 'fetch', async (url, opts = {}) => {
+    const path = String(url);
+    const method = (opts.method ?? 'GET').toUpperCase();
+    if (path === '/v1/dev/login') return Response.json({ token: 'demo-rad-token' });
+    if (path === '/v1/threads' && method === 'POST') {
+      const body = JSON.parse(opts.body);
+      threadsCreated.push(body);
+      return Response.json({ thread_id: body.thread_id }, { status: 201 });
+    }
+    if (path === '/v1/human/actions' && method === 'POST') {
+      const body = JSON.parse(opts.body);
+      if (body.type === 'finding') {
+        findingPosts.push(body);
+        return Response.json({ message_id: randomUUID() }, { status: 202 });
+      }
+      if (body.type === 'status' && body.body?.code === 'report_signed') {
+        signPosts.push(body);
+        if (failFirstSign) {
+          failFirstSign = false;
+          return Response.json({ detail: 'Transient upstream error' }, { status: 503 });
+        }
+        return Response.json({ message_id: randomUUID() }, { status: 202 });
+      }
+    }
+    if (path.endsWith('/forgotten-doc-check')) {
+      return Response.json({ ok: true, needed: false });
+    }
+    return Response.json({ messages: [], keys: [] });
+  });
+
+  const ui = mount(
+    Report,
+    {
+      viewer,
+      thread: '',
+      study: STUDY_A,
+      accession: 'SYN-ACC-C001',
+      patient: 'SYN-MRN-000003',
+      visible: true,
+      busy: false,
+      onThread: (id) => {
+        boundThreads.push(id);
+        ui.render({ thread: id });
+      },
+    },
+    doc
+  );
+  try {
+    // Sign report is enabled on unstarted Case C, and Hold in draft still blocks it.
+    assert.equal(ui.button('Sign report').attributes.has('disabled'), false);
+    ui.click('Hold in draft');
+    assert.equal(ui.button('Sign report').attributes.has('disabled'), true);
+    ui.click('Hold in draft');
+    assert.equal(ui.button('Sign report').attributes.has('disabled'), false);
+
+    // First click opens Cat 3 clinical-only thread + finding, then fails on transient 503 report_signed.
+    await assert.rejects(() => ui.click('Sign report'));
+    assert.equal(threadsCreated.length, 1);
+    assert.equal(threadsCreated[0].category, 3);
+    assert.equal(threadsCreated[0].participants.some((p) => p.role === 'patient'), false);
+    assert.equal(findingPosts.length, 1);
+    assert.equal(signPosts.length, 1);
+    assert.equal(reportState(viewer).signed, false);
+    assert.equal(boundThreads.length, 1);
+
+    // Retry reuses the exact same thread and exact same signKey idempotency key without recreating thread/finding.
+    await ui.click('Sign report');
+    assert.equal(threadsCreated.length, 1);
+    assert.equal(findingPosts.length, 1);
+    assert.equal(signPosts.length, 2);
+    assert.equal(signPosts[1].idempotency_key, signPosts[0].idempotency_key);
+    assert.equal(reportState(viewer).signed, true);
+    assert.deepEqual(postedToParent, [
+      {
+        msg: {
+          type: 'hilum:episode-started',
+          caseId: 'c',
+          threadId: threadsCreated[0].thread_id,
+          studyUid: STUDY_A,
+          accession: 'SYN-ACC-C001',
+          patientEnrolled: false,
+        },
+        target: 'http://localhost:3100',
+      },
+    ]);
+  } finally {
+    ui.unmount();
+  }
+});
+
+test('Phase-5 (1.3): Composer click-to-toggle mic cancels cleanly, sends on second click, and strips optional Agent wake word', async (t) => {
+  assert.equal(stripWakeWord('Agent, acute right popliteal DVT'), 'acute right popliteal DVT');
+  assert.equal(stripWakeWord('agent: lung window'), 'lung window');
+  assert.equal(stripWakeWord('show liver window'), 'show liver window');
+
+  const { doc } = makeDom(t);
+  const stoppedTracks = [];
+  let recorderInstance;
+  class FakeMediaRecorder {
+    static isTypeSupported = (m) => m === 'audio/webm;codecs=opus';
+    state = 'inactive';
+    constructor() {
+      recorderInstance = this;
+    }
+    start() {
+      this.state = 'recording';
+    }
+    stop() {
+      this.state = 'inactive';
+      this.ondataavailable?.({ data: new Blob(['abc'], { type: 'audio/webm;codecs=opus' }) });
+      this.onstop?.();
+    }
+  }
+  setTestGlobal(t, 'MediaRecorder', FakeMediaRecorder);
+  setTestGlobal(t, 'navigator', {
+    mediaDevices: {
+      getUserMedia: async () => ({
+        getTracks: () => [{ stop: () => stoppedTracks.push(true) }],
+      }),
+    },
+  });
+
+  const asrCalls = [];
+  setTestGlobal(t, 'fetch', async (url) => {
+    asrCalls.push(String(url));
+    return Response.json({ text: 'Agent, acute right popliteal DVT, notify the provider' });
+  });
+
+  const submitted = [];
+  const ui = mount(
+    Composer,
+    {
+      submit: async (text, origin) => {
+        submitted.push({ text, origin });
+        return true;
+      },
+      busy: false,
+      onError: (e) => assert.fail('Unexpected voice error: ' + String(e)),
+      onHint: () => {},
+      modality: 'US',
+      visible: true,
+      devTools: false,
+    },
+    doc
+  );
+  try {
+    assert.equal(ui.findButton('Play WAV command'), undefined);
+    assert.equal(ui.findButton('Upload WAV'), undefined);
+
+    // 1. Click Talk -> Stop via Cancel discards without ASR or submit.
+    ui.click('Talk');
+    await t.waitFor(() => ui.button('Stop & send'));
+    assert.equal(ui.button('Stop & send').getAttribute('aria-pressed'), 'true');
+    assert.ok(recorderInstance && recorderInstance.state === 'recording');
+    ui.click('Cancel');
+    await t.waitFor(() => ui.button('Talk'));
+    assert.equal(asrCalls.length, 0);
+    assert.equal(submitted.length, 0);
+
+    // 2. Click Talk -> Click Stop & send transcribes, strips "Agent,", and submits with origin 'asr'.
+    ui.click('Talk');
+    await t.waitFor(() => ui.button('Stop & send'));
+    ui.click('Stop & send');
+    await t.waitFor(() => assert.equal(submitted.length, 1));
+    assert.equal(asrCalls.length, 1);
+    assert.deepEqual(submitted[0], {
+      text: 'acute right popliteal DVT, notify the provider',
+      origin: 'asr',
+    });
+    assert.ok(stoppedTracks.length >= 2);
+  } finally {
+    ui.unmount();
+  }
+});
+
+test('Phase-5 (2.1): PartnerLauncher renders compact Hilum SVG icon + numeric badge and posts hilum:toggle-wire when embedded', async (t) => {
+  const { doc, win } = makeDom(
+    t,
+    'http://localhost:3000/openpacs?StudyInstanceUIDs=' + STUDY_A + '&embed=1&stage_origin=http%3A%2F%2Flocalhost%3A3100'
+  );
+  const sent = [];
+  const parentWin = { postMessage: (msg, target) => sent.push({ msg, target }) };
+  Object.defineProperty(win, 'parent', { value: parentWin, configurable: true });
+  Object.defineProperty(win, 'top', { value: parentWin, configurable: true });
+  setTestGlobal(t, 'requestAnimationFrame', () => 1);
+  setTestGlobal(t, 'cancelAnimationFrame', () => {});
+  setTestGlobal(t, 'fetch', async () => Response.json({ threads: [] }));
+
+  const sessions = new ReadingSessions();
+  const thread = {
+    accession: 'SYN-ACC-A001',
+    patient_ref: 'Patient/syn-patient-casea',
+    thread_id: 'tid-active-1',
+    updated_at: '2026-12-01T10:00:00Z',
+    state: 'DELIVERED',
+    category: 2,
+    open_gates: [],
+  };
+  sessions.setActiveThread('tid-active-1');
+  sessions.update([thread]);
+  sessions.update([{ ...thread, updated_at: '2026-12-01T10:01:00Z' }]);
+
+  const ui = mount(PartnerLauncher, { sessions }, doc);
+  try {
+    const launcher = [...ui.container.descendants()].find(
+      (n) => n.getAttribute?.('data-testid') === 'openpacs-partner-launcher'
+    );
+    assert.ok(launcher);
+    assert.equal(launcher.getAttribute('aria-label'), 'Hilum Reading Partner');
+    assert.equal(launcher.textContent.includes('Reading Partner'), false, 'Compact icon must omit visible text');
+    assert.match(launcher.getAttribute('class') ?? '', /\bhas-unread\b/);
+    const badge = [...launcher.descendants()].find((n) => n.getAttribute?.('class') === 'launcher-badge');
+    assert.equal(badge?.textContent, '1');
+
+    flushSync(() => Simulate.click(launcher));
+    assert.deepEqual(sent, [{ msg: { type: 'hilum:toggle-wire' }, target: 'http://localhost:3100' }]);
+    assert.equal(sessions.snapshot().reduce((n, s) => n + s.unread, 0), 0);
+  } finally {
+    ui.unmount();
+  }
+});
+
+test('Phase-5 (2.2): Report.tsx Full Report inline sheet renders literal uppercase sections + highlighted COMMUNICATION/ADDENDUM without blocking Zoop', async (t) => {
+  const { doc } = makeDom(t);
+  const { viewer } = makeViewer([
+    displaySet(1, {
+      StudyInstanceUID: STUDY_A,
+      StudyDescription: 'CT Abdomen Pelvis',
+      SeriesDescription: 'Axial Portal Venous',
+      AccessionNumber: 'SYN-ACC-C001',
+      PatientID: 'SYN-MRN-000003',
+      Modality: 'CT',
+    }),
+  ]);
+  const realTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (cb, ms, ...args) => {
+    if (ms === 2500 || ms === 3000 || ms === 10000) return 0;
+    return realTimeout(cb, ms, ...args);
+  });
+  setTestGlobal(t, 'fetch', async () => Response.json({ messages: [], keys: [] }));
+
+  const report = bindReport(viewer, STUDY_A);
+  report.findings = '2.4 cm indeterminate right adrenal nodule.';
+  report.impression = 'Indeterminate right adrenal nodule; follow-up recommended.';
+  report.communicationEntries = ['Category 3 finding communicated to Dr. Elena Rostova, MD.'];
+  report.communication = report.communicationEntries[0];
+
+  const ui = mount(
+    Report,
+    { viewer, thread: '', study: STUDY_A, accession: 'SYN-ACC-C001', patient: 'SYN-MRN-000003', visible: true, busy: false },
+    doc
+  );
+  try {
+    const toggle = [...ui.container.descendants()].find(
+      (n) => n.getAttribute?.('data-testid') === 'openpacs-full-report-btn'
+    );
+    assert.ok(toggle);
+    assert.equal(toggle.textContent, 'Full Report');
+    flushSync(() => Simulate.click(toggle));
+
+    const sheet = [...ui.container.descendants()].find((n) => n.getAttribute?.('id') === 'openpacs-full-report');
+    assert.ok(sheet, 'Expected inline #openpacs-full-report sheet');
+    const headings = [...sheet.descendants()].filter((n) => n.tagName === 'H4').map((n) => n.textContent);
+    assert.deepEqual(headings, ['EXAM', 'INDICATION', 'TECHNIQUE', 'COMPARISON', 'FINDINGS', 'IMPRESSION', 'COMMUNICATION']);
+    const commBlock = [...sheet.descendants()].find((n) =>
+      (n.getAttribute?.('class') ?? '').includes('report-sheet-communication')
+    );
+    assert.ok(commBlock && commBlock.getAttribute('class').includes('is-documented'));
+    assert.ok(ui.button('Sign report'), 'Report tab controls remain unobstructed alongside inline Full Report sheet');
   } finally {
     ui.unmount();
   }

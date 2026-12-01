@@ -48,7 +48,7 @@ const { communicationDetail, verifiedCommunicationTimeline, verifyDetached } = a
 const { Viewer } = await import('../src/viewerCommands.ts');
 const { Report, insertIntoReport } = await import('../src/Report.tsx');
 const { resolvePatientBaseUrl, serializeMeasurements } = await import('../src/api.ts');
-const { ReadingSessions, selectReadingSession } = await import('../src/readingSessions.ts');
+const { ReadingSessions, episodeRetryKey, selectReadingSession } = await import('../src/readingSessions.ts');
 const { revealDock } = await import('../src/PartnerLauncher.tsx');
 const { formatCommunicationReceipt } = await import(clinicalStrings.href);
 hooks.deregister();
@@ -228,7 +228,7 @@ async function rejectsCommand(viewer, command, code) {
   });
 }
 
-test('reading sessions merge matching threads and rank Cat 1, active or unread, then latest activity', () => {
+test('reading sessions merge matching threads, rank by urgency/recency, and scope unread strictly to active episode', () => {
   const sessions = new ReadingSessions();
   const ids = () => sessions.snapshot().map((row) => row.caseId);
   const session = (id) => sessions.snapshot().find((row) => row.caseId === id);
@@ -241,29 +241,89 @@ test('reading sessions merge matching threads and rank Cat 1, active or unread, 
   const urgent = thread('b', '08:00', 'DELIVERED', 1);
   const recent = thread('c', '10:00', 'OPENED', 3);
   const wrongPatient = { ...urgent, accession: closed.accession, thread_id: 'wrong' };
-  const data = [closed, open, urgent, recent, wrongPatient];
+  const historical = Array.from({ length: 14 }, (_, i) => ({
+    accession: session('a').accession,
+    patient_ref: 'Patient/syn-patient-casea',
+    thread_id: 'hist-' + i,
+    updated_at: `2026-11-01T00:${String(i).padStart(2, '0')}:00Z`,
+    state: 'DELIVERED',
+    category: 2,
+    open_gates: [],
+  }));
+  const data = [closed, open, urgent, recent, wrongPatient, ...historical];
   assert.deepEqual(ids(), ['b', 'a', 'c', 'd']);
   assert.ok(sessions.snapshot().every((row) => row.unread === 0));
-  assert.equal(sessions.update(data), true);
+
+  // Unstarted study (no active episode thread): historical backlog never produces phantom unread counts or alerts.
+  assert.equal(sessions.update(data), false);
   assert.deepEqual(ids(), ['b', 'c', 'a', 'd']);
   assert.equal(session('a').threadId, open.thread_id);
-  assert.equal(session('b').urgentUnread, true);
-  sessions.clearUnread();
-  assert.equal(sessions.update(data), false);
-  assert.equal(session('b').unread, 0);
+  assert.equal(sessions.snapshot().reduce((n, row) => n + row.unread, 0), 0);
+  assert.equal(session('b').urgentUnread, false);
 
+  // Bind active episode to Case A open thread; only unseen changes on that active thread increment unread.
+  sessions.setActiveThread(open.thread_id);
+  assert.equal(sessions.update(data), false);
+  assert.equal(session('a').unread, 0);
   const answered = { ...open, updated_at: '2026-12-01T12:00:00Z' };
-  assert.equal(sessions.update([urgent, recent, answered]), false);
+  const otherChanged = { ...urgent, updated_at: '2026-12-01T12:00:30Z' };
+  assert.equal(sessions.update([otherChanged, recent, answered, ...historical]), false);
   assert.deepEqual(ids(), ['b', 'a', 'c', 'd']);
   assert.equal(session('a').unread, 1);
+  assert.equal(session('b').unread, 0);
+
+  // Switch active episode to Case C: stale unread from Case A clears; escalation on Case C alerts immediately.
+  sessions.setActiveThread(recent.thread_id);
+  assert.equal(session('a').unread, 0);
   const escalated = { ...recent, category: 1, state: 'ESCALATED', updated_at: '2026-12-01T12:01:00Z' };
-  assert.equal(sessions.update([urgent, answered, escalated]), true);
+  assert.equal(sessions.update([otherChanged, answered, escalated]), true);
+  assert.equal(session('c').unread, 1);
   assert.equal(session('c').urgentUnread, true);
   assert.deepEqual(ids(), ['c', 'b', 'a', 'd']);
   sessions.clearUnread(session('c').accession);
-  assert.equal(sessions.update([urgent, answered, escalated]), false);
+  assert.equal(sessions.update([otherChanged, answered, escalated]), false);
   assert.equal(session('c').urgentUnread, false);
-  assert.equal(session('a').unread, 1);
+  assert.equal(session('c').unread, 0);
+
+  // Reset / unstarted study clears active unread cleanly.
+  const reEscalated = { ...escalated, updated_at: '2026-12-01T12:02:00Z' };
+  assert.equal(sessions.update([otherChanged, answered, reEscalated]), true);
+  assert.equal(session('c').unread, 1);
+  sessions.setActiveThread('');
+  assert.equal(session('c').unread, 0);
+});
+
+test('Phase-5 episodeRetryKey binds dispatch retries to study, accession, episode, audience, and finding', async () => {
+  const base = {
+    study_uid: studyUid,
+    accession: 'SYN-ACC-A001',
+    episode_id: 'ep-1',
+    audience: 'provider',
+    finding: 'Acute right popliteal vein DVT',
+  };
+  const k1 = await episodeRetryKey(base);
+  const k2 = await episodeRetryKey({ ...base });
+  const kAudience = await episodeRetryKey({ ...base, audience: 'provider+patient' });
+  const kEpisode = await episodeRetryKey({ ...base, episode_id: 'ep-2' });
+  const kFinding = await episodeRetryKey({ ...base, finding: 'Acute right popliteal DVT' });
+  assert.match(k1, /^pacs-finding:[0-9a-f]{64}$/);
+  assert.equal(k1, k2);
+  assert.notEqual(k1, kAudience);
+  assert.notEqual(k1, kEpisode);
+  assert.notEqual(k1, kFinding);
+});
+
+test('Phase-5 viewer polish: white-backed circular F1 favicon, trackpad scrollbar jitter guard, and 5s nginx resolver', () => {
+  const appConfig = readFileSync(new URL('../../viewer/app-config.js', import.meta.url), 'utf8');
+  const extSrc = readFileSync(new URL('../src/extension.tsx', import.meta.url), 'utf8');
+  const nginxConf = readFileSync(new URL('../../viewer/nginx.conf', import.meta.url), 'utf8');
+  assert.match(appConfig, /<circle cx="48" cy="48" r="46" fill="#FFFFFF"\/>/);
+  assert.match(appConfig, /<path fill="#0F172A"/);
+  assert.match(appConfig, /overscroll-behavior:\s*none/);
+  assert.match(appConfig, /scrollbar-gutter:\s*stable/);
+  assert.match(appConfig, /STAGE_RESIZE_MIN_DELTA\s*=\s*2/);
+  assert.match(extSrc, /STAGE_RESIZE_MIN_DELTA\s*=\s*2/);
+  assert.match(nginxConf, /resolver\s+127\.0\.0\.11\s+valid=5s\s+ipv6=off;/);
 });
 
 test('launcher expands the OHIF dock, selects the cockpit and focuses only after the sidebar mounts', (t) => {

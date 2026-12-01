@@ -12,6 +12,7 @@ import {
   announceEpisodeStarted,
   cases,
   ensureThread,
+  isEmbeddedHost,
   newDispatch,
   postFinding,
   type DispatchAttempt,
@@ -489,8 +490,7 @@ export function Report({
       : null;
   const zoopInsert = forgotten?.insert ?? summary;
 
-  const stageEmbed =
-    typeof location !== 'undefined' && new URLSearchParams(location.search).get('embed') === '1';
+  const stageEmbed = isEmbeddedHost();
   // Case C (Cat 3 incidental) is the one case whose episode starts when the report is signed.
   const subject = accession ? cases[accession] : undefined;
   const opensThread =

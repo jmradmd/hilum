@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { stageOrigin, type ReadingSessions } from './readingSessions';
+import { isEmbeddedHost, stageOrigin, type ReadingSessions } from './readingSessions';
 
 const sidebar = '[data-testid="openpacs-sidebar"]';
 const header = '[data-cy="side-panel-header-right"]';
@@ -53,11 +53,7 @@ export function revealDock(onFocus?: () => void) {
 
 /** Inside the /stage iframe, where the launcher opens Stage's group chat instead of the dock. */
 function inStage() {
-  return (
-    typeof window !== 'undefined' &&
-    window.parent !== window &&
-    new URLSearchParams(location.search).get('embed') === '1'
-  );
+  return typeof window !== 'undefined' && window.parent !== window && isEmbeddedHost();
 }
 
 export function PartnerLauncher({ sessions }: { sessions: ReadingSessions }) {

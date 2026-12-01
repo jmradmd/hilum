@@ -34,6 +34,7 @@ import { AgentActivity } from './AgentActivity';
 import { flushSync } from 'react-dom';
 import {
   announceEpisodeStarted,
+  isEmbeddedHost,
   selectReadingSession,
   sessionsFor,
   stageOrigin,
@@ -328,7 +329,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   // Launch flags are read once per mount; OHIF routing may later rewrite the query.
   const [{ embedded, hideDevClutter }] = useState(() => {
     const query = new URLSearchParams(location.search);
-    const embedded = query.get('embed') === '1';
+    const embedded = isEmbeddedHost();
     return { embedded, hideDevClutter: embedded && query.get('dev') !== '1' };
   });
   const [tab, setTab] = useState('Assistant'),

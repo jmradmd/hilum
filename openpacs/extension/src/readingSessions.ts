@@ -40,6 +40,18 @@ export function trustedParents(): Set<string> {
   if (location.origin && location.origin !== 'null') origins.add(location.origin);
   return origins;
 }
+/** True when running inside the embedded /stage iframe (`?embed=1` or `data-openpacs-embedded="1"`). */
+export function isEmbeddedHost(): boolean {
+  const query =
+    typeof location !== 'undefined'
+      ? location.search || (location.href ? new URL(location.href).search : '')
+      : '';
+  return (
+    new URLSearchParams(query).get('embed') === '1' ||
+    (typeof document !== 'undefined' &&
+      document.documentElement?.getAttribute?.('data-openpacs-embedded') === '1')
+  );
+}
 /** Tells the embedding /stage host that a human-confirmed action opened this episode's thread. */
 export function announceEpisodeStarted(detail: {
   caseId: string;
