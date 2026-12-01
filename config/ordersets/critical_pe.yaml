@@ -9,6 +9,8 @@ orders:
   priority: stat
   status: draft
   intent: proposal
+  cautions:
+  - Apixaban remains held after recent postoperative GI bleeding. Reassess bleeding risk with the surgical team before therapeutic anticoagulation.
 - order_key: tte_rv_strain
   display: Transthoracic echocardiogram for RV strain
   resource_type: ServiceRequest

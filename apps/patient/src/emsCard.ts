@@ -1,4 +1,4 @@
-import { EMS_SUMMARY_CARD, formatClinicalString, PE_SYMPTOM_CHECK } from "../../shared/clinical-strings";
+import { EMS_SUMMARY_CARD, formatClinicalString, FREE_TEXT_RED_FLAG_TERMS, PE_SYMPTOM_CHECK } from "../../shared/clinical-strings";
 import { isPatientText } from "./safety";
 
 export const CASE_A_FACTS = {
@@ -11,28 +11,46 @@ export function record(value: unknown): Record<string, unknown> {
     ? value as Record<string, unknown> : {};
 }
 
+const procedure = /right (?:knee replacement|total knee arthroplasty)|(?:laparoscopic )?(?:sigmoid colectomy|appendectomy)|(?:percutaneous ultrasound-guided non-targeted )?liver biopsy|esophagogastroduodenoscopy(?: for variceal screening)?/;
+const exam = /(?:leg |right leg )?ultrasound|CTA pulmonary arteries|chest CT angiogram|CT abdomen(?: and pelvis|\/pelvis)|abdominal CT|(?:multiphasic )?liver MRI/;
+const stopReason = /surgical(?:-site)? hematoma(?: with hemoglobin drop from \d{1,2}\.\d to \d{1,2}\.\d g\/dL\.?)?|(?:postoperative |post-op )?(?:GI|anastomotic) bleed(?:ing)?/;
+const severity = /mild|moderate|severe/;
+const allergen = /iodinated (?:CT )?contrast|iohexol|amoxicillin|penicillin|sulfamethoxazole-trimethoprim/;
+const whole = (pattern: string) => new RegExp(`^(?:${pattern})$`, "i");
+const vocabulary: Record<string, RegExp> = {
+  sex: /^[FM]$/i, procedure: whole(procedure.source), exam: whole(exam.source),
+  reason: whole(stopReason.source), severity: whole(severity.source),
+};
 const SAFE_RENDERED_FIELD: Record<string, RegExp> = {
-  age_sex: /^\d{1,3}(?:F|M)$/i,
-  recent_surgery: /^\d{1,3} days post right (?:knee replacement|total knee arthroplasty)$/i,
-  outpatient_imaging_today: /^outpatient (?:leg |right leg )?ultrasound today(?:\s*\(care team alerted\))?$/i,
-  medication_stop_reason: /^blood thinner stopped POD\d{1,3} for surgical(?:-site)? hematoma(?:\b.*)?$/i,
-  contrast_allergy: /^(?:mild|moderate|severe) iodinated CT contrast allergy$/i,
+  age_sex: /^\d{1,3}[FM]$/i,
+  recent_surgery: whole(`(?:\\d{1,4} days post |prior )?(?:${procedure.source})`),
+  outpatient_imaging_today: whole(`(?:outpatient )?(?:${exam.source})(?: today)?`),
+  medication_stop_reason: whole(`(?:blood thinner|apixaban) (?:stopped|held)(?: POD\\d{1,3}| before surgery)?(?: for (?:${stopReason.source}))?`
+    + "|metformin held(?: for (?:IV |iodinated )?contrast(?: CT)?)?|(?:naproxen|ibuprofen) stopped"),
+  contrast_allergy: whole(`(?:(?:${severity.source}) )?(?:${allergen.source}) allergy`),
 };
 
-// Only the signed template slots and this scenario's chart vocabulary may reach the card.
+// Only known chart vocabulary may fill the frozen templates.
 function verifiedSlot(key: string, value: unknown): value is string | number {
   if (["age", "days", "day"].includes(key)) {
-    return (typeof value === "number" || typeof value === "string") && /^\d{1,3}$/.test(String(value));
+    return (typeof value === "number" || typeof value === "string")
+      && (key === "days" ? /^\d{1,4}$/ : /^\d{1,3}$/).test(String(value));
   }
   if (!isPatientText(value)) return false;
-  const vocabulary: Record<string, RegExp> = {
-    sex: /^(?:F|M)$/i,
-    procedure: /^right (?:knee replacement|total knee arthroplasty)$/i,
-    exam: /^(?:leg |right leg )?ultrasound$/i,
-    reason: /^surgical(?:-site)? hematoma(?:\b.*)?$/i,
-    severity: /^(mild|moderate|severe)$/i
-  };
   return vocabulary[key]?.test(value) ?? false;
+}
+
+const symptomLabels = new Set([
+  ...FREE_TEXT_RED_FLAG_TERMS, ...PE_SYMPTOM_CHECK.options.filter(opt => opt.red_flag).map(opt => opt.label.toLowerCase()),
+]);
+
+// A screening hit alone (e.g. a negation or question) isn't a reported symptom.
+export function namedSymptom(value: string) {
+  const phrase = value.normalize("NFKC").trim().toLowerCase().replace(/[\u2018\u2019]/g, "'")
+    .replace(/\s+/g, " ").replace(/[.!]+$/, "").replace(/ (?:today|right now)$/, "")
+    .replace(/^(?:(?:i am|i'm) (?:(?:having|experiencing) )?|i (?:have )?)/, "")
+    .replace(/^(?:new|acute) /, "");
+  return symptomLabels.has(phrase) ? phrase : undefined;
 }
 
 export function buildEmsSummaryLines(verifiedFacts: unknown, selectedSymptomLabels: readonly string[], careTeamAlerted: boolean) {
@@ -45,7 +63,8 @@ export function buildEmsSummaryLines(verifiedFacts: unknown, selectedSymptomLabe
     EMS_SUMMARY_CARD.discloses_result ||
     EMS_SUMMARY_CARD.include_imaging_results ||
     outer.discloses_result === true ||
-    facts.verified === false
+    outer.include_imaging_results === true ||
+    outer.verified === false || facts.verified === false
   ) {
     return lines;
   }
@@ -55,16 +74,16 @@ export function buildEmsSummaryLines(verifiedFacts: unknown, selectedSymptomLabe
     if (field === "care_team_alert_receipt") {
       if (!careTeamAlerted && outer.care_team_alerted !== true) continue;
     } else if (field === "patient_reported_symptoms") {
-      const labels = new Set(selectedSymptomLabels.map(label => label.toLowerCase()));
-      const symptoms = PE_SYMPTOM_CHECK.options.filter(opt => opt.red_flag && labels.has(opt.label.toLowerCase()));
-      if (!symptoms.length) {
-        const pre = fieldsMap[field];
-        if (isPatientText(pre) && /^reporting (?:acute )?(?:chest pain|difficulty breathing|trouble breathing|fainting|coughing up blood|racing heart)/i.test(pre)) {
-          lines.push(pre);
+      const symptoms = new Set(selectedSymptomLabels.map(label => label.toLowerCase()).filter(label => symptomLabels.has(label)));
+      const pre = fieldsMap[field] ?? rawLines.find(line => /^reporting /i.test(line));
+      if (isPatientText(pre) && /^reporting /i.test(pre)) {
+        for (const label of pre.slice("Reporting ".length).split(", ")) {
+          const symptom = namedSymptom(label);
+          if (symptom) symptoms.add(symptom);
         }
-        continue;
       }
-      slots.symptoms = symptoms.map(opt => opt.label.toLowerCase()).join(", ");
+      if (!symptoms.size) continue;
+      slots.symptoms = [...symptoms].join(", ");
     } else {
       const source = field in facts && typeof facts[field] === "object" && facts[field] !== null ? record(facts[field]) : facts;
       if (source.verified === false) continue;

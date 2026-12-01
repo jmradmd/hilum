@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { CLINICAL_STRINGS, COMPANION_BANNERS, EMS_SUMMARY_CARD, PE_SYMPTOM_CHECK, SN_EMERGENCY_NOW } from "../../shared/clinical-strings";
 import { ContactText, SafeTelLink } from "./SafeTelLink";
 import type { Config } from "./config";
-import { buildEmsSummaryLines, CASE_A_FACTS, record } from "./emsCard";
-import { hasEmergency, notices, pendingConfirmId, readReply, reportedOptions } from "./gateway";
+import { buildEmsSummaryLines, namedSymptom, record } from "./emsCard";
+import { confirmedReportSymptoms, hasEmergency, notices, pendingConfirmId, readReply, reportedOptions } from "./gateway";
 import { linkPath, optionKey, OutboxQueue } from "./outbox";
 import { isPatientText, screenFreeTextRedFlags } from "./safety";
 
@@ -12,8 +12,15 @@ const confirmItem = CLINICAL_STRINGS.items["pe.symptom_confirm"];
 type Option = typeof PE_SYMPTOM_CHECK.options[number];
 type CompanionEntry = { question: string; answer: string };
 
-export function CheckIn({ token, config, data, onAccess, onEmergency }: {
+function submitOnEnter(e: KeyboardEvent<HTMLTextAreaElement>) {
+  if (e.key !== "Enter" || e.shiftKey || e.altKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+  e.preventDefault();
+  if (e.currentTarget.value.trim()) e.currentTarget.form?.requestSubmit();
+}
+
+export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompanion }: {
   token: string; config: Config; data: Record<string, unknown>; onAccess: (status: number) => void; onEmergency: () => void;
+  focusCompanion: boolean;
 }) {
   const [outbox] = useState(() => new OutboxQueue(token));
   const [, redraw] = useReducer(n => n + 1, 0);
@@ -35,6 +42,9 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
   const [lastSent, setLastSent] = useState("");
   const [afterText, setAfterText] = useState("");
   const activeQuestion = useRef<AbortController | null>(null);
+  const questionInput = useRef<HTMLTextAreaElement>(null);
+  const confirmPrompt = useRef<HTMLHeadingElement>(null);
+  const reportSymptoms = useRef(new Map<string, string>());
   const cardSlot = useRef<HTMLDivElement>(null);
   const [urgentCard] = useState(() => {
     const card = document.createElement("section");
@@ -56,6 +66,13 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
   const closed = delivered.includes(CLINICAL_STRINGS.items["notice.thread_closed"].text)
     || delivered.includes(CLINICAL_STRINGS.items["notice.handoff_human"].text);
   const canAsk = !circuitBreakerOpen && !chaosOffline && !closed && data.companion_enabled !== false;
+
+  useEffect(() => {
+    if (focusCompanion) {
+      questionInput.current?.focus({ preventScroll: true });
+      questionInput.current?.scrollIntoView({ block: "center" });
+    }
+  }, [focusCompanion]);
 
   useEffect(() => {
     const unsubscribe = outbox.subscribe(() => {
@@ -84,15 +101,19 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
   useLayoutEffect(() => {
     if (!emergency) return;
     if (!urgentCard.isConnected) cardSlot.current?.append(urgentCard);
-    return () => urgentCard.remove();
+    const frame = requestAnimationFrame(() => urgentCard.scrollIntoView({ block: "start" }));
+    return () => { cancelAnimationFrame(frame); urgentCard.remove(); };
   }, [emergency, urgentCard]);
+
+  useLayoutEffect(() => {
+    if (activeConfirm) confirmPrompt.current?.scrollIntoView({ block: "start" });
+  }, [activeConfirm]);
 
   function openEmergency() {
     // Prepare the card off-document at verification. The tap only attaches it.
     if (!urgentCard.isConnected) cardSlot.current?.append(urgentCard);
     activeQuestion.current?.abort();
     flushSync(() => { setLocalEmergency(true); setLocalCircuit(true); setAfterText(""); setCompanionHistory([]); });
-    if (!emergency) requestAnimationFrame(() => urgentCard.scrollIntoView({ block: "nearest" }));
   }
 
   function choose(option: Option, checked: boolean) {
@@ -121,7 +142,10 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
     const id = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
     if (result.openCompanionCircuit) {
       activeQuestion.current?.abort();
-      flushSync(() => { setLocalCircuit(true); setCompanionHistory([]); setConfirm(optionKey(token, "pe.symptom_check", id)); });
+      const key = optionKey(token, "pe.symptom_check", id);
+      flushSync(() => { setLocalCircuit(true); setCompanionHistory([]); setConfirm(key); });
+      const symptom = namedSymptom(text);
+      if (symptom) reportSymptoms.current.set(key, symptom);
     }
     const key = outbox.enqueue({ item_id: "pe.symptom_check", type: "symptom_report", text,
       possible_red_flag: result.matched, matched_terms: result.matchedTerms }, id);
@@ -144,8 +168,9 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
   async function ask(event: FormEvent) {
     event.preventDefault();
     const text = question.trim();
-    if (!text || !canAsk || activeQuestion.current) return;
+    if (!text || !canAsk) return;
     if (screenFreeTextRedFlags(text).matched) { submitReport(text); setQuestion(""); return; }
+    if (activeQuestion.current) return;
     const controller = new AbortController();
     activeQuestion.current = controller;
     setAsking(true); setQuestionError("");
@@ -187,8 +212,12 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
     data.care_team_alerted === true && outbox.history.every(e => !e.body);
   const reported = new Set([...selected, ...reportedOptions(data)]);
   const selectedLabels = PE_SYMPTOM_CHECK.options.filter(opt => reported.has(opt.id)).map(opt => opt.label);
-  const rawEms = data.ems_facts ?? data.ems_summary_card ?? data.ems_card ?? data.verified_facts;
-  const facts = rawEms === undefined && config.standalone ? CASE_A_FACTS : rawEms;
+  const facts = data.ems_facts ?? data.ems_summary_card ?? data.ems_card ?? data.verified_facts;
+  const symptomLabels = [...selectedLabels, ...confirmedReportSymptoms(data)];
+  for (const entry of outbox.history) {
+    const symptom = entry.option === "yes" && entry.after && reportSymptoms.current.get(entry.after);
+    if (symptom) symptomLabels.push(symptom);
+  }
   const sent = lastSent && outbox.history.some(e => e.key === lastSent && !e.body);
   return <>
     <div ref={cardSlot} />
@@ -198,13 +227,13 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
       <SafeTelLink phone="911" label={SN_EMERGENCY_NOW.button_label} config={config} className="dial" />
       <p className="receipt" role="status">{receipt ? SN_EMERGENCY_NOW.status_confirmed : SN_EMERGENCY_NOW.status_sending}</p>
       <button className="summary-toggle" aria-expanded={summary} onClick={() => setSummary(!summary)}>{EMS_SUMMARY_CARD.button_label}</button>
-      {summary && <ul data-testid="ems-summary-card">{buildEmsSummaryLines(facts, selectedLabels, receipt).map(line => <li key={line}>{line}</li>)}</ul>}
+      {summary && <ul data-testid="ems-summary-card">{buildEmsSummaryLines(facts, symptomLabels, receipt).map(line => <li key={line}>{line}</li>)}</ul>}
     </>, urgentCard)}
     {pausedForEmergency || circuitBreakerOpen || chaosOffline ? <p className="assistant-status" role="status" data-testid="companion-status">
       {pausedForEmergency ? COMPANION_BANNERS.paused_emergency : COMPANION_BANNERS.offline}</p> : null}
     {delivered.map(text => <section className="sheet" key={text}><ContactText text={text} config={config} /></section>)}
     {activeConfirm && <section className="sheet" aria-labelledby="confirm-prompt">
-      <h2 id="confirm-prompt">{confirmItem.prompt}</h2>
+      <h2 ref={confirmPrompt} id="confirm-prompt">{confirmItem.prompt}</h2>
       {confirmItem.options.map(opt => <button className={opt.red_flag ? "primary" : "secondary"} key={opt.id}
         onClick={() => answerConfirm(opt)}>{opt.label}</button>)}
     </section>}
@@ -215,12 +244,11 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
           {option.label}</label>)}</div>
       </fieldset>
       <button className="primary" onClick={submitSelection} disabled={!selected.length}>Send response</button>
-      <a className="explain" href="#own-words" aria-expanded={expanded} onClick={event => {
-        event.preventDefault(); setExpanded(!expanded);
-      }}>{PE_SYMPTOM_CHECK.free_text_link.label}</a>
+      <button type="button" className="explain" role="link" aria-controls="own-words" aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}>{PE_SYMPTOM_CHECK.free_text_link.label}</button>
       {expanded && <form id="own-words" onSubmit={e => { e.preventDefault(); if (report.trim()) submitReport(report.trim()); }}>
         <label htmlFor="report">{PE_SYMPTOM_CHECK.free_text_link.prompt}</label>
-        <textarea id="report" required value={report} onChange={e => setReport(e.target.value)} />
+        <textarea id="report" required value={report} enterKeyHint="send" onKeyDown={submitOnEnter} onChange={e => setReport(e.target.value)} />
         <button className="secondary" disabled={!report.trim()}>Send to care team</button>
       </form>}
       {sent && (afterText || !emergency && !activeConfirm) && <p role="status">{afterText || "Response sent."}</p>}
@@ -238,7 +266,7 @@ export function CheckIn({ token, config, data, onAccess, onEmergency }: {
           <p className="companion-a"><ContactText text={item.answer} config={config} /></p>
         </div>)}
       </div>}
-      <textarea id="question" value={question} required onChange={e => setQuestion(e.target.value)} />
+      <textarea id="question" ref={questionInput} value={question} required enterKeyHint="send" onKeyDown={submitOnEnter} onChange={e => setQuestion(e.target.value)} />
       <button className="secondary" disabled={!question.trim() || asking}>{asking ? "Getting answer..." : "Ask a question"}</button>
       {questionError && <p role="alert">{questionError}</p>}
     </form>}
