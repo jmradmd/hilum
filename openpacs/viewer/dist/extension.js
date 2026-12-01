@@ -123,18 +123,16 @@ Minimum version required to store current data is: `+a+`.
   color: #cbd5e1;
 }
 [data-theme='pacs'] .model-picker select {
-  min-width: 0;
-  flex: 1 1 0;
-}
-[data-theme='pacs'] .model-picker select {
   padding: 4px 6px;
   font-size: 12px;
   min-width: 0;
+  flex: 1 1 0;
 }
 [data-theme='pacs'] .header-controls button {
   padding: 4px 8px;
   font-size: 12px;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 [data-theme='pacs'] .badge {
   font-size: 11px;
