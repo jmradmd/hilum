@@ -168,12 +168,21 @@ export function disclosureRequest(
   const refsOf = (m: Message) =>
     (m.body.context_items ?? []).flatMap((c) => (Array.isArray(c.fhir_refs) ? c.fhir_refs : []));
   const companion = events
-    .filter((m) => m.type === "question" && m.body.text === summary && refsOf(m).length > 0)
+    .filter(
+      (m) =>
+        m.type === "question" &&
+        m.body.text === summary &&
+        verified[m.message_id] === true &&
+        m.sender.role === "radiologist" &&
+        m.sender.participant_id === request.sender.participant_id &&
+        refsOf(m).length > 0,
+    )
     .at(-1);
-  return { request, summary, studyUid, sourceRefs: companion ? refsOf(companion) : undefined };
+  if (!companion) return undefined;
+  return { request, summary, studyUid, sourceRefs: refsOf(companion) };
 }
-// Approve the exact summary digest. With the companion subject in hand the digest is recomputed
-// locally first; any mismatch fails closed as SUBJECT_CHANGED. A relay 409 is never retried.
+// Approve the exact summary digest. The verified radiologist companion subject must be present so
+// the digest is always recomputed locally first; any mismatch or absence fails closed as SUBJECT_CHANGED.
 export async function approveDisclosure(
   token: string,
   threadId: string,
@@ -183,18 +192,17 @@ export async function approveDisclosure(
   sourceRefs?: string[],
 ) {
   const subject_hash = gate.subject_hash ?? "";
-  if (gate.gate_type !== "disclosure" || !HEX64.test(subject_hash) || !reqSummary)
+  if (gate.gate_type !== "disclosure" || !HEX64.test(subject_hash) || !reqSummary || !studyUid || !sourceRefs?.length)
     throw new RequestFailure(409, "SUBJECT_CHANGED");
-  if (studyUid && sourceRefs?.length)
-    checkHash(
-      gate,
-      await computeSubjectHash({
-        version: 1,
-        study_instance_uid: studyUid,
-        text: reqSummary,
-        source_refs: sourceRefs,
-      }),
-    );
+  checkHash(
+    gate,
+    await computeSubjectHash({
+      version: 1,
+      study_instance_uid: studyUid,
+      text: reqSummary,
+      source_refs: sourceRefs,
+    }),
+  );
   return act(
     token,
     threadId,

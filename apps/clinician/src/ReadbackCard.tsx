@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { config, type EhrOrder, type Readback } from "./api";
 import { readable } from "./evidence";
+
+const MAX_EMPTY_POLLS = 10;
 
 export function orderVersion(order?: EhrOrder) {
   return order?.resourceType && order.id && order.meta?.versionId
@@ -37,6 +39,7 @@ export function ReadbackCard({
   const [local, setLocal] = useState<Readback>(),
     [failed, setFailed] = useState(false),
     [retry, setRetry] = useState(0);
+  const emptyPolls = useRef(0);
   const ref = version?.match(/^ServiceRequest\/([\w.-]+)\/_history\/([\w.-]+)$/);
   const localDemo =
     ["demo", "test"].includes(config.APP_PROFILE) &&
@@ -59,6 +62,9 @@ export function ReadbackCard({
             "&status=active&_sort=-_lastUpdated&_count=1"
           : "";
   useEffect(() => {
+    emptyPolls.current = 0;
+  }, [localUrl]);
+  useEffect(() => {
     setLocal(undefined);
     setFailed(false);
     if (!localUrl) return;
@@ -74,12 +80,20 @@ export function ReadbackCard({
         headers: { Accept: "application/fhir+json" },
       });
       if (!res.ok) throw new Error("Readback unavailable.");
-      const payload: EhrOrder & { entry?: { resource?: EhrOrder }[] } = await res.json();
-      const resource = Array.isArray(payload.entry) ? payload.entry[0]?.resource : payload;
+      const payload: (EhrOrder & { entry?: { resource?: EhrOrder }[] }) | null = await res.json();
+      const resource = payload?.resourceType === "Bundle" ? payload.entry?.[0]?.resource : payload;
       if (ctl.signal.aborted) return;
       // Activation can land a moment after the approval; poll briefly until it appears.
-      if (!resource) timer = window.setTimeout(() => setRetry((n) => n + 1), 3000);
-      else setLocal({ source: "WintEHR HAPI R4", resource });
+      if (!resource) {
+        if (emptyPolls.current >= MAX_EMPTY_POLLS) setFailed(true);
+        else {
+          emptyPolls.current += 1;
+          timer = window.setTimeout(() => setRetry((n) => n + 1), 3000);
+        }
+      } else {
+        emptyPolls.current = 0;
+        setLocal({ source: "WintEHR HAPI R4", resource });
+      }
     }
     void read().catch(() => {
       if (!ctl.signal.aborted) setFailed(true);
@@ -111,7 +125,16 @@ export function ReadbackCard({
               ? "The EHR response could not be matched to this proposal."
               : "Awaiting active order confirmation from the EHR."}
         </p>
-        {failed && <button onClick={() => setRetry((n) => n + 1)}>Retry readback</button>}
+        {failed && (
+          <button
+            onClick={() => {
+              emptyPolls.current = 0;
+              setRetry((n) => n + 1);
+            }}
+          >
+            Retry readback
+          </button>
+        )}
       </section>
     );
   return (
