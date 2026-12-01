@@ -1,0 +1,619 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Hilum + OpenPACS · RSNA 2026 · V3 5-slide opener (55 s).
+   Flat daylight Swiss medical-editorial design. Solid colors only, no animation. */
+
+:root {
+  color-scheme: light;
+  --canvas: #F8F9FA;
+  --surface: #FFFFFF;
+  --rule: #E2E8F0;
+  --rule-strong: #CBD5E1;
+  --ink: #0F172A;
+  --ink-2: #475569;
+  --ink-3: #64748B;
+  --teal: #1B4D5C;
+  --teal-soft: #EEF4F6;
+  --cobalt: #1D4ED8;
+  --cobalt-soft: #EFF6FF;
+  --cobalt-rule: #BFDBFE;
+  --crimson: #B91C1C;
+  --crimson-soft: #FEF2F2;
+  --crimson-rule: #FECACA;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Helvetica Neue", Arial, sans-serif;
+  --scale: 1;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+/* ---------- Stage: 1600x900 canvas scaled cleanly to any 16:9 viewport ---------- */
+.deck {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: var(--canvas);
+}
+
+.slide {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1600px;
+  height: 900px;
+  transform: translate(-50%, -50%) scale(var(--scale));
+  display: none;
+}
+.slide.is-active { display: block; }
+
+.canvas {
+  position: relative;
+  width: 1600px;
+  height: 900px;
+  overflow: hidden;
+  background: var(--canvas);
+  padding: 72px 96px 68px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- Shared typography & chrome ---------- */
+.title {
+  margin: 0;
+  font-size: 50px;
+  line-height: 1.16;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+  max-width: 1408px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 20px;
+}
+
+.footer {
+  position: absolute;
+  left: 96px;
+  right: 96px;
+  bottom: 24px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ink-2);
+  letter-spacing: 0.01em;
+}
+.footer .page-no {
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+}
+
+/* ---------- Slide 1: Hilum opener ---------- */
+.s1-canvas {
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  padding-top: 64px;
+  padding-bottom: 92px;
+}
+.s1-mark-wrap {
+  width: 240px;
+  height: 240px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.s1-mark-wrap svg.mark {
+  width: 240px;
+  height: 240px;
+  display: block;
+}
+.wordmark {
+  margin: 24px 0 0;
+  font-size: 72px;
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+}
+.s1-title {
+  margin-top: 20px;
+  font-size: 50px;
+  font-weight: 600;
+  color: var(--teal);
+  max-width: 1260px;
+}
+
+/* ---------- Slide 2: The Failure Mode ---------- */
+.s2-canvas {
+  padding-top: 56px;
+}
+.s2-hero {
+  display: flex;
+  align-items: baseline;
+  gap: 36px;
+}
+.hero-stat {
+  font-size: 160px;
+  line-height: 1.2;
+  font-weight: 800;
+  letter-spacing: -0.05em;
+  color: var(--teal);
+  flex-shrink: 0;
+}
+.s2-title {
+  font-size: 50px;
+  line-height: 1.15;
+  max-width: 820px;
+}
+.s2-tiles {
+  list-style: none;
+  margin: 56px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 24px;
+}
+.tile {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 20px;
+  padding: 36px 28px 34px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 24px;
+}
+.tile-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+  background: var(--teal-soft);
+  color: var(--teal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.tile-icon.alert {
+  background: var(--crimson-soft);
+  color: var(--crimson);
+}
+.tile-label {
+  font-size: 26px;
+  line-height: 1.26;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.s2-cite {
+  margin: 44px 0 0;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--ink-2);
+}
+
+/* ---------- Slide 3: How Hilum Works ---------- */
+.s3-title {
+  font-size: 48px;
+  max-width: 1360px;
+}
+.s3-stage {
+  margin-top: 44px;
+  padding: 44px 40px 42px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.s3-nodes {
+  width: 100%;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 20px;
+}
+.s3-node {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.s3-circle {
+  width: 88px;
+  height: 88px;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 3px solid var(--teal);
+  color: var(--teal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.s3-circle.accent {
+  border-color: var(--cobalt);
+  color: var(--cobalt);
+}
+.s3-role {
+  margin-top: 18px;
+  font-size: 22px;
+  line-height: 1.24;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  min-height: 54px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.s3-chip {
+  margin-top: 10px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--cobalt-soft);
+  border: 1px solid var(--cobalt-rule);
+  font-size: 16px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--cobalt);
+}
+.s3-stem {
+  width: 3px;
+  height: 46px;
+  background: var(--cobalt);
+}
+.s3-wire-wrap {
+  position: relative;
+  z-index: 2;
+  margin-top: -24px;
+  width: 100%;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.s3-wire-line {
+  position: absolute;
+  left: 124px;
+  right: 124px;
+  top: 50%;
+  height: 4px;
+  transform: translateY(-50%);
+  background: var(--cobalt);
+  border-radius: 2px;
+}
+.s3-lock-badge {
+  position: relative;
+  z-index: 2;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--cobalt);
+  border: 4px solid var(--surface);
+  color: #FFFFFF;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.s3-trust {
+  margin-top: 30px;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+.s3-trust-pill {
+  padding: 12px 24px;
+  border-radius: 999px;
+  background: var(--teal-soft);
+  border: 1px solid #C5DCE2;
+  font-size: 20px;
+  line-height: 24px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--teal);
+}
+.s3-dot {
+  color: var(--ink-3);
+  font-size: 20px;
+  font-weight: 700;
+}
+
+/* ---------- Slide 4: Why Open Protocol Wins ---------- */
+.s4-title {
+  font-size: 52px;
+}
+.s4-compare {
+  margin-top: 40px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 32px;
+}
+.s4-panel {
+  padding: 32px 36px 34px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.s4-panel.open {
+  border-color: var(--cobalt-rule);
+}
+.s4-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ink-2);
+}
+.s4-panel.open .s4-panel-head {
+  color: var(--teal);
+}
+.s4-mini-mark {
+  width: 28px;
+  height: 28px;
+  display: block;
+}
+.s4-silo-grid {
+  display: grid;
+  grid-template-columns: 196px 1fr;
+  gap: 24px;
+  align-items: center;
+  min-height: 272px;
+}
+.s4-wall {
+  height: 244px;
+  border: 3px solid var(--ink-3);
+  border-radius: 18px;
+  background: var(--canvas);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px;
+}
+.s4-wall-tag {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-3);
+  letter-spacing: 0.04em;
+}
+.s4-vendor {
+  padding: 14px 20px;
+  border-radius: 12px;
+  border: 1px solid var(--rule-strong);
+  background: var(--surface);
+  font-size: 21px;
+  line-height: 26px;
+  font-weight: 700;
+  color: var(--ink);
+  text-align: center;
+}
+.s4-vendor.trapped {
+  width: 140px;
+  border-color: var(--ink-2);
+}
+.s4-stranded {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.s4-vendor.outside {
+  border-style: dashed;
+  border-color: var(--crimson-rule);
+  background: var(--crimson-soft);
+  color: var(--crimson);
+  font-weight: 600;
+}
+.s4-open-diagram {
+  position: relative;
+  min-height: 272px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0;
+}
+.s4-open-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+}
+.s4-open-row.bottom {
+  grid-template-columns: repeat(2, 1fr);
+  padding: 0 72px;
+}
+.s4-open-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.s4-open-item .s4-vendor {
+  width: 100%;
+}
+.s4-tick {
+  width: 3px;
+  height: 22px;
+  background: var(--cobalt);
+}
+.s4-vendor.connected {
+  border-color: var(--cobalt-rule);
+  background: var(--cobalt-soft);
+  color: var(--ink);
+}
+.s4-bus {
+  height: 44px;
+  border-radius: 999px;
+  background: var(--cobalt);
+  color: #FFFFFF;
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.s4-band {
+  margin-top: 32px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 24px;
+}
+.s4-band-cell {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  padding: 24px 28px;
+  font-size: 26px;
+  line-height: 32px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink-2);
+  text-align: center;
+}
+.s4-band-cell strong {
+  color: var(--ink);
+}
+.s4-band-cell.hilum {
+  background: var(--teal-soft);
+  border-color: var(--teal);
+  color: var(--teal);
+}
+.s4-band-cell.hilum strong {
+  color: var(--teal);
+}
+
+/* ---------- Slide 5: Live Workstation Demo ---------- */
+.s5-canvas {
+  padding-top: 44px;
+  padding-bottom: 62px;
+}
+.s5-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+}
+.s5-title {
+  font-size: 48px;
+}
+.live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 22px;
+  border-radius: 999px;
+  background: var(--cobalt);
+  color: #FFFFFF;
+  font-size: 18px;
+  line-height: 22px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  flex-shrink: 0;
+}
+.live-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #FFFFFF;
+}
+.stage-frame {
+  margin-top: 24px;
+  flex: 1;
+  min-height: 0;
+  background: var(--surface);
+  border: 1px solid var(--rule-strong);
+  border-radius: 18px;
+  padding: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.stage-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  border-radius: 10px;
+}
+
+/* ---------- Screen controls (hidden in print and capture) ---------- */
+.controls {
+  position: fixed;
+  right: 18px;
+  bottom: 16px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: #FFFFFF;
+  border: 1px solid var(--rule-strong);
+  border-radius: 999px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.controls.idle { opacity: 0; }
+.controls button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  border-radius: 999px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 8px;
+  display: inline-grid;
+  place-items: center;
+}
+.controls button:hover { background: #F1F5F9; }
+.controls button:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 1px; }
+.controls .count { min-width: 44px; text-align: center; }
+.controls .print { border: 1px solid var(--rule-strong); font-weight: 600; font-size: 12px; }
+.capture .controls { display: none; }
+
+/* ---------- Print: one 16in x 9in page per slide ---------- */
+@page { size: 16in 9in; margin: 0; }
+
+@media print {
+  html, body { height: auto; background: #FFFFFF; }
+  .deck { position: static; overflow: visible; }
+  .controls { display: none !important; }
+  .slide {
+    display: block !important;
+    position: relative;
+    left: auto;
+    top: auto;
+    transform: none;
+    width: 16in;
+    height: 9in;
+    overflow: hidden;
+    break-inside: avoid;
+    break-after: page;
+    page-break-after: always;
+  }
+  .slide:last-child { break-after: auto; page-break-after: auto; }
+  .canvas { transform: scale(0.96); transform-origin: 0 0; }
+}
