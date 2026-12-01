@@ -510,6 +510,42 @@ function stageDigitKey(e) {
   return null;
 }
 
+var HILUM_LOOPBACK_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+var hilumStageOriginCache = null;
+
+/** Serialized origin of a loopback URL, or null. A default port is dropped, as in MessageEvent.origin. */
+function hilumLoopbackOrigin(value, exact) {
+  if (typeof value !== 'string' || !value) return null;
+  if (exact && !HILUM_LOOPBACK_ORIGIN.test(value)) return null;
+  try {
+    var origin = new URL(value).origin;
+    return HILUM_LOOPBACK_ORIGIN.test(origin) ? origin : null;
+  } catch (err) {
+    return null;
+  }
+}
+
+/**
+ * The /stage host that embeds this viewer: a loopback ?stage_origin=, else a loopback
+ * referrer, else port 3100 on this host. Resolved once, since OHIF routing may drop the query.
+ */
+function hilumStageOrigin() {
+  if (hilumStageOriginCache) return hilumStageOriginCache;
+  var loc = window.location;
+  var param = null;
+  try {
+    param = new URLSearchParams(loc.search).get('stage_origin');
+  } catch (err) {
+    param = null;
+  }
+  var referrer = typeof document === 'undefined' ? null : document.referrer;
+  hilumStageOriginCache =
+    hilumLoopbackOrigin(param, true) ||
+    hilumLoopbackOrigin(referrer, false) ||
+    loc.protocol + '//' + loc.hostname + ':3100';
+  return hilumStageOriginCache;
+}
+
 function installOpenPACSStageSync() {
   if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
   if (!window.__OPENPACS_STAGE_RESIZE_CONFIG__) {
@@ -525,7 +561,7 @@ function installOpenPACSStageSync() {
     'pointerdown',
     function () {
       if (window.parent && window.parent !== window) {
-        window.parent.postMessage({ type: 'hilum:pane-focus', pane: 'pacs' }, '*');
+        window.parent.postMessage({ type: 'hilum:pane-focus', pane: 'pacs' }, hilumStageOrigin());
       }
     },
     true
@@ -536,7 +572,7 @@ function installOpenPACSStageSync() {
     if (!key) return;
     // Escape still closes OHIF menus and dialogs; it is only forwarded.
     if (key !== 'Escape') e.preventDefault();
-    window.parent.postMessage({ type: 'hilum:stage-key', key: key }, '*');
+    window.parent.postMessage({ type: 'hilum:stage-key', key: key }, hilumStageOrigin());
   });
 }
 

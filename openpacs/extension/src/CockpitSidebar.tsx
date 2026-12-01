@@ -101,6 +101,44 @@ function parseVariant(value: unknown): string | null {
   const v = typeof value === 'string' ? value.trim().toUpperCase() : '';
   return v === '3A' || v === '3B' ? v : null;
 }
+const LOOPBACK_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+/** Serialized origin of a loopback URL, or null. A default port is dropped, as in MessageEvent.origin. */
+function loopbackOrigin(value: unknown, exact: boolean): string | null {
+  if (typeof value !== 'string' || !value) return null;
+  if (exact && !LOOPBACK_ORIGIN.test(value)) return null;
+  try {
+    const origin = new URL(value).origin;
+    return LOOPBACK_ORIGIN.test(origin) ? origin : null;
+  } catch {
+    return null;
+  }
+}
+function stageOriginParam(): string | null {
+  return loopbackOrigin(new URLSearchParams(location.search).get('stage_origin'), true);
+}
+function defaultStageOrigin() {
+  return `${location.protocol}//${location.hostname}:3100`;
+}
+let cachedStageOrigin: string | undefined;
+/**
+ * The /stage host that embeds this viewer: a loopback ?stage_origin=, else a loopback
+ * referrer, else port 3100 on this host. Resolved once, since OHIF routing may drop the query.
+ */
+export function stageOrigin(): string {
+  if (cachedStageOrigin) return cachedStageOrigin;
+  const referrer = typeof document === 'undefined' ? null : document.referrer;
+  cachedStageOrigin =
+    stageOriginParam() ?? loopbackOrigin(referrer, false) ?? defaultStageOrigin();
+  return cachedStageOrigin;
+}
+/** Origins allowed to steer the viewer by postMessage. */
+function trustedParents(): Set<string> {
+  const origins = new Set([stageOrigin(), defaultStageOrigin()]);
+  const param = stageOriginParam();
+  if (param) origins.add(param);
+  if (location.origin && location.origin !== 'null') origins.add(location.origin);
+  return origins;
+}
 /** Only PNG/JPEG tiles with plain base64 pixels and a verified frame reference are shown. */
 function thumbnails(items: unknown): Thumb[] {
   return list(items).flatMap((t, i) => {
@@ -405,9 +443,12 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     return () => controller.abort();
   }, [accession, patient, bindThread, viewer, onError]);
   useEffect(() => {
-    // /stage announces the Scenario 3 branch to the embedded viewer.
+    // /stage announces the Scenario 3 branch to the embedded viewer. Only a loopback stage
+    // origin (or this window) may set it; any other framer is ignored.
+    const parents = trustedParents();
     const onMessage = (e: MessageEvent) => {
       if (e.source !== window.parent && e.source !== window.top && e.source !== window) return;
+      if (!parents.has(e.origin) && e.source !== window) return;
       if (e.data?.type === 'hilum:scenario-variant') setVariant(parseVariant(e.data.variant));
     };
     window.addEventListener('message', onMessage);
