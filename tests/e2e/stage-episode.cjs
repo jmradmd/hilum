@@ -65,6 +65,7 @@ async function unstarted(page, id, transition, status = `Case ${id.toUpperCase()
   await frame.locator('html[data-openpacs-study-ready="' + study + '"]').waitFor({ state: 'attached' });
   const sidebar = frame.getByTestId('openpacs-sidebar');
   await sidebar.waitFor();
+  await frame.locator('[data-testid="openpacs-sidebar"][data-accession="' + accessions[id] + '"]').waitFor();
   assert.equal(new URL(await page.locator(PACS).getAttribute('src'), page.url()).searchParams.has('thread_id'), false);
   const phone = await unstartedFrame(page, CLINICIAN, id);
   await phone.locator('main').waitFor();

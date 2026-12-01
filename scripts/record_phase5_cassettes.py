@@ -87,8 +87,8 @@ def drive():
                 "PATIENT_GATEWAY_URL", "NAVIGATOR_URL", "HAPI_URL", "ASR_URL", "BRIDGE_URL",
                 "ADAPTERS_URL", "OPENPACS_E2E_RUN_DIR", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
         env.pop(key, None)
-    env.update(AGENT_RUNTIME="native", DEMO_MODE="live", CLINICIAN_URL="http://localhost:3100",
-               PATIENT_URL="http://localhost:3200")
+    env.update(AGENT_RUNTIME="native", DEMO_MODE="live", VIEWER_URL="http://localhost:3000",
+               CLINICIAN_URL="http://localhost:3100", PATIENT_URL="http://localhost:3200")
     subprocess.run([
         str(e2e / "node_modules/.bin/playwright"), "test", "--no-deps", "--workers=1",
         "--project=agentic-pacs-wire", "--project=chart-dispatch", "--project=wave2",
