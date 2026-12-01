@@ -420,55 +420,57 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     resetReportEpisode(viewer);
     viewer.dispatches.delete(liveContext.current.study);
   }, [bindThread, viewer]);
+  const readLiveIdentity = useCallback(() => {
+    const uid = currentStudy(im),
+      ds = im.displays.find((d) => field(d, 'StudyInstanceUID') === uid);
+    const next = {
+      study: uid ?? '',
+      accession: field(ds, 'AccessionNumber') ?? '',
+      patient: field(ds, 'PatientID') ?? '',
+      modality: field(ds, 'Modality') ?? '',
+      description: field(ds, 'StudyDescription') ?? '',
+    };
+    setEpisodeParam(new URLSearchParams(location.search).get('episode') ?? '');
+    setIdentity((old) =>
+      old.study === next.study &&
+      old.accession === next.accession &&
+      old.modality === next.modality &&
+      old.patient === next.patient &&
+      old.description === next.description
+        ? old
+        : next
+    );
+    return next;
+  }, [im]);
   /** Opens the single confirmation card; only a matching demo case study can dispatch. */
   const offerDispatch = useCallback(
     (next: DispatchProposal) => {
+      const livePat = patient || readLiveIdentity().patient;
       const subject = cases[next.accession];
-      if (!subject || patient !== subject.patient) {
+      if (!subject || livePat !== subject.patient) {
         setHint('Finding notification is available on the demo case studies only.');
         return;
       }
       setMenuOpen(false);
       setProposal(next);
     },
-    [patient]
+    [patient, readLiveIdentity]
   );
   useEffect(() => {
-    const check = () => {
-      const uid = currentStudy(im),
-        ds = im.displays.find((d) => field(d, 'StudyInstanceUID') === uid);
-      const next = {
-        study: uid ?? '',
-        accession: field(ds, 'AccessionNumber') ?? '',
-        patient: field(ds, 'PatientID') ?? '',
-        modality: field(ds, 'Modality') ?? '',
-        description: field(ds, 'StudyDescription') ?? '',
-      };
-      setEpisodeParam(new URLSearchParams(location.search).get('episode') ?? '');
-      setIdentity((old) =>
-        old.study === next.study &&
-        old.accession === next.accession &&
-        old.modality === next.modality &&
-        old.patient === next.patient &&
-        old.description === next.description
-          ? old
-          : next
-      );
-    };
     const onChange = () => {
-      check();
+      readLiveIdentity();
       update();
     };
     viewer.addEventListener('change', onChange);
-    check();
-    const timer = setInterval(check, 700);
+    readLiveIdentity();
+    const timer = setInterval(readLiveIdentity, 700);
     const unsub = subscribeStatus(setStatus);
     return () => {
       unsub();
       clearInterval(timer);
       viewer.removeEventListener('change', onChange);
     };
-  }, [viewer, im]);
+  }, [viewer, readLiveIdentity]);
   const prevStudy = useRef('');
   useEffect(() => {
     const controller = new AbortController();
@@ -789,9 +791,14 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     update();
   }
   async function agentTurn(text: string, origin: Origin) {
-    const snap = { study, variant };
+    const fresh = readLiveIdentity();
+    const liveStudy = study || fresh.study;
+    const liveAccession = accession || fresh.accession;
+    const liveModality = modality || fresh.modality;
+    const snap = { study: liveStudy, variant };
     const stale = () =>
-      liveContext.current.study !== snap.study || liveContext.current.variant !== snap.variant;
+      (liveContext.current.study || readLiveIdentity().study) !== snap.study ||
+      liveContext.current.variant !== snap.variant;
     setAnswer(null);
     setTurn(null);
     setDoneActions([]);
@@ -800,11 +807,11 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     const payload = {
       text,
       origin,
-      ...(study ? { study_instance_uid: study } : {}),
-      ...(accession ? { accession } : {}),
+      ...(liveStudy ? { study_instance_uid: liveStudy } : {}),
+      ...(liveAccession ? { accession: liveAccession } : {}),
       ...(thread ? { thread_id: thread } : {}),
       scenario_variant: variant,
-      ...(modality ? { current_modality: modality } : {}),
+      ...(liveModality ? { current_modality: liveModality } : {}),
       ...(viewer_state ? { viewer_state } : {}),
       viewer_series: viewerSeries(),
     };
@@ -877,7 +884,11 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
       thumbs: thumbnails(result.candidate_thumbnails),
       actions: proposedActions(result.proposed_actions),
     });
-    const offer = dispatchProposal(result.proposed_actions, { study, accession, episodeId });
+    const offer = dispatchProposal(result.proposed_actions, {
+      study: liveStudy,
+      accession: liveAccession,
+      episodeId,
+    });
     if (offer) offerDispatch(offer);
     // One agent turn is one Undo: its commands and cine share the pre-turn view.
     const turnId = viewer.beginTurn();
@@ -984,7 +995,10 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     );
   }
   function openFallbackDispatch() {
-    const subject = cases[accession];
+    const fresh = readLiveIdentity();
+    const liveStudy = study || fresh.study;
+    const liveAccession = accession || fresh.accession;
+    const subject = cases[liveAccession];
     setMenuOpen(false);
     if (!subject) {
       setHint('Finding notification is available on the demo case studies only.');
@@ -995,8 +1009,8 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
       id: crypto.randomUUID(),
       source: 'fallback',
       episodeId,
-      study,
-      accession,
+      study: liveStudy,
+      accession: liveAccession,
       text: subject.summary,
       category: subject.category,
       notifyPatient: Boolean(subject.dob),
@@ -1026,7 +1040,12 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   const chips = shortcutChips(context());
   const cine = (viewer as any).cineStatus as CineStatus | null | undefined;
   return (
-    <aside data-testid="openpacs-sidebar" data-theme="pacs" aria-label="OpenPACS cockpit">
+    <aside
+      data-testid="openpacs-sidebar"
+      data-accession={accession || undefined}
+      data-theme="pacs"
+      aria-label="OpenPACS cockpit"
+    >
       <header className={urgent ? 'is-urgent' : undefined}>
         {!hideDevClutter && (
         <div className="session-switcher" data-testid="openpacs-session-switcher" role="group" aria-label="Reading sessions">
