@@ -39,6 +39,11 @@ def request_sha256(request: LLMRequest) -> str:
                        "tools": [asdict(t) for t in request.tools]})
 
 
+_PIXEL_STR = re.compile(
+    r"(?i)(?:[\"']?data_b64[\"']?\s*:|data:image/(?:png|jpeg|jpg|webp|gif|bmp);base64,|iVBORw0KGgo|/9j/4AAQ)"
+)
+
+
 def strip_pixel_payloads(value):
     """Return a copy of JSON-like data with every `data_b64` field removed."""
     if isinstance(value, dict):
@@ -46,6 +51,21 @@ def strip_pixel_payloads(value):
     if isinstance(value, list):
         return [strip_pixel_payloads(v) for v in value]
     return value
+
+
+def _assert_pixel_free(value):
+    if isinstance(value, str):
+        if _PIXEL_STR.search(value):
+            raise ValueError("pixel payload is forbidden in replay cassettes")
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if k == "data_b64":
+                raise ValueError("pixel payload is forbidden in replay cassettes")
+            _assert_pixel_free(k)
+            _assert_pixel_free(v)
+    elif isinstance(value, list):
+        for item in value:
+            _assert_pixel_free(item)
 
 
 def _publish(path, data):
@@ -113,6 +133,8 @@ class ReplayStore:
     def record(self, request: LLMRequest, response: LLMResponse):
         if os.getenv("APP_PROFILE", "demo") not in {"demo", "test"}:
             raise ValueError("synthetic recording requires demo or test profile")
+        sanitized = strip_pixel_payloads(asdict(response))
+        _assert_pixel_free(sanitized)
         digest, path = request_sha256(request), self._path(request)
         target = self.directory / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -139,7 +161,7 @@ class ReplayStore:
                 raise ReplayMissError("missing previously recorded cassette")
             if digest in entries:
                 return
-            entries[digest] = {"request_sha256": digest, "response": strip_pixel_payloads(asdict(response))}
+            entries[digest] = {"request_sha256": digest, "response": sanitized}
             data = canonicalize({"cassette_name": request.cassette_name, "exchanges": entries})
             if row is None:
                 row = {"path": str(path)}

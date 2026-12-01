@@ -45,6 +45,22 @@ _PROSE_SLASH_WORDS = frozenset("""
     result results report reports location transport mobility barrier barriers task tasks
     todo readiness info information details context history window time date day
 """.split())
+# Curated hyphenated clinical prose phrases that are not FHIR resource IDs.
+_PROSE_HYPHEN_WORDS = frozenset("""
+    follow-up check-in pre-auth prior-auth same-day non-contrast work-up walk-in
+    call-back read-back in-person on-call after-hours in-progress out-of-network
+    self-care first-time short-term long-term high-risk low-risk post-op pre-op
+    co-pay no-show
+""".split())
+# Non-prose structured proposal detail keys excluded from prose rewriting and narrative UID scans.
+STRUCTURED_DETAIL_KEYS = frozenset({
+    "prompt_kind", "policy_preset", "recommended", "recommended_order_key",
+    "order_key_a", "order_key_b", "order_key_c", "target_id", "subject_hash",
+    "gate_type", "fhir_draft_ref", "fhir_version_ref", "study_instance_uid",
+    "patient_mrn", "callback_phone", "callback_window", "mode", "outcome",
+    "step", "delay", "orderset",
+})
+FHIR_REF_DETAIL_KEYS = frozenset({"fhir_draft_ref", "fhir_version_ref"})
 # A "/" between two alternative people reads as "or" ("Patient/Proxy" -> "patient or proxy").
 _PERSON_TYPES = frozenset({"Patient", "Person", "RelatedPerson", "Practitioner", "PractitionerRole"})
 _PERSON_WORDS = frozenset({"proxy", "caregiver", "guardian", "family", "relative",
@@ -67,10 +83,12 @@ def sanitize_agent_prose(text: str, cited_fhir_refs=()) -> str:
         raw = match.group()
         ref = raw.rstrip(".")
         resource_type, word = ref.split("/", 1)
-        if ref in cited_fhir_refs or not re.fullmatch(r"[A-Za-z]+", word):
-            return raw
         lowered = word.lower()
-        if lowered not in _PROSE_SLASH_WORDS:
+        if ref in cited_fhir_refs or (
+            not re.fullmatch(r"[A-Za-z]+", word) and lowered not in _PROSE_HYPHEN_WORDS
+        ):
+            return raw
+        if lowered not in _PROSE_SLASH_WORDS and lowered not in _PROSE_HYPHEN_WORDS:
             return raw.replace("/", " ", 1)
         joiner = " or " if resource_type in _PERSON_TYPES and lowered in _PERSON_WORDS else " "
         return _humanize_type(resource_type) + joiner + lowered + raw[len(ref):]
@@ -194,8 +212,11 @@ def citation_lists(body):
             for ref in group:
                 if ref not in refs[field]:
                     refs[field].append(ref)
-    if ref := body.get("fhir_draft_ref"):
-        refs["fhir_refs"].append(ref)
+    if "fhir_draft_ref" in body and body["fhir_draft_ref"] is not None:
+        ref = body["fhir_draft_ref"]
+        require(isinstance(ref, str), "invalid citation ref")
+        if ref and ref not in refs["fhir_refs"]:
+            refs["fhir_refs"].append(ref)
     return refs
 
 
@@ -238,8 +259,20 @@ async def verify_evidence(draft, thread_id, traces, fhir_reader, imaging_reader,
         for ref in listed:
             if ref not in refs[field]:
                 refs[field].append(ref)
-    narratives = [body.get(k, "") for k in ("text", "summary", "note", "reason")]
-    narratives.extend(item.get("text", "") for item in body.get("context_items", []))
+    narratives = [v for k in ("text", "summary", "note", "reason") if isinstance(v := body.get(k), str)]
+    narratives.extend(v for item in body.get("context_items", []) if isinstance(v := item.get("text"), str))
+    details = body.get("details")
+    if isinstance(details, dict):
+        for key, value in details.items():
+            if not isinstance(value, str):
+                continue
+            if key in FHIR_REF_DETAIL_KEYS:
+                if value:
+                    require(FHIR_REF.fullmatch(value), "invalid FHIR reference")
+                    if value not in refs["fhir_refs"]:
+                        refs["fhir_refs"].append(value)
+            elif key not in STRUCTURED_DETAIL_KEYS:
+                narratives.append(value)
     for text in narratives:
         for ref in FHIR_REF.findall(text):
             ref = ref.rstrip(".")

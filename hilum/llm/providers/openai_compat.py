@@ -2,13 +2,39 @@ import hashlib
 import json
 import os
 import time
+from urllib.parse import urlsplit
 
+from ..egress import check_local_base_url
 from ..types import LLMResponse, ToolCall
 
 # Chat models that reject `reasoning_effort` (e.g. gpt-4.1). Reasoning models such as
 # gpt-6.2-sol and gpt-6.1-terra can request reasoning_effort low / medium / high.
 _NON_REASONING_PREFIXES = ("gpt-4", "gpt-3.5")
+_RESPONSES_TOOL_PREFIXES = ("gpt-6.2-",)
+_LOCAL_PORTS = {"ollama": 11434, "vllm": 8000, "mlx": 8080}
 _RESPONSES_REQUIRED: set[tuple[str, str, str]] = set()
+
+
+def local_base_url(provider: str) -> str:
+    return os.getenv(f"{provider.upper()}_BASE_URL") or f"http://host.docker.internal:{_LOCAL_PORTS[provider]}"
+
+
+def _prefers_responses_api(base: str, model: str | None, has_tools: bool) -> bool:
+    if not has_tools:
+        return False
+    mode = os.getenv("LLM_OPENAI_API_MODE", "").strip().lower()
+    if mode == "responses":
+        return True
+    if mode == "chat":
+        return False
+    if os.getenv("APP_PROFILE", "prod").strip().lower() == "test":
+        return False
+    normalized = (model or "").lower().removeprefix("openai/")
+    return (
+        urlsplit(base).hostname == "api.openai.com"
+        and normalized.startswith(_RESPONSES_TOOL_PREFIXES)
+        and accepts_reasoning_effort(model)
+    )
 
 
 def _content(m):
@@ -81,7 +107,8 @@ async def _complete_responses(client, base, headers, request, deadline):
     payload = {
         "model": request.model,
         "input": _responses_input(request.messages),
-        "max_output_tokens": max(request.max_tokens, 64),
+        "max_output_tokens": max(request.max_tokens, 256 if effort else 64),
+        "store": False,
     }
     if effort:
         payload["reasoning"] = {"effort": effort}
@@ -101,11 +128,17 @@ async def _complete_responses(client, base, headers, request, deadline):
         url += "/responses" if url.endswith("/v1") else "/v1/responses"
     res = await client.post(url, json=payload, headers=headers, timeout=timeout_s, follow_redirects=False)
     tier_fallback = False
-    if res.status_code == 400 and payload.get("service_tier") not in (None, "default"):
+    if res.status_code == 400:
+        retry_tier = payload.get("service_tier") not in (None, "default")
+        drop_reasoning = "reasoning" in payload and "reasoning" in res.text.lower()
         remaining = deadline - time.monotonic()
-        if remaining > 0:
-            payload["service_tier"] = "default"
-            tier_fallback = True
+        if remaining > 0 and (retry_tier or drop_reasoning):
+            if retry_tier:
+                payload["service_tier"] = "default"
+                tier_fallback = True
+            if drop_reasoning:
+                del payload["reasoning"]
+                payload["temperature"] = request.temperature
             res = await client.post(url, json=payload, headers=headers, timeout=remaining, follow_redirects=False)
     res.raise_for_status()
     data = res.json()
@@ -124,6 +157,8 @@ async def _complete_responses(client, base, headers, request, deadline):
     if tier_fallback:
         usage["service_tier_fallback"] = True
     incomplete = (data.get("incomplete_details") or {}).get("reason")
+    if incomplete == "max_output_tokens" and not text and not calls:
+        raise ValueError("incomplete empty response")
     finish = "tool_calls" if calls else ("length" if incomplete == "max_output_tokens" else "stop")
     return LLMResponse(text, calls, "openai", data.get("model") or request.model, 0, usage, finish)
 
@@ -140,7 +175,7 @@ async def complete(client, request, timeout_s):
         key_fp = hashlib.sha256((key or "").encode("utf-8")).hexdigest()[:16]
         has_tools = bool(request.tools) or any(m.tool_calls or m.role == "tool" for m in request.messages)
         cache_key = (base, key_fp, request.model or "")
-        if has_tools and cache_key in _RESPONSES_REQUIRED:
+        if has_tools and (cache_key in _RESPONSES_REQUIRED or _prefers_responses_api(base, request.model, has_tools)):
             return await _complete_responses(client, base, headers, request, deadline)
         payload["max_completion_tokens"] = request.max_tokens
         effort = request.reasoning_effort if accepts_reasoning_effort(request.model) else None
@@ -151,8 +186,8 @@ async def complete(client, request, timeout_s):
         if request.service_tier:
             payload["service_tier"] = request.service_tier
     else:
-        ports = {"ollama": 11434, "vllm": 8000, "mlx": 8080}
-        base = os.getenv(f"{provider.upper()}_BASE_URL") or f"http://host.docker.internal:{ports[provider]}"
+        base = local_base_url(provider)
+        check_local_base_url(provider, base)
         headers = {}
         payload.update(max_tokens=request.max_tokens, temperature=request.temperature)
     if request.tools:

@@ -135,7 +135,11 @@ class AgentTraceRecorder:
 
     async def list_for_thread(self, thread_id) -> list[TraceRecord]:
         if not self._db:
-            return deepcopy([r for r in self._rows.values() if r.thread_id == thread_id])
+            rows = sorted(
+                (r for r in self._rows.values() if r.thread_id == thread_id),
+                key=lambda r: (r.created_at, r.trace_id),
+            )
+            return deepcopy(rows)
         async with self._connect() as conn:
             cursor = await conn.execute("""SELECT * FROM agent_traces WHERE thread_id=%s
                                          ORDER BY created_at,trace_id""", (thread_id,))

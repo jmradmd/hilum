@@ -6,13 +6,20 @@ from dataclasses import replace
 
 import httpx
 
-from .egress import check_egress_allowed, parse_allowed_providers
+from . import spend
+from .egress import LOCAL_PROVIDERS, check_egress_allowed, check_local_base_url, parse_allowed_providers
 from .providers import anthropic_provider, google_provider, openai_compat
 from .replay import ReplayStore
 from .types import ChaosOfflineError, LLMProviderError, LLMRequest, LLMResponse, LLMTimeoutError
 
 DEFAULT_TIMEOUT_S = 8.0
 MIN_FALLBACK_BUDGET_S = 1.5
+PRIMARY_RESERVE_MIN_BUDGET_S = 6.0
+PRIMARY_FALLBACK_RESERVE_S = 4.0
+PRIMARY_MIN_ATTEMPT_S = 3.5
+SECONDARY_RESERVE_MIN_REMAINING_S = 4.5
+SECONDARY_FALLBACK_RESERVE_S = 2.0
+PRIMARY_COOLDOWN_S = 15.0
 _ADAPTERS = {"openai": openai_compat, "ollama": openai_compat, "vllm": openai_compat,
              "mlx": openai_compat, "anthropic": anthropic_provider, "gemini": google_provider}
 
@@ -51,6 +58,9 @@ class LLMRouter:
         self.chaos_check = chaos_check or AgentTraceRecorder().is_chaos_offline
         self._observed = {}
         self._client = http_client
+        self._owned_client: httpx.AsyncClient | None = None
+        self._owned_loop: asyncio.AbstractEventLoop | None = None
+        self._primary_down_until = 0.0
         self._local = (os.getenv("LOCAL_LLM_PROVIDER", "ollama"), os.getenv("LOCAL_LLM_MODEL", "qwen2.5:3b"))
         env_prov = os.getenv("LIVE_LLM_PROVIDER", "").strip()
         env_model = os.getenv("LIVE_LLM_MODEL", "").strip()
@@ -85,7 +95,31 @@ class LLMRouter:
         if self.mode != "replay":
             check_egress_allowed(provider)
         self.provider, self.model = provider, model
+        self._primary_down_until = 0.0
         return next(m for m in self.list_models() if m["selected"])
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is not None:
+            return self._client
+        loop = asyncio.get_running_loop()
+        if self._owned_client is None or self._owned_client.is_closed or self._owned_loop is not loop:
+            self._owned_client = httpx.AsyncClient(
+                trust_env=False,
+                limits=httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=60.0),
+            )
+            self._owned_loop = loop
+        return self._owned_client
+
+    async def aclose(self) -> None:
+        client, self._owned_client, self._owned_loop = self._owned_client, None, None
+        if client is not None and not client.is_closed:
+            await client.aclose()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        await self.aclose()
 
     async def complete(self, request: LLMRequest) -> LLMResponse:
         if self.mode == "replay":
@@ -102,24 +136,44 @@ class LLMRouter:
             deadline = min(deadline, req.deadline_monotonic)
         if deadline <= started:
             raise LLMTimeoutError("turn deadline elapsed")
-        attempt = req
-        fallbacks = _fallback_requests(req)
+        total_budget = deadline - started
+        fallback_list = list(_fallback_requests(req))
+        non_test_profile = os.getenv("APP_PROFILE", "prod").strip().lower() != "test"
+        cooldown_active = bool(fallback_list) and non_test_profile and started < self._primary_down_until
+        attempts = fallback_list if cooldown_active else [req, *fallback_list]
         try:
-            async with asyncio.timeout(deadline - started):
-                while True:
+            async with asyncio.timeout(total_budget):
+                for idx, attempt in enumerate(attempts):
                     await check_chaos(self.chaos_check)
                     check_egress_allowed(attempt.provider)
+                    if attempt.provider in LOCAL_PROVIDERS:
+                        check_local_base_url(attempt.provider, openai_compat.local_base_url(attempt.provider))
                     remaining = deadline - time.monotonic()
-                    if remaining <= (0 if attempt is req else MIN_FALLBACK_BUDGET_S):
+                    if remaining <= (0 if idx == 0 else MIN_FALLBACK_BUDGET_S):
                         raise LLMTimeoutError("insufficient time for LLM call")
+                    is_primary = attempt is req
+                    has_more = idx + 1 < len(attempts)
+                    if is_primary and has_more and total_budget >= PRIMARY_RESERVE_MIN_BUDGET_S:
+                        reserve = min(
+                            max(PRIMARY_FALLBACK_RESERVE_S, total_budget * 0.35),
+                            max(0.0, total_budget - PRIMARY_MIN_ATTEMPT_S),
+                        )
+                        attempt_timeout = min(remaining, max(PRIMARY_MIN_ATTEMPT_S, remaining - reserve))
+                    elif not is_primary and has_more and remaining >= SECONDARY_RESERVE_MIN_REMAINING_S:
+                        attempt_timeout = remaining - SECONDARY_FALLBACK_RESERVE_S
+                    else:
+                        attempt_timeout = remaining
                     try:
-                        response = await self._call_provider(attempt, remaining)
+                        async with asyncio.timeout(attempt_timeout):
+                            response = await self._call_provider(attempt, attempt_timeout)
                         break
-                    except (LLMProviderError, LLMTimeoutError):
-                        if deadline - time.monotonic() <= MIN_FALLBACK_BUDGET_S:
-                            raise
-                        attempt = next(fallbacks, None)
-                        if attempt is None:
+                    except (LLMProviderError, LLMTimeoutError, TimeoutError) as exc:
+                        timed_out = isinstance(exc, (LLMTimeoutError, TimeoutError))
+                        if is_primary and timed_out and fallback_list and non_test_profile:
+                            self._primary_down_until = time.monotonic() + PRIMARY_COOLDOWN_S
+                        if not has_more or deadline - time.monotonic() <= MIN_FALLBACK_BUDGET_S:
+                            if timed_out and not isinstance(exc, LLMTimeoutError):
+                                raise LLMTimeoutError("LLM call timed out") from None
                             raise
         except TimeoutError:
             raise LLMTimeoutError("LLM call timed out") from None
@@ -130,13 +184,10 @@ class LLMRouter:
         return response
 
     async def _call_provider(self, req, remaining):
+        spend.record(req.provider, req.model or "", caller="llm_router")
         try:
             adapter = _ADAPTERS[req.provider]
-            if self._client is None:
-                async with httpx.AsyncClient(trust_env=False) as client:
-                    response = await adapter.complete(client, req, remaining)
-            else:
-                response = await adapter.complete(self._client, req, remaining)
+            response = await adapter.complete(self._get_client(), req, remaining)
             ids = [c.id for c in response.tool_calls]
             if len(set(ids)) != len(ids) or any(
                 not isinstance(c.id, str) or not c.id or not isinstance(c.arguments, dict)
