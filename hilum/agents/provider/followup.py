@@ -175,8 +175,13 @@ async def match_custom_protocol(turn, request, name, trigger):
     # Keep one interpretation per human answer if draft creation succeeds but confirmation needs a retry.
     saved = await turn.service.store.cached_response(turn.id, trigger, classify, protocol_match=True)
     reply = LLMResponse(**saved, tool_calls=[], usage={})
+    raw = (reply.text or "").strip()
+    if raw.startswith("```") and raw.endswith("```"):
+        fenced = re.fullmatch(r"```(?:[A-Za-z0-9_-]+)?[ \t]*\r?\n(.*?)\r?\n[ \t]*```", raw, re.DOTALL)
+        if fenced:
+            raw = fenced.group(1).strip()
     try:
-        match = json.loads(reply.text)
+        match = json.loads(raw)
     except json.JSONDecodeError:
         match = None
     key = match.get("order_key") if isinstance(match, dict) else None

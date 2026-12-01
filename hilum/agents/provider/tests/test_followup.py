@@ -133,14 +133,12 @@ async def test_outside_reports_and_callback_bindings_are_thread_scoped(flow, off
     assert not await reports()
 
 
-@pytest.mark.parametrize("explicit_null", [False, True])
-async def test_unstarted_variant_fallback_and_thread_override(flow, explicit_null):
+@pytest.mark.parametrize("selector", [{}, {"thread_id": None}, {"thread_id": ""}])
+async def test_unstarted_variant_fallback_and_thread_override(flow, selector):
     w = flow
     case(w, "d")
     path = "/pr/v1/demo/scenario-variant"
-    payload = {"scenario_variant": "3A", "accession": "SYN-ACC-D002", "policy_preset": "TX"}
-    if explicit_null:
-        payload["thread_id"] = None
+    payload = {"scenario_variant": "3A", "accession": "SYN-ACC-D002", "policy_preset": "TX", **selector}
     calls = []
     async def observe(req):
         calls.append((req.method, req.url.path))
@@ -207,7 +205,8 @@ async def test_custom_protocol_consult_or_version_bound_confirmation(flow, monke
         assert payload["request"] == request_text and payload["patient_first_name"] == "Corinne"
         assert "adrenal_mri_chemical_shift" in payload["catalog"] and "cta_pe" not in payload["catalog"]
         picks.append(req)
-        return LLMResponse(json.dumps(selection), [], "openai", "gpt-6.2-sol", 15, {})
+        raw = f"```json\n{json.dumps(selection)}\n```" if radiology and key else json.dumps(selection)
+        return LLMResponse(raw, [], "openai", "gpt-6.2-sol", 15, {})
     monkeypatch.setattr(w.service.router, "complete", choose)
     answer = accepted(w, "answer", {"text": "Other: " + request_text}, parent=card, sender=sender)
     async with w.service.session(w.token(SENDER)) as client:

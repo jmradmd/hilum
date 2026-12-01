@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from psycopg.rows import dict_row
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 from websockets.exceptions import WebSocketException
 
 from hilum.agents.runner import DETERMINISTIC_FALLBACK
@@ -76,7 +76,12 @@ class VariantRequest(BaseModel):
     thread_id: UUID | None = None
     accession: str | None = None
     policy_preset: Literal["ACR", "NY", "TX"] | None = None
-    scenario_variant: Literal["3A", "3B"]
+    scenario_variant: Literal["3A", "3B"] = Field(validation_alias=AliasChoices("scenario_variant", "variant"))
+
+    @field_validator("thread_id", mode="before")
+    @classmethod
+    def _empty_thread_id(cls, value):
+        return None if value == "" else value
 
 
 class ConsultRequest(BaseModel):
@@ -288,9 +293,10 @@ def create_app(*, service=None):
 
     @app.get("/healthz")
     async def health():
+        mode = getattr(service.router, "mode", None)
         return dict(ok=True, service="provider-agent", contract_version="1.1.0", role=SENDER["role"],
-                    demo_mode="replay" if service.router.mode == "replay" else "live",
-                    agent_runtime=os.getenv("AGENT_RUNTIME", "native"),
+                    demo_mode="replay" if mode == "replay" else "live",
+                    agent_runtime="replay" if mode == "replay" else (os.getenv("AGENT_RUNTIME", "").strip() or "native"),
                     agent_id=SENDER["participant_id"], kid=service.gate.kid)
 
     @app.get("/pr/v1/inbox")
