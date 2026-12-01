@@ -301,8 +301,16 @@ test('stage keeps PACS open; live acute location check, narrative +10m and confi
   await expect(inserted).toBeVisible();
   // Keep the Report tab mounted and wait beyond its 2.5s refresh, not just for the insert render.
   const confirmedAt = Date.now();
-  await page.waitForResponse(r => isResponse(r, 'GET', `/v1/threads/${tid}/messages`) &&
-    r.frame().url().startsWith(env.viewerUrl) && Date.now() - confirmedAt > 3000, { timeout: 10_000 });
+  const viewerPort = new URL(env.viewerUrl).port;
+  await page.waitForResponse(r => {
+    if (!isResponse(r, 'GET', `/v1/threads/${tid}/messages`) || Date.now() - confirmedAt <= 3000) return false;
+    try {
+      const frameUrl = new URL(r.frame().url());
+      return frameUrl.port === viewerPort && frameUrl.pathname.startsWith('/openpacs');
+    } catch {
+      return false;
+    }
+  }, { timeout: 10_000 });
   await expect(inserted).toBeVisible();
 
   // Seed #4b: arm +5m_snooze, then verify ordering clinician reply auto-cancels snooze and blocks re-arming.
