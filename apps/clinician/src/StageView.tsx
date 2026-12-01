@@ -158,8 +158,10 @@ export function StageView() {
   })();
   const initialSpec = CASE_BY_ID[initialCase];
   // The embed flag tells OpenPACS it runs inside /stage; the standalone link opens the full viewer.
-  const viewerUrlFor = (spec: StageCaseSpec, embed = true) =>
-    `${viewerOrigin}/openpacs?StudyInstanceUIDs=${spec.studyUid}` + (embed ? "&embed=1" : "");
+  const viewerUrlFor = (spec: StageCaseSpec, embed = true, threadId?: string) =>
+    `${viewerOrigin}/openpacs?StudyInstanceUIDs=${spec.studyUid}` +
+    (threadId ? `&thread_id=${part(threadId)}` : "") +
+    (embed ? "&embed=1" : "");
   const patientUrlFor = (spec: StageCaseSpec, embed: boolean, threadId?: string) => {
     const qs = new URLSearchParams();
     if (spec.id !== "a") qs.set("case", spec.id);
@@ -559,7 +561,7 @@ export function StageView() {
           });
         }
       }
-      setViewerSrc(viewerUrlFor(spec));
+      setViewerSrc(viewerUrlFor(spec, true, thread.thread_id));
       setClinicianSrc(`${clinicianOrigin}/?thread_id=${part(thread.thread_id)}&embed=1`);
       setPatientSrc(patientUrlFor(spec, true, thread.thread_id));
       setActiveThread(thread.thread_id);
