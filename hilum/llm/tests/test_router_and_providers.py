@@ -9,9 +9,10 @@ import pytest
 
 from hilum.llm import (
     ChaosOfflineError, EgressDeniedError, ImagePart, LLMProviderError, LLMRequest, LLMResponse, LLMRouter,
-    LLMTimeoutError, Message, ReplayMissError, ToolCall, ToolSpec,
+    LLMTimeoutError, Message, ReplayMissError, ToolCall, ToolSpec, spend,
 )
 from hilum.llm.egress import check_egress_allowed, parse_allowed_providers
+from hilum.llm.providers import openai_compat
 from hilum.llm.replay import ReplayStore, request_sha256
 from hilum.llm.untrusted import REPLAY_HMAC_DOMAIN_KEY, deterministic_replay_nonce, scrub_volatile_fields
 
@@ -24,9 +25,13 @@ def clean(monkeypatch):
     for key in ("OPENPACS_PHI_EGRESS_ALLOW", "LLM_CHAOS_OFFLINE", "HILUM_DB_URL",
                 "HILUM_REPLAY_RECORD", "LLM_BASE_URL", "GEMINI_API_KEY", "GOOGLE_API_KEY",
                 "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "LIVE_LLM_PROVIDER", "LIVE_LLM_MODEL",
-                "LLM_SERVICE_TIER", "LLM_REASONING_EFFORT", "AGENT_RUNTIME", "DEMO_MODE"):
+                "LLM_SERVICE_TIER", "LLM_REASONING_EFFORT", "AGENT_RUNTIME", "DEMO_MODE",
+                "LLM_OPENAI_API_MODE", "OLLAMA_BASE_URL", "VLLM_BASE_URL", "MLX_BASE_URL",
+                "LIVE_CALL_BUDGET", "LLM_SPEND_LOG"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("APP_PROFILE", "test")
+    spend.reset_for_tests()
+    openai_compat._RESPONSES_REQUIRED.clear()
 
 
 def test_fail_closed(monkeypatch):
@@ -467,3 +472,227 @@ async def test_openai_responses_upgrade_for_function_tools_and_vision(monkeypatc
         res2 = await router.complete(replace(req1, messages=msgs2))
         assert res2.text == "Slice ready." and res2.usage["service_tier"] == "fast"
     assert [path for path, _ in calls] == ["/v1/chat/completions", "/v1/responses", "/v1/responses"]
+
+
+@pytest.mark.parametrize(("profile", "api_mode", "base_url", "expected_paths"), [
+    ("demo", None, None, ["/v1/responses"]),
+    ("prod", None, None, ["/v1/responses"]),
+    ("test", "responses", None, ["/v1/responses"]),
+    ("demo", "chat", None, ["/v1/chat/completions", "/v1/responses"]),
+    ("demo", None, "https://proxy.example/v1", ["/v1/chat/completions", "/v1/responses"]),
+])
+async def test_gpt_6_2_sol_tools_direct_responses_and_store_false(
+    profile, api_mode, base_url, expected_paths, monkeypatch
+):
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-direct-responses")
+    monkeypatch.setenv("APP_PROFILE", profile)
+    if api_mode is not None:
+        monkeypatch.setenv("LLM_OPENAI_API_MODE", api_mode)
+    if base_url is not None:
+        monkeypatch.setenv("LLM_BASE_URL", base_url)
+    seen = []
+
+    def respond(req):
+        body = json.loads(req.content)
+        seen.append((req.url.path, body))
+        if req.url.path.endswith("/chat/completions"):
+            return httpx.Response(400, json={"error": {"message": "Use /v1/responses"}})
+        return httpx.Response(200, json={
+            "model": "gpt-6.2-sol",
+            "service_tier": "fast",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "Ready."}]}],
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        router = LLMRouter(mode="live", http_client=client)
+        res = await router.complete(LLMRequest([Message("user", "open R GSV")], [SPEC], max_tokens=100))
+    assert res.text == "Ready."
+    assert [path for path, _ in seen] == expected_paths
+    responses_body = seen[-1][1]
+    assert responses_body["store"] is False
+    assert responses_body["max_output_tokens"] == 256
+
+
+async def test_responses_400_reasoning_retry_and_incomplete_empty_fallback(monkeypatch):
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-resp-edge")
+    monkeypatch.setenv("LLM_OPENAI_API_MODE", "responses")
+    payloads = []
+
+    def retry_reasoning(req):
+        body = json.loads(req.content)
+        payloads.append(body)
+        if len(payloads) == 1:
+            return httpx.Response(400, json={"error": {"param": "reasoning", "message": "Unsupported reasoning"}})
+        return httpx.Response(200, json={
+            "model": "gpt-6.2-sol",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "Recovered."}]}],
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(retry_reasoning)) as client:
+        router = LLMRouter(mode="live", http_client=client)
+        res = await router.complete(
+            LLMRequest([Message("user", "hi")], [SPEC], service_tier="default", temperature=0.3)
+        )
+    assert res.text == "Recovered."
+    assert len(payloads) == 2
+    assert "reasoning" in payloads[0] and "reasoning" not in payloads[1]
+    assert payloads[1]["temperature"] == 0.3 and payloads[1]["store"] is False
+
+    monkeypatch.delenv("LLM_OPENAI_API_MODE", raising=False)
+    monkeypatch.setenv("APP_PROFILE", "demo")
+    models = []
+
+    def empty_incomplete(req):
+        body = json.loads(req.content)
+        models.append((body["model"], req.url.path))
+        if body["model"] == "gpt-6.2-sol":
+            return httpx.Response(200, json={
+                "model": "gpt-6.2-sol",
+                "output": [],
+                "incomplete_details": {"reason": "max_output_tokens"},
+            })
+        return httpx.Response(200, json={"model": "gpt-6.1-terra", "choices": [{"message": {"content": "Terra ok"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(empty_incomplete)) as client:
+        router = LLMRouter(mode="live", http_client=client)
+        res2 = await router.complete(LLMRequest([Message("user", "hi")], [SPEC]))
+    assert models == [("gpt-6.2-sol", "/v1/responses"), ("gpt-6.1-terra", "/v1/chat/completions")]
+    assert res2.text == "Terra ok" and res2.model == "gpt-6.1-terra"
+
+
+async def test_stalled_sol_reserves_fallback_budget_and_enters_cooldown(monkeypatch):
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai,anthropic")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-stall-test")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-stall-test")
+    monkeypatch.setenv("APP_PROFILE", "demo")
+    seen = []
+
+    async def stall_sol(req):
+        body = json.loads(req.content)
+        seen.append((body["model"], req.extensions["timeout"]["read"]))
+        if body["model"] == "gpt-6.2-sol":
+            await asyncio.sleep(6.5)
+        return httpx.Response(200, json={"model": body["model"], "choices": [{"message": {"content": "terra-saved"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(stall_sol)) as client:
+        router = LLMRouter(mode="live", http_client=client)
+        t0 = time.monotonic()
+        res1 = await router.complete(LLMRequest([Message("user", "hop1")], timeout_s=6.0))
+        elapsed1 = time.monotonic() - t0
+        assert res1.text == "terra-saved" and res1.model == "gpt-6.1-terra"
+        assert [m for m, _ in seen] == ["gpt-6.2-sol", "gpt-6.1-terra"]
+        assert 3.4 <= seen[0][1] <= 3.6 and seen[1][1] >= 2.0
+        assert elapsed1 < 5.5
+
+        seen.clear()
+        t1 = time.monotonic()
+        res2 = await router.complete(LLMRequest([Message("user", "hop2")], timeout_s=8.0))
+        assert res2.text == "terra-saved" and res2.model == "gpt-6.1-terra"
+        assert [m for m, _ in seen] == ["gpt-6.1-terra"]
+        assert time.monotonic() - t1 < 1.0
+
+    # Fast 5xx error must NOT activate primary timeout cooldown.
+    fast_models = []
+
+    def fast_503(req):
+        body = json.loads(req.content)
+        fast_models.append(body["model"])
+        if body["model"] == "gpt-6.2-sol":
+            return httpx.Response(503)
+        return httpx.Response(200, json={"model": "gpt-6.1-terra", "choices": [{"message": {"content": "ok"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fast_503)) as client:
+        router = LLMRouter(mode="live", http_client=client)
+        await router.complete(LLMRequest([Message("user", "a")], timeout_s=8.0))
+        await router.complete(LLMRequest([Message("user", "b")], timeout_s=8.0))
+    assert fast_models == ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.1-terra"]
+
+
+async def test_budget_reserves_guarantee_4s_on_8s_and_secondary_on_15s(monkeypatch):
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai,anthropic")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-budget-test")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-budget-test")
+    timeouts_8, timeouts_15 = [], []
+
+    def fail_to_sonnet(bucket):
+        def handler(req):
+            body = json.loads(req.content)
+            bucket.append((body["model"], req.extensions["timeout"]["read"]))
+            if body["model"] != "claude-sonnet-4-6":
+                return httpx.Response(503)
+            return httpx.Response(200, json={"model": "claude-sonnet-4-6", "content": [{"type": "text", "text": "ok"}]})
+        return handler
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fail_to_sonnet(timeouts_8))) as client:
+        res = await LLMRouter(mode="live", http_client=client).complete(LLMRequest([Message("user", "a")], timeout_s=8.0))
+        assert res.model == "claude-sonnet-4-6"
+    assert [m for m, _ in timeouts_8] == ["gpt-6.2-sol", "gpt-6.1-terra", "claude-sonnet-4-6"]
+    assert timeouts_8[0][1] <= 4.05 and timeouts_8[1][1] <= 6.05 and timeouts_8[2][1] >= 7.0
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fail_to_sonnet(timeouts_15))) as client:
+        res = await LLMRouter(mode="live", http_client=client).complete(LLMRequest([Message("user", "b")], timeout_s=15.0))
+        assert res.model == "claude-sonnet-4-6"
+    assert [m for m, _ in timeouts_15] == ["gpt-6.2-sol", "gpt-6.1-terra", "claude-sonnet-4-6"]
+    assert timeouts_15[0][1] <= 9.8 and timeouts_15[1][1] <= 13.05
+
+
+async def test_llm_router_pools_owned_async_client_and_closes(monkeypatch):
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai")
+    created = []
+    orig = httpx.AsyncClient
+
+    class CountingClient(orig):
+        def __init__(self, *args, **kwargs):
+            created.append(kwargs.get("trust_env"))
+            kwargs["transport"] = httpx.MockTransport(
+                lambda req: httpx.Response(200, json={"choices": [{"message": {"content": "pooled"}}]})
+            )
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", CountingClient)
+    async with LLMRouter(mode="live", chaos_check=lambda: False) as router:
+        for i in range(3):
+            res = await router.complete(LLMRequest([Message("user", str(i))]))
+            assert res.text == "pooled"
+        owned = router._owned_client
+        assert owned is not None and not owned.is_closed
+    assert owned.is_closed
+    assert created == [False]
+
+
+@pytest.mark.parametrize(("provider", "url", "allow", "permitted"), [
+    ("ollama", "http://host.docker.internal:11434", "ollama", True),
+    ("ollama", "http://localhost:11434", "ollama", True),
+    ("ollama", "http://127.0.0.1:11434", "ollama", True),
+    ("ollama", "http://[::1]:11434", "ollama", True),
+    ("vllm", "http://10.0.1.5:8000", "vllm", True),
+    ("vllm", "http://172.16.0.5:8000", "vllm", True),
+    ("mlx", "http://192.168.1.50:8080", "mlx", True),
+    ("ollama", "https://phi-sink.example/v1", "ollama", False),
+    ("ollama", "http://169.254.169.254/latest", "ollama", False),
+    ("vllm", "http://8.8.8.8:8000", "vllm", False),
+    ("mlx", "http://[::ffff:8.8.8.8]:8080", "mlx", False),
+    ("ollama", "https://gpu.hospital.example/v1", "ollama:remote", True),
+])
+async def test_local_provider_host_guard(provider, url, allow, permitted, monkeypatch):
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", allow)
+    monkeypatch.setenv(f"{provider.upper()}_BASE_URL", url)
+    hit = 0
+
+    def respond(req):
+        nonlocal hit
+        hit += 1
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        router = LLMRouter(mode="live", http_client=client)
+        req = LLMRequest([Message("user", "hi")], provider=provider, model="qwen")
+        if permitted:
+            res = await router.complete(req)
+            assert res.text == "ok" and hit == 1
+        else:
+            with pytest.raises(EgressDeniedError):
+                await router.complete(req)
+            assert hit == 0 and spend.current_count() == 0
