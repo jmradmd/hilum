@@ -161,12 +161,11 @@ main.embedded-shell .phone-scroll {
   margin: 0 0 10px; padding: 11px 12px;
   background: #FEF2F2; border: 1px solid #FECACA; border-radius: 14px;
 }
-.urgent-title { display: flex; align-items: center; gap: 7px; color: #B91C1C; }
+.urgent-title { display: flex; align-items: center; gap: 7px; margin: 0 0 8px; color: #B91C1C; }
 .urgent-icon { display: block; flex-shrink: 0; }
 .urgent-title h2 {
   min-width: 0; font-size: .94rem; font-weight: 700; line-height: 1.25; letter-spacing: -.012em; color: #7F1D1D;
 }
-.urgent-prompt { margin: 3px 0 8px; font-size: .83rem; line-height: 1.35; color: #5C2626; text-wrap: pretty; }
 .urgent-cta {
   display: block; width: 100%; min-height: 40px; margin: 0; padding: 8px 10px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -370,10 +369,9 @@ main.embedded-shell #question { min-height: 44px; height: 44px; padding: 6px 8px
   .home { padding-bottom: 8px; }
   .greeting { font-size: 1.16rem; margin: 6px 0 5px; }
   .urgent-alert { padding: 8px 10px; margin-bottom: 8px; border-radius: 12px; }
-  .urgent-title { gap: 6px; }
+  .urgent-title { gap: 6px; margin-bottom: 6px; }
   .urgent-icon { width: 16px; height: 16px; }
   .urgent-title h2 { font-size: .84rem; letter-spacing: -.015em; }
-  .urgent-prompt { margin: 2px 0 6px; font-size: .77rem; line-height: 1.28; }
   .urgent-cta { min-height: 36px; padding: 7px 6px; font-size: 11px; white-space: normal; text-overflow: clip; }
   .companion-home-card { padding: 8px 10px; margin-bottom: 8px; border-radius: 12px; }
   .companion-home-head { margin-bottom: 5px; }

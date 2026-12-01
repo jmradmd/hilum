@@ -37,6 +37,7 @@ function keepQuery(path: string, caseKey: CaseKey, embedded = false) {
   const current = new URLSearchParams(window.location.search);
   const params = new URLSearchParams();
   if (caseKey !== "a") params.set("case", caseKey);
+  if (current.get("unstarted") === "1") params.set("unstarted", "1");
   const threadId = current.get("thread_id");
   if (threadId) params.set("thread_id", threadId);
   const pin = current.get("pin");
@@ -77,6 +78,7 @@ function submitHomeOnEnter(e: ReactKeyboardEvent<HTMLTextAreaElement>) {
 
 type Tile = { id: string; label: string; badge?: number; icon: string; target: "checkin" | "results" | "info" };
 
+const RESULTS_NOTE = "Imaging results in review";
 const RESULTS_ICON = "M7 4h10v16H7zM10 9h4M10 13h4";
 
 const TILES: readonly Tile[] = [
@@ -116,6 +118,7 @@ function StatusBar() {
 }
 
 function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey: CaseKey; config: Config }) {
+  const unstarted = new URLSearchParams(window.location.search).get("unstarted") === "1";
   const [code, setCode] = useState("");
   const [showCode, setShowCode] = useState(false);
   const [notice, setNotice] = useState("");
@@ -149,9 +152,13 @@ function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey:
 
   async function openActiveCheckIn(focusCompanion = false, initialQuestion = "") {
     if (inFlight.current) return;
-    inFlight.current = true;
     companionIntent.current = focusCompanion;
     pendingQuestion.current = initialQuestion;
+    if (unstarted) {
+      revealCode(CODE_FALLBACK_MESSAGE);
+      return;
+    }
+    inFlight.current = true;
     setOpening(true);
     setNotice("");
     try {
@@ -197,20 +204,19 @@ function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey:
   return <div className="home">
     <h1 className="greeting">Hi, {CASE_NAMES[caseKey].name}</h1>
 
-    <section className="urgent-alert" aria-labelledby="urgent-heading">
+    {!unstarted && <section className="urgent-alert" aria-labelledby="urgent-heading">
       <div className="urgent-title">
         <svg className="urgent-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="18" height="18"
           fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <circle cx="12" cy="12" r="9" />
           <path d="M12 7.5v5M12 16.2v.1" />
         </svg>
-        <h2 id="urgent-heading">Urgent care team message</h2>
+        <h2 id="urgent-heading">Urgent: tell us how you feel right now.</h2>
       </div>
-      <p className="urgent-prompt">Please tell us how you are feeling right now.</p>
       <button type="button" className="urgent-cta" disabled={opening} aria-busy={opening} onClick={() => void openActiveCheckIn()}>
         {opening ? "Opening check-in..." : "Start Urgent Symptom Check"}
       </button>
-    </section>
+    </section>}
 
     <section className="card companion-home-card" data-testid="home-companion-card" aria-label="Care Companion">
       <div className="companion-home-head">
@@ -249,14 +255,14 @@ function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey:
       {TILES.map(tile => <button type="button" key={tile.id} className="portal-tile"
         disabled={opening && tile.target === "checkin"} onClick={() => {
           if (tile.target === "checkin") void openActiveCheckIn(tile.id === "companion");
-          else if (tile.target === "results") setNotice("New imaging results are under care team review.");
+          else if (tile.target === "results") setNotice(RESULTS_NOTE);
           else setNotice(`${tile.label} details are available after opening your check-in.`);
         }}>
         <span className="tile-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
             <path d={tile.icon} />
           </svg>
-          {tile.badge ? <span className="tile-badge" aria-label={`${tile.badge} unread`}>{tile.badge}</span> : null}
+          {!unstarted && tile.badge ? <span className="tile-badge" aria-label={`${tile.badge} unread`}>{tile.badge}</span> : null}
         </span>
         <span className="tile-label">{tile.label}</span>
       </button>)}
@@ -273,7 +279,7 @@ function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey:
         </span>
         <div className="card-text">
           <p className="card-sender">Test Results</p>
-          <p className="card-note">New imaging results are under care team review</p>
+          <p className="card-note">{RESULTS_NOTE}</p>
         </div>
       </article>
     </section>
