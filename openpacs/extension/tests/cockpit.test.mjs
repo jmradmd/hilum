@@ -48,6 +48,8 @@ const { communicationDetail, verifiedCommunicationTimeline, verifyDetached } = a
 const { Viewer } = await import('../src/viewerCommands.ts');
 const { Report, insertIntoReport } = await import('../src/Report.tsx');
 const { resolvePatientBaseUrl, serializeMeasurements } = await import('../src/api.ts');
+const { ReadingSessions, selectReadingSession } = await import('../src/readingSessions.ts');
+const { revealDock } = await import('../src/PartnerLauncher.tsx');
 const { formatCommunicationReceipt } = await import(clinicalStrings.href);
 hooks.deregister();
 
@@ -225,6 +227,98 @@ async function rejectsCommand(viewer, command, code) {
     error: { code, retryable: false },
   });
 }
+
+test('reading sessions merge matching threads and rank Cat 1, active or unread, then latest activity', () => {
+  const sessions = new ReadingSessions();
+  const ids = () => sessions.snapshot().map((row) => row.caseId);
+  const session = (id) => sessions.snapshot().find((row) => row.caseId === id);
+  const thread = (id, time, state, category) => ({
+    accession: session(id).accession, patient_ref: 'Patient/syn-patient-case' + id,
+    thread_id: id + time, updated_at: '2026-12-01T' + time + ':00Z', state, category, open_gates: [],
+  });
+  const closed = thread('a', '11:00', 'CLOSED', 2);
+  const open = thread('a', '09:00', 'DELIVERED', 2);
+  const urgent = thread('b', '08:00', 'DELIVERED', 1);
+  const recent = thread('c', '10:00', 'OPENED', 3);
+  const wrongPatient = { ...urgent, accession: closed.accession, thread_id: 'wrong' };
+  const data = [closed, open, urgent, recent, wrongPatient];
+  assert.deepEqual(ids(), ['b', 'a', 'c', 'd']);
+  assert.ok(sessions.snapshot().every((row) => row.unread === 0));
+  assert.equal(sessions.update(data), true);
+  assert.deepEqual(ids(), ['b', 'c', 'a', 'd']);
+  assert.equal(session('a').threadId, open.thread_id);
+  assert.equal(session('b').urgentUnread, true);
+  sessions.clearUnread();
+  assert.equal(sessions.update(data), false);
+  assert.equal(session('b').unread, 0);
+
+  const answered = { ...open, updated_at: '2026-12-01T12:00:00Z' };
+  assert.equal(sessions.update([urgent, recent, answered]), false);
+  assert.deepEqual(ids(), ['b', 'a', 'c', 'd']);
+  assert.equal(session('a').unread, 1);
+  const escalated = { ...recent, category: 1, state: 'ESCALATED', updated_at: '2026-12-01T12:01:00Z' };
+  assert.equal(sessions.update([urgent, answered, escalated]), true);
+  assert.equal(session('c').urgentUnread, true);
+  assert.deepEqual(ids(), ['c', 'b', 'a', 'd']);
+  sessions.clearUnread(session('c').accession);
+  assert.equal(sessions.update([urgent, answered, escalated]), false);
+  assert.equal(session('c').urgentUnread, false);
+  assert.equal(session('a').unread, 1);
+});
+
+test('launcher expands the OHIF dock, selects the cockpit and focuses only after the sidebar mounts', (t) => {
+  const events = [];
+  let width = 32, mounted = false, nextFrame;
+  setTestGlobal(t, 'window', new EventTarget());
+  window.addEventListener('openpacs:focus-partner', (event) => {
+    events.push('focus');
+    event.preventDefault();
+  });
+  setTestGlobal(t, 'document', {
+    getElementById: () => ({ getBoundingClientRect: () => ({ width }) }),
+    querySelector(selector) {
+      if (selector === '[data-cy="side-panel-header-right"]') {
+        return { click() { events.push('expand'); width = 420; } };
+      }
+      if (selector === '[data-cy="cockpit-btn"]') {
+        return { click() { events.push('select'); mounted = true; } };
+      }
+      assert.equal(selector, '[data-testid="openpacs-sidebar"]');
+      return mounted ? { getBoundingClientRect: () => ({ width }) } : null;
+    },
+  });
+  setTestGlobal(t, 'requestAnimationFrame', (fn) => { nextFrame = fn; return 1; });
+  revealDock(() => events.push('clear'));
+  assert.deepEqual(events, ['expand']);
+  nextFrame();
+  assert.deepEqual(events, ['expand', 'select']);
+  nextFrame();
+  assert.deepEqual(events, ['expand', 'select', 'focus', 'clear']);
+  revealDock(); // Another urgent poll leaves the open dock and keyboard focus alone.
+  assert.deepEqual(events, ['expand', 'select', 'focus', 'clear']);
+});
+
+test('session selection sends the stage case ID or navigates with the selected study and thread', (t) => {
+  const page = { parent: { postMessage: t.mock.fn() } };
+  const address = { href: 'http://localhost:3000/openpacs?embed=1&thread_id=old&variant=3A', assign: t.mock.fn() };
+  setTestGlobal(t, 'window', page);
+  setTestGlobal(t, 'location', address);
+  const session = new ReadingSessions().snapshot()[0];
+  const origin = () => 'http://localhost:3100';
+  selectReadingSession(session, origin);
+  assert.deepEqual(page.parent.postMessage.mock.calls[0].arguments, [
+    { type: 'hilum:select-case', caseId: 'b' }, origin(),
+  ]);
+  assert.equal(address.assign.mock.callCount(), 0);
+  page.parent = page;
+  for (const threadId of ['new-thread', '']) {
+    selectReadingSession({ ...session, threadId }, origin);
+    const url = new URL(address.assign.mock.calls.at(-1).arguments[0]);
+    assert.equal(url.searchParams.get('StudyInstanceUIDs'), session.uid);
+    assert.equal(url.searchParams.get('thread_id'), threadId || null);
+    assert.equal(url.searchParams.has('variant'), false);
+  }
+});
 
 test('mode brings the cockpit panel forward and preserves the OHIF extension registry', async () => {
   const cockpit = 'openpacs-cockpit.panelModule.cockpit';

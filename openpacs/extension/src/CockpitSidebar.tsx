@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useSyncExternalStore, useReducer, useRef, useState } from 'react';
 import {
   SYNTHETIC_BADGE,
   REGULATORY_NOTICE,
@@ -31,6 +31,8 @@ import {
   type SeriesInfo,
 } from './intent';
 import { AgentActivity } from './AgentActivity';
+import { flushSync } from 'react-dom';
+import { sessionsFor, selectReadingSession } from './readingSessions';
 import { Composer } from './Composer';
 import { Finding, cases } from './Finding';
 import {
@@ -320,8 +322,26 @@ function localCommand(text: string) {
   throw Error('Command unavailable offline. Choose a viewer shortcut.');
 }
 export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
+  const sessions = sessionsFor(viewer);
+  const index = useSyncExternalStore(sessions.subscribe, sessions.snapshot);
+  const urgent = index.some((s) => s.urgentUnread);
   const [tab, setTab] = useState('Assistant'),
     [, update] = useReducer((n) => n + 1, 0);
+  useLayoutEffect(() => {
+    const focus = (event: Event) => {
+      flushSync(() => setTab('Assistant'));
+      const input = document.getElementById('openpacs-input');
+      input?.focus();
+      if (input && document.activeElement === input) event.preventDefault();
+    };
+    const notify = () => window.dispatchEvent(new Event('openpacs:dock-change'));
+    window.addEventListener('openpacs:focus-partner', focus);
+    notify();
+    return () => {
+      window.removeEventListener('openpacs:focus-partner', focus);
+      notify();
+    };
+  }, []);
   const [status, setStatus] = useState<Status>({
     replay: false,
     offline: false,
@@ -908,7 +928,27 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   const cine = (viewer as any).cineStatus as CineStatus | null | undefined;
   return (
     <aside data-testid="openpacs-sidebar" data-theme="pacs" aria-label="OpenPACS cockpit">
-      <header>
+      <header className={urgent ? 'is-urgent' : undefined}>
+        <div className="session-switcher" data-testid="openpacs-session-switcher" role="group" aria-label="Reading sessions">
+          {index.map((session) => {
+            const label = session.name + ' · ' + session.modality;
+            const current = session.uid === study;
+            return (
+              <button type="button" key={session.uid} aria-current={current || undefined}
+                title={label} aria-label={label + (session.category === 1 ? ', Category 1' : '')
+                  + (session.unread ? ', ' + session.unread + ' unread' : '')}
+                onClick={() => {
+                  sessions.clearUnread(session.accession);
+                  if (!current || (session.threadId && session.threadId !== thread)) {
+                    selectReadingSession(session, stageOrigin);
+                  }
+                }}>
+                <span>{session.name}</span><span className="session-modality"> · {session.modality}</span>
+                {session.unread > 0 && <i className={session.urgentUnread ? 'is-urgent' : ''} aria-hidden="true" />}
+              </button>
+            );
+          })}
+        </div>
         {!headerHasNotices && (
           <>
             <div className="badges">

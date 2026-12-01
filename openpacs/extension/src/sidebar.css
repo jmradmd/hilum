@@ -66,8 +66,8 @@
 }
 [data-theme='pacs'] header {
   display: grid;
-  gap: 4px;
-  padding-bottom: 6px;
+  gap: 2px;
+  padding-bottom: 2px;
 }
 [data-theme='pacs'] small {
   display: block;
@@ -414,4 +414,88 @@
   overflow: hidden;
   font-size: 12px;
   margin: 0 0 6px;
+}
+
+.partner-launcher {
+  position: fixed;
+  bottom: 30px;
+  right: 14px;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid #475569;
+  border-radius: 100px;
+  background: #1e293b;
+  color: #e2e8f0;
+  font: 600 12px/1 Inter, system-ui, sans-serif;
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 150ms ease-out;
+}
+.partner-launcher:is(:hover, :focus-visible, .has-unread, .is-urgent) {
+  opacity: 1;
+}
+.partner-launcher:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
+}
+.partner-launcher .launcher-badge {
+  min-width: 18px;
+  padding: 0 4px;
+  border-radius: 100px;
+  background: #2563eb;
+  color: #fff;
+  text-align: center;
+  font: 700 10px/18px Inter, system-ui, sans-serif;
+}
+.partner-launcher.is-urgent,
+[data-theme='pacs'] header.is-urgent {
+  outline: 1px solid #ef4444;
+}
+.partner-launcher.is-urgent:focus-visible {
+  outline: 2px solid #93c5fd;
+}
+.partner-launcher.is-urgent .launcher-badge,
+[data-theme='pacs'] .session-switcher i.is-urgent {
+  background: #b91c1c;
+}
+[data-theme='pacs'] .session-switcher {
+  container-type: inline-size;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  max-height: 28px;
+  margin-bottom: 2px;
+  padding: 2px 0;
+  border-bottom: 1px solid #334155;
+}
+[data-theme='pacs'] .session-switcher button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 3px;
+  border-radius: 100px;
+  color: #cbd5e1;
+  font: 600 11px/16px Inter, system-ui, sans-serif;
+  white-space: nowrap;
+}
+[data-theme='pacs'] .session-switcher [aria-current='true'] {
+  background: #334155;
+  color: #fff;
+  border-color: #93c5fd;
+}
+[data-theme='pacs'] .session-switcher i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2563eb;
+}
+@container (max-width: 350px) {
+  [data-theme='pacs'] .session-modality { display: none; }
 }
