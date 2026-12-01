@@ -10,10 +10,10 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 import psycopg
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from psycopg.rows import dict_row
 
-from integrations.wintehr.services import SERVICES
+from integrations.wintehr.services import LOOKUP_UNAVAILABLE, SERVICES
 from integrations.wintehr.smart import PATIENT_ID, router as smart_router
 
 router = APIRouter()
@@ -70,9 +70,11 @@ def _seed():
 CHARTS = _seed()
 
 
-def _matches(resource, patient):
-    subject = resource.get("subject", resource.get("patient"))
-    return _obj(subject).get("reference") == f"Patient/{patient}"
+def _matches(subject, patient):
+    reference = _obj(subject).get("reference")
+    relative = f"Patient/{patient}"
+    base = os.getenv("WINTEHR_FHIR_BASE", "http://localhost:8888/fhir").rstrip("/")
+    return reference == relative or (base.startswith(("https://", "http://")) and reference == f"{base}/{relative}")
 
 
 def _chart(prefetch, patient, key, kind):
@@ -80,7 +82,8 @@ def _chart(prefetch, patient, key, kind):
                  for r in _resources(value) if r.get("resourceType") == kind]
     if not resources and key not in prefetch:
         resources = [r for r in CHARTS.get(patient, ()) if r["resourceType"] == kind]
-    return [r for r in resources if _matches(r, patient)]
+    field = "patient" if kind == "AllergyIntolerance" else "subject"
+    return [r for r in resources if _matches(r.get(field), patient)]
 
 
 def _card(summary, indicator, detail, thread=None, study=None):
@@ -127,7 +130,7 @@ def _anticoag(text, codes):
 def _drafts(context, prefetch, patient):
     return [r for r in _resources(context.get("draftOrders", prefetch.get("draftOrders")))
             if r.get("resourceType") in ("ServiceRequest", "MedicationRequest")
-            and ("subject" not in r or _matches(r, patient)) and r.get("status", "draft") == "draft"]
+            and _matches(r.get("subject"), patient) and r.get("status", "draft") == "draft"]
 
 
 def _record(key, indicator="warning", **slots):
@@ -184,7 +187,10 @@ def _order_cards(orders, prefetch, patient):
     return cards
 
 
-async def _invoke(body, order_sign):
+async def _invoke(body, expected_hook):
+    if "hook" in body and body["hook"] != expected_hook:
+        raise HTTPException(400, "Hook does not match the requested service")
+    order_sign = expected_hook == "order-sign"
     context, prefetch = _obj(body.get("context")), _obj(body.get("prefetch"))
     patient = _str(context.get("patientId")).removeprefix("Patient/")
     if not PATIENT_ID.fullmatch(patient) or patient in (".", ".."):
@@ -213,7 +219,7 @@ async def _invoke(body, order_sign):
             cards.append(_card("Imaging available for review", "info",
                                f"{len(studies)} imaging studies in the supplied or cached chart."))
     if not available:
-        cards.append(_card("Live case status unavailable", "warning",
+        cards.append(_card(LOOKUP_UNAVAILABLE, "warning",
                            "Outstanding clinician receipts could not be checked. Review the current chart."))
     return {"cards": cards}
 
@@ -225,9 +231,9 @@ async def discovery():
 
 @router.post("/cds-services/hilum-patient-view")
 async def patient_view(body: dict):
-    return await _invoke(body, False)
+    return await _invoke(body, "patient-view")
 
 
 @router.post("/cds-services/hilum-order-sign")
 async def order_sign(body: dict):
-    return await _invoke(body, True)
+    return await _invoke(body, "order-sign")

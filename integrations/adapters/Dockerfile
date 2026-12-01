@@ -1,7 +1,8 @@
 FROM python:3.12-slim
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
-RUN pip install --no-cache-dir fastapi 'uvicorn[standard]' pydantic 'psycopg[binary]' httpx pyyaml cryptography pydicom jsonschema
+RUN pip install --no-cache-dir 'fastapi>=0.115' 'uvicorn[standard]>=0.30' 'pydantic>=2.8' \
+    'psycopg[binary]>=3.2' 'httpx>=0.27' 'pyyaml>=6.0.2' 'cryptography>=43' 'pydicom>=3' 'jsonschema>=4.23'
 COPY hilum/__init__.py hilum/
 COPY hilum/protocol hilum/protocol
 COPY hilum/sdk hilum/sdk

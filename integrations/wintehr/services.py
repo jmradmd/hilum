@@ -1,5 +1,6 @@
-"""Service identities shared by discovery, registration and verification."""
+"""Service identities and the lookup warning shared by the gateway and verifier."""
 PATIENT = "{{context.patientId}}"
+LOOKUP_UNAVAILABLE = "Live case status unavailable"
 SERVICES = (
     {"id": "hilum-patient-view", "hook": "patient-view", "title": "Imaging follow-up",
      "description": "Review active imaging follow-up and outstanding clinician receipts.",
