@@ -197,6 +197,14 @@ async function openStageFreshCase(page, caseId) {
   const createdJson = await (await created).json();
   const tid = createdJson.thread_id;
   if (!tid) throw new Error(`Reset on Case ${caseId} returned no thread_id`);
+  await page.waitForFunction(
+    ({ sel, tid }) => {
+      const src = document.querySelector(sel)?.getAttribute('src') || '';
+      return src.includes(encodeURIComponent(tid));
+    },
+    { sel: PACS_IFRAME, tid },
+    { timeout: 15_000 },
+  );
   const pacsSrc = await page.locator(PACS_IFRAME).getAttribute('src');
   const study = new URL(pacsSrc).searchParams.get('StudyInstanceUIDs');
   const frame = page.frameLocator(PACS_IFRAME);
@@ -285,15 +293,17 @@ async function measurePacsWadoVision(context) {
 async function measureRadTechLocation(context) {
   const page = await context.newPage();
   try {
-    await page.goto(`${URLS.clinician}/stage`);
-    await page.getByTestId('stage-case-b').click();
-    await page.locator('.stage-status').getByText('Case B ready', { exact: true }).waitFor({ timeout: 20_000 });
-    const wire = page.locator('section.stage-wire');
+    const { wire } = await openStageFreshCase(page, 'b');
+    const techRows = wire.locator('li.side-tech[data-lane="rad-tech"]').filter({ hasText: /ED CT Bay 2/i });
+    const beforeCount = await techRows.count();
     const t0 = performance.now();
-    await page.getByRole('button', { name: 'Reset', exact: true }).click();
-    const tech = wire.locator('li.side-tech[data-lane="rad-tech"]').filter({ hasText: /ED CT Bay 2/i }).first();
+    await wire.getByRole('button', { name: 'Rad <-> Tech', exact: true }).click();
+    const tech = techRows.nth(beforeCount);
     await tech.locator('.wire-verified').waitFor({ state: 'visible', timeout: TURN_TIMEOUT_MS });
     const ui_ms = performance.now() - t0;
+    await tech.locator('.wire-engine').filter({ hasNotText: /Trace not yet attached/i }).waitFor({
+      state: 'visible', timeout: 5_000,
+    }).catch(() => { /* best-effort trace badge wait */ });
     const engine = (await tech.locator('.wire-engine').textContent()) || '';
     const msMatch = /(\d+)ms/.exec(engine);
     return {
@@ -327,6 +337,9 @@ async function measureCaseCFlows(context, needConsult, needPreauth) {
     const radRow = wire.locator('li').filter({ has: page.locator('[data-prompt-kind="incidental_rad_protocol"]') }).first();
     await radRow.locator('.wire-verified').waitFor({ state: 'visible', timeout: TURN_TIMEOUT_MS });
     const consultUiMs = performance.now() - consultT0;
+    await radRow.locator('.wire-engine').filter({ hasNotText: /Trace not yet attached/i }).waitFor({
+      state: 'visible', timeout: 5_000,
+    }).catch(() => { /* best-effort trace badge wait */ });
     const consultEngine = (await radRow.locator('.wire-engine').textContent()) || '';
     const consultMsMatch = /(\d+)ms/.exec(consultEngine);
     const out = {};
@@ -408,7 +421,7 @@ async function measureBeat2ImagingAnd911(cockpitCtx, phoneCtx, needImaging, need
       if (askRes.hops !== 1 || askRes.timed_out) {
         throw new Error(`beat2_imaging_preset unexpected response: ${JSON.stringify(askRes)}`);
       }
-      await clinicianPage.getByText(String(askRes.answer).slice(0, 40), { exact: false }).first().waitFor({
+      await clinicianPage.locator('.assistant-reply .reply-answer').waitFor({
         state: 'visible', timeout: 10_000,
       });
       const ui_ms = performance.now() - t0;
