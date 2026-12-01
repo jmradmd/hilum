@@ -47,7 +47,7 @@
 
 | Element | Content |
 | :--- | :--- |
-| Visual | Five role nodes on one horizontal line, joined by a single `#1D4ED8` wire with a small lock glyph at its center: Radiologist, Technologist, Ordering Clinician, Scheduler / Navigator, Patient. Each node has a small agent chip beneath it. Under the wire: `Ed25519-signed` · `FHIR + DICOM verified`. |
+| Visual | Five role nodes on one horizontal line, joined by a single `#1D4ED8` wire with a small lock glyph at its center: Radiologist (**`Hilum Reading Partner`**, wire ID `radiologist-agent`), Technologist, Ordering Clinician, Scheduler / Navigator, Patient. Each node has a small agent chip beneath it (never abbreviate as `"RA"`). Under the wire: `Ed25519-signed` · `FHIR + DICOM verified`. |
 | On-screen line | **Agents gather context in the background. Humans make 1-click clinical decisions.** |
 | SAY | "Every role gets its own agent: radiologist, technologist, ordering clinician, scheduler, patient. One signed wire, and every claim is checked against the real chart and images before signing. Agents gather context in the background. Humans decide in one click." |
 
@@ -67,7 +67,7 @@
 
 | Element | Content |
 | :--- | :--- |
-| Visual | Full-bleed screenshot `docs/pitch/deck/stage-live-3pane.png` (replace with a fresh V3 `/stage` capture showing the AgentWire column). Small `LIVE` pill top-right in `#1D4ED8`. |
+| Visual | Full-bleed screenshot `docs/pitch/deck/v3/stage-live-v3.png` (showing front-and-center chat inputs across OpenPACS `Hilum Reading Partner`, AgentWire, Clinician, and Patient panes; legacy `docs/pitch/deck/stage-live-3pane.png` stays untouched). Small `LIVE` pill top-right in `#1D4ED8`. |
 | On-screen line | **Live: radiology workstation + care team** |
 | SAY | "Enough slides. Here it is, live." |
 | DO | On the last word, `Cmd+Tab` (or click the pre-opened tab) to `:3100/stage`. No slide exit animation. |
@@ -89,7 +89,8 @@ If the rehearsal runs long, cut in this order: Slide 2 "Acute results sit ... ra
 
 ## Claims guardrails (all slides)
 
-- Cite only the Mashar aggregate (69/302, 22.8%, 285 incidents). Do not attribute per-category sub-counts to Mashar.
+- Cite only the Mashar aggregate (69/302, 22.8%, 285 incidents). Do not attribute per-category sub-counts to Mashar; credit the four post-imaging clinical communication archetypes to clinical framing developed with Elizabeth M. Hecht, MD (Weill Cornell Medicine).
 - "45-min phone tag" is the clinical team's illustrative estimate, not a cited figure. Do not put a citation next to it.
+- Frame incidental follow-up presets strictly as illustrative institutional policy presets (`ACR Default (Referrer Receipt)`, `Dual-Notice Safety-Net (Illustrative)`, `Referrer-Led Follow-Up (Illustrative)`) with zero statutory claims.
 - Say "won't natively coordinate", never "can't" or "refuses". No claims about any vendor's roadmap.
-- Never say the agents diagnose. Agents coordinate, gather context and draft; humans decide and sign.
+- Never say the agents diagnose. Agents coordinate, gather context and draft; humans decide and sign. Use `Hilum Reading Partner` for the radiologist's personal agent (never `"RA"` or `Copilot`).
