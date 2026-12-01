@@ -9,11 +9,11 @@ from uuid import uuid4
 from hilum.agents.runner import AgentRunner, DETERMINISTIC_FALLBACK, ToolRegistry
 from hilum.llm import (AgentTurnContext, ChaosOfflineError, EgressDeniedError, LLMProviderError,
                        LLMRequest, LLMTimeoutError, Message, ReplayMissError, ToolCall, ToolSpec)
-from hilum.llm.evidence import citation_lists, require, validator
+from hilum.llm.evidence import FHIR_REF, citation_lists, require, validator
 from hilum.llm.jcs import sha256_jcs
 from hilum.sdk.py import generate_nonce, verify_envelope_or_raise
 
-from .chart import Chart, MED_REFS, _iso_date
+from .chart import Chart, MED_REFS, TKA, _iso_date, study_accessions
 from .relay import SENDER, current_turn, draft_for
 from .settings import COPY, ProviderError
 
@@ -26,6 +26,9 @@ _CHART_STOPWORDS = {
     "chart", "record", "records", "status", "any", "please", "clinical", "history", "summary",
     "overview", "background", "medical", "relevant", "pertinent", "full", "complete", "brief",
 }
+_ANTICOAGULANTS = {"enoxaparin", "apixaban", "heparin", "warfarin", "rivaroxaban", "dabigatran", "edoxaban",
+                   "fondaparinux"}
+_THINNER_TERMS = {"thinner", "thinners", "anticoagulant", "anticoagulants", "anticoagulation"}
 _CHART_SYNONYMS = {
     "dimer": {"ddimer", "dimer"},
     "ddimer": {"ddimer", "dimer"},
@@ -35,7 +38,8 @@ _CHART_SYNONYMS = {
     "gfr": {"egfr"},
     "hgb": {"hemoglobin", "hgb"},
     "hb": {"hemoglobin", "hgb"},
-    "blood": {"hemoglobin", "enoxaparin", "pressure"},
+    **dict.fromkeys(_THINNER_TERMS, _ANTICOAGULANTS | {"medication"}),
+    "allergies": {"allergy"},
     "surgery": {"arthroplasty", "postop", "tka", "knee", "performed", "surgical"},
     "surgical": {"arthroplasty", "hematoma", "postop", "performed"},
     "postop": {"postop", "pod", "arthroplasty", "performed"},
@@ -55,8 +59,8 @@ _CHART_SYNONYMS = {
     "spo2": {"oxygen", "saturation", "oximetry"},
     "ctpa": {"ctpa", "pulmonary", "arteries", "cta"},
     "mri": {"mri", "multiphasic", "liver"},
-    "medications": {"medication", "order"},
-    "meds": {"medication", "order"},
+    "medications": {"medication"},
+    "meds": {"medication"},
 }
 _BROAD_HISTORY_RE = re.compile(
     r"\b(clinical\s+history|history|summary|summarize|overview|background|"
@@ -82,10 +86,11 @@ def classify(question):
     if re.search(r"\b(ultrasound|sonogra\w*|doppler|clip|imaging|image|frame|series|dicom|popliteal)\b",
                  question, re.I):
         return "imaging"
-    if re.search(r"\b(stopp?\w*|held|enoxaparin|hematoma)\b", question, re.I):
+    if (set(re.findall(r"[a-z]+", question.lower())) & (_THINNER_TERMS | _ANTICOAGULANTS)
+            or re.search(r"\b(stopp?\w*|held|on[- ]hold|hematoma|medications?|meds)\b", question, re.I)):
         return "medication"
     if re.search(
-        r"\b(her|his|she|he|patient|maribel|rivera|desmond|corinne|leonard|chart|record|records|"
+        r"\b(her|his|she|he|they|their|them|patient|this (?:case|study)|case [a-d]|maribel|rivera|desmond|corinne|leonard|chart|record|records|"
         r"lab|labs|d-?dimer|egfr|creatinine|renal|kidney|hemoglobin|hgb|allergy|allergies|contrast|"
         r"iodin\w*|urticaria|surgery|surgical|procedure\w*|post-?op\w*|pod\s*\d*|knee|tka|arthroplasty|"
         r"medication\w*|meds|anticoagul\w*|thinner|age|dob|mrn|clinical\s+history|history|summary|"
@@ -109,9 +114,32 @@ def _usable_llm_prose(draft) -> str | None:
     if draft is None or draft.fallback or draft.model in {"", "deterministic", "unit", "test"}:
         return None
     text = _clean_prose(draft.body.get("text", ""))
-    if not text or text == DETERMINISTIC_FALLBACK:
+    if not text or text == DETERMINISTIC_FALLBACK or re.search(r'\{\s*"', text):
         return None
     return text
+
+
+def _chart_evidence(claims, question, kind, *, broad=False, preset=False):
+    selected = claims
+    refs = []
+    if kind == "medication":
+        reasons = {c["fhir_refs"][0] for c in claims if c["template"] == "quoted_field.status_reason"}
+        selected = [c for c in claims if c["template"] == "quoted_field.status_reason" or
+                    (c["template"] == "medication_order_status" and c["fhir_refs"][0] not in reasons)]
+        if preset:
+            selected = [c for c in selected if c["claim_id"] == "a-stop-reason"]
+        if any(c["claim_id"] == "a-stop-reason" for c in selected):
+            if not ({"a-hgb-pre", "a-hgb-post"} <= {c["claim_id"] for c in claims}
+                    and any(c["template"] == "procedure_performed" and TKA in c["fhir_refs"] for c in claims)):
+                raise ProviderError(409, "EVIDENCE_UNAVAILABLE", "The stop reason could not be corroborated")
+            refs = MED_REFS.copy()
+    elif not broad:
+        terms = set(re.findall(r"[a-z0-9]+", question.lower())) - _CHART_STOPWORDS
+        expanded = terms.union(*(_CHART_SYNONYMS.get(term, ()) for term in terms))
+        matches = [c for c in claims if expanded.intersection(
+            re.findall(r"[a-z0-9]+", (c["claim_id"] + " " + c["text"]).lower()))]
+        selected = matches or claims
+    return selected, list(dict.fromkeys([*refs, *(r for c in selected for r in c["fhir_refs"])]))
 
 
 class Ask:
@@ -120,6 +148,7 @@ class Ask:
         self.start, self.deadline = start, start + 14
         self.trigger = str(uuid4())
         self.kind = classify(question)
+        self.preset = turn.chart.patient == "Patient/syn-patient-casea" and question in COPY["judge_presets"].values()
         self.hops = 0
         self.tools = registry(self.chart_tool, self.delegate)
         self.facts = None
@@ -128,38 +157,8 @@ class Ask:
     async def chart_tool(self, args):
         if self.facts is None:
             claims = await self.turn.chart.claims(include_absence=False)
-            selected = [c for c in claims if c["status"] == "verified"]
-            if self.kind == "medication":
-                if self.turn.chart.patient == "Patient/syn-patient-casea":
-                    required = {"a-hgb-pre", "a-hgb-post", "a-stop-reason"}
-                    if (not required.issubset(c["claim_id"] for c in selected)
-                            or not any(c["template"] == "procedure_performed" for c in selected)):
-                        raise ProviderError(409, "EVIDENCE_UNAVAILABLE", "The stop reason could not be corroborated")
-                    selected = [c for c in selected if c["claim_id"] == "a-stop-reason"]
-                    refs = MED_REFS.copy()
-                else:
-                    med_claims = [
-                        c for c in selected
-                        if c["template"] in {"quoted_field.status_reason", "medication_order_status"}
-                    ]
-                    reason_claims = [c for c in med_claims if c["template"] == "quoted_field.status_reason"]
-                    if reason_claims and re.search(r"\b(stopp?\w*|held|why|reason)\b", self.question, re.I):
-                        selected = reason_claims
-                    elif med_claims:
-                        selected = med_claims
-                    refs = list(dict.fromkeys(r for c in selected for r in c["fhir_refs"]))
-            else:
-                raw_terms = set(re.findall(r"[a-z0-9]+", self.question.lower())) - _CHART_STOPWORDS
-                expanded = set(raw_terms)
-                for term in raw_terms:
-                    expanded.update(_CHART_SYNONYMS.get(term, ()))
-                matches = [
-                    c for c in selected
-                    if expanded.intersection(re.findall(r"[a-z0-9]+", (c["claim_id"] + " " + c["text"]).lower()))
-                ]
-                if matches:
-                    selected = matches
-                refs = list(dict.fromkeys(r for c in selected for r in c["fhir_refs"]))
+            selected, refs = _chart_evidence([c for c in claims if c["status"] == "verified"],
+                                             self.question, self.kind, preset=self.preset)
             if not selected:
                 raise ProviderError(409, "EVIDENCE_UNAVAILABLE", "No matching verified chart facts")
             self.facts = {"text": " ".join(c["text"] for c in selected), "fhir_refs": refs}
@@ -219,7 +218,9 @@ class Ask:
         text, refs = facts["text"], facts["fhir_refs"]
         if self.kind == "decision":
             text = COPY["treatment_deferral"] + " " + text
-        elif not offline and not degraded and self.kind in {"chart", "general"}:
+        elif not offline and not degraded and not self.preset and (
+            self.kind in {"chart", "general"} or self.kind == "medication" and already_read
+        ):
             prose = _usable_llm_prose(draft)
             if prose:
                 text = prose
@@ -273,7 +274,7 @@ class Ask:
                         return self.response(DETERMINISTIC_FALLBACK, [])
                     return await self.local(True)
                 replay = service.router.mode == "replay"
-                preset = self.question in COPY["judge_presets"].values()
+                preset = self.preset
                 if self.kind == "decision" and not replay:
                     return await self.local(False)
                 if preset:
@@ -297,8 +298,11 @@ class Ask:
                         "You are a concise clinical assistant for a licensed clinician. "
                         "Call read_chart first, then answer the clinician's question naturally in 1 to 3 concise sentences "
                         "grounded strictly in the verified facts returned by read_chart. "
+                        "Report medications by name and recorded status, without inferring absence. "
                         "Do not make treatment or dosing decisions, and do not use em-dashes."
                     )
+                if not preset:
+                    prompt += " Use plain text without markdown, bold formatting or bullet lists."
                 runner = AgentRunner(service.router, self.tools, service.traces)
                 ctx = AgentTurnContext(self.turn.id, self.trigger, SENDER["role"], SENDER["participant_id"],
                     prompt, self.question,
@@ -516,6 +520,9 @@ async def _verify_radiologist_question(service, question_envelope: dict, questio
 
 async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, accession: str | None, question: str) -> dict:
     await _verify_radiologist_question(service, question_envelope, question)
+    context_refs = citation_lists(question_envelope["body"])["fhir_refs"]
+    if any(r.startswith("Patient/") and r.partition("/_history/")[0] != patient_ref for r in context_refs):
+        raise ProviderError(403, "NOT_PERMITTED", "Signed patient context does not match request")
     thread_id = question_envelope["thread_id"]
     trigger_id = question_envelope["message_id"]
     turn = service.turn(None, {"thread_id": thread_id, "patient_ref": patient_ref})
@@ -523,86 +530,54 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
     token = current_turn.set(turn)
     try:
         patient = await chart.open()
-        claims = [c for c in await chart.claims(include_absence=False) if c.get("status") == "verified"]
-        if patient_ref == "Patient/syn-patient-casea":
-            # Supplement pre-finding chart QA with additional verified Case A labs/vitals/conditions without altering Chart.claims().
-            extra: list[dict] = []
-
-            def add_extra(key, template, refs, fields, **slots):
-                text = COPY["record_match_templates"][template].format(**slots)
-                extra.append(dict(claim_id=key, template=template, label="Record match", status="verified",
-                                  text=text, fhir_refs=refs, fields=fields))
-
-            await chart._multi_patient_claims(extra, add_extra)
-            existing_refs = {r for c in claims for r in c.get("fhir_refs", [])}
-            for item in extra:
-                if not set(item.get("fhir_refs", [])).issubset(existing_refs):
-                    claims.append(item)
-
-        study_date = None
-        studies = await chart.patient_resources("ImagingStudy")
-        for st in studies:
-            if accession and any(i.get("value") == accession for i in st.get("identifier", [])):
-                study_date = _iso_date(st.get("started"))
-                break
-        if study_date is None and studies:
-            study_date = _iso_date(studies[0].get("started"))
-
-        is_broad = bool(_BROAD_HISTORY_RE.search(question))
+        for ref in context_refs:
+            if ref.startswith("ImagingStudy/"):
+                try:
+                    study = await chart.read(ref)
+                except ValueError as exc:
+                    raise ProviderError(403, "NOT_PERMITTED", "Unverified signed study context") from exc
+                if not accession or accession not in study_accessions(study):
+                    raise ProviderError(403, "NOT_PERMITTED", "Signed study context does not match request")
         kind = classify(question)
-        selected = list(claims)
-        if not is_broad and selected:
-            if kind == "medication" and patient_ref == "Patient/syn-patient-casea":
-                stop_claims = [c for c in selected if c["claim_id"] == "a-stop-reason"]
-                if stop_claims:
-                    selected = stop_claims
-            elif kind == "medication":
-                med_claims = [c for c in selected if c["template"] in {"quoted_field.status_reason", "medication_order_status"}]
-                reason_claims = [c for c in med_claims if c["template"] == "quoted_field.status_reason"]
-                selected = reason_claims or med_claims or selected
-            else:
-                raw_terms = set(re.findall(r"[a-z0-9]+", question.lower())) - _CHART_STOPWORDS
-                expanded = set(raw_terms)
-                for term in raw_terms:
-                    expanded.update(_CHART_SYNONYMS.get(term, ()))
-                matches = [
-                    c for c in selected
-                    if expanded.intersection(re.findall(r"[a-z0-9]+", (c["claim_id"] + " " + c["text"]).lower()))
-                ]
-                if matches:
-                    selected = matches
-
-        if is_broad or not selected:
-            cited_refs = list(dict.fromkeys([patient_ref, *(r for c in selected for r in c.get("fhir_refs", []))]))
-        elif kind == "medication" and patient_ref == "Patient/syn-patient-casea" and any(c["claim_id"] == "a-stop-reason" for c in selected):
-            for r in MED_REFS:
-                await chart.read(r)
-            cited_refs = MED_REFS.copy()
-        else:
-            cited_refs = list(dict.fromkeys(r for c in selected for r in c.get("fhir_refs", [])))
-            if not cited_refs:
-                cited_refs = [patient_ref]
-
-        det_text = _deterministic_a2a_summary(patient, selected, study_date, is_broad or not selected)
+        is_broad = kind == "chart" and bool(_BROAD_HISTORY_RE.search(question))
+        selected, cited_refs, study_date, det_text = [], [patient_ref], None, ""
+        if kind != "general":
+            claims = [c for c in await chart.claims(include_absence=False) if c.get("status") == "verified"]
+            studies = [c["fields"] for c in claims if c["template"] == "imaging_study_recorded"]
+            study_date = next((_iso_date(st["date"]) for st in studies if not accession or accession in st["accessions"]), None)
+            preset = patient_ref == "Patient/syn-patient-casea" and question == COPY["judge_presets"]["Medication"]
+            selected, cited_refs = _chart_evidence(claims, question, kind, broad=is_broad, preset=preset)
+            if not selected and not is_broad:
+                raise ProviderError(409, "EVIDENCE_UNAVAILABLE", "No matching verified chart facts")
+            if is_broad:
+                cited_refs = [patient_ref, *cited_refs]
+            det_text = _deterministic_a2a_summary(patient, selected, study_date, is_broad)
+            if kind == "decision":
+                det_text = COPY["treatment_deferral"] + " " + det_text
         record_matches = _format_record_matches(selected)
         offline = await service.traces.is_chaos_offline()
 
         llm_prose = None
-        if not offline and getattr(service.router, "mode", None) in {"live", "local"}:
-            ref_dt = study_date or date(2026, 11, 17)
-            demographics = _age_sex_prefix(patient, ref_dt)
-            fact_lines = [f"Demographics: {demographics}"] + [c["text"] for c in selected]
-            sys_prompt = (
-                "You are an EHR clinical chart summarizer answering a radiologist over Hilum A2A. "
-                "Write a crisp 2 to 3 sentence radiologist-style clinical summary (or 1 to 2 crisp sentences for a single-value question) "
-                "grounded strictly in the supplied verified chart facts. "
-                "For broad clinical history questions, open with age/sex shorthand (for example, '68F POD5 right total knee arthroplasty...') "
-                "and cover active conditions/procedures, relevant active or stopped medications with stop reasons, confirmed contrast allergies, "
-                "and pertinent labs or vitals with units. "
-                "Do not use em-dashes, bullet points, markdown headings, raw FHIR IDs, or treatment orders. "
-                "State medications by name and recorded status; do not assert 'no active anticoagulation' or 'off anticoagulation' unless explicitly supplied."
-            )
-            user_prompt = f"Radiologist question: {question}\nVerified chart facts:\n" + "\n".join(f"- {line}" for line in fact_lines)
+        if not offline and kind != "decision" and getattr(service.router, "mode", None) in {"live", "local"}:
+            if kind == "general":
+                sys_prompt = ("Answer this general clinical reference question in 2 to 3 concise plain sentences. "
+                              "Do not refer to a patient, chart, treatment order or FHIR record. Do not use markdown.")
+                user_prompt = question
+            else:
+                ref_dt = study_date or date(2026, 11, 17)
+                demographics = _age_sex_prefix(patient, ref_dt)
+                fact_lines = [f"Demographics: {demographics}"] + [c["text"] for c in selected]
+                sys_prompt = (
+                    "You are an EHR clinical chart summarizer answering a radiologist over Hilum A2A. "
+                    "Write a crisp 2 to 3 sentence radiologist-style clinical summary (or 1 to 2 crisp sentences for a single-value question) "
+                    "grounded strictly in the supplied verified chart facts. "
+                    "For broad clinical history questions, open with age/sex shorthand (for example, '68F POD5 right total knee arthroplasty...') "
+                    "and cover active conditions/procedures, relevant active or stopped medications with stop reasons, confirmed allergies, "
+                    "and pertinent labs or vitals with units. "
+                    "Do not use em-dashes, bullet points, markdown headings, raw FHIR IDs, or treatment orders. "
+                    "State medications by name and recorded status; do not infer medication absence."
+                )
+                user_prompt = f"Radiologist question: {question}\nVerified chart facts:\n" + "\n".join(f"- {line}" for line in fact_lines)
             try:
                 reply = await service.router.complete(
                     LLMRequest(
@@ -616,12 +591,15 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
                     candidate
                     and candidate != DETERMINISTIC_FALLBACK
                     and "{" not in candidate
+                    and not (kind == "general" and FHIR_REF.search(candidate))
                     and reply.model not in {"", "deterministic", "unit", "test", "record-match"}
                     and reply.provider not in {"", "deterministic", "unit", "test"}
                 ):
                     llm_prose = candidate
                     model_used, provider_used = reply.model, reply.provider
-            except (EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError, ChaosOfflineError):
+            except ChaosOfflineError:
+                offline = True
+            except (EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError):
                 llm_prose = None
 
         final_text = llm_prose or det_text
@@ -649,30 +627,15 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
         draft.cited_fhir_refs = list(cited_refs)
         draft.trace_hashes = [receipt.tool_result_sha256]
 
-        if offline:
-            for ref in cited_refs:
-                await chart.read(ref)
-            await service.gate.verify_and_sign(
-                draft, thread_id=thread_id, sender=SENDER, authn=authn,
-                sequence=1, nonce=generate_nonce(), in_reply_to=trigger_id,
-            )
-            return dict(
-                answer_envelope=None,
-                answer=DETERMINISTIC_FALLBACK + "\n" + det_text,
-                cited_refs=cited_refs,
-                fhir_refs=cited_refs,
-                record_matches=record_matches,
-                grounding_gate="REFUSED",
-                chaos_offline=True,
-                badge=DETERMINISTIC_FALLBACK,
-                provider_kid=service.gate.kid,
-            )
-
+        offline = await service.traces.is_chaos_offline() or offline
+        draft.fallback = offline or not final_text
         gate_res = await service.gate.verify_and_sign(
             draft, thread_id=thread_id, sender=SENDER, authn=authn,
             sequence=1, nonce=generate_nonce(), in_reply_to=trigger_id,
         )
-        if not gate_res.unlocked and llm_prose:
+        if not gate_res.unlocked and not offline:
+            offline = await service.traces.is_chaos_offline()
+        if not gate_res.unlocked and not offline and llm_prose and det_text:
             final_text = det_text
             fallback_draft = draft_for("answer", {"text": final_text, "answered_by": "agent_proposed"}, trigger_id)
             fallback_draft.model, fallback_draft.provider = "deterministic", "hilum"
@@ -681,6 +644,20 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
             gate_res = await service.gate.verify_and_sign(
                 fallback_draft, thread_id=thread_id, sender=SENDER, authn=authn,
                 sequence=1, nonce=generate_nonce(), in_reply_to=trigger_id,
+            )
+        if not gate_res.unlocked and (offline or await service.traces.is_chaos_offline()):
+            for ref in cited_refs:
+                await chart.read(ref)
+            return dict(
+                answer_envelope=None,
+                answer="\n".join(filter(None, (DETERMINISTIC_FALLBACK, det_text))),
+                cited_refs=cited_refs,
+                fhir_refs=cited_refs,
+                record_matches=record_matches,
+                grounding_gate="REFUSED",
+                chaos_offline=True,
+                badge=DETERMINISTIC_FALLBACK,
+                provider_kid=service.gate.kid,
             )
         if not gate_res.unlocked or not gate_res.signed_envelope:
             raise ProviderError(503, "GROUNDING_REFUSED", "Unable to verify cited chart evidence")

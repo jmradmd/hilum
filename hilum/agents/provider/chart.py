@@ -72,6 +72,25 @@ def _iso_date(raw):
     return None
 
 
+def _quoted(text):
+    limit = COPY["quoted_field_max_chars"]
+    if len(text) <= limit:
+        return text
+    prefix = text[:limit]
+    return (prefix if text[limit].isspace() else re.sub(r"\s+\S*$", "", prefix)).rstrip()
+
+
+def _notes(resource):
+    return " ".join(n["text"].strip() for n in resource.get("note", []) if n.get("text"))
+
+
+def study_accessions(study):
+    return [i["value"] for i in study.get("identifier", []) if i.get("value") and (
+        i.get("system", "").endswith(":accession")
+        or any(c.get("code") == "ACSN" for c in i.get("type", {}).get("coding", []))
+    )]
+
+
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "host.docker.internal"})
 
 
@@ -190,13 +209,14 @@ class Chart:
     async def claims(self, *, include_absence=True):
         claims = []
 
-        def add(key, template, refs, fields, **slots):
-            text = COPY["record_match_templates"][template].format(**slots)
+        def add(key, template, refs, **fields):
+            text = COPY["record_match_templates"][template].format(**fields)
             claims.append(dict(claim_id=key, template=template, label="Record match", status="verified",
                                text=text, fhir_refs=refs, fields=fields))
 
+        core_refs = ()
         if self.patient == "Patient/syn-patient-casea":
-            refs = [MED, TKA, ORDER, ALLERGY, *OBS.values()]
+            core_refs = (MED, TKA, ORDER, ALLERGY, *OBS.values())
             async def available(ref):
                 try:
                     return await self.read(ref)
@@ -204,7 +224,7 @@ class Chart:
                     if exc.response.status_code != 404:
                         raise
                     return None
-            chart = dict(zip(refs, await asyncio.gather(*(available(ref) for ref in refs)), strict=True))
+            chart = dict(zip(core_refs, await asyncio.gather(*(available(ref) for ref in core_refs)), strict=True))
             for key, ref in OBS.items():
                 obs = chart[ref]
                 if not obs or obs["status"] not in {"final", "amended", "corrected"}:
@@ -222,7 +242,7 @@ class Chart:
                         template += ".above_range_high"
                         slots.update(high=high["value"], high_unit=high["unit"])
                         break
-                add("a-" + key, template, [ref], slots, **slots)
+                add("a-" + key, template, [ref], **slots)
 
             proc, order, med, allergy = (chart[r] for r in (TKA, ORDER, MED, ALLERGY))
             if (proc and order and proc["status"] == "completed"
@@ -230,50 +250,47 @@ class Chart:
                 verify_resource(TKA, {"resource": proc, "checks": {"laterality": "right"}})
                 performed = date.fromisoformat(proc["performedDateTime"][:10])
                 days = (date.fromisoformat(order["authoredOn"][:10]) - performed).days
-                add(f"a-postop-day{days}", "procedure_performed", [TKA, ORDER], {"days": days},
+                add(f"a-postop-day{days}", "procedure_performed", [TKA, ORDER],
                     display=proc["code"]["text"], status=proc["status"], date=performed.isoformat(), days=days)
-            cap = COPY["quoted_field_max_chars"]
             if med:
                 slots = dict(display=med["medicationCodeableConcept"]["text"], status=med["status"])
-                add("a-medication", "medication_order_status", [MED], slots, **slots, date=med["authoredOn"][:10])
+                add("a-medication", "medication_order_status", [MED], **slots, date=med["authoredOn"][:10])
                 if med["status"] == "stopped" and med.get("statusReason", {}).get("text"):
-                    reason = med["statusReason"]["text"][:cap]
+                    reason = _quoted(med["statusReason"]["text"])
                     end = med["dosageInstruction"][0]["timing"]["repeat"]["boundsPeriod"]["end"][:10]
-                    fields = {"status": med["status"], "statusReason": reason, "date": end}
+                    fields = dict(slots, date=end, statusReason=reason, status_reason=reason)
                     if proc and proc["status"] == "completed":
                         days = (date.fromisoformat(end) - date.fromisoformat(proc["performedDateTime"][:10])).days
                         fields["postoperative_day"] = days
                         fields["postoperative_day_display"] = f"POD {days}"
-                    add("a-stop-reason", "quoted_field.status_reason", [MED], fields,
-                        **slots, date=end, status_reason=reason)
+                    add("a-stop-reason", "quoted_field.status_reason", [MED], **fields)
             if allergy and allergy.get("verificationStatus", {}).get("coding", [{}])[0].get("code") == "confirmed":
                 manifestation = allergy["reaction"][0]["manifestation"][0]
                 status = allergy["clinicalStatus"]["coding"][0]["code"]
                 add("a-contrast-allergy", "allergy_recorded", [ALLERGY],
-                    {"clinical_status": status, "manifestation": manifestation, "substance": allergy["code"],
-                     "severity": allergy["reaction"][0]["severity"]},
+                    manifestation=manifestation, substance=allergy["code"], severity=allergy["reaction"][0]["severity"],
                     display=allergy["code"]["text"], clinical_status=status, reaction=manifestation["text"],
                     date=allergy["recordedDate"][:10] if allergy.get("recordedDate") else "date unavailable")
             if order and order.get("reasonCode"):
-                reason = order["reasonCode"][0]["text"][:cap]
-                add("a-order-reason", "quoted_field.order_reason", [ORDER], {"reason": reason},
+                reason = _quoted(order["reasonCode"][0]["text"])
+                add("a-order-reason", "quoted_field.order_reason", [ORDER],
                     display=order["code"]["text"], reason=reason, date=order["authoredOn"][:10])
-        else:
-            await self._multi_patient_claims(claims, add)
+        # Core Case A resources have stricter code/laterality checks; never re-project them generically.
+        await self._multi_patient_claims(claims, add, exclude_refs=core_refs)
 
         if include_absence:
             status, refs = await self.absence()
             if status == "absent":
                 patient_id = self.patient.split("/")[1]
                 queries = [q.format(patient=patient_id) for q in RX["searched_queries"]]
-                add("a-no-anticoagulant", "absence_search.anticoagulant", [self.patient, *refs], {"queries": queries},
+                add("a-no-anticoagulant", "absence_search.anticoagulant", [self.patient, *refs], queries=queries,
                     checked_at=datetime.now(UTC).isoformat())
             else:
                 claims.append(dict(claim_id="a-no-anticoagulant", template="absence_search.anticoagulant",
                                    status=status, fhir_refs=refs))
         return claims
 
-    async def patient_resources(self, kind, *, skip_proposals=False):
+    async def patient_resources(self, kind, *, skip_proposals=False, exclude_refs=()):
         pid = self.patient.split("/")[1]
         rows = []
         if not self.offline:
@@ -309,6 +326,7 @@ class Chart:
             ]
         seen_ids = set()
         refs_to_read = []
+        tracked = {ref.partition("/_history/")[0] for ref in self.proposals} if kind == "ServiceRequest" else set()
         for r in rows:
             rid = r.get("id")
             owner = (r.get("subject") or r.get("patient") or {}).get("reference")
@@ -317,8 +335,11 @@ class Chart:
                 continue
             if skip_proposals and (r.get("intent") == "proposal" or r.get("status") == "draft"):
                 continue
+            ref = f"{kind}/{rid}"
+            if ref in exclude_refs or (kind == "ServiceRequest" and not rid.startswith("syn-") and ref not in tracked):
+                continue
             seen_ids.add(rid)
-            refs_to_read.append(f"{kind}/{rid}")
+            refs_to_read.append(ref)
 
         async def _read_optional(ref):
             try:
@@ -331,14 +352,15 @@ class Chart:
         loaded = await asyncio.gather(*(_read_optional(ref) for ref in refs_to_read))
         return [item for item in loaded if item is not None]
 
-    async def _multi_patient_claims(self, claims, add):
-        cap = COPY["quoted_field_max_chars"]
-        kinds = ("Condition", "Procedure", "MedicationRequest", "AllergyIntolerance", "Observation", "ServiceRequest")
+    async def _multi_patient_claims(self, claims, add, *, exclude_refs=()):
+        kinds = ("Condition", "Procedure", "MedicationRequest", "AllergyIntolerance", "Observation", "ServiceRequest",
+                 "ImagingStudy")
         grouped = dict(
             zip(
                 kinds,
                 await asyncio.gather(
-                    *(self.patient_resources(k, skip_proposals=(k in {"ServiceRequest", "MedicationRequest"})) for k in kinds)
+                    *(self.patient_resources(k, skip_proposals=k in {"ServiceRequest", "MedicationRequest"},
+                                             exclude_refs=exclude_refs) for k in kinds)
                 ),
                 strict=True,
             )
@@ -348,16 +370,15 @@ class Chart:
             sr for sr in grouped["ServiceRequest"]
             if sr.get("intent") != "proposal" and sr.get("status") != "draft"
         ]
-        ref_date, ref_order_ref = None, None
-        for sr in active_orders:
-            dt = _iso_date(sr.get("authoredOn"))
-            if dt and (ref_date is None or dt >= ref_date):
-                ref_date, ref_order_ref = dt, f"ServiceRequest/{sr['id']}"
-        if ref_date is None:
-            for obs in grouped["Observation"]:
-                dt = _iso_date(obs.get("effectiveDateTime") or obs.get("issued"))
-                if dt and (ref_date is None or dt >= ref_date):
-                    ref_date = dt
+        ref_date, date_ref = None, None
+        for rows, field in ((grouped["ImagingStudy"], "started"), (active_orders, "authoredOn"),
+                            (grouped["Observation"], "effectiveDateTime")):
+            for row in rows:
+                dt = _iso_date(row.get(field) or row.get("issued"))
+                if dt and (ref_date is None or dt > ref_date):
+                    ref_date, date_ref = dt, f"{row['resourceType']}/{row['id']}"
+            if ref_date:
+                break
 
         for obs in grouped["Observation"]:
             if obs.get("status") not in {"final", "amended", "corrected"}:
@@ -378,7 +399,7 @@ class Chart:
                         template += ".above_range_high"
                         slots.update(high=high["value"], high_unit=high["unit"])
                         break
-                add(f"obs-{obs['id']}", template, [ref], dict(slots), **slots)
+                add(f"obs-{obs['id']}", template, [ref], **slots)
                 continue
             comps = obs.get("component") or []
             sys_q = next((c.get("valueQuantity") for c in comps if coded(c.get("code", {}), "http://loinc.org", "8480-6")), None)
@@ -388,18 +409,19 @@ class Chart:
                 unit = sys_q.get("unit") or dia_q.get("unit") or "mmHg"
                 slots = dict(display=display, value=f"{sys_q['value']}/{dia_q['value']}",
                              unit=unit, date=obs_date, status=obs["status"])
-                add(f"obs-{obs['id']}", "observation_quantity", [ref], dict(slots), **slots)
+                add(f"obs-{obs['id']}", "observation_quantity", [ref], **slots)
                 continue
             text_val = obs.get("valueString") or _concept_text(obs.get("valueCodeableConcept"))
             if text_val:
+                value = _quoted(str(text_val))
                 claims.append(dict(
                     claim_id=f"obs-{obs['id']}",
                     template="observation_recorded",
                     label="Record match",
                     status="verified",
-                    text=f"{display}: {str(text_val)[:cap]} on {obs_date} (status {obs['status']}).",
+                    text=f"{display}: {value} on {obs_date} (status {obs['status']}).",
                     fhir_refs=[ref],
-                    fields=dict(display=display, value=str(text_val)[:cap], date=obs_date, status=obs["status"]),
+                    fields=dict(display=display, value=value, date=obs_date, status=obs["status"]),
                 ))
 
         for proc in grouped["Procedure"]:
@@ -416,11 +438,10 @@ class Chart:
                 or ""
             )[:10]
             perf_dt = _iso_date(perf_raw)
-            if perf_dt and ref_date is not None:
-                days = max(0, (ref_date - perf_dt).days)
-                refs = [ref, ref_order_ref] if ref_order_ref else [ref]
+            days = (ref_date - perf_dt).days if perf_dt and ref_date else None
+            if days is not None and 0 <= days <= 90:
                 slots = dict(display=display, status=proc["status"], date=perf_dt.isoformat(), days=days)
-                add(f"proc-{proc['id']}", "procedure_performed", refs, dict(slots), **slots)
+                add(f"proc-{proc['id']}", "procedure_performed", [ref, date_ref], **slots)
             else:
                 claims.append(dict(
                     claim_id=f"proc-{proc['id']}",
@@ -442,18 +463,21 @@ class Chart:
             authored = str(med.get("authoredOn") or "")[:10] or "recorded"
             status = med.get("status", "unknown")
             slots = dict(display=display, status=status, date=authored)
-            add(f"med-{med['id']}", "medication_order_status", [ref], dict(slots), **slots)
-            reason_text = (med.get("statusReason") or {}).get("text")
+            add(f"med-{med['id']}", "medication_order_status", [ref], **slots)
+            reason_text = _concept_text(med.get("statusReason"))
             if status in {"stopped", "on-hold"} and reason_text:
-                reason = str(reason_text)[:cap]
-                end = str(
+                reason = _quoted(reason_text)
+                end = _iso_date(
                     (((med.get("dosageInstruction") or [{}])[0].get("timing") or {}).get("repeat") or {})
                     .get("boundsPeriod", {})
-                    .get("end", "")
-                )[:10] or authored
-                reason_slots = dict(display=display, status=status, date=end, status_reason=reason)
-                fields = dict(reason_slots, statusReason=reason)
-                add(f"med-reason-{med['id']}", "quoted_field.status_reason", [ref], fields, **reason_slots)
+                    .get("end")
+                )
+                when = end.isoformat() if end else authored
+                if end is None and status == "on-hold":
+                    dates = re.findall(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", reason_text + " " + _notes(med))
+                    when = next((dt for dt in dates if _iso_date(dt)), "current encounter")
+                add(f"med-reason-{med['id']}", "quoted_field.status_reason", [ref],
+                    display=display, status=status, date=when, status_reason=reason, statusReason=reason)
 
         for allergy in grouped["AllergyIntolerance"]:
             ver_codes = [
@@ -481,8 +505,8 @@ class Chart:
             severity = ((allergy.get("reaction") or [{}])[0]).get("severity", "")
             rec_date = str(allergy.get("recordedDate") or allergy.get("onsetDateTime") or "")[:10] or "date unavailable"
             slots = dict(display=display, clinical_status=clin_status, reaction=reaction_text, date=rec_date)
-            fields = dict(slots, substance=allergy.get("code", {}), severity=severity)
-            add(f"allergy-{allergy['id']}", "allergy_recorded", [ref], fields, **slots)
+            add(f"allergy-{allergy['id']}", "allergy_recorded", [ref], **slots,
+                substance=allergy.get("code", {}), severity=severity)
 
         seen_orders = set()
         for sr in active_orders:
@@ -491,14 +515,14 @@ class Chart:
             if not display:
                 continue
             sr_date = str(sr.get("authoredOn") or "")[:10] or "recorded"
-            reason = _concept_text((sr.get("reasonCode") or [{}])[0])[:cap] if sr.get("reasonCode") else ""
+            reason = _quoted(_concept_text((sr.get("reasonCode") or [{}])[0]))
             order_sig = (display, sr_date, reason)
             if order_sig in seen_orders:
                 continue
             seen_orders.add(order_sig)
             if reason:
                 slots = dict(display=display, reason=reason, date=sr_date)
-                add(f"order-{sr['id']}", "quoted_field.order_reason", [ref], dict(slots), **slots)
+                add(f"order-{sr['id']}", "quoted_field.order_reason", [ref], **slots)
             else:
                 claims.append(dict(
                     claim_id=f"order-{sr['id']}",
@@ -518,12 +542,12 @@ class Chart:
             clin_status = (
                 next((c.get("code") for c in (cond.get("clinicalStatus") or {}).get("coding", []) if c.get("code")), None)
                 or (cond.get("clinicalStatus") or {}).get("text")
-                or "active"
+                or "not recorded"
             )
             onset = str(cond.get("onsetDateTime") or cond.get("recordedDate") or "")[:10]
-            notes = " ".join(n.get("text", "").strip() for n in cond.get("note", []) if n.get("text")).strip()
+            notes = _quoted(_notes(cond))
             suffix = f", onset {onset}" if onset else ""
-            note_part = f" {notes[:cap]}" if notes else ""
+            note_part = f" {notes}" if notes else ""
             claims.append(dict(
                 claim_id=f"cond-{cond['id']}",
                 template="condition_recorded",
@@ -534,21 +558,18 @@ class Chart:
                 fields=dict(display=display, clinical_status=clin_status, date=onset),
             ))
 
-        if not claims:
-            studies = await self.patient_resources("ImagingStudy")
-            for study in studies:
-                ref = f"ImagingStudy/{study['id']}"
-                desc = str(study.get("description") or "Imaging study").strip()
-                started = str(study.get("started") or "")[:10]
-                notes = " ".join(n.get("text", "").strip() for n in study.get("note", []) if n.get("text")).strip()
-                date_part = f" on {started}" if started else ""
-                note_part = f" ({notes[:cap]})" if notes else ""
-                claims.append(dict(
-                    claim_id=f"study-{study['id']}",
-                    template="imaging_study_recorded",
-                    label="Record match",
-                    status="verified",
-                    text=f"Study on record: {desc}{date_part}{note_part}.",
-                    fhir_refs=[ref],
-                    fields=dict(display=desc, date=started),
-                ))
+        for study in grouped["ImagingStudy"]:
+            desc = str(study.get("description") or "Imaging study").strip()
+            started = str(study.get("started") or "")[:10]
+            notes = _quoted(_notes(study))
+            date_part = f" on {started}" if started else ""
+            note_part = f" ({notes})" if notes else ""
+            claims.append(dict(
+                claim_id=f"study-{study['id']}",
+                template="imaging_study_recorded",
+                label="Record match",
+                status="verified",
+                text=f"Study on record: {desc}{date_part}{note_part}.",
+                fhir_refs=[f"ImagingStudy/{study['id']}"],
+                fields=dict(display=desc, date=started, accessions=study_accessions(study)),
+            ))
