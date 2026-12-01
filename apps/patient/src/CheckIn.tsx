@@ -18,9 +18,9 @@ function submitOnEnter(e: KeyboardEvent<HTMLTextAreaElement>) {
   if (e.currentTarget.value.trim()) e.currentTarget.form?.requestSubmit();
 }
 
-export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompanion }: {
+export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompanion, initialCompanionQuestion, onConsumeInitialQuestion }: {
   token: string; config: Config; data: Record<string, unknown>; onAccess: (status: number) => void; onEmergency: () => void;
-  focusCompanion: boolean;
+  focusCompanion: boolean; initialCompanionQuestion?: string; onConsumeInitialQuestion?: () => void;
 }) {
   const [outbox] = useState(() => new OutboxQueue(token));
   const [, redraw] = useReducer(n => n + 1, 0);
@@ -42,6 +42,7 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
   const [lastSent, setLastSent] = useState("");
   const [afterText, setAfterText] = useState("");
   const activeQuestion = useRef<AbortController | null>(null);
+  const handledInitial = useRef<string>("");
   const questionInput = useRef<HTMLTextAreaElement>(null);
   const confirmPrompt = useRef<HTMLHeadingElement>(null);
   const reportSymptoms = useRef(new Map<string, string>());
@@ -68,11 +69,23 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
   const canAsk = !circuitBreakerOpen && !chaosOffline && !closed && data.companion_enabled !== false;
 
   useEffect(() => {
-    if (focusCompanion) {
+    if (focusCompanion && !initialCompanionQuestion?.trim()) {
       questionInput.current?.focus({ preventScroll: true });
       questionInput.current?.scrollIntoView({ block: "center" });
     }
-  }, [focusCompanion]);
+  }, [focusCompanion, initialCompanionQuestion]);
+
+  useEffect(() => {
+    const pending = initialCompanionQuestion?.trim();
+    if (!pending || handledInitial.current === pending) return;
+    handledInitial.current = pending;
+    onConsumeInitialQuestion?.();
+    if (screenFreeTextRedFlags(pending).matched) {
+      submitReport(pending);
+      return;
+    }
+    if (canAsk) void sendCompanionText(pending);
+  }, [initialCompanionQuestion]);
 
   useEffect(() => {
     const unsubscribe = outbox.subscribe(() => {
@@ -165,12 +178,11 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
     setConfirm(history.find(e => e.possible && !history.some(choice => choice.after === e.key))?.key);
   }
 
-  async function ask(event: FormEvent) {
-    event.preventDefault();
-    const text = question.trim();
-    if (!text || !canAsk) return;
+  async function sendCompanionText(rawText: string) {
+    const text = rawText.trim();
+    if (!text) return;
     if (screenFreeTextRedFlags(text).matched) { submitReport(text); setQuestion(""); return; }
-    if (activeQuestion.current) return;
+    if (!canAsk || activeQuestion.current) return;
     const controller = new AbortController();
     activeQuestion.current = controller;
     setAsking(true); setQuestionError("");
@@ -206,6 +218,11 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
     } catch {
       if (!controller.signal.aborted) setQuestionError("Your question could not be answered. Please try again.");
     } finally { activeQuestion.current = null; setAsking(false); }
+  }
+
+  async function ask(event: FormEvent) {
+    event.preventDefault();
+    await sendCompanionText(question);
   }
 
   const receipt = outbox.allConfirmed && outbox.history.some(e => e.urgent) ||
