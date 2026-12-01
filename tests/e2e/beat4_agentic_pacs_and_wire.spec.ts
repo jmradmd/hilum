@@ -536,6 +536,10 @@ test('outside oncology history is isolated to 3A; disclosure gate, first-contact
   expect(warp.request().postDataJSON()).toMatchObject({ thread_id: activeTid, milestone: '+3h', outcome_hint: 'callback_window' });
   const callback = wire.getByTestId('callback-reminder-card');
   for (const fact of ['555-0198', 'Leonard', 'SYN-MRN-000004', '1:00-3:00 PM']) await expect(callback).toContainText(fact, live);
+  await expect.poll(async () => {
+    const msgs = await getMessages(page.request, token, activeTid);
+    return msgs.some(m => m.sender?.role === 'ordering_provider' && m.sender?.actor_type === 'agent');
+  }, live).toBe(true);
   await idlePatient(page);
 
   // B6: fresh Cat 2 Beat 3 thread emits zero PT3M timer_fired escalation events during the beat.

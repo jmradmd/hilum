@@ -720,6 +720,10 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
       for (const fact of ['555-0198', 'Leonard', 'SYN-MRN-000004', '1:00-3:00 PM']) {
         await expect(callbackCard).toContainText(fact, LIVE_TIMEOUT);
       }
+      await expect.poll(async () => {
+        const msgs = await getMessages(request, token, caseD.tid);
+        return msgs.some((m) => m.sender?.role === 'ordering_provider' && m.sender?.actor_type === 'agent');
+      }, LIVE_TIMEOUT).toBe(true);
 
       const [dupCbWarp] = await withDemoPopover(page, () => Promise.all([
         page.waitForResponse((r) => isResponse(r, 'POST', '/v1/demo/time-warp')),
