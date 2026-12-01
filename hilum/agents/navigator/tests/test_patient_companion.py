@@ -73,7 +73,7 @@ async def test_companion_red_flag_opens_breaker_immediately_with_zero_llm_calls(
         assert companion.is_safe_reply(ok_data["reply"])
 
         # Red-flag input (including obfuscated unicode) triggers breaker with ZERO LLM calls!
-        rf = await http.post(LINK + "/companion", json={"text": "I have ｃｈｅｓｔ — PAIN right now"})
+        rf = await http.post(LINK + "/companion", json={"text": "I have ｃｈｅｓｔ \u2014 PAIN right now"})
         assert rf.status_code == 200
         rf_data = rf.json()
         assert rf_data["circuit_breaker_open"] is True
@@ -136,7 +136,7 @@ async def test_companion_respects_llm_chaos_offline_with_zero_calls(monkeypatch)
         "You may have a pulmonary embolism and need to start taking 40 mg enoxaparin.",
         "Stop taking aspirin tonight and take 80 mg tomorrow.",
         "Written at a 6th grade reading level for your DiagnosticReport in FHIR.",
-        "Your care team — via the Copilot relay — staged a packet for you.",
+        "Your care team \u2014 via the Copilot relay \u2014 staged a packet for you.",
         "There is a popliteal vein occlusion and you need an anticoagulant.",
         "Your scan was normal with no fracture.",
         "The imaging looks clear and unremarkable with no hemorrhage.",
@@ -159,7 +159,7 @@ async def test_companion_post_guard_blocks_result_disclosure_dosing_and_jargon(u
     assert "dvt" not in result.reply.lower()
     assert "clot" not in result.reply.lower()
     assert "enoxaparin" not in result.reply.lower()
-    assert "—" not in result.reply
+    assert "\u2014" not in result.reply
 
 
 async def test_companion_replay_and_live_without_keys_safe_fallback(monkeypatch):

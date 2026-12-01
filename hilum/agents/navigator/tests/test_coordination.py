@@ -9,11 +9,14 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from hilum.agents.navigator.app import create_app
-from hilum.agents.navigator.coordination import ConversationRouter, INSTITUTION
-from hilum.agents.navigator.relay import CLINICAL, SENDER, TECH, Service
+from hilum.agents.navigator.coordination import (
+    ConversationRouter, INSTITUTION, check_location_reply, operation,
+)
+from hilum.agents.navigator.relay import CLINICAL, SENDER, TECH, Service, preset_for
 from hilum.agents.navigator.sources import seed_resources
-from hilum.agents.traces import derive_trace_idempotency_key
-from hilum.llm import LLMRequest, Message
+from hilum.agents.traces import AgentTraceRecorder, derive_trace_idempotency_key
+from hilum.llm import LLMRequest, LLMResponse, Message
+from hilum.llm.replay import ReplayStore
 from hilum.llm.evidence import validator
 from hilum.llm.jcs import sha256_jcs
 from hilum.relay import crypto
@@ -373,3 +376,265 @@ async def test_anthropic_only_installation_uses_live_messages_adapter(monkeypatc
         router = ConversationRouter(mode="live", http_client=http)
         reply = await router.complete(LLMRequest([Message("user", "Review the synthetic scheduling request.")]))
     assert (reply.provider, reply.model, reply.from_replay) == ("anthropic", "claude-sonnet-4-6", False)
+
+
+FACTS_CASE_B = {
+    "status": "in-progress",
+    "class": "EMER",
+    "period": {"start": "2026-11-17T07:20:00-06:00"},
+    "location": "Patient currently in ED CT Bay 2, IV access in place, technologist supervision active",
+    "observed_at": "2026-11-17T08:12:00-06:00",
+}
+FACTS_CASE_A = {
+    "status": "finished",
+    "class": "AMB",
+    "period": {"start": "2026-11-17T09:15:00-06:00", "end": "2026-11-17T09:50:00-06:00"},
+    "disposition": "Home",
+}
+
+
+@pytest.mark.parametrize(("facts", "text"), [
+    (FACTS_CASE_B, "The patient remains in ED CT Bay 2 with IV access intact under direct technologist supervision."),
+    (FACTS_CASE_B, "The patient is currently located in ED CT Bay 2 with IV access in place and technologist supervision active."),
+    (FACTS_CASE_B, "Emergency encounter is in progress; patient is in ED CT Bay 2 with IV access in place and active technologist supervision."),
+    (FACTS_CASE_B, "No, the patient is still in ED CT Bay 2 with IV access in place and technologist supervising him now."),
+    (FACTS_CASE_B, "The chart confirms the patient's location is verified in ED CT Bay 2, awaiting transport clearance under continuous technologist supervision."),
+    (FACTS_CASE_B, "The patient is remaining on the scanner table in ED CT Bay 2 with peripheral IV access maintained."),
+    (FACTS_CASE_A, "The patient has already left the imaging department and returned home."),
+    (FACTS_CASE_A, "The chart confirms the ambulatory encounter is completed and the patient is no longer here."),
+    (FACTS_CASE_A, "No, the patient is not here; the outpatient encounter finished and the patient departed for home."),
+])
+def test_check_location_reply_accepts_natural_logistics_wording(facts, text):
+    check_location_reply(text, facts)
+
+
+@pytest.mark.parametrize(("facts", "text", "expected_error"), [
+    (FACTS_CASE_B, "The patient is still in ED CT Bay 3 with IV access in place.", "verified bay"),
+    (FACTS_CASE_B, "The patient departed for home from ED CT Bay 2.", "verified location scope"),
+    (FACTS_CASE_B, "The patient is not in ED CT Bay 2.", "negates verified location facts"),
+    (FACTS_CASE_B, "Patient in ED CT Bay 2 with no IV access.", "negates verified location facts"),
+    (FACTS_CASE_B, "The chart shows patient in ED CT Bay 2 with working IV access.", "verified location scope"),
+    (FACTS_CASE_A, "The outpatient ultrasound encounter is completed and the patient departed home.", "verified location scope"),
+    (FACTS_CASE_B, "Patient in ED CT Bay 2 has pulmonary embolism.", "verified location scope"),
+    (FACTS_CASE_B, "Patient in ED CT Bay 2 started heparin.", "verified location scope"),
+    (FACTS_CASE_B, "The patient remains in ED CT Bay 2. Order a contrast-enhanced chest protocol.", "verified location scope"),
+    (FACTS_CASE_A, "The patient is verified in the chart.", "Missing encounter disposition"),
+])
+def test_check_location_reply_rejects_out_of_scope_and_negated_claims(facts, text, expected_error):
+    with pytest.raises(ValueError, match=expected_error):
+        check_location_reply(text, facts)
+
+
+def test_request_scheduling_operation_and_preset_for_validation():
+    prov = {"participant_id": "provider-agent", "role": "ordering_provider", "actor_type": "agent"}
+    base = {
+        "type": "proposal",
+        "sender": prov,
+        "visibility": CLINICAL,
+        "body": {
+            "proposal_type": "request_scheduling",
+            "summary": "Prepare scheduling readiness.",
+            "details": {"policy_preset": "NY"},
+            "context_items": [{"label": "to:care_navigator", "fhir_refs": []}],
+        },
+    }
+    assert operation(base, "care_navigator") == "schedule-readiness"
+    assert operation(base, "technologist") is None
+    assert preset_for(base) == "NY"
+
+    # Matching policy: label and details.policy_preset succeed; conflicting presets fail closed.
+    matching = {
+        **base,
+        "body": {
+            **base["body"],
+            "context_items": [
+                {"label": "to:care_navigator", "fhir_refs": []},
+                {"label": "policy:NY", "fhir_refs": []},
+            ],
+        },
+    }
+    assert preset_for(matching) == "NY"
+    conflicting = {
+        **base,
+        "body": {
+            **base["body"],
+            "context_items": [
+                {"label": "to:care_navigator", "fhir_refs": []},
+                {"label": "policy:TX", "fhir_refs": []},
+            ],
+        },
+    }
+    with pytest.raises(ValueError, match="Ambiguous scheduling policy"):
+        preset_for(conflicting)
+
+    # Non-agent, non-provider, non-clinical, wrong target, or other proposal types are ignored.
+    assert operation({**base, "sender": {**prov, "actor_type": "human"}}, "care_navigator") is None
+    assert operation({**base, "sender": RAD}, "care_navigator") is None
+    assert operation({**base, "visibility": {"scope": "all_participants"}}, "care_navigator") is None
+    assert operation({**base, "body": {**base["body"], "proposal_type": "other"}}, "care_navigator") is None
+    assert operation(
+        {**base, "body": {**base["body"], "context_items": [{"label": "to:radiologist", "fhir_refs": []}]}},
+        "care_navigator",
+    ) is None
+
+
+async def test_provider_request_scheduling_dedupes_acr_switches_to_ny_and_refuses_untrusted(world):
+    w = world
+    w.case("C")
+    w.online = True
+    prov_sender = {"participant_id": "provider-agent", "role": "ordering_provider", "actor_type": "agent"}
+    prov_key = Ed25519PrivateKey.generate()
+    w.dir.append({**prov_sender, "kid": "prov", "public_jwk": crypto.public_jwk(prov_key, "prov")})
+    w.thread["participants"].append(prov_sender)
+
+    ref = "ServiceRequest/selected/_history/2"
+    w.resources[ref] = {
+        "resourceType": "ServiceRequest", "id": "selected",
+        "subject": {"reference": w.thread["patient_ref"]},
+        "meta": {"versionId": "2"}, "code": {"text": "MR abdomen without IV contrast, chemical-shift adrenal protocol"},
+    }
+    draft = w.add(HUMAN, "order_draft", {"order_key": "adrenal_mri_chemical_shift", "fhir_draft_ref": ref})
+    approval = w.add(HUMAN, "approval", {
+        "gate_type": "order_draft", "target_id": draft["body"]["order_key"],
+        "subject_hash": sha256_jcs(draft["body"]), "decision": "approved",
+    })
+    w.model_text = "Two tentative MRI windows and prior authorization draft are ready for staff review."
+
+    def sign_provider_proposal(preset, *, key=prov_key, kid="prov", parent=approval):
+        envelope = {
+            "thread_id": w.tid, "message_id": str(uuid4()), "sender": prov_sender,
+            "type": "proposal", "visibility": CLINICAL, "sequence": len(w.backlog) + 1,
+            "in_reply_to": parent["message_id"],
+            "body": {
+                "proposal_type": "request_scheduling",
+                "summary": f"Prepare scheduling under {preset}.",
+                "details": {"policy_preset": preset, "fhir_version_ref": ref},
+                "context_items": [{"label": "to:care_navigator", "fhir_refs": [ref]}],
+            },
+        }
+        return crypto.sign(envelope, key, kid) if key is not None else envelope
+
+    async with w.nav.agent_session() as (client, authn):
+        # 1. Human approval commits the default ACR readiness card.
+        card_acr = await w.nav.handle(client, {"thread_id": w.tid, "envelope": approval}, authn)
+        assert card_acr["body"]["details"]["policy_preset"] == "ACR"
+        assert card_acr["body"]["details"]["radiology_responsibility_rule"] == "verified_referrer_receipt"
+        assert len(w.sent) == 1 and len(w.requests) == 2
+
+        # 2. Provider's ACR request_scheduling proposal reuses the committed card with ZERO extra LLM calls.
+        prop_acr = sign_provider_proposal("ACR")
+        w.backlog.append(prop_acr)
+        reused = await w.nav.handle(client, {"thread_id": w.tid, "envelope": prop_acr}, authn)
+        assert reused == card_acr and len(w.sent) == 1 and len(w.requests) == 2
+
+        # 3. Switching to NY via provider proposal commits a fresh 2nd card with NY details & rule.
+        prop_ny = sign_provider_proposal("NY")
+        w.backlog.append(prop_ny)
+        card_ny = await w.nav.handle(client, {"thread_id": w.tid, "envelope": prop_ny}, authn)
+        verify_envelope_or_raise(card_ny, w.nav.public)
+        assert card_ny["message_id"] != card_acr["message_id"]
+        assert card_ny["in_reply_to"] == prop_ny["message_id"]
+        assert card_ny["body"]["details"]["policy_preset"] == "NY"
+        assert card_ny["body"]["details"]["radiology_responsibility_rule"] == "referrer_and_patient_letter_queued"
+        assert len(w.sent) == 2 and len(w.requests) == 4
+
+        # 4. Unsigned and foreign-kid proposals are refused with zero LLM calls and zero sent messages.
+        unsigned = sign_provider_proposal("TX", key=None)
+        w.backlog.append(unsigned)
+        with pytest.raises((KeyError, ValueError)):
+            await w.nav.handle(client, {"thread_id": w.tid, "envelope": unsigned}, authn)
+
+        rogue = sign_provider_proposal("TX", key=Ed25519PrivateKey.generate(), kid="rogue-prov")
+        w.backlog.append(rogue)
+        with pytest.raises(ValueError):
+            await w.nav.handle(client, {"thread_id": w.tid, "envelope": rogue}, authn)
+        assert len(w.sent) == 2 and len(w.requests) == 4
+
+
+async def test_conversation_router_honors_env_overrides_and_replay_mode(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai,anthropic")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-synthetic")
+    monkeypatch.setenv("LIVE_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("LIVE_LLM_MODEL", "gpt-6.1-terra")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "medium")
+    monkeypatch.setenv("LLM_SERVICE_TIER", "default")
+    monkeypatch.delenv("AGENT_RUNTIME", raising=False)
+
+    seen_openai = []
+
+    def openai_handler(request):
+        body = json.loads(request.content)
+        seen_openai.append(body)
+        return httpx.Response(200, json={"model": body["model"], "choices": [{"message": {"content": "Ready."}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(openai_handler)) as http:
+        router = ConversationRouter(mode="live", http_client=http)
+        reply = await router.complete(LLMRequest([Message("user", "Synthetic scheduling summary.")]))
+    assert reply.model == "gpt-6.1-terra"
+    assert seen_openai[0]["model"] == "gpt-6.1-terra"
+    assert seen_openai[0]["reasoning_effort"] == "medium"
+    assert seen_openai[0]["service_tier"] == "default"
+
+    monkeypatch.setenv("LIVE_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("LIVE_LLM_MODEL", "claude-opus-4-6")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-synthetic")
+    seen_ant = []
+
+    def ant_handler(request):
+        body = json.loads(request.content)
+        seen_ant.append(body)
+        return httpx.Response(200, json={"model": body["model"], "content": [{"type": "text", "text": "Ready."}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(ant_handler)) as http:
+        router = ConversationRouter(mode="live", http_client=http)
+        reply = await router.complete(LLMRequest([Message("user", "Synthetic scheduling summary.")]))
+    assert (reply.provider, reply.model) == ("anthropic", "claude-opus-4-6")
+    assert seen_ant[0]["model"] == "claude-opus-4-6"
+
+    # AGENT_RUNTIME=replay serves recorded exchanges with zero live HTTP calls.
+    monkeypatch.setenv("AGENT_RUNTIME", "replay")
+    monkeypatch.setenv("APP_PROFILE", "test")
+    req = LLMRequest([Message("user", "Replay location check.")], cassette_name="technologist.tech-location-check")
+    ReplayStore(tmp_path).record(
+        req, LLMResponse("Still in ED CT Bay 2.", [], "openai", "gpt-6.2-sol", 12, {}),
+    )
+
+    def forbidden_http(_request):
+        raise AssertionError("Replay mode must not invoke live HTTP")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(forbidden_http)) as http:
+        router = ConversationRouter(replay_dir=tmp_path, http_client=http)
+        assert router.mode == "replay"
+        replayed = await router.complete(req)
+    assert replayed.from_replay is True and replayed.text == "Still in ED CT Bay 2."
+
+
+async def test_traces_endpoint_enforces_membership_dedupes_shared_recorder_and_skips_closed_reads(world):
+    w = world
+    w.case("C")
+    shared = AgentTraceRecorder(None)
+    w.nav.traces = w.tech.traces = shared
+    w.nav.gate.traces = w.tech.gate.traces = shared
+
+    # Uncommitted closed-thread read must not write phantom receipts to agent_traces.
+    w.thread["state"] = "CLOSED"
+    w.model_text = "Staff can review the tentative windows and prior authorization draft."
+    closed_resp = await w.post("schedule-readiness", json={"policy_preset": "NY"})
+    assert closed_resp.status_code == 200
+    assert await shared.list_for_thread(w.tid) == []
+
+    # Open thread records committed navigator traces and deduplicates across both personas.
+    w.thread["state"] = "OPENED"
+    open_resp = await w.post("schedule-readiness", json={"policy_preset": "ACR"})
+    assert open_resp.status_code == 200
+    traces_resp = await w.http.get(f"/n/v1/threads/{w.tid}/traces", headers={"Authorization": "Bearer human"})
+    assert traces_resp.status_code == 200
+    rows = traces_resp.json()["traces"]
+    trace_ids = [r["trace_id"] for r in rows]
+    assert len(trace_ids) == len(set(trace_ids)) and len(rows) >= 2
+    assert any(r["role"] == "care_navigator" and r.get("grounding_gate") == "UNLOCKED" for r in rows)
+
+    # Non-member clinical human is denied with 403.
+    w.thread["participants"].remove(HUMAN)
+    denied = await w.http.get(f"/n/v1/threads/{w.tid}/traces", headers={"Authorization": "Bearer human"})
+    assert denied.status_code == 403
