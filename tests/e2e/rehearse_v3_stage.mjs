@@ -260,7 +260,13 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     await acute10.getByText('Wait 5 more minutes', { exact: false }).waitFor({ timeout: TURN_TIMEOUT });
     await capture('03_beat1_caseb_timewarp_10m', 'Beat 1 (1:49-1:56)', 'Case B +10m escalation OptionCard');
     const escalateBtn = acute10.getByRole('button', { name: /escalat|covering/i }).first();
-    await escalateBtn.click();
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/v1/human/actions',
+        { timeout: 15_000 },
+      ),
+      escalateBtn.click(),
+    ]);
 
     // --- BEAT 1 cont. (1:57 - 2:15): Case A 911 (<10ms) + Zoop into Report ---
     const caseA2 = await selectStageCase(page, 'a');
