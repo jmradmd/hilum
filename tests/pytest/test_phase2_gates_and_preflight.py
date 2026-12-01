@@ -82,6 +82,12 @@ def test_seed_sample_verifies_all_four_cases_and_blocks_3a_variant_leak(repo_roo
     seed_mod = load_script(repo_root, "seed_sample")
 
     seen_urls: list[str] = []
+    deleted_urls: list[str] = []
+    stale_case_a = [
+        {"resource": {"resourceType": "ServiceRequest", "id": "syn-sr-duplex", "intent": "order"}},
+        {"resource": {"resourceType": "ServiceRequest", "id": "1401", "intent": "proposal"}},
+        {"resource": {"resourceType": "ServiceRequest", "id": "1402", "intent": "order"}},
+    ]
 
     def fake_fhir_request(url: str, data: bytes | None = None, *, timeout: int = 30) -> dict:
         seen_urls.append(url)
@@ -94,7 +100,13 @@ def test_seed_sample_verifies_all_four_cases_and_blocks_3a_variant_leak(repo_roo
                 "type": "transaction-response",
                 "entry": [{"response": {"status": "200 OK"}} for _ in bundle["entry"]],
             }
-        if url.endswith("/DiagnosticReport/syn-dr-d-outside-onc"):
+        if "/ServiceRequest?subject=Patient/syn-patient-casea" in url:
+            entries = list(stale_case_a)
+            stale_case_a.clear()
+            return {"resourceType": "Bundle", "entry": entries}
+        if "/ServiceRequest?subject=Patient/syn-patient-case" in url:
+            return {"resourceType": "Bundle", "entry": []}
+        if url.endswith(("/DiagnosticReport/syn-dr-d-outside-onc", "/DocumentReference/syn-doc-d-outside-onc")):
             raise urllib.error.HTTPError(url, 404, "Not Found", hdrs=None, fp=io.BytesIO(b"{}"))
         parts = url.rsplit("/", 2)
         rtype, rid = parts[-2], parts[-1]
@@ -103,8 +115,14 @@ def test_seed_sample_verifies_all_four_cases_and_blocks_3a_variant_leak(repo_roo
             payload["status"] = "stopped"
         return payload
 
+    def fake_fhir_delete(url: str, *, timeout: int = 15) -> bool:
+        deleted_urls.append(url)
+        return True
+
     monkeypatch.setattr(seed_mod, "fhir_request", fake_fhir_request)
+    monkeypatch.setattr(seed_mod, "fhir_delete", fake_fhir_delete)
     seed_mod.seed_fhir({"WINTEHR_FHIR_BASE": "http://127.0.0.1:8888/fhir"}, require_hapi=True)
+    assert [u.rsplit("/", 1)[-1] for u in deleted_urls] == ["1402", "1401"]
 
     for expected_suffix in (
         "/Patient/syn-patient-casea",
@@ -113,18 +131,23 @@ def test_seed_sample_verifies_all_four_cases_and_blocks_3a_variant_leak(repo_roo
         "/AllergyIntolerance/syn-allergy-c-contrast",
         "/PractitionerRole/syn-pr-role-d-onc",
         "/DiagnosticReport/syn-dr-d-outside-onc",
+        "/DocumentReference/syn-doc-d-outside-onc",
     ):
         assert any(u.endswith(expected_suffix) for u in seen_urls), f"Missing FHIR check for {expected_suffix}"
 
-    # If the 3A outside report was accidentally seeded into HAPI, seed_fhir must fail closed.
-    def leaked_fhir_request(url: str, data: bytes | None = None, *, timeout: int = 30) -> dict:
-        if url.endswith("/DiagnosticReport/syn-dr-d-outside-onc"):
-            return {"resourceType": "DiagnosticReport", "id": "syn-dr-d-outside-onc"}
-        return fake_fhir_request(url, data, timeout=timeout)
+    # If either 3A outside resource was accidentally seeded into HAPI, seed_fhir must fail closed.
+    for leaked_suffix, leaked_rtype, leaked_id in (
+        ("/DiagnosticReport/syn-dr-d-outside-onc", "DiagnosticReport", "syn-dr-d-outside-onc"),
+        ("/DocumentReference/syn-doc-d-outside-onc", "DocumentReference", "syn-doc-d-outside-onc"),
+    ):
+        def leaked_fhir_request(url: str, data: bytes | None = None, *, timeout: int = 30) -> dict:
+            if url.endswith(leaked_suffix):
+                return {"resourceType": leaked_rtype, "id": leaked_id}
+            return fake_fhir_request(url, data, timeout=timeout)
 
-    monkeypatch.setattr(seed_mod, "fhir_request", leaked_fhir_request)
-    with pytest.raises(ValueError, match="syn-dr-d-outside-onc"):
-        seed_mod.seed_fhir({"WINTEHR_FHIR_BASE": "http://127.0.0.1:8888/fhir"}, require_hapi=True)
+        monkeypatch.setattr(seed_mod, "fhir_request", leaked_fhir_request)
+        with pytest.raises(ValueError, match=leaked_id):
+            seed_mod.seed_fhir({"WINTEHR_FHIR_BASE": "http://127.0.0.1:8888/fhir"}, require_hapi=True)
 
 
 def test_makefile_up_v2_never_mutates_emr_postgres_and_ci_runs_full_gates(repo_root: Path):

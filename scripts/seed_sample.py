@@ -136,6 +136,17 @@ def fhir_request(url: str, data: bytes | None = None, *, timeout: int = 30) -> d
     return result
 
 
+def fhir_delete(url: str, *, timeout: int = 15) -> bool:
+    request = urllib.request.Request(url, method="DELETE")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout):
+            return True
+    except urllib.error.HTTPError as exc:
+        if exc.code in {404, 410}:
+            return False
+        raise ValueError(f"Failed deleting {url}: HTTP {exc.code}") from exc
+
+
 def seed_fhir(dotenv: dict[str, str], require_hapi: bool) -> None:
     base = get_cfg(dotenv, "WINTEHR_FHIR_BASE", "http://127.0.0.1:8888/fhir").rstrip("/")
     try:
@@ -149,11 +160,16 @@ def seed_fhir(dotenv: dict[str, str], require_hapi: bool) -> None:
     if metadata.get("resourceType") != "CapabilityStatement":
         raise ValueError(f"WintEHR HAPI at {base}/metadata did not return a CapabilityStatement")
 
+    seeded_service_requests: set[str] = set()
     for case in "abcd":
         path = SEED_DIR / f"case-{case}-fhir.json"
         try:
             data = path.read_bytes()
             bundle = json.loads(data)
+            for item in bundle.get("entry", []):
+                res = item.get("resource", {})
+                if res.get("resourceType") == "ServiceRequest" and res.get("id"):
+                    seeded_service_requests.add(str(res["id"]))
             response = fhir_request(base, data)
             entries = response.get("entry", [])
             if (
@@ -170,6 +186,29 @@ def seed_fhir(dotenv: dict[str, str], require_hapi: bool) -> None:
             raise ValueError(f"FHIR transaction {path.name} failed: {exc}") from exc
         print(f"WintEHR HAPI: seeded {path.name} ({len(entries)} resources).")
 
+    # Purge non-seed rehearsal ServiceRequests (active orders first so basedOn refs release cleanly).
+    purged = 0
+    for case in "abcd":
+        patient_ref = f"Patient/syn-patient-case{case}"
+        while True:
+            found = fhir_request(f"{base}/ServiceRequest?subject={patient_ref}&_count=200")
+            stale = [
+                e["resource"]
+                for e in found.get("entry", [])
+                if isinstance(e.get("resource"), dict)
+                and e["resource"].get("id")
+                and str(e["resource"]["id"]) not in seeded_service_requests
+            ]
+            if not stale:
+                break
+            stale.sort(key=lambda r: 0 if r.get("intent") == "order" else 1)
+            for res in stale:
+                rid = res["id"]
+                if fhir_delete(f"{base}/ServiceRequest/{rid}"):
+                    purged += 1
+    if purged:
+        print(f"WintEHR HAPI: purged {purged} stale rehearsal ServiceRequest(s).")
+
     for resource_type, resource_id in (
         ("Patient", "syn-patient-casea"),
         ("MedicationRequest", "syn-medreq-enoxaparin"),
@@ -182,13 +221,14 @@ def seed_fhir(dotenv: dict[str, str], require_hapi: bool) -> None:
             raise ValueError(f"FHIR readback did not match {resource_type}/{resource_id}")
         if resource_type == "MedicationRequest" and resource.get("status") != "stopped":
             raise ValueError(f"FHIR readback of {resource_id} did not report status 'stopped'")
-    try:
-        fhir_request(f"{base}/DiagnosticReport/syn-dr-d-outside-onc")
-    except urllib.error.HTTPError as exc:
-        if exc.code != 404:
-            raise ValueError(f"Unexpected HTTP {exc.code} checking Scenario 3A isolation in HAPI") from exc
-    else:
-        raise ValueError("Scenario 3A outside report DiagnosticReport/syn-dr-d-outside-onc must not be seeded in HAPI")
+    for outside_ref in ("DiagnosticReport/syn-dr-d-outside-onc", "DocumentReference/syn-doc-d-outside-onc"):
+        try:
+            fhir_request(f"{base}/{outside_ref}")
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise ValueError(f"Unexpected HTTP {exc.code} checking Scenario 3A isolation ({outside_ref})") from exc
+        else:
+            raise ValueError(f"Scenario 3A outside resource {outside_ref} must not be seeded in HAPI")
     print("WintEHR HAPI: verified Cases A-D landmarks and Scenario 3A isolation.")
 
 
