@@ -39,6 +39,7 @@ SERVICE_IDS = {
     "radiologist": "radiologist-agent",
     "ordering_provider": "provider-agent",
     "care_navigator": "navigator-agent",
+    "technologist": "technologist-agent",
 }
 _EXTRA_FIELDS = (
     "discloses_result",
