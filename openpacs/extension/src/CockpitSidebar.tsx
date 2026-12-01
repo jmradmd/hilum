@@ -49,8 +49,10 @@ import {
   cases,
   type DispatchProposal,
 } from './Finding';
+import { clinicalText, displayText } from './clinicalText';
 import {
   Report,
+  SignedOrders,
   ZoopButton,
   inReport,
   bindReport,
@@ -59,6 +61,7 @@ import {
   resetReportEpisode,
   toInsert,
   useCommunicationSummary,
+  useSignedOrders,
   type InsertParams,
 } from './Report';
 
@@ -393,6 +396,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   const liveContext = useRef({ study: '', variant: null as string | null, episodeId, proposal: '' });
   liveContext.current = { study, variant, episodeId, proposal: proposal?.id ?? '' };
   const summary = useCommunicationSummary(thread, tab === 'Assistant');
+  const signedOrders = useSignedOrders(thread, tab === 'Assistant');
   const onError = useCallback(
     (e) => setError(e instanceof Error ? e.message : 'Request unavailable.'),
     []
@@ -405,9 +409,12 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     },
     [viewer, sessions]
   );
-  /** Starts a fresh episode: new id, no open proposal, no turn, answer or completed actions. */
+  /** Starts a fresh episode: new id, no open proposal, alert, hint, turn, answer or completed actions. */
   const newEpisode = useCallback(() => {
     setEpisodeId(crypto.randomUUID());
+    setError('');
+    setHint('');
+    setChoices(null);
     setProposal(null);
     setMenuOpen(false);
     setTurn(null);
@@ -531,6 +538,9 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
           newEpisode();
         } else if (nextThread !== viewer.threadId) {
           bindThread(nextThread);
+          setError('');
+          setHint('');
+          setChoices(null);
           setTurn(null);
           setAnswer(null);
           setDoneActions([]);
@@ -543,12 +553,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   }, [bindThread, viewer, newEpisode, unbindEpisode]);
   useEffect(() => {
     if (!study) return;
-    if (prevStudy.current && prevStudy.current !== study) {
-      setError('');
-      setHint('');
-      setChoices(null);
-      newEpisode();
-    }
+    if (prevStudy.current && prevStudy.current !== study) newEpisode();
     prevStudy.current = study;
   }, [study, newEpisode]);
   const prevEpisodeParam = useRef(episodeParam);
@@ -1171,7 +1176,9 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
           </button>
         ))}
       </nav>
-      {(error || viewer.restoreError) && <p role="alert">{error || viewer.restoreError}</p>}
+      {(error || viewer.restoreError) && (
+        <p role="alert">{displayText(error || viewer.restoreError)}</p>
+      )}
       {openProposal && (
         <FindingDispatchConfirm
           key={openProposal.id}
@@ -1246,7 +1253,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         )}
         {busy && step && (
           <p className="step" aria-live="polite">
-            {step}
+            {displayText(step)}
           </p>
         )}
         {cineOn && cine?.playing && (
@@ -1272,7 +1279,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         )}
         {hint && (
           <p className="hint" role="status">
-            {hint}
+            {displayText(hint)}
           </p>
         )}
         {choices && (
@@ -1293,12 +1300,16 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
           <article>
             <h3>{answer.general ? 'Clinical reference' : 'Chart answer'}</h3>
             {answer.badge && <span className="badge">{String(answer.badge)}</span>}
-            <p>{answer.answer}</p>
+            <p>
+              {clinicalText(answer.answer)}
+            </p>
             {!answer.general && (answer.refs.length > 0 || answer.formattedMatches.length > 0) && (
               <details>
                 <summary>Record match</summary>
                 {answer.formattedMatches.map((text, i) => (
-                  <p key={i}>{text}</p>
+                  <p key={i}>
+                    {clinicalText(text)}
+                  </p>
                 ))}
                 {answer.refs.map((ref, i) => (
                   <small key={i}>{ref}</small>
@@ -1313,13 +1324,19 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
             {turn.badge && (
               <span className="badge">{turn.badge === 'REPLAY' ? REPLAY_BADGE : turn.badge}</span>
             )}
-            {turn.reply && <p>{turn.reply}</p>}
+            {turn.reply && (
+              <p>
+                {clinicalText(turn.reply)}
+              </p>
+            )}
             {turn.provenance && <small className="provenance">{turn.provenance}</small>}
             {(turn.matches.length > 0 || turn.refs.length > 0) && (
               <details>
                 <summary>Record match</summary>
                 {turn.matches.map((text, i) => (
-                  <p key={i}>{text}</p>
+                  <p key={i}>
+                    {clinicalText(text)}
+                  </p>
                 ))}
                 {turn.refs.map((ref, i) => (
                   <small key={i}>{ref}</small>
@@ -1361,6 +1378,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
             )}
           </article>
         )}
+        {thread && <SignedOrders orders={signedOrders} />}
         {summary && thread && (
           <div className="communication-summary">
             <p className="communication-preview" title={summary.text}>

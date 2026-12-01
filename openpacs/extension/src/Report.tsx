@@ -3,7 +3,10 @@ import {
   communicationDetail,
   verifiedCommunicationTimeline,
   verifiedReportSigned,
+  verifiedSignedOrders,
+  type SignedOrder,
 } from './jcsVerify';
+import { clinicalText, displayText } from './clinicalText';
 import { api, HttpError, serializeMeasurements } from './api';
 import { envelope, type Viewer } from './viewerCommands';
 import { currentStudy } from './hanging';
@@ -291,6 +294,55 @@ export function useCommunicationSummary(thread: string, active: boolean) {
   return summary;
 }
 
+/** Orders signed on the active thread, from verified envelopes only; polls while visible. */
+export function useSignedOrders(thread: string, active: boolean) {
+  const [orders, setOrders] = useState<{ thread: string; list: SignedOrder[] }>({
+    thread: '',
+    list: [],
+  });
+  useEffect(() => {
+    if (!thread || !active) return;
+    const c = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const read = async () => {
+      let list: SignedOrder[] = [];
+      try {
+        list = await verifiedSignedOrders(thread, c.signal);
+      } catch {
+        // DETERMINISTIC_FALLBACK: an unreadable or unverifiable thread shows no signed order.
+        list = [];
+      }
+      if (c.signal.aborted) return;
+      setOrders((old) =>
+        old.thread === thread && JSON.stringify(old.list) === JSON.stringify(list)
+          ? old
+          : { thread, list }
+      );
+      timer = setTimeout(read, 3000);
+    };
+    void read();
+    return () => {
+      c.abort();
+      clearTimeout(timer);
+    };
+  }, [thread, active]);
+  return thread && orders.thread === thread ? orders.list : [];
+}
+
+/** One receipt line per verified signed order. */
+export function SignedOrders({ orders }: { orders: SignedOrder[] }) {
+  if (!orders.length) return null;
+  return (
+    <ul className="order-signed" data-testid="openpacs-order-signed" aria-label="Signed orders">
+      {orders.map((o) => (
+        <li key={o.orderKey} role="status">
+          <span className="badge signed">Order Signed</span> {o.display}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function ZoopButton({
   viewer,
   insert,
@@ -409,6 +461,7 @@ export function Report({
   const live = useRef({ thread, study, report });
   live.current = { thread, study, report };
   const summary = useCommunicationSummary(thread, visible);
+  const signedOrders = useSignedOrders(thread, visible);
   useEffect(() => {
     const target = report;
     // Confirmed entries belong to one finding thread; only a real switch clears them.
@@ -691,9 +744,10 @@ export function Report({
       {lines.length ? (
         lines.map((line, i) => <p key={i}>{line}</p>)
       ) : (
-        <p>{status || 'Awaiting verified clinician acknowledgment.'}</p>
+        <p>{displayText(status) || 'Awaiting verified clinician acknowledgment.'}</p>
       )}
-      {lines.length > 0 && status && <p>{status}</p>}
+      {lines.length > 0 && status && <p>{displayText(status)}</p>}
+      {!signed && <SignedOrders orders={signedOrders} />}
       {summary && !forgotten && (
         <ZoopButton viewer={viewer} insert={summary} run={run} busy={busy} />
       )}
@@ -721,7 +775,9 @@ export function Report({
       ))}
       {forgotten && (
         <div className="approval">
-          <p>{forgotten.prompt}</p>
+          <p>
+            {clinicalText(forgotten.prompt)}
+          </p>
           <div className="actions">
             {zoopInsert && <ZoopButton viewer={viewer} insert={zoopInsert} run={run} busy={busy} />}
             <button
@@ -762,7 +818,7 @@ export function Report({
       <button disabled={!study || busy} onClick={() => run(exportSr)}>
         Export DICOM SR
       </button>
-      <p role="status">{report.exportStatus}</p>
+      <p role="status">{displayText(report.exportStatus)}</p>
     </section>
   );
 }

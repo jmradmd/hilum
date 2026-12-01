@@ -59,12 +59,12 @@ const hooks = registerHooks({
 const { CockpitSidebar } = await import('../src/CockpitSidebar.tsx');
 const { Composer, stripWakeWord } = await import('../src/Composer.tsx');
 const { PartnerLauncher } = await import('../src/PartnerLauncher.tsx');
-const { ReadingSessions } = await import('../src/readingSessions.ts');
+const { sessionsFor } = await import('../src/readingSessions.ts');
 const { Report, bindReport, reportState } = await import('../src/Report.tsx');
-const { Finding, cases } = await import('../src/Finding.tsx');
+const { Finding, FindingDispatchConfirm, cases } = await import('../src/Finding.tsx');
 const { Viewer, envelope } = await import('../src/viewerCommands.ts');
-const { serializeMeasurements } = await import('../src/api.ts');
-const { communicationDetail, verifiedCommunicationTimeline, verifiedReportSigned } = await import('../src/jcsVerify.ts');
+const { api, serializeMeasurements } = await import('../src/api.ts');
+const { communicationDetail, verifiedCommunicationTimeline, verifiedReportSigned, verifiedSignedOrders } = await import('../src/jcsVerify.ts');
 const { computeSubjectHash } = await import(sharedJcs.href);
 const { formatCommunicationReceipt } = await import(clinicalStrings.href);
 hooks.deregister();
@@ -114,6 +114,9 @@ class SyntheticElement extends EventTarget {
   }
   remove() {
     this.parentNode?.removeChild(this);
+  }
+  focus() {
+    this.ownerDocument.activeElement = this;
   }
   click() {
     this._onClick?.(this);
@@ -222,6 +225,36 @@ function mount(Component, props, doc) {
     },
     unmount: () => root.unmount(),
   };
+}
+
+function byAttribute(root, name, value) {
+  return [...root.descendants()].find((n) => n.getAttribute?.(name) === value);
+}
+
+// The small React host stores leaf text and mixed-content text nodes separately.
+function renderedText(node) {
+  if (node.nodeType === 3) return node.nodeValue;
+  return node.children.length ? node.children.map(renderedText).join('') : node.textContent;
+}
+
+function sendPrompt(ui, text) {
+  const input = byAttribute(ui.container, 'id', 'openpacs-input');
+  flushSync(() => Simulate.change(input, { target: { value: text } }));
+  ui.click('Send');
+}
+
+function assertDispatchCard(card, patientLine, enrolled) {
+  const nodes = [...card.descendants()];
+  assert.equal(nodes.find((n) => n.tagName === 'H3')?.textContent, 'Confirm Finding Notification');
+  assert.deepEqual(nodes.filter((n) => n.tagName === 'DT').map(renderedText), ['Finding', 'Patient']);
+  assert.ok(nodes.some((n) => n.tagName === 'DD' && renderedText(n) === patientLine));
+  const finding = byAttribute(card, 'aria-label', 'Finding');
+  assert.equal(finding?.tagName, 'TEXTAREA');
+  assert.equal(finding.attributes.has('disabled'), false);
+  assert.equal(nodes.some((n) => n.getAttribute?.('type') === 'checkbox'), false);
+  assert.doesNotMatch(renderedText(card), /SYN-ACC-|Include Patient Check-In/);
+  const status = byAttribute(card, 'role', 'status');
+  assert.equal(status?.textContent, enrolled ? 'Patient Check-In: Included automatically' : undefined);
 }
 
 function displaySet(number, options = {}) {
@@ -1462,10 +1495,7 @@ test('Phase-5 (1.3): propose_finding_dispatch opens single episode-bound confirm
     ui.click('Send');
     await t.waitFor(() => assert.ok(findTestId('finding-dispatch-confirm')));
     const card1 = findTestId('finding-dispatch-confirm');
-    const ddText1 = [...card1.descendants()].filter((n) => n.tagName === 'DD').map((n) => n.textContent);
-    assert.ok(ddText1.some((text) => text.includes('Maribel Reyes · SYN-ACC-A001')));
-    assert.ok(ddText1.includes('Ordering Provider'));
-    assert.equal(ddText1.includes('Ordering Provider + Patient Check-In'), false);
+    assertDispatchCard(card1, 'Maribel Rivera · MRN SYN-MRN-000001 · DOB 03/14/1958', false);
     flushSync(() => Simulate.click(findTestId('cancel-finding-dispatch')));
     assert.equal(findTestId('finding-dispatch-confirm'), undefined);
     assert.equal(createdThreads.length, 0);
@@ -1513,8 +1543,7 @@ test('Phase-5 (1.3): propose_finding_dispatch opens single episode-bound confirm
     flushSync(() => Simulate.click(findTestId('openpacs-send-finding-fallback')));
     await t.waitFor(() => assert.ok(findTestId('finding-dispatch-confirm')));
     const card2 = findTestId('finding-dispatch-confirm');
-    const ddText2 = [...card2.descendants()].filter((n) => n.tagName === 'DD').map((n) => n.textContent);
-    assert.ok(ddText2.includes('Ordering Provider + Patient Check-In'));
+    assertDispatchCard(card2, 'Maribel Rivera · MRN SYN-MRN-000001 · DOB 03/14/1958', true);
     flushSync(() => Simulate.click(findTestId('confirm-finding-dispatch')));
     await t.waitFor(() => assert.equal(enrollments.length, 1));
     assert.equal(createdThreads.length, 2);
@@ -1738,53 +1767,6 @@ test('Phase-5 (1.3): Composer click-to-toggle mic cancels cleanly, sends on seco
   }
 });
 
-test('Phase-5 (2.1): PartnerLauncher renders compact Hilum SVG icon + numeric badge and posts hilum:toggle-wire when embedded', async (t) => {
-  const { doc, win } = makeDom(
-    t,
-    'http://localhost:3000/openpacs?StudyInstanceUIDs=' + STUDY_A + '&embed=1&stage_origin=http%3A%2F%2Flocalhost%3A3100'
-  );
-  const sent = [];
-  const parentWin = { postMessage: (msg, target) => sent.push({ msg, target }) };
-  Object.defineProperty(win, 'parent', { value: parentWin, configurable: true });
-  Object.defineProperty(win, 'top', { value: parentWin, configurable: true });
-  setTestGlobal(t, 'requestAnimationFrame', () => 1);
-  setTestGlobal(t, 'cancelAnimationFrame', () => {});
-  setTestGlobal(t, 'fetch', async () => Response.json({ threads: [] }));
-
-  const sessions = new ReadingSessions();
-  const thread = {
-    accession: 'SYN-ACC-A001',
-    patient_ref: 'Patient/syn-patient-casea',
-    thread_id: 'tid-active-1',
-    updated_at: '2026-12-01T10:00:00Z',
-    state: 'DELIVERED',
-    category: 2,
-    open_gates: [],
-  };
-  sessions.setActiveThread('tid-active-1');
-  sessions.update([thread]);
-  sessions.update([{ ...thread, updated_at: '2026-12-01T10:01:00Z' }]);
-
-  const ui = mount(PartnerLauncher, { sessions }, doc);
-  try {
-    const launcher = [...ui.container.descendants()].find(
-      (n) => n.getAttribute?.('data-testid') === 'openpacs-partner-launcher'
-    );
-    assert.ok(launcher);
-    assert.equal(launcher.getAttribute('aria-label'), 'Hilum Reading Partner');
-    assert.equal(launcher.textContent.includes('Reading Partner'), false, 'Compact icon must omit visible text');
-    assert.match(launcher.getAttribute('class') ?? '', /\bhas-unread\b/);
-    const badge = [...launcher.descendants()].find((n) => n.getAttribute?.('class') === 'launcher-badge');
-    assert.equal(badge?.textContent, '1');
-
-    flushSync(() => Simulate.click(launcher));
-    assert.deepEqual(sent, [{ msg: { type: 'hilum:toggle-wire' }, target: 'http://localhost:3100' }]);
-    assert.equal(sessions.snapshot().reduce((n, s) => n + s.unread, 0), 0);
-  } finally {
-    ui.unmount();
-  }
-});
-
 test('Phase-5 (2.2): Report.tsx Full Report inline sheet renders literal uppercase sections + highlighted COMMUNICATION/ADDENDUM without blocking Zoop', async (t) => {
   const { doc } = makeDom(t);
   const { viewer } = makeViewer([
@@ -1832,6 +1814,338 @@ test('Phase-5 (2.2): Report.tsx Full Report inline sheet renders literal upperca
     );
     assert.ok(commBlock && commBlock.getAttribute('class').includes('is-documented'));
     assert.ok(ui.button('Sign report'), 'Report tab controls remain unobstructed alongside inline Full Report sheet');
+  } finally {
+    ui.unmount();
+  }
+});
+
+const demographics = [
+  ['SYN-ACC-A001', 'Maribel Rivera', 'SYN-MRN-000001', '03/14/1958', '1958-03-14'],
+  ['SYN-ACC-A002', 'Maribel Rivera', 'SYN-MRN-000001', '03/14/1958', undefined],
+  ['SYN-ACC-B001', 'Desmond Carter', 'SYN-MRN-000002', '03/24/1965', undefined],
+  ['SYN-ACC-C001', 'Corinne Wu', 'SYN-MRN-000003', '11/02/1972', undefined],
+  ['SYN-ACC-D002', 'Leonard Alvarez', 'SYN-MRN-000004', '05/16/1963', undefined],
+];
+
+for (const [accession, name, mrn, displayDob, dob] of demographics) {
+  test('Finding notification displays demographics and applies check-in eligibility for ' + accession, async (t) => {
+    const { doc, win } = makeDom(t);
+    win.config.openpacs.getAccessToken = async () => 'test-token';
+    const { viewer } = makeViewer([displaySet(1, { AccessionNumber: accession, PatientID: mrn })]);
+    const config = cases[accession];
+    assert.deepEqual([config.name, config.mrn, config.displayDob, config.dob], [name, mrn, displayDob, dob]);
+    const writes = [];
+    setTestGlobal(t, 'fetch', async (url, opts) => {
+      if (opts?.method === 'POST') writes.push({ url, body: JSON.parse(opts.body) });
+      if (url === '/v1/enrollments') return Response.json({ token: 'synthetic-checkin' });
+      return Response.json({});
+    });
+    const proposal = {
+      id: 'proposal', episodeId: 'episode', study: STUDY_A, accession, source: 'agent',
+      text: 'Synthetic finding', category: config.category, notifyPatient: true,
+    };
+    let dispatched;
+    const ui = mount(FindingDispatchConfirm, {
+      viewer, study: STUDY_A, patient: mrn, accession, thread: '', busy: false, proposal,
+      isCurrent: () => true, onDispatched: (id, enrolled) => { dispatched = { id, enrolled }; },
+      onCancel() {},
+    }, doc);
+    try {
+      const card = byAttribute(ui.container, 'data-testid', 'finding-dispatch-confirm');
+      const line = name + ' · MRN ' + mrn + ' · DOB ' + displayDob;
+      if (dob) {
+        ui.render({ thread: 'already-started' });
+        assertDispatchCard(card, line, false);
+        ui.render({ thread: '' });
+      }
+      assertDispatchCard(card, line, Boolean(dob));
+      const finding = byAttribute(card, 'aria-label', 'Finding');
+      flushSync(() => Simulate.change(finding, { target: { value: 'Edited synthetic finding' } }));
+      assert.deepEqual(writes, []);
+      await ui.click('Confirm & Notify');
+      const urls = ['/v1/threads', '/v1/human/actions'];
+      if (dob) urls.push('/v1/enrollments');
+      assert.deepEqual(writes.map((w) => w.url), urls);
+      assert.equal(writes[0].body.participants.some((p) => p.role === 'patient'), Boolean(dob));
+      assert.equal(writes[1].body.body.summary, 'Edited synthetic finding');
+      assert.deepEqual(dispatched, { id: writes[0].body.thread_id, enrolled: Boolean(dob) });
+      if (dob) assert.equal(writes[2].body.dob, dob);
+    } finally {
+      ui.unmount();
+    }
+  });
+}
+
+for (const embedded of [false, true]) {
+  test('Reading Partner launcher focuses the local dock through case switches in ' +
+    (embedded ? 'embedded /stage' : 'standalone OpenPACS'), async (t) => {
+    const { doc, win, location } = makeDom(t);
+    const sent = [];
+    if (embedded) doc.documentElement.setAttribute('data-openpacs-embedded', '1');
+    else win.parent = win.top = win;
+    win.parent.postMessage = (msg) => sent.push(msg);
+    win.config.openpacs.getAccessToken = async () => 'test-token';
+    const studies = demographics.filter(([accession]) => accession !== 'SYN-ACC-A002')
+      .map(([accession, , mrn], i) => displaySet(i + 1, {
+        StudyInstanceUID: '2.25.' + (i + 100),
+        AccessionNumber: accession, PatientID: mrn,
+      }));
+    const { viewer, grid } = makeViewer(studies);
+    const sessions = sessionsFor(viewer);
+    const writes = [];
+    const turns = [];
+    setTestGlobal(t, 'fetch', async (url, init = {}) => {
+      if (/^\/v1\/(?:threads|human\/actions)\b/.test(url) && (init.method ?? 'GET') !== 'GET')
+        writes.push({ url, method: init.method });
+      if (url.startsWith('/r/v1/pacs-agent/turn')) {
+        turns.push(JSON.parse(init.body));
+        return Response.json({ ok: true, reply_text: 'Synthetic response ' + turns.length });
+      }
+      return Response.json({ threads: [], models: [] });
+    });
+    setTestGlobal(t, 'requestAnimationFrame', (fn) => setTimeout(fn, 0));
+    setTestGlobal(t, 'cancelAnimationFrame', clearTimeout);
+    let cockpit;
+    let width = 32;
+    const dockClicks = [];
+    doc.getElementById = (id) => id === 'viewerLayoutResizableRightPanel'
+      ? { getBoundingClientRect: () => ({ width }) }
+      : cockpit && byAttribute(cockpit.container, 'id', id);
+    doc.querySelector = (selector) => {
+      if (selector === '[data-cy="side-panel-header-right"]') return {
+        click() { dockClicks.push('expand'); width = 420; },
+      };
+      if (selector === '[data-cy="cockpit-btn"]') return {
+        click() {
+          dockClicks.push('select');
+          cockpit = mount(CockpitSidebar, { viewer }, doc);
+          const aside = byAttribute(cockpit.container, 'data-testid', 'openpacs-sidebar');
+          aside.getBoundingClientRect = () => ({ width });
+        },
+      };
+      if (selector === '[data-testid="openpacs-sidebar"]' && cockpit)
+        return byAttribute(cockpit.container, 'data-testid', 'openpacs-sidebar');
+      return null;
+    };
+    const thread = {
+      accession: 'SYN-ACC-A001', patient_ref: 'Patient/syn-patient-casea', thread_id: 'previous',
+      updated_at: '2026-12-01T10:00:00Z', state: 'DELIVERED', category: 2, open_gates: [],
+    };
+    sessions.setActiveThread(thread.thread_id);
+    sessions.update([thread]);
+    sessions.update([{ ...thread, updated_at: '2026-12-01T10:01:00Z' }]);
+    const launcherUi = mount(PartnerLauncher, { sessions }, doc);
+    try {
+      const launcher = byAttribute(launcherUi.container, 'data-testid', 'openpacs-partner-launcher');
+      assert.equal(launcher.getAttribute('aria-label'), 'Hilum Reading Partner');
+      assert.equal(launcher.getAttribute('aria-expanded'), 'false');
+      assert.ok([...launcher.descendants()].some((n) => n.tagName === 'SVG'));
+      assert.doesNotMatch(renderedText(launcher), /Reading Partner/);
+      assert.match(launcher.getAttribute('class'), /\bhas-unread\b/);
+      assert.equal(byAttribute(launcher, 'class', 'launcher-badge')?.textContent, '1');
+      flushSync(() => Simulate.click(launcher));
+      await t.waitFor(() => {
+        assert.equal(launcher.getAttribute('aria-expanded'), 'true');
+        assert.equal(doc.activeElement?.getAttribute('id'), 'openpacs-input');
+      });
+      assert.equal(sessions.snapshot().reduce((n, s) => n + s.unread, 0), 0);
+      const aside = doc.querySelector('[data-testid="openpacs-sidebar"]');
+      const path = embedded ? [...studies, studies.at(-1)] : studies;
+      for (const [index, study] of path.entries()) {
+        const variant = index === studies.length ? '3B' : null;
+        if (variant) {
+          flushSync(() => win.dispatchEvent(Object.assign(new Event('message'), {
+            source: win.parent, origin: 'http://localhost:3100',
+            data: { type: 'hilum:scenario-variant', variant, threadId: '', resetEpisode: true },
+          })));
+        } else {
+          location.searchParams.set('StudyInstanceUIDs', study.StudyInstanceUID);
+          grid.viewports.get(VIEWPORT_ID).displaySetInstanceUIDs = [study.displaySetInstanceUID];
+          flushSync(() => viewer.notify());
+        }
+        assert.equal(aside.getAttribute('data-accession'), study.AccessionNumber);
+        await t.waitFor(() => assert.ok(!byAttribute(aside, 'class', 'agent-turn'), 'Previous turn must clear'));
+        assert.equal(viewer.threadId, '');
+        cockpit.click('Report');
+        const report = cockpit.button('Report');
+        report.focus();
+        assert.equal(report.getAttribute('aria-selected'), 'true');
+        flushSync(() => Simulate.click(launcher));
+        assert.equal(cockpit.button('Assistant').getAttribute('aria-selected'), 'true');
+        assert.equal(doc.getElementById('cockpit-page-0').attributes.has('hidden'), false);
+        const composer = doc.getElementById('openpacs-input');
+        assert.equal(composer.tagName, 'TEXTAREA');
+        assert.ok(doc.activeElement === composer, 'Composer must receive keyboard focus');
+        assert.equal(launcher.getAttribute('aria-expanded'), 'true');
+        sendPrompt(cockpit, 'Review this synthetic study');
+        await t.waitFor(() => assert.ok(cockpit.paragraphs().includes('Synthetic response ' + (index + 1))));
+        assert.equal(turns[index].accession, study.AccessionNumber);
+        assert.equal(turns[index].scenario_variant, variant);
+        assert.equal(turns[index].thread_id, undefined);
+      }
+      assert.deepEqual(dockClicks, ['expand', 'select']);
+      assert.equal(sent.some((msg) => msg.type === 'hilum:toggle-wire'), false);
+      assert.deepEqual(writes, []);
+    } finally {
+      launcherUi.unmount();
+      cockpit?.unmount();
+    }
+  });
+}
+
+test('Assistant strips machine codes only for display and renders bold as safe React text', async (t) => {
+  const { doc, win } = makeDom(t);
+  win.config.openpacs.getAccessToken = async () => 'test-token';
+  const { viewer } = makeViewer([displaySet(1, { Modality: 'US' })]);
+  const error = { code: 'NO_VERIFIED_ACTION', message: 'No verified action is available.' };
+  const markup = '<em>synthetic text</em>';
+  const rich = 'Check **first** and **' + markup + '**.';
+  let compare = false;
+  setTestGlobal(t, 'fetch', async (url) => {
+    if (url.startsWith('/r/v1/pacs-agent/turn')) {
+      if (!compare) return Response.json({ error }, { status: 422 });
+      return Response.json({ reply_text: rich, commands: [{ command: 'openpacs.loadComparison', params: {} }] });
+    }
+    if (url === '/r/v1/chart-qa') return Response.json({ answer: rich });
+    return Response.json({ threads: [], models: [] });
+  });
+  const execute = t.mock.method(viewer, 'execute', async () => ({
+    ok: false, error: { code: 'MISSING_SERIES', message: 'Synthetic technical detail.' },
+  }));
+  const ui = mount(CockpitSidebar, { viewer }, doc);
+  try {
+    await assert.rejects(api('/r/v1/pacs-agent/turn?stream=1', {}), {
+      status: 422, message: 'NO_VERIFIED_ACTION · No verified action is available.',
+    });
+    sendPrompt(ui, 'Review the selected study');
+    await t.waitFor(() => assert.deepEqual(ui.alerts(), [error.message]));
+    compare = true;
+    sendPrompt(ui, 'Compare with the prior');
+    await t.waitFor(() => assert.ok(ui.paragraphs().includes('No prior study is available for comparison.')));
+    assert.equal(execute.mock.calls[0].arguments[0].command, 'openpacs.loadComparison');
+    assert.deepEqual(ui.alerts(), []);
+    ui.click("What's the clinical history?");
+    await t.waitFor(() => assert.ok(renderedText(ui.container).includes('Clinical reference')));
+    // Exercise both the PACS-agent reply and chart answer. HTML-like text stays literal.
+    const paragraphs = [...ui.container.descendants()].filter((n) =>
+      n.tagName === 'P' && renderedText(n) === 'Check first and ' + markup + '.');
+    assert.equal(paragraphs.length, 2);
+    for (const p of paragraphs) {
+      assert.deepEqual(p.children.filter((n) => n.nodeType === 1).map((n) => [n.tagName, renderedText(n)]),
+        [['STRONG', 'first'], ['STRONG', markup]]);
+      assert.equal([...p.descendants()].some((n) => n.tagName === 'EM'), false);
+    }
+  } finally {
+    ui.unmount();
+  }
+});
+
+async function signedOrderFixture(t) {
+  const { doc, win } = makeDom(t);
+  win.config.openpacs.getAccessToken = async () => 'test-token';
+  const identity = makeKeypair(win.config.openpacs.identityKeyId);
+  const provider = makeKeypair('synthetic-provider-key');
+  const threadId = randomUUID();
+  const thread = { thread_id: threadId, accession: 'SYN-ACC-D002', patient_ref: 'Patient/syn-patient-cased' };
+  const sender = { participant_id: 'provider-agent', role: 'ordering_provider', actor_type: 'agent' };
+  const agent = { ...sender, agent_id: sender.participant_id, kid: provider.jwk.kid, public_jwk: provider.jwk };
+  const draft = {
+    type: 'order_draft', thread_id: threadId, message_id: randomUUID(), sender,
+    body: { order_key: 'cta_pe', display: 'CTA Chest PE', status: 'draft', intent: 'proposal',
+      fhir_draft_ref: 'ServiceRequest/syn-sr-1/_history/1', cautions: [] },
+  };
+  const approval = {
+    type: 'approval', thread_id: threadId, message_id: randomUUID(),
+    sender: { actor_type: 'human', role: 'ordering_provider', participant_id: 'demo-provider' },
+    authn: { method: 'test-authentication' },
+    body: { gate_type: 'order_draft', decision: 'approved', target_id: draft.body.order_key,
+      subject_hash: await computeSubjectHash(draft.body) },
+  };
+  const feed = {
+    messages: [provider.signed(draft), identity.signed(approval)], agents: [agent], keys: [identity.jwk],
+  };
+  setTestGlobal(t, 'fetch', async (url) => {
+    if (url === '/v1/jwks') return Response.json({ keys: feed.keys });
+    if (url === '/v1/directory/agents') return Response.json({ agents: feed.agents });
+    if (url === '/v1/threads?accession=' + thread.accession) return Response.json({ threads: [thread] });
+    if (url === '/v1/threads/' + threadId) return Response.json(thread);
+    if (url === '/v1/threads/' + threadId + '/messages')
+      return Response.json({ messages: feed.messages.map((envelope) => ({ envelope })) });
+    return Response.json({}, { status: 404 });
+  });
+  return { doc, identity, provider, draft, approval, agent, threadId, feed };
+}
+
+test('Order Signed binds the provider directory signer and human identity signer to the exact draft and thread', async (t) => {
+  const { feed, draft, approval, identity, provider, agent, threadId } = await signedOrderFixture(t);
+  const [signedDraft, signedApproval] = feed.messages;
+  const receipt = { orderKey: draft.body.order_key, display: draft.body.display, approvalId: approval.message_id };
+  feed.messages.push(signedApproval);
+  assert.deepEqual(await verifiedSignedOrders(threadId), [receipt]);
+
+  const approve = (changes) => identity.signed({ ...approval, body: { ...approval.body, ...changes } });
+  for (const [reason, messages] of [
+    ['draft alone', [signedDraft]],
+    ['approval alone', [signedApproval]],
+    ['wrong thread', [provider.signed({ ...draft, thread_id: randomUUID() }), signedApproval]],
+    ['wrong target', [signedDraft, approve({ target_id: 'other-order' })]],
+    ['different draft version', [provider.signed({ ...draft, body: { ...draft.body, cautions: ['New caution'] } }), signedApproval]],
+    ['different gate', [signedDraft, approve({ gate_type: 'patient_instruction' })]],
+    ['declined', [signedDraft, approve({ decision: 'declined' })]],
+    ['tampered draft', [{ ...signedDraft, message_id: randomUUID() }, signedApproval]],
+    ['tampered approval', [signedDraft, { ...signedApproval, message_id: randomUUID() }]],
+    ['identity signed the agent draft', [identity.signed(draft), signedApproval]],
+    ['agent signed the human approval', [signedDraft, provider.signed(approval)]],
+    ['draft claims another agent', [provider.signed({ ...draft, sender: { ...draft.sender, participant_id: 'navigator-agent' } }), signedApproval]],
+    ['no human authentication', [signedDraft, identity.signed({ ...approval, authn: null })]],
+  ]) {
+    feed.messages = messages;
+    assert.deepEqual(await verifiedSignedOrders(threadId), [], reason);
+  }
+  feed.keys = [provider.jwk, identity.jwk];
+  feed.messages = [signedDraft, provider.signed(approval)];
+  assert.deepEqual(await verifiedSignedOrders(threadId), [], 'A listed agent key cannot sign human approvals');
+  feed.messages = [signedDraft, signedApproval];
+  for (const agents of [[], [{ ...agent, role: 'radiologist' }], [{ ...agent, revoked_at: '2026-01-01' }]]) {
+    feed.agents = agents;
+    assert.deepEqual(await verifiedSignedOrders(threadId), [], 'JWKS cannot stand in for the provider registration');
+  }
+  feed.agents = [agent];
+  feed.keys = [provider.jwk];
+  assert.deepEqual(await verifiedSignedOrders(threadId), [], 'Human identity key must be in JWKS');
+});
+
+test('Reading Partner and the unsigned Report show the verified order while the signed report stays frozen', async (t) => {
+  const { doc, feed, draft, threadId, identity, approval } = await signedOrderFixture(t);
+  const { viewer } = makeViewer();
+  const ui = mount(CockpitSidebar, { viewer }, doc);
+  const receipt = (tab) => byAttribute(byAttribute(ui.container, 'id', tab), 'data-testid', 'openpacs-order-signed');
+  const assertOrder = (tab) => {
+    const list = receipt(tab);
+    assert.ok(list);
+    assert.equal(list.children.length, 1);
+    assert.equal(renderedText(list.children[0]), 'Order Signed ' + draft.body.display);
+  };
+  try {
+    await t.waitFor(() => assertOrder('cockpit-page-0'));
+    ui.click('Report');
+    await t.waitFor(() => assertOrder('cockpit-page-1'));
+    assert.equal(reportState(viewer).communication, '');
+    const sentence = formatCommunicationReceipt({
+      cat: 2, name: 'Dr. Rostova', credential: 'MD', role: 'ordering_provider',
+      time: '01:45:00 UTC', date: '2026-12-01', ack_id: randomUUID(),
+    });
+    viewer.report.communication = sentence;
+    feed.messages.push(identity.signed({
+      type: 'status', message_id: randomUUID(), thread_id: threadId, sender: approval.sender,
+      authn: approval.authn, body: { code: 'report_signed' },
+    }));
+    ui.click('Assistant');
+    ui.click('Report');
+    await t.waitFor(() => assert.equal(reportState(viewer).signed, true));
+    assert.equal(receipt('cockpit-page-1'), undefined);
+    assert.equal(viewer.report.communication, sentence);
+    assert.ok(ui.paragraphs().includes(sentence));
   } finally {
     ui.unmount();
   }

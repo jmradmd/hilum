@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { isEmbeddedHost, stageOrigin, type ReadingSessions } from './readingSessions';
+import type { ReadingSessions } from './readingSessions';
 
 const sidebar = '[data-testid="openpacs-sidebar"]';
 const header = '[data-cy="side-panel-header-right"]';
@@ -51,15 +51,9 @@ export function revealDock(onFocus?: () => void) {
   return () => cancelAnimationFrame(frame);
 }
 
-/** Inside the /stage iframe, where the launcher opens Stage's group chat instead of the dock. */
-function inStage() {
-  return typeof window !== 'undefined' && window.parent !== window && isEmbeddedHost();
-}
-
 export function PartnerLauncher({ sessions }: { sessions: ReadingSessions }) {
   const index = useSyncExternalStore(sessions.subscribe, sessions.snapshot);
   const [open, setOpen] = useState(dockOpen);
-  const [embedded] = useState(inStage);
   const pending = useRef<() => void>();
   const unread = index.reduce((count, item) => count + item.unread, 0);
   const urgent = index.some((item) => item.urgentUnread);
@@ -86,19 +80,14 @@ export function PartnerLauncher({ sessions }: { sessions: ReadingSessions }) {
     };
   }, [sessions]);
 
-  function toggle() {
+  /**
+   * Standalone and inside /stage alike, the launcher opens this viewer's own dock, selects the
+   * Assistant tab and focuses its composer. It never collapses the dock or hands off to the host.
+   */
+  function openPartner() {
     pending.current?.();
-    if (embedded) {
-      // Stage owns the group chat; it checks this frame's origin and source before toggling.
-      sessions.clearUnread();
-      window.parent.postMessage({ type: 'hilum:toggle-wire' }, stageOrigin());
-      return;
-    }
-    if (!dockOpen() || (unread && document.activeElement?.id !== 'openpacs-input')) {
-      pending.current = revealDock(() => sessions.clearUnread());
-    } else {
-      document.querySelector<HTMLElement>(header)?.click();
-    }
+    sessions.clearUnread();
+    pending.current = revealDock(() => sessions.clearUnread());
   }
   return (
     <button
@@ -108,7 +97,7 @@ export function PartnerLauncher({ sessions }: { sessions: ReadingSessions }) {
       aria-description={
         unread ? (urgent ? 'Urgent activity, ' : '') + unread + ' unread' : undefined
       }
-      aria-expanded={embedded ? undefined : open}
+      aria-expanded={open}
       className={
         'partner-launcher' +
         (open ? ' is-open' : '') +
@@ -118,7 +107,7 @@ export function PartnerLauncher({ sessions }: { sessions: ReadingSessions }) {
       onMouseDown={(event) => {
         if (document.activeElement?.id === 'openpacs-input') event.preventDefault();
       }}
-      onClick={toggle}
+      onClick={openPartner}
     >
       <svg width="20" height="20" viewBox="0 0 96 96" aria-hidden="true">
         <path

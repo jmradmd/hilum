@@ -58,6 +58,11 @@ export async function verifyDetached(obj: any, jwk: any) {
 }
 const accountableCredentials = ['MD', 'DO', 'PA', 'NP'];
 
+async function directoryAgents(signal?: AbortSignal): Promise<any[]> {
+  const directory = await api('/v1/directory/agents', undefined, signal);
+  return Array.isArray(directory?.agents) ? directory.agents : [];
+}
+
 /**
  * Selects the identity signing key id from the active JWKS registry.
  * Uses the configured `identityKeyId` when pinned; otherwise excludes registered agent kids
@@ -66,25 +71,21 @@ const accountableCredentials = ['MD', 'DO', 'PA', 'NP'];
  */
 async function resolveIdentityKeyId(
   registry: any[],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  agents?: any[]
 ): Promise<string | undefined> {
   const pinned = window.config?.openpacs?.identityKeyId;
   if (pinned) return pinned;
-  let agentKids = new Set<string>();
-  try {
-    const dir = await api('/v1/directory/agents', undefined, signal);
-    const agents = Array.isArray(dir?.agents) ? dir.agents : [];
-    agentKids = new Set(
-      agents
-        .map((a: any) => a?.kid)
-        .filter((kid: unknown): kid is string => typeof kid === 'string' && kid.length > 0)
-    );
-  } catch (err) {
-    if (!(err instanceof HttpError && [404, 405].includes(err.status))) throw err;
-    agentKids = new Set<string>();
+  if (!agents) {
+    try {
+      agents = await directoryAgents(signal);
+    } catch (err) {
+      if (!(err instanceof HttpError && [404, 405].includes(err.status))) throw err;
+      agents = [];
+    }
   }
-  const nonAgent = registry.filter((k) => !agentKids.has(k.kid));
-  return nonAgent[0]?.kid;
+  const agentKids = new Set(agents.map((a) => a?.kid));
+  return registry.find((k) => !agentKids.has(k.kid))?.kid;
 }
 
 export async function communicationDetail(
@@ -417,4 +418,104 @@ export async function verifiedReportSigned(threadId: string, signal?: AbortSigna
     )
       return true;
   return false;
+}
+
+export type SignedOrder = { orderKey: string; display: string; approvalId: string };
+const SUBJECT_HASH = /^[0-9a-f]{64}$/;
+/**
+ * Orders signed on the thread, read only from verified signed envelopes. An order counts as
+ * signed iff an identity-key-signed human clinician `approval` (`order_draft`, `approved`)
+ * names an `order_draft` signed by its provider's registered directory key, and both the
+ * `order_key` and SHA-256 of the JCS draft body match the approval. Any envelope that does not verify is ignored.
+ */
+export async function verifiedSignedOrders(
+  threadId: string,
+  signal?: AbortSignal
+): Promise<SignedOrder[]> {
+  if (!threadId) return [];
+  const path = '/v1/threads/' + encodeURIComponent(threadId);
+  const [backlog, keys] = await Promise.all([
+    api(path + '/messages', undefined, signal),
+    api('/v1/jwks', undefined, signal),
+  ]);
+  const rows = Array.isArray(backlog) ? backlog : (backlog?.messages ?? []);
+  const messages = rows.map((row) => row?.envelope ?? row).filter((m) => m?.thread_id === threadId);
+  const approvals = messages.filter(
+    (m) =>
+      m.type === 'approval' &&
+      m.body?.gate_type === 'order_draft' &&
+      m.body.decision === 'approved' &&
+      typeof m.body.target_id === 'string' &&
+      SUBJECT_HASH.test(String(m.body.subject_hash ?? '')) &&
+      m.sender?.actor_type === 'human' &&
+      m.authn &&
+      clinicianRoles.includes(m.sender.role)
+  );
+  if (!approvals.length) return [];
+  const registry = (Array.isArray(keys?.keys) ? keys.keys : []).filter(
+    (k) => k && !k.revoked_at && !k.d
+  );
+  const agents = await directoryAgents(signal);
+  const identityKeyId = await resolveIdentityKeyId(registry, signal, agents);
+  const identity = registry.filter((k) => k.kid === identityKeyId);
+  const providerKeys = (draft: any) => {
+    const sender = draft.sender;
+    const kid = draft.signature?.kid;
+    if (!kid || kid === identityKeyId || sender?.actor_type !== 'agent' ||
+        !clinicianRoles.includes(sender.role) || !sender.participant_id)
+      return [];
+    return agents
+      .filter((a) =>
+        a?.actor_type === 'agent' &&
+        a.role === sender.role &&
+        a.participant_id === sender.participant_id &&
+        a.kid === kid &&
+        a.public_jwk?.kid === kid &&
+        !a.revoked_at &&
+        !a.public_jwk.revoked_at
+      )
+      .map((a) => a.public_jwk);
+  };
+  const verified = async (m: any, eligible: any[]) => {
+    if (typeof m.message_id !== 'string' || !m.message_id || eligible.length !== 1) return false;
+    try {
+      return await verifyDetached(m, eligible[0]);
+    } catch {
+      // DETERMINISTIC_FALLBACK: an envelope that cannot be canonicalized or verified is unsigned.
+      return false;
+    }
+  };
+  const hashOf = async (body: unknown) => {
+    try {
+      // subject_hash = hex SHA-256 over the JCS form of the draft body.
+      const digest = await crypto.subtle.digest('SHA-256', enc.encode(canonical(body)));
+      return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    } catch {
+      // DETERMINISTIC_FALLBACK: a draft body outside JCS never matches an approval hash.
+      return '';
+    }
+  };
+  const signed = new Map<string, SignedOrder>();
+  for (const approval of approvals) {
+    const orderKey: string = approval.body.target_id;
+    if (signed.has(orderKey) || !(await verified(approval, identity))) continue;
+    for (const draft of messages) {
+      if (
+        draft.type !== 'order_draft' ||
+        draft.body?.order_key !== orderKey ||
+        typeof draft.body.display !== 'string' ||
+        !draft.body.display.trim() ||
+        (await hashOf(draft.body)) !== approval.body.subject_hash ||
+        !(await verified(draft, providerKeys(draft)))
+      )
+        continue;
+      signed.set(orderKey, {
+        orderKey,
+        display: draft.body.display.trim(),
+        approvalId: approval.message_id,
+      });
+      break;
+    }
+  }
+  return [...signed.values()];
 }

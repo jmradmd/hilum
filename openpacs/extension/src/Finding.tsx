@@ -256,18 +256,12 @@ export function FindingDispatchConfirm({
 }) {
   const config = cases[accession];
   const [text, setText] = useState(proposal.text),
-    [notify, setNotify] = useState(proposal.notifyPatient),
     [attemptKey, setAttemptKey] = useState('');
-  // A patient party can join only a thread this card creates.
+  // A patient party can join only a thread this card creates, and only on a case with a
+  // check-in date of birth (Case A). Inpatient, incidental and cancer cases never enroll.
   const canEnroll = Boolean(config?.dob) && !thread;
-  const enroll = notify && canEnroll;
+  const enroll = Boolean(proposal.notifyPatient) && canEnroll;
   const category = proposal.category;
-  const action =
-    (thread
-      ? 'Post Cat ' + category + ' finding to the open thread and notify '
-      : 'Create Cat ' + category + ' clinical coordination thread and notify ') +
-    ORDERING_PROVIDER_NAME +
-    (enroll ? ' + send patient symptom check-in' : '');
   const locked = Boolean(attemptKey);
 
   async function confirm() {
@@ -321,9 +315,9 @@ export function FindingDispatchConfirm({
     <section
       className="dispatch-confirm"
       data-testid="finding-dispatch-confirm"
-      aria-label="Confirm finding notification"
+      aria-label="Confirm Finding Notification"
     >
-      <h3>Confirm finding notification</h3>
+      <h3>Confirm Finding Notification</h3>
       <dl>
         <dt>Finding</dt>
         <dd>
@@ -337,26 +331,15 @@ export function FindingDispatchConfirm({
         </dd>
         <dt>Patient</dt>
         <dd>
-          {(config?.name ?? 'Unknown patient') + ' · ' + accession}
+          {config
+            ? [config.name, 'MRN ' + config.mrn, 'DOB ' + config.displayDob].join(' · ')
+            : 'Unknown patient'}
         </dd>
-        <dt>Recipient(s)</dt>
-        <dd>{enroll ? 'Ordering Provider + Patient Check-In' : 'Ordering Provider'}</dd>
-        <dt>Exact action</dt>
-        <dd>{action}</dd>
       </dl>
-      {canEnroll && (
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={notify}
-            disabled={locked}
-            onChange={(e) => setNotify(e.target.checked)}
-          />
-          Include Patient Check-In
-        </label>
-      )}
-      {proposal.notifyPatient && !canEnroll && (
-        <small>Patient check-in is not available for this case.</small>
+      {enroll && (
+        <p className="dispatch-checkin" role="status">
+          Patient Check-In: Included automatically
+        </p>
       )}
       <div className="actions">
         <button

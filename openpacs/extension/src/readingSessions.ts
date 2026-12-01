@@ -307,8 +307,15 @@ export type CaseConfig = {
   category: 1 | 2 | 3;
   summary: string;
   letter: string;
-  /** Synthetic date of birth for patient check-in; omitted on clinical-only cases (B, C, D). */
+  /**
+   * Synthetic date of birth for patient check-in enrollment; omitted on clinical-only cases
+   * (B, C, D) so they can never enroll a patient. Never read it for display.
+   */
   dob?: string;
+  /** Display-only synthetic MRN from the case FHIR seed. */
+  mrn: string;
+  /** Display-only synthetic date of birth (MM/DD/YYYY) from the case FHIR seed. */
+  displayDob: string;
 };
 /** The ordering clinician every demo case notifies. */
 export const ORDERING_PROVIDER_NAME = 'Dr. Elena Rostova';
@@ -316,19 +323,23 @@ export const cases: Record<string, CaseConfig> = {
   'SYN-ACC-A001': {
     scenario: 'hero.dvt-pe',
     patient: 'SYN-MRN-000001',
-    name: 'Maribel Reyes',
+    name: 'Maribel Rivera',
     category: 2,
     summary: 'Acute right popliteal vein DVT',
     letter: 'a',
+    mrn: 'SYN-MRN-000001',
+    displayDob: '03/14/1958',
     dob: '1958-03-14',
   },
   'SYN-ACC-A002': {
     scenario: 'hero.dvt-pe',
     patient: 'SYN-MRN-000001',
-    name: 'Maribel Reyes',
+    name: 'Maribel Rivera',
     category: 1,
     summary: '',
     letter: 'a',
+    mrn: 'SYN-MRN-000001',
+    displayDob: '03/14/1958',
   },
   'SYN-ACC-B001': {
     scenario: 'critical.two-party',
@@ -337,6 +348,8 @@ export const cases: Record<string, CaseConfig> = {
     category: 1,
     summary: 'Acute bilateral central pulmonary embolism; RV risk stratification advised',
     letter: 'b',
+    mrn: 'SYN-MRN-000002',
+    displayDob: '03/24/1965',
   },
   'SYN-ACC-C001': {
     patient: 'SYN-MRN-000003',
@@ -345,6 +358,8 @@ export const cases: Record<string, CaseConfig> = {
     category: 3,
     summary: 'Indeterminate right adrenal nodule requiring follow-up',
     letter: 'c',
+    mrn: 'SYN-MRN-000003',
+    displayDob: '11/02/1972',
   },
   'SYN-ACC-D002': {
     patient: 'SYN-MRN-000004',
@@ -353,6 +368,8 @@ export const cases: Record<string, CaseConfig> = {
     category: 2,
     summary: 'Arterial-phase hyperenhancing hepatic observation on multiphasic liver MRI',
     letter: 'd',
+    mrn: 'SYN-MRN-000004',
+    displayDob: '05/16/1963',
   },
 };
 

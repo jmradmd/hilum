@@ -564,6 +564,23 @@
 [data-theme='pacs'] .dispatch-confirm textarea {
   padding: 4px 6px;
 }
+[data-theme='pacs'] .dispatch-checkin {
+  margin: 0 0 6px;
+  font-size: 12px;
+}
+/* Verified signed-order receipts. */
+[data-theme='pacs'] .order-signed {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+}
+[data-theme='pacs'] .order-signed li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  margin: 2px 0;
+}
 [data-theme='pacs'] label.check {
   display: flex;
   align-items: center;
