@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import type { Message } from "./api";
 import { readable } from "./evidence";
 import {
-  consultRadiology,
   detailsOf,
   draftOnly,
   isConsultOption,
@@ -40,14 +39,9 @@ export function asPolicyPreset(value: unknown): PolicyPreset | undefined {
   return v === "ACR" || v === "NY" || v === "TX" ? v : undefined;
 }
 
-// Defaults are the synthetic Case D chart values (Leonard, SYN-MRN-000004, oncology line 555-0198).
-const CALLBACK_DEFAULTS = {
-  ordering_md: "Dr. Elena Rostova, MD",
-  callback_phone: "555-0198",
-  patient_name: "Leonard",
-  patient_mrn: "SYN-MRN-000004",
-  callback_window: "1:00-3:00 PM CT",
-};
+// Missing chart fields stay visibly missing; the card never fills in identity.
+const NOT_PROVIDED = "Not provided";
+const SIGN_RECOMMENDED_ORDER = "provider_sign_recommended_order";
 
 const RESERVED_DETAIL = /^(prompt_kind|option_[abc]|order_key_[abc]|recommended|policy_preset|fov_roadmap_note|orderset)$/;
 
@@ -70,15 +64,12 @@ export interface ChooseArgs {
   orderset?: string;
 }
 
-// One click records the human answer verbatim. A consult option asks the ordering agent to reach
-// Radiology; a protocol option with an order key prepares only that order. Signing stays separate.
+// One click records the human answer verbatim. The ordering agent starts the Radiology consult from
+// that signed answer; a protocol option with an order key prepares only that order. Signing stays separate.
 export async function chooseOption({ threadId, proposal, option, answerToken, providerToken, orderset }: ChooseArgs) {
   await postAnswer(answerToken, threadId, proposal, option.label);
+  if (isConsultOption(option.label)) return "Answer recorded. Radiology consult requested.";
   try {
-    if (isConsultOption(option.label)) {
-      await consultRadiology(providerToken, threadId, proposal);
-      return "Answer recorded. Radiology consult requested.";
-    }
     const set = text(detailsOf(proposal), "orderset") || orderset;
     if (option.orderKey && set) {
       await draftOnly(providerToken, threadId, set, option.orderKey);
@@ -88,6 +79,67 @@ export async function chooseOption({ threadId, proposal, option, answerToken, pr
     throw new Error("Answer recorded, but the follow-up request failed: " + (e instanceof Error ? e.message : "unavailable"));
   }
   return "Answer recorded.";
+}
+
+// The provider agent's sign card is bound to one order: the signature is the gate action itself.
+export function signOrderKey(proposal: Message) {
+  const details = detailsOf(proposal);
+  if (text(details, "prompt_kind") !== SIGN_RECOMMENDED_ORDER) return undefined;
+  return text(details, "order_key_a") || text(details, "recommended_order_key") || undefined;
+}
+
+export interface SignFollowState {
+  draft?: Message;
+  gate?: unknown;
+  signed?: unknown;
+}
+
+// Gate-bound order follow-up shared by the coordination feed and the clinician case mirror.
+export function SignOrderFollow({
+  orderKey,
+  state,
+  ackReady,
+  eligible,
+  busy,
+  onSign,
+  onPrepare,
+}: {
+  orderKey: string;
+  state: SignFollowState;
+  ackReady: boolean;
+  eligible: boolean;
+  busy: boolean;
+  onSign: () => void;
+  onPrepare?: () => void;
+}) {
+  if (!state.draft)
+    return (
+      <div className="option-follow">
+        <span className="muted">Awaiting the versioned order proposal.</span>
+        {onPrepare && (
+          <button type="button" className="wire-pill" disabled={busy} onClick={onPrepare}>
+            Prepare order proposal
+          </button>
+        )}
+      </div>
+    );
+  const display = state.draft.body.display;
+  const orderName = display ? readable(display) : humanKey(orderKey);
+  if (state.signed && !state.gate) return <p className="option-follow success">Signed order · {orderName}</p>;
+  return (
+    <div className="option-follow">
+      <span>{orderName}</span>
+      {!ackReady && <span className="muted">Acknowledge receipt in the clinician view first.</span>}
+      <button
+        type="button"
+        className="option-sign"
+        disabled={busy || !ackReady || !state.gate || !eligible}
+        onClick={onSign}
+      >
+        Sign order
+      </button>
+    </div>
+  );
 }
 
 export function cardTitle(proposal: Message) {
@@ -126,6 +178,8 @@ export function OptionCard({
   const summary = proposal.body.summary ? readable(proposal.body.summary) : "";
   const activePolicy = policy ?? asPolicyPreset(details.policy_preset) ?? "ACR";
   const chosen = answer?.body.text;
+  // A sign card shows the gate-bound signature directly; an answer button would sign nothing.
+  const signInPlace = kind === SIGN_RECOMMENDED_ORDER && Boolean(followUp);
   return (
     <article
       className={"option-card" + (kind ? " kind-" + kind.replace(/[^a-z0-9_-]/gi, "") : "") + (held ? " is-held" : "")}
@@ -140,22 +194,22 @@ export function OptionCard({
         <dl className="callback-card" data-testid="callback-reminder-card">
           <div>
             <dt>Ordering MD</dt>
-            <dd>{text(details, "ordering_md", CALLBACK_DEFAULTS.ordering_md)}</dd>
+            <dd>{text(details, "ordering_md", NOT_PROVIDED)}</dd>
           </div>
           <div>
             <dt>Direct line</dt>
-            <dd className="nowrap">{text(details, "callback_phone", CALLBACK_DEFAULTS.callback_phone)}</dd>
+            <dd className="nowrap">{text(details, "callback_phone", NOT_PROVIDED)}</dd>
           </div>
           <div>
             <dt>Patient</dt>
             <dd>
-              {text(details, "patient_name", CALLBACK_DEFAULTS.patient_name)} ·{" "}
-              <span className="nowrap">{text(details, "patient_mrn", CALLBACK_DEFAULTS.patient_mrn)}</span>
+              {text(details, "patient_name", NOT_PROVIDED)} ·{" "}
+              <span className="nowrap">{text(details, "patient_mrn", NOT_PROVIDED)}</span>
             </dd>
           </div>
           <div>
             <dt>Callback window</dt>
-            <dd className="nowrap">{text(details, "callback_window", CALLBACK_DEFAULTS.callback_window)}</dd>
+            <dd className="nowrap">{text(details, "callback_window", NOT_PROVIDED)}</dd>
           </div>
         </dl>
       ) : null}
@@ -198,7 +252,7 @@ export function OptionCard({
           </div>
         </div>
       )}
-      {chosen ? (
+      {signInPlace ? null : chosen ? (
         <p className="option-card-answered" role="status">
           Chosen · {readable(chosen)}
         </p>

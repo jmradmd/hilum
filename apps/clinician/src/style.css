@@ -1481,6 +1481,13 @@ p code {
   }
 }
 
+/* Drawer-mode stages from 1101px to 1519px: slimmer phones keep the PACS iframe at 660px or wider. */
+@media (min-width: 1101px) and (max-width: 1519px) {
+  .layout-full .stage-phone-col {
+    flex-basis: clamp(236px, 20vw, 380px);
+  }
+}
+
 .layout-pacs-only .stage-workstation {
   flex: 1 1 100%;
 }
@@ -1982,6 +1989,12 @@ p code {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.wire-breakthrough.is-resolved {
+  border: 1px solid #CBD5E1;
+  background-color: #FFFFFF;
+  color: #334155;
 }
 
 .wire-reveal {
@@ -2496,6 +2509,12 @@ p code {
   font-size: 13px;
   font-weight: 600;
   line-height: 1.45;
+}
+
+.stage-patient-idle-body p.stage-patient-idle-note {
+  font-size: 12px;
+  font-weight: 500;
+  color: #475569;
 }
 
 .stage-patient-idle-dot {

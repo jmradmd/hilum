@@ -1,6 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentWire, type ReadingMode, type WireStats } from "./AgentWire";
-import { api, config, createHero, heroAccession, isHero, list, part, personas, reason, type Persona, type Thread } from "./api";
+import {
+  api,
+  config,
+  createHero,
+  heroAccession,
+  isHero,
+  list,
+  part,
+  personas,
+  providerPath,
+  reason,
+  RequestFailure,
+  type Persona,
+  type Thread,
+} from "./api";
 import { POLICY_PRESETS, type PolicyPreset } from "./OptionCards";
 import { PhoneStatusBar } from "./StatusBar";
 import { TimeWarpBar } from "./TimeWarpBar";
@@ -181,6 +195,7 @@ export function StageView() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [policy, setPolicy] = useState<PolicyPreset>("ACR");
   const [variant, setVariant] = useState<ScenarioVariant>();
+  const [demoMode, setDemoMode] = useState(config.DEMO_MODE);
   const tokens = useRef(new Map<Side, Promise<string>>());
 
   // Pane layout state. Visibility and solo are CSS-only: iframes never unmount or reload.
@@ -296,8 +311,10 @@ export function StageView() {
   const pacsVisible = effective.pacs;
   const stats = wireStats && wireStats.threadId === activeThread ? wireStats : undefined;
   const wireDisplay: "inline" | "drawer" = wide && docked && solo === null ? "inline" : "drawer";
-  // Clinical-only cases keep the patient portal idle until a person approves outreach or disclosure.
-  const patientLive = activeCase === "a" || Boolean(stats?.patientLive);
+  // Clinical-only cases keep the patient portal idle until a patient is enrolled on the thread and a
+  // person approves outreach or disclosure. An approved disclosure without a patient stays a note.
+  const patientLive = activeCase === "a" || Boolean(stats?.patientEnrolled && stats.patientLive);
+  const disclosureWaiting = activeCase !== "a" && Boolean(stats?.patientLive && !stats.patientEnrolled);
   useEffect(() => {
     if (!pacsVisible) return;
     const timers = RESIZE_PULSE_MS.map((ms) =>
@@ -374,11 +391,17 @@ export function StageView() {
     });
   }, []);
 
-  // A Cat 1 or safety-net breakthrough opens the drawer even while reading.
+  // A Cat 1 or safety-net breakthrough opens the drawer even while reading, but only one that arrives
+  // after the first snapshot of the thread. History on load never covers the phones.
   const breakthroughId = stats?.breakthroughId;
+  const statsThread = stats?.threadId;
+  const baseline = useRef<{ thread: string; id?: string }>();
   useEffect(() => {
-    if (breakthroughId) setDrawerOpen(true);
-  }, [breakthroughId]);
+    if (!statsThread) return;
+    const prev = baseline.current;
+    baseline.current = { thread: statsThread, id: breakthroughId };
+    if (prev?.thread === statsThread && breakthroughId && prev.id !== breakthroughId) setDrawerOpen(true);
+  }, [statsThread, breakthroughId]);
 
   async function chooseVariant(next: ScenarioVariant) {
     if (!activeThread) {
@@ -388,7 +411,34 @@ export function StageView() {
     setVariant(next);
     pacsFrameRef.current?.contentWindow?.postMessage({ type: "hilum:scenario-variant", variant: next }, viewerOrigin);
     try {
-      setStatus(await setScenarioVariant(await ensureToken(), activeThread, next));
+      setStatus(await setScenarioVariant(await ensureToken(), activeThread, CASE_BY_ID[activeCase].accession, next, policy));
+    } catch (e) {
+      setStatus(reason(e), true);
+    }
+  }
+
+  // Case C and Case D forward the institutional preset to the radiologist agent. On Case C an
+  // approved order also re-runs scheduling under the new preset; before approval that is a 409.
+  async function choosePolicy(next: PolicyPreset) {
+    setPolicy(next);
+    if (!activeThread || (activeCase !== "c" && activeCase !== "d")) return;
+    try {
+      const auth = await ensureToken();
+      const note = await setScenarioVariant(
+        auth,
+        activeThread,
+        CASE_BY_ID[activeCase].accession,
+        activeCase === "d" ? variant : null,
+        next,
+      );
+      if (activeCase === "c") {
+        try {
+          await api(providerPath(activeThread) + "/request-scheduling", auth, { policy_preset: next });
+        } catch (e) {
+          if (!(e instanceof RequestFailure && e.status === 409)) throw e;
+        }
+      }
+      setStatus(note);
     } catch (e) {
       setStatus(reason(e), true);
     }
@@ -396,6 +446,12 @@ export function StageView() {
 
   useEffect(() => {
     const ctl = new AbortController();
+    void api<{ mode?: string; demo_mode?: string }>("/v1/demo/mode", "", undefined, ctl.signal).then(
+      (res) => {
+        if (!ctl.signal.aborted) setDemoMode(res.demo_mode ?? res.mode ?? config.DEMO_MODE);
+      },
+      () => undefined,
+    );
     void (async () => {
       try {
         const res = await api<{ llm_chaos_offline?: boolean; offline?: boolean }>(
@@ -442,10 +498,9 @@ export function StageView() {
     if (busy) return;
     const spec = CASE_BY_ID[caseId];
     // Switching studies is a natural pause, so held coordination choices surface now.
-    if (caseId !== activeCase) {
-      setMode("between");
-      setVariant(undefined);
-    }
+    if (caseId !== activeCase) setMode("between");
+    // A new case or a reset thread starts without a scenario variant.
+    if (caseId !== activeCase || forceReset) setVariant(undefined);
     setActiveCase(caseId);
     setBusy(true);
     setStatus("");
@@ -689,7 +744,7 @@ export function StageView() {
                 className={"stage-sub-pill" + (policy === p.id ? " is-active" : "")}
                 aria-pressed={policy === p.id}
                 title={p.note}
-                onClick={() => setPolicy(p.id)}
+                onClick={() => void choosePolicy(p.id)}
               >
                 {p.label}
               </button>
@@ -736,9 +791,10 @@ export function StageView() {
             setDrawerOpen(false);
           }}
           policy={policy}
-          onPolicy={setPolicy}
+          onPolicy={(p) => void choosePolicy(p)}
           onStats={onWireStats}
           onStatus={setStatus}
+          demoMode={demoMode}
         />
         <section
           className={paneClass("clinician", "stage-phone-col")}
@@ -785,6 +841,11 @@ export function StageView() {
                 <div className="stage-patient-idle-body">
                   <span className="stage-patient-idle-dot" aria-hidden="true" />
                   <p>Patient Portal Idle -- Clinical team coordinating first</p>
+                  {disclosureWaiting && (
+                    <p className="stage-patient-idle-note" role="status">
+                      Summary approved by the care team. No patient is enrolled on this case yet.
+                    </p>
+                  )}
                 </div>
               </div>
             )}

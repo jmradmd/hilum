@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { EMS_SUMMARY_CARD, SN_EMERGENCY_NOW } from "../../shared";
 import { humanize, reason, RequestFailure, type Message } from "./api";
 import { eligibleProposal, guidelineOrderset, signOrder } from "./approvals";
 import { readable } from "./evidence";
 import { orderState } from "./OrderCard";
-import { chooseOption, OptionCard, type PolicyPreset } from "./OptionCards";
+import { chooseOption, OptionCard, SignOrderFollow, signOrderKey, type PolicyPreset } from "./OptionCards";
 import { receiptGate } from "./receiptGate";
 import { useFeed, useThreadSocket } from "./sync";
 import {
@@ -39,6 +40,7 @@ export interface WireStats {
   held: number;
   unread: number;
   patientLive: boolean;
+  patientEnrolled: boolean;
   breakthroughId?: string;
 }
 
@@ -59,6 +61,7 @@ interface Props {
   onPolicy: (preset: PolicyPreset) => void;
   onStats: (stats: WireStats) => void;
   onStatus: (text: string, error?: boolean) => void;
+  demoMode?: string;
 }
 
 const HUMAN_LABEL: Record<Side, string> = {
@@ -76,8 +79,12 @@ function senderLabel(m: Message) {
   return m.sender.actor_type === "agent" ? SIDE_LABEL[side] + " agent" : HUMAN_LABEL[side];
 }
 
+// Approved wording only: the care-team receipt and the patient's emergency screen title.
+const SAFETY_NET_TEXT = `Safety net · ${EMS_SUMMARY_CARD.field_templates.care_team_alert_receipt} · Patient shown: ${SN_EMERGENCY_NOW.title}`;
+
 function bodyText(m: Message): string {
   const b = m.body;
+  if (m.type === "safety_net") return SAFETY_NET_TEXT;
   if (m.type === "status") {
     const note = (b.note ?? b.summary)?.replace(/^milestone:\S+\s*--\s*/, "");
     return [humanize(b.code ?? "status", true), note].filter(Boolean).join(" · ");
@@ -152,6 +159,7 @@ function WireFeed({
   onPolicy,
   onStats,
   onStatus,
+  demoMode,
 }: Props) {
   const load = useCallback((signal: AbortSignal) => loadWire(threadId, token, signal), [threadId, token]);
   const feed = useFeed<WireSnapshot>(load, 3000);
@@ -174,6 +182,19 @@ function WireFeed({
   const pinned = open_.filter(bufferable);
   const held = mode === "reading" ? pinned.length : 0;
   const breakthrough = events.filter((m) => isBreakthrough(m) || (critical && m.type === "finding")).at(-1);
+  // Once a human acknowledges the breakthrough, or the thread ends, it stops interrupting.
+  const closed = thread?.state === "CLOSED" || thread?.state === "EXPIRED";
+  const acknowledged =
+    Boolean(breakthrough) &&
+    !thread?.open_gates.some((g) => g.target_id === breakthrough!.message_id) &&
+    events.some(
+      (m) =>
+        m.type === "status" &&
+        m.body.code === "acknowledged" &&
+        m.sender.actor_type === "human" &&
+        (m.body.target_message_id ?? m.in_reply_to) === breakthrough!.message_id,
+    );
+  const breakthroughActive = Boolean(breakthrough) && !closed && !acknowledged;
   const agentIds = events
     .filter((m) => m.sender.actor_type === "agent" && laneOf(m, byId) !== "clinician-patient")
     .map((m) => m.message_id);
@@ -182,8 +203,10 @@ function WireFeed({
   if (visible && seen.current) for (const id of agentIds) seen.current.add(id);
   const unread = seen.current ? agentIds.filter((id) => !seen.current!.has(id)).length : 0;
   const patientLive = patientEngaged(events);
+  const patientEnrolled = Boolean(thread?.participants?.some((p) => p.role === "patient"));
+  const activeBreakthroughId = breakthroughActive ? breakthrough?.message_id : undefined;
 
-  const statsKey = [agentIds.length, held, unread, patientLive, breakthrough?.message_id].join("|");
+  const statsKey = [agentIds.length, held, unread, patientLive, patientEnrolled, activeBreakthroughId].join("|");
   useEffect(() => {
     if (!snapshot) return;
     onStats({
@@ -192,7 +215,8 @@ function WireFeed({
       held,
       unread,
       patientLive,
-      breakthroughId: breakthrough?.message_id,
+      patientEnrolled,
+      breakthroughId: activeBreakthroughId,
     });
     // statsKey captures every reported value.
   }, [statsKey, threadId, snapshot !== undefined]);
@@ -230,57 +254,42 @@ function WireFeed({
     });
 
   function followUp(proposal: Message) {
-    const answer = answerTo(events, proposal);
-    const chosen = answer && optionsOf(proposal).find((o) => o.label === answer.body.text);
-    if (!thread || !chosen?.orderKey) return undefined;
-    const key = chosen.orderKey;
-    const state = orderState(key, events, events, thread.open_gates, snapshot?.orderHashes[key]);
-    const ackReady = !receiptGate(thread, events).pending;
+    if (!thread) return undefined;
+    // The sign card binds its order directly; other cards follow the human's chosen option.
+    let key = signOrderKey(proposal);
+    if (!key) {
+      const answer = answerTo(events, proposal);
+      key = answer && optionsOf(proposal).find((o) => o.label === answer.body.text)?.orderKey;
+    }
+    if (!key) return undefined;
+    const orderKey = key;
+    const state = orderState(orderKey, events, events, thread.open_gates, snapshot?.orderHashes[orderKey]);
     const orderset = guidelineOrderset(thread)?.orderset;
-    if (!state.draft)
-      return (
-        <div className="option-follow">
-          <span className="muted">Awaiting the versioned order proposal.</span>
-          {orderset && (
-            <button
-              type="button"
-              className="wire-pill"
-              disabled={Boolean(busy)}
-              onClick={() =>
-                void run("draft:" + key, async () => {
-                  await draftOnly(token, threadId, orderset, key);
+    return (
+      <SignOrderFollow
+        orderKey={orderKey}
+        state={state}
+        ackReady={!receiptGate(thread, events).pending}
+        eligible={Boolean(state.draft && eligibleProposal(state.draft.body, orderKey))}
+        busy={Boolean(busy)}
+        onPrepare={
+          orderset
+            ? () =>
+                void run("draft:" + orderKey, async () => {
+                  await draftOnly(token, threadId, orderset, orderKey);
                   return "Order proposal requested.";
                 })
-              }
-            >
-              Prepare order proposal
-            </button>
-          )}
-        </div>
-      );
-    const orderName = state.draft.body.display ? readable(state.draft.body.display) : humanize(key, true);
-    if (state.signed && !state.gate) return <p className="option-follow success">Signed order · {orderName}</p>;
-    const eligible = eligibleProposal(state.draft.body, key);
-    return (
-      <div className="option-follow">
-        <span>{orderName}</span>
-        {!ackReady && <span className="muted">Acknowledge receipt in the clinician view first.</span>}
-        <button
-          type="button"
-          className="option-sign"
-          disabled={Boolean(busy) || !ackReady || !state.gate || !eligible}
-          onClick={() =>
-            void run("sign:" + key, async () => {
-              const body = state.draft?.body;
-              if (!state.gate || !body || !eligibleProposal(body, key)) throw new Error("Versioned proposal unavailable.");
-              await signOrder(token, threadId, state.gate, body);
-              return "Order signed.";
-            })
-          }
-        >
-          Sign order
-        </button>
-      </div>
+            : undefined
+        }
+        onSign={() =>
+          void run("sign:" + orderKey, async () => {
+            const body = state.draft?.body;
+            if (!state.gate || !body || !eligibleProposal(body, orderKey)) throw new Error("Versioned proposal unavailable.");
+            await signOrder(token, threadId, state.gate, body);
+            return "Order signed.";
+          })
+        }
+      />
     );
   }
 
@@ -318,9 +327,15 @@ function WireFeed({
           </button>
         ))}
       </div>
-      {breakthrough && (
+      {breakthrough && breakthroughActive && (
         <div className="wire-breakthrough" role="alert">
           <strong>Critical · breaks through reading</strong>
+          <span>{readable(bodyText(breakthrough))}</span>
+        </div>
+      )}
+      {breakthrough && !breakthroughActive && (
+        <div className="wire-breakthrough is-resolved" role="status">
+          <strong>{closed ? "Critical · thread closed" : "Critical · acknowledged"}</strong>
           <span>{readable(bodyText(breakthrough))}</span>
         </div>
       )}
@@ -338,6 +353,7 @@ function WireFeed({
               onChoose={choose(p)}
               policy={policy}
               onPolicy={onPolicy}
+              followUp={followUp(p)}
             />
           ))}
         </div>
@@ -360,7 +376,7 @@ function WireFeed({
           const side = sideOf(m.sender.role) ?? "system";
           const to = targetOf(m, byId);
           const verified = snapshot?.verified[m.message_id];
-          const engine = engineLabel(engineOf(m, snapshot?.traces.get(m.message_id)));
+          const engine = engineLabel(engineOf(m, snapshot?.traces.get(m.message_id)), demoMode);
           const isCard = optionsOf(m).length > 0;
           const mine = m.sender.actor_type === "human";
           return (
