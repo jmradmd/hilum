@@ -184,11 +184,13 @@ async function selectStageCase(page, id, forceReset = true) {
     await pollUntil(async () => {
       const href = await page.getByRole('link', { name: 'Clinician', exact: true }).getAttribute('href');
       const phoneSrc = await page.locator(PHONE_IFRAME).getAttribute('src');
-      return href && href.includes(expectedTid) && phoneSrc && phoneSrc.includes(expectedTid);
+      const curPacsSrc = await page.locator(PACS_IFRAME).getAttribute('src');
+      return Boolean(href?.includes(expectedTid) && phoneSrc?.includes(expectedTid) && curPacsSrc?.includes(expectedTid));
     }, `Reset Case ${id} binding to ${expectedTid}`, 20_000, 60);
     await page.locator('.stage-status').getByText(`Case ${id.toUpperCase()} ready`, { exact: true }).waitFor({
       timeout: 20_000,
     });
+    await page.waitForTimeout(400);
   }
   const clinHref = await page.getByRole('link', { name: 'Clinician', exact: true }).getAttribute('href');
   const tid = new URL(clinHref).searchParams.get('thread_id');
@@ -468,7 +470,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     await submitPacs(page, caseD.sidebar, questionD);
     const cancelInsert = btn(caseD.sidebar.locator('.approval'), 'Cancel');
     if (await cancelInsert.isVisible()) await cancelInsert.click();
-    const reqDiscBtn = caseD.sidebar.locator('.proposed-actions').getByRole('button', { name: /patient summary|disclosure/i }).first();
+    const reqDiscBtn = caseD.sidebar.locator('.proposed-actions').getByRole('button', { name: /patient summary|continuity summary|approval.*summary|summary.*approval|disclosure/i }).first();
     await reqDiscBtn.waitFor({ state: 'visible', timeout: 15_000 });
     await reqDiscBtn.click();
     const discGate = caseD.wire.getByTestId('disclosure-gate');
@@ -482,6 +484,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
 
     await page.getByRole('button', { name: /^3B:/ }).click();
     await page.locator('.stage-status').getByText(/Scenario 3B set/i).waitFor({ timeout: 10_000 });
+    caseD.tid = new URL(await page.getByRole('link', { name: 'Clinician', exact: true }).getAttribute('href')).searchParams.get('thread_id');
     await submitPacs(page, caseD.sidebar, questionD);
     const holdAction = caseD.sidebar.locator('.proposed-actions').getByRole('button', { name: /(?:hold|keep).*draft/i }).first();
     await holdAction.waitFor({ state: 'visible', timeout: 15_000 });

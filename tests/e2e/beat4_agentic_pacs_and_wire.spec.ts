@@ -400,8 +400,8 @@ test('incidental follow-up buffers the radiology decision and signs only the sel
   await expect.poll(async () => (await json<{ state: string }>(
     await page.request.get(`${env.relayUrl}/v1/threads/${tid}`, { headers: bearer(token) }))).state).toBe('CLOSED');
   const policyGroup = page.getByRole('group', { name: 'Follow-up policy preset' });
-  await expect(button(policyGroup, 'NY Preset')).toBeDisabled({ timeout: 10_000 });
-  await expect(button(policyGroup, 'TX Preset')).toBeDisabled({ timeout: 10_000 });
+  await expect(button(policyGroup, 'Dual-Notice Safety-Net (Illustrative)')).toBeDisabled({ timeout: 10_000 });
+  await expect(button(policyGroup, 'Referrer-Led Follow-Up (Illustrative)')).toBeDisabled({ timeout: 10_000 });
   const closedSched = await page.request.post(`${env.provAgentUrl}/pr/v1/threads/${tid}/request-scheduling`, {
     headers: bearer(token), data: { policy_preset: 'NY' },
   });
@@ -417,6 +417,7 @@ test('outside oncology history is isolated to 3A; disclosure gate, first-contact
     await page.request.get(`${env.relayUrl}/v1/threads/${tid}`, { headers: bearer(token) }));
   expect(threadD.category).toBe(2);
 
+  let activeTid = tid;
   const question = 'Does this patient have any history of cancer or outside oncology reports?';
   const outside = ['DiagnosticReport/syn-dr-d-outside-onc', 'DocumentReference/syn-doc-d-outside-onc'];
   async function askVariant(variant: '3A' | '3B') {
@@ -427,9 +428,13 @@ test('outside oncology history is isolated to 3A; disclosure gate, first-contact
     const [rad, provider] = responses;
     expect(rad.status()).toBe(200);
     expect(provider.status()).toBe(200);
-    expect(rad.request().postDataJSON()).toEqual({ thread_id: tid, accession: accession.d, variant, policy_preset: 'ACR' });
-    expect(provider.request().postDataJSON()).toEqual({ thread_id: tid, scenario_variant: variant });
-    return readTurn(page, sidebar, question, { accession: accession.d, thread_id: tid, scenario_variant: variant });
+    const radJson = rad.request().postDataJSON() as { thread_id: string; accession: string; variant: string; policy_preset: string };
+    if (variant === '3A') expect(radJson.thread_id).toBe(tid);
+    else expect(radJson.thread_id).not.toBe(tid);
+    activeTid = radJson.thread_id;
+    expect(radJson).toEqual({ thread_id: activeTid, accession: accession.d, variant, policy_preset: 'ACR' });
+    expect(provider.request().postDataJSON()).toEqual({ thread_id: activeTid, scenario_variant: variant });
+    return readTurn(page, sidebar, question, { accession: accession.d, thread_id: activeTid, scenario_variant: variant });
   }
   const known = verified(await askVariant('3A'));
   expect(known.cited_refs).toEqual(expect.arrayContaining(outside));
@@ -535,13 +540,74 @@ test('outside oncology history is isolated to 3A; disclosure gate, first-contact
     button(page.getByTestId('time-warp-bar'), 'Callback 1-3 PM').click(),
   ]);
   expect(warp.status()).toBe(200);
-  expect(warp.request().postDataJSON()).toMatchObject({ thread_id: tid, milestone: '+3h', outcome_hint: 'callback_window' });
+  expect(warp.request().postDataJSON()).toMatchObject({ thread_id: activeTid, milestone: '+3h', outcome_hint: 'callback_window' });
   const callback = wire.getByTestId('callback-reminder-card');
   for (const fact of ['555-0198', 'Leonard', 'SYN-MRN-000004', '1:00-3:00 PM']) await expect(callback).toContainText(fact, live);
   await idlePatient(page);
 
   // B6: fresh Cat 2 Beat 3 thread emits zero PT3M timer_fired escalation events during the beat.
-  const finalMessages = await getMessages(page.request, token, tid);
+  const finalMessages = await getMessages(page.request, token, activeTid);
   expect(finalMessages.filter(m => m.type === 'status' &&
     (m.body.code === 'timer_fired' || m.body.code === 'escalated'))).toEqual([]);
+});
+
+test('all four interactive agentic chat inputs sit front-and-center above the fold at 1600x960 and 1440x900', async ({ page }) => {
+  for (const vp of [{ width: 1600, height: 960 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(vp);
+    await page.goto(`${env.clinicianUrl}/stage`);
+    if (vp.width === 1600) {
+      await button(page, 'Reset').click();
+      await expect(page.locator('.stage-status')).toContainText('Case A ready', { timeout: 25_000 });
+    }
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+    const expectInViewport = async (loc: Locator, label: string, maxBottom = vp.height) => {
+      await expect(loc, `${label} visible at ${vp.width}x${vp.height}`).toBeVisible({ timeout: 20_000 });
+      const box = await loc.boundingBox();
+      expect(box, `${label} boundingBox at ${vp.width}x${vp.height}`).not.toBeNull();
+      expect(box!.y, `${label} y >= 0 at ${vp.width}x${vp.height}`).toBeGreaterThanOrEqual(0);
+      expect(box!.y + box!.height, `${label} bottom <= ${maxBottom} at ${vp.width}x${vp.height}`).toBeLessThanOrEqual(maxBottom);
+      return box!;
+    };
+
+    // 1. OpenPACS cockpit (#openpacs-input + Send near top of right sidebar, scrollTop === 0)
+    const pacsFrame = page.frameLocator(pacs);
+    const sidebar = pacsFrame.getByTestId('openpacs-sidebar');
+    await expect(sidebar).toContainText('Hilum Reading Partner', { timeout: 20_000 });
+    expect(await sidebar.evaluate((el) => el.scrollTop)).toBe(0);
+    const pacsInputBox = await expectInViewport(sidebar.locator('#openpacs-input'), 'OpenPACS #openpacs-input', 420);
+    expect(pacsInputBox.y).toBeGreaterThanOrEqual(60);
+    await expectInViewport(button(sidebar, 'Send'), 'OpenPACS Send', 460);
+
+    // 2. Clinician phone (Acknowledge Receipt + single <Questions /> chat above the fold on default Alert tab!)
+    const clinFrame = page.frameLocator('iframe[title="Clinician Mobile EHR"]');
+    await expect(clinFrame.getByRole('button', { name: 'Acknowledge Receipt', exact: true })).toBeVisible({ timeout: 20_000 });
+    expect(await clinFrame.locator('main').evaluate((el) => el.scrollTop)).toBe(0);
+    expect(await clinFrame.getByRole('textbox', { name: /question|ask/i }).count()).toBe(1);
+    await expectInViewport(clinFrame.getByRole('button', { name: 'Acknowledge Receipt', exact: true }), 'Clinician Acknowledge Receipt');
+    await expectInViewport(clinFrame.getByRole('button', { name: 'Imaging', exact: true }), 'Clinician Imaging chip');
+    await expectInViewport(clinFrame.getByRole('button', { name: 'Medication', exact: true }), 'Clinician Medication chip');
+    await expectInViewport(clinFrame.getByRole('textbox', { name: /question|ask/i }), 'Clinician question input');
+    await expectInViewport(clinFrame.getByRole('button', { name: 'Ask', exact: true }), 'Clinician Ask');
+
+    // 3. Patient phone (Case A PortalHome: Start Urgent Symptom Check #1 + Care Companion chat above the fold!)
+    const patFrame = page.frameLocator('iframe[title="Patient Care Portal"]');
+    const startBtn = patFrame.getByRole('button', { name: /Start Urgent Symptom Check/i });
+    const homeInput = patFrame.locator('#home-companion-question');
+    const urgentBox = await expectInViewport(startBtn, 'Patient Start Urgent Symptom Check');
+    const patInputBox = await expectInViewport(homeInput, 'Patient #home-companion-question');
+    expect(urgentBox.y).toBeLessThan(patInputBox.y);
+    await expectInViewport(patFrame.getByTestId('home-companion-card').getByRole('button', { name: 'Send', exact: true }), 'Patient Companion Send');
+
+    // 4. AgentWire composer (inline at 1600x960; slide-over drawer at 1440x900)
+    if (vp.width >= 1520) {
+      const wireNote = page.locator('section.stage-wire').getByRole('textbox', { name: 'Direct note to thread' });
+      await expectInViewport(wireNote, 'AgentWire inline composer');
+      await expectInViewport(button(page.locator('section.stage-wire .wire-interject'), 'Send'), 'AgentWire Send');
+    } else {
+      await page.getByTestId('stage-wire-pill').click();
+      const wireNote = page.locator('section.stage-wire').getByRole('textbox', { name: 'Direct note to thread' });
+      await expectInViewport(wireNote, 'AgentWire drawer composer');
+    }
+  }
 });
