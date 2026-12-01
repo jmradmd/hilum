@@ -2673,8 +2673,17 @@ p code {
 }
 
 .assistant-panel .ask-form {
+  display: flex;
   gap: 6px;
+  width: 100%;
   min-width: 0;
+  box-sizing: border-box;
+}
+
+.assistant-panel .ask-form input {
+  flex: 1 1 0;
+  min-width: 0;
+  width: 0;
 }
 
 .assistant-panel .ask-form button {
