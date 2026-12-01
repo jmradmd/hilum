@@ -19,6 +19,12 @@ cases:
   protocol: liver-mri-multiphasic-prior
   series:
   - sequence: T1 FLASH
+    phase: opposed-phase
+    description: T1 FLASH opposed-phase
+  - sequence: T1 FLASH
+    phase: precontrast
+    description: T1 FLASH precontrast
+  - sequence: T1 FLASH
     phase: arterial
     description: T1 FLASH arterial
   - sequence: T1 FLASH

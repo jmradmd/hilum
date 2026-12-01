@@ -40,7 +40,7 @@ human_gates:
 - gate: protocol_override_of_order
   approver: radiologist_human
 example_scenarios:
-- 'Saddle PE with RV strain: draft preliminary report and send Cat 1 critical finding to the named ordering
+- 'Acute central/saddle PE (RV risk stratification): draft preliminary report and send Cat 1 critical finding to the named ordering
   LIP (scenario critical.two-party)'
 - 'Incidental solid nodule: measure average diameter, compare to prior, draft Fleischner-based follow-up
   recommendation'

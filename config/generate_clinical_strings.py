@@ -25,6 +25,7 @@ EXPORTS = {
     "REPLAY_BADGE": "replay_badge",
     "CHAOS_OFFLINE_BADGE": "chaos_offline_badge",
     "JUDGE_PRESETS": "judge_presets",
+    "RADIOLOGIST_AGENT_NAME": "radiologist_agent_name",
 }
 
 FORMATTERS = """
