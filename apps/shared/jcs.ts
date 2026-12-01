@@ -34,6 +34,7 @@ export function canonicalizeJcs(value: unknown): string {
     return JSON.stringify(value);
   }
   if (typeof value === "string") {
+    if (/[\uD800-\uDFFF]/u.test(value)) throw new TypeError("JCS strings must contain valid Unicode");
     return JSON.stringify(value);
   }
   if (Array.isArray(value)) {
@@ -45,7 +46,7 @@ export function canonicalizeJcs(value: unknown): string {
     const keys = Object.keys(record)
       .filter((k) => record[k] !== undefined)
       .sort(compareUtf16CodeUnits);
-    const props = keys.map((k) => `${JSON.stringify(k)}:${canonicalizeJcs(record[k])}`);
+    const props = keys.map((k) => `${canonicalizeJcs(k)}:${canonicalizeJcs(record[k])}`);
     return `{${props.join(",")}}`;
   }
   throw new TypeError(`Unsupported JCS value type: ${typeof value}`);
@@ -101,9 +102,12 @@ export interface Ed25519PublicJwk {
   readonly crv: "Ed25519";
   readonly kid: string;
   readonly x: string;
+  readonly alg?: string;
+  readonly use?: string;
 }
 
 export interface SignedEnvelopeLike {
+  readonly sender?: { readonly actor_type?: string };
   readonly signature?: {
     readonly alg: string;
     readonly kid: string;
@@ -117,11 +121,19 @@ export async function verifyDetachedEd25519Jws(
   publicJwk: Ed25519PublicJwk,
 ): Promise<boolean> {
   try {
-    const sig = envelope.signature;
-    if (!sig || sig.alg !== "EdDSA" || sig.kid !== publicJwk.kid) {
+    const { signature: sig, ...unsigned } = envelope;
+    if (!sig || sig.alg !== "EdDSA" || typeof sig.kid !== "string" || !sig.kid || sig.kid !== publicJwk.kid) {
       return false;
     }
-    if (publicJwk.kty !== "OKP" || publicJwk.crv !== "Ed25519") {
+    if (
+      publicJwk.kty !== "OKP" || publicJwk.crv !== "Ed25519" || "d" in publicJwk ||
+      (publicJwk.alg !== undefined && publicJwk.alg !== "EdDSA") ||
+      (publicJwk.use !== undefined && publicJwk.use !== "sig")
+    ) {
+      return false;
+    }
+    if (unsigned.sender?.actor_type !== "human" &&
+        (Object.hasOwn(unsigned, "provenance") || Object.hasOwn(unsigned, "draft_provenance"))) {
       return false;
     }
     const parts = sig.jws.split(".");
@@ -129,38 +141,21 @@ export async function verifyDetachedEd25519Jws(
       return false;
     }
     const [headerB64, , sigB64] = parts;
-    const headerJson = new TextDecoder().decode(base64UrlDecode(headerB64));
-    const parsedHeader = JSON.parse(headerJson) as Record<string, unknown>;
-    const headerKeys = Object.keys(parsedHeader);
-    if (
-      headerKeys.length !== 2 ||
-      parsedHeader.alg !== "EdDSA" ||
-      parsedHeader.kid !== publicJwk.kid
-    ) {
+    if (headerB64 !== base64UrlEncode(utf8Bytes(canonicalizeJcs({ alg: sig.alg, kid: sig.kid })))) {
       return false;
     }
 
-    const unsignedCopy: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(envelope)) {
-      if (k !== "signature") {
-        unsignedCopy[k] = v;
-      }
-    }
-    const canonicalUnsigned = canonicalizeJcs(unsignedCopy);
+    const canonicalUnsigned = canonicalizeJcs(unsigned);
     const payloadB64 = base64UrlEncode(utf8Bytes(canonicalUnsigned));
     const signingInput = utf8Bytes(`${headerB64}.${payloadB64}`);
     const sigBytes = base64UrlDecode(sigB64);
-    if (sigBytes.byteLength !== 64) {
+    if (sigBytes.byteLength !== 64 || base64UrlEncode(sigBytes) !== sigB64) {
       return false;
     }
 
     const key = await globalThis.crypto.subtle.importKey(
       "jwk",
-      {
-        kty: "OKP",
-        crv: "Ed25519",
-        x: publicJwk.x,
-      },
+      publicJwk,
       { name: "Ed25519" },
       false,
       ["verify"],

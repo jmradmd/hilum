@@ -1,46 +1,51 @@
 import type { Gate, Message, Readback } from "./api";
-import { eligibleProposal } from "./approvals";
+import { eligibleProposal, type ActionResult } from "./approvals";
 import { readable } from "./evidence";
-import { basedOnDraft, ReadbackCard } from "./ReadbackCard";
+import { basedOnDraft, orderVersion, ReadbackCard } from "./ReadbackCard";
 
 export interface OrderState {
   draft?: Message;
   draftRef: string;
+  subjectHash?: string;
   gate?: Gate;
   signed: boolean;
 }
 
-// Latest proposal for one order key, its open signature gate, and whether the exact
-// versioned subject has already been approved after that proposal.
+// Only the latest draft can sign. A bound historical card can still show its own approval.
 export function orderState(
   key: string,
   scope: Message[],
   events: Message[],
   gates: Gate[],
-  hash?: string,
+  currentHash?: string,
+  binding?: { subject_hash: string; fhir_draft_ref: string },
 ): OrderState {
-  const draft = scope.filter((m) => m.type === "order_draft" && m.body.order_key === key).at(-1);
+  const drafts = scope.filter((m) => m.type === "order_draft" && m.body.order_key === key);
+  const latest = drafts.at(-1);
+  const draft = binding ? drafts.filter((m) => m.body.fhir_draft_ref === binding.fhir_draft_ref).at(-1) : latest;
   const draftRef = draft?.body.fhir_draft_ref ?? "";
-  const targets = [key, draft?.message_id, draftRef, draftRef.split("/")[1]];
-  const gate = gates.find((g) => g.gate_type === "order_draft" && targets.includes(g.target_id));
-  const signed =
-    !!draft &&
-    events
-      .slice(events.indexOf(draft) + 1)
-      .some(
-        (m) =>
-          m.type === "approval" &&
-          m.body.gate_type === "order_draft" &&
-          m.body.decision === "approved" &&
-          m.body.subject_hash === hash &&
-          targets.includes(m.body.target_id),
-      );
-  return { draft, draftRef, gate, signed };
+  const hash = binding?.subject_hash ?? currentHash;
+  if (!draft || !hash || (draft === latest && hash !== currentHash)) return { draft, draftRef, signed: false };
+  const targets = binding ? [key] : [key, draft.message_id, draftRef, draftRef.split("/")[1]];
+  const matches = (subject: Partial<Gate>) =>
+    subject.gate_type === "order_draft" && subject.subject_hash === hash &&
+    !!subject.target_id && targets.includes(subject.target_id);
+  const gate = draft === latest ? gates.find(matches) : undefined;
+  // An approval belongs to the revision that was current when it was recorded.
+  const next = drafts[drafts.indexOf(draft) + 1];
+  const signed = events.slice(events.indexOf(draft) + 1, next ? events.indexOf(next) : undefined).some(
+    (m) => m.type === "approval" && m.sender.actor_type === "human" && m.body.decision === "approved" &&
+      matches(m.body) && (!("fhir_version_ref" in m.body) || m.body.fhir_version_ref === draftRef),
+  );
+  return { draft, draftRef, subjectHash: hash, gate, signed };
 }
 
-// Only hand a readback to the card that it actually belongs to.
-export function readbackFor(draftRef: string, ...candidates: (Readback | undefined)[]) {
-  return candidates.find((r) => r && basedOnDraft(r.resource ?? r.order, draftRef));
+export function readbackFor(state: OrderState, receiptsByHash: Record<string, ActionResult>, context?: Readback) {
+  const receipt = state.subjectHash ? receiptsByHash[state.subjectHash] : undefined;
+  const value = receipt?.ehr_readback;
+  const version = receipt?.fhir_version_ref ?? orderVersion(value?.resource ?? value?.order);
+  const readback = [value, context].find((r) => r && basedOnDraft(r.resource ?? r.order, state.draftRef, version));
+  return { version, readback };
 }
 
 export function OrderCard({
@@ -89,7 +94,7 @@ export function OrderCard({
           ))}
         </div>
       )}
-      {!eligible && <p role="alert">Draft details changed. Review the source order.</p>}
+      {(!eligible || (!gate && !signed)) && <p role="alert">Draft details changed. Review the source order.</p>}
       {(!signed || gate) && (
         <button
           className="primary block"

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { test } from "node:test";
+import { before, test } from "node:test";
+import { createElement } from "react";
+import jsxRuntime from "react/jsx-runtime";
+import { renderToStaticMarkup } from "react-dom/server";
 import QRCode from "qrcode";
 import golden from "../../../hilum/protocol/v1/test-vectors.json" with { type: "json" };
 import { registerAppHooks } from "./app-hooks.mjs";
@@ -71,6 +74,45 @@ test("a fresh Ed25519 detached JWS binds the full envelope to its signing key", 
   assert.equal(await verifyDetachedEd25519Jws(envelope, { ...otherKey, kid }), false);
   const attached = { ...envelope.signature, jws: `${header}.${payload}.${signature}` };
   assert.equal(await verifyDetachedEd25519Jws({ ...envelope, signature: attached }, jwk), false);
+});
+
+test("JCS rejects lone surrogates in strings and keys, not valid pairs", () => {
+  for (const lone of ["\ud800", "\udfff"]) {
+    assert.throws(() => canonicalizeJcs([lone]), TypeError);
+    assert.throws(() => canonicalizeJcs({ [lone]: 1 }), TypeError);
+  }
+  const pair = "\ud83d\ude00";
+  assert.equal(canonicalizeJcs({ [pair]: pair }), JSON.stringify({ [pair]: pair }));
+});
+
+test("detached verification requires a public signature key and canonical JWS encoding", async () => {
+  const { signed_envelope: envelope, public_jwk: jwk } = vectors[0];
+  for (const fields of [{ d: "" }, { alg: "RS256" }, { use: "enc" }, { alg: null }, { use: null }]) {
+    assert.equal(await verifyDetachedEd25519Jws(envelope, { ...jwk, ...fields }), false);
+  }
+  assert.equal(await verifyDetachedEd25519Jws(envelope, { ...jwk, alg: "EdDSA", use: "sig" }), true);
+  const padded = { ...envelope.signature, jws: envelope.signature.jws + "==" };
+  assert.equal(await verifyDetachedEd25519Jws({ ...envelope, signature: padded }, jwk), false);
+});
+
+test("even valid signatures cannot endorse noncanonical headers or provenance on non-human messages", async () => {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const kid = "synthetic-provenance";
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid };
+  async function verify(body, header = { alg: "EdDSA", kid }) {
+    const header64 = Buffer.from(JSON.stringify(header)).toString("base64url");
+    const payload = Buffer.from(canonicalizeJcs(body)).toString("base64url");
+    const sig = sign(null, Buffer.from(`${header64}.${payload}`), privateKey).toString("base64url");
+    return verifyDetachedEd25519Jws({ ...body, signature: { alg: "EdDSA", kid, jws: `${header64}..${sig}` } }, jwk);
+  }
+  const body = vectors[1].unsigned_envelope;
+  assert.equal(await verify(body), true);
+  assert.equal(await verify(body, { kid, alg: "EdDSA" }), false);
+  for (const field of ["provenance", "draft_provenance"]) {
+    for (const actor_type of ["agent", "system", "human"]) {
+      assert.equal(await verify({ ...body, sender: { ...body.sender, actor_type }, [field]: null }), actor_type === "human");
+    }
+  }
 });
 
 test("accountable receipt requires an authorized named MD, DO, PA or NP", () => {
@@ -243,6 +285,201 @@ test("signOrder posts a single order approval bound to the exact FHIR version", 
     thread_id: threadId,
     idempotency_key: `sign:${draftHash}`,
   }]);
+});
+
+// Render the real views against queued feed snapshots. Capture host button props at the
+// JSX boundary so a click exercises the same callback and HTTP serializer as the browser.
+let rendering, AgentWire, CaseView, chooseOption, ReadbackCard, orderState, readbackFor;
+export const Fragment = jsxRuntime.Fragment;
+function capture(factory) {
+  return (type, props, key) => {
+    if (type === "button") rendering.buttons.push(props);
+    return factory(type, props, key);
+  };
+}
+export const jsx = capture(jsxRuntime.jsx), jsxs = capture(jsxRuntime.jsxs);
+export function useFeed() {
+  return { data: rendering.feeds.shift(), refresh: rendering.refreshed.resolve };
+}
+export function useThreadSocket() {}
+before(async () => {
+  globalThis.location = window.location;
+  const hooks = registerAppHooks({ "./sync": import.meta.url, "react/jsx-runtime": import.meta.url });
+  try {
+    ({ AgentWire } = await import("../src/AgentWire.tsx"));
+    ({ CaseView } = await import("../src/CaseView.tsx"));
+    ({ chooseOption } = await import("../src/OptionCards.tsx"));
+    ({ ReadbackCard } = await import("../src/ReadbackCard.tsx"));
+    ({ orderState, readbackFor } = await import("../src/OrderCard.tsx"));
+  } finally {
+    hooks.deregister();
+  }
+});
+
+const provider = { ...personas[0], actor_type: "human" };
+const signKind = "provider_sign_recommended_order";
+const msg = (message_id, type, body, sender = { role: "ordering_provider", actor_type: "agent" }) =>
+  ({ message_id, thread_id: threadId, type, body, sender });
+async function orderEpisode(caseB = false) {
+  const key = caseB ? "pert_consult" : "adrenal_mri_chemical_shift";
+  const category = caseB ? 1 : 3;
+  const finding = msg("finding", "finding", { category, summary: "Synthetic finding" });
+  const ack = msg("ack", "status", { code: "acknowledged", target_message_id: "finding" }, provider);
+  const thread = {
+    thread_id: threadId, accession: caseB ? "SYN-ACC-B001" : "SYN-ACC-C001",
+    category, scenario_id: caseB ? "critical.two-party" : "followup.incidental",
+    patient_ref: "Patient/syn-patient-case" + (caseB ? "b" : "c"), participants: [provider],
+  };
+  const revisions = await Promise.all([1, 2].map(async (n) => {
+    const ref = `${draftResourceRef}/_history/${n}`;
+    const order = msg("draft" + n, "order_draft", { ...draft, order_key: key, fhir_draft_ref: ref });
+    const hash = await computeSubjectHash(order.body);
+    const gate = { gate_type: "order_draft", target_id: key, subject_hash: hash };
+    const card = msg("card" + n, "proposal", {
+      proposal_type: signKind, summary: "Recommendation " + n,
+      details: { prompt_kind: signKind, option_a: "Sign Order", order_key_a: key, recommended_order_key: key, fhir_draft_ref: ref, ...gate },
+    });
+    const approval = msg("approval" + n, "approval", { ...gate, decision: "approved", fhir_version_ref: ref }, provider);
+    return { order, hash, ref, gate, card, approval };
+  }));
+  const [v1, v2] = revisions;
+  const events = [finding, ack, v1.order, ...(caseB ? [] : [v1.card]), v2.order, ...(caseB ? [] : [v2.card])];
+  function render(View, { messages = events, gates = [v2.gate], chart, hash = v2.hash } = {}) {
+    const snapshot = { thread: { ...thread, open_gates: gates }, events: messages, messages, orderHashes: { [key]: hash }, verified: {} };
+    rendering = { feeds: [snapshot, chart], refreshed: Promise.withResolvers(), buttons: [] };
+    const html = renderToStaticMarkup(createElement(View, {
+      id: threadId, threadId, token, tokenFor: async () => token, persona: personas[0],
+      mode: "between", display: "inline", policy: "ACR", links: new Map(), standalone: true, onStatus() {},
+    }));
+    return { html, ...rendering };
+  }
+  return { key, thread, events, v1, v2, render };
+}
+function cardHtml(html, summary) {
+  const card = html.match(/<article\b[^]*?<\/article>/g)?.find((s) => s.includes(summary));
+  assert.ok(card, `Missing ${summary}`);
+  return card;
+}
+async function clickSign(view, className) {
+  const enabled = view.buttons.filter((b) => b.className === className && !b.disabled && b.children === "Sign order");
+  assert.equal(enabled.length, 1);
+  enabled[0].onClick();
+  await view.refreshed.promise;
+}
+function expectedApproval(revision) {
+  return { ...revision.gate, action: "approve", thread_id: threadId, body: { fhir_version_ref: revision.ref }, idempotency_key: "sign:" + revision.hash };
+}
+
+for (const surface of ["wire", "case"]) {
+  test(`${surface}: only the current bound recommendation signs, and approval labels stay on their revision`, async (t) => {
+    const { events, v1, v2, render } = await orderEpisode();
+    const View = surface === "wire" ? AgentWire : CaseView;
+    const calls = captureActions(t);
+    const current = render(View);
+    assert.doesNotMatch(cardHtml(current.html, "Recommendation 1"), /<button|Signed order/);
+    assert.match(cardHtml(current.html, "Recommendation 2"), /class="option-sign"/);
+    await clickSign(current, "option-sign");
+    assert.deepEqual(calls, [expectedApproval(v2)]);
+
+    const closed = render(View, { messages: [...events, v2.approval], gates: [] }).html;
+    assert.doesNotMatch(cardHtml(closed, "Recommendation 1"), /<button|Signed order/);
+    assert.match(cardHtml(closed, "Recommendation 2"), /Signed order/);
+    const oldApproved = render(View, { messages: [...events.slice(0, 4), v1.approval, ...events.slice(4)] }).html;
+    assert.match(cardHtml(oldApproved, "Recommendation 1"), /Signed order/);
+    assert.doesNotMatch(cardHtml(oldApproved, "Recommendation 2"), /Signed order/);
+  });
+
+  test(`${surface}: incomplete or conflicting signing details never fall back to an answer or draft`, async (t) => {
+    const { key, events, v1, v2, render } = await orderEpisode();
+    const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({}));
+    for (const changes of [
+      { order_key_a: undefined, recommended_order_key: undefined }, { subject_hash: undefined },
+      { fhir_draft_ref: undefined }, { target_id: "other" }, { recommended_order_key: "other" },
+      { gate_type: "disclosure" }, { subject_hash: v1.hash }, { fhir_draft_ref: v1.ref },
+      { prompt_kind: "incidental_rad_protocol" }, { prompt_kind: undefined, subject_hash: undefined },
+    ]) {
+      const card = { ...v2.card, body: { ...v2.card.body, details: { ...v2.card.body.details, ...changes } } };
+      const { html } = render(surface === "wire" ? AgentWire : CaseView, { messages: [...events.slice(0, -1), card] });
+      assert.doesNotMatch(cardHtml(html, "Recommendation 2"), /<button|Signed order/);
+      await assert.rejects(chooseOption({
+        threadId, proposal: card, option: { label: "Sign Order", orderKey: key },
+        answerToken: token, providerToken: token, orderset: "adrenal_incidentaloma",
+      }));
+      assert.equal(fetch.mock.callCount(), 0);
+    }
+    const View = surface === "wire" ? AgentWire : CaseView;
+    const labelOnly = { ...v2.card, body: { ...v2.card.body, proposal_type: undefined, details: { option_a: "Sign Order" } } };
+    const unbound = render(View, { messages: [...events.slice(0, -1), labelOnly] });
+    assert.doesNotMatch(cardHtml(unbound.html, "Recommendation 2"), /<button|Signed order/);
+    // Neither a standalone target alias nor a gate for the previous digest can satisfy the card.
+    for (const gate of [{ ...v2.gate, target_id: v2.order.message_id }, v1.gate]) {
+      assert.doesNotMatch(cardHtml(render(View, { gates: [gate] }).html, "Recommendation 2"), /<button|Signed order/);
+    }
+  });
+}
+
+test("an answered radiology protocol choice cannot sign; its provider recommendation signs once", async (t) => {
+  const { key, events, v2, render } = await orderEpisode();
+  const choice = msg("choice", "proposal", {
+    proposal_type: "incidental_rad_protocol", summary: "Protocol selection",
+    details: { prompt_kind: "incidental_rad_protocol", option_a: "Select MRI", order_key_a: key },
+    context_items: [{ label: "to:radiologist" }],
+  }, { role: "radiologist", actor_type: "agent" });
+  const answer = { ...msg("selection", "answer", { text: "Select MRI" }, { role: "radiologist", actor_type: "human" }), in_reply_to: "choice" };
+  const calls = captureActions(t);
+  const view = render(AgentWire, { messages: [choice, answer, ...events] });
+  const row = cardHtml(view.html, "Protocol selection");
+  assert.match(row, /Chosen · Select MRI/);
+  assert.doesNotMatch(row, /Sign order/);
+  await clickSign(view, "option-sign");
+  assert.deepEqual(calls, [expectedApproval(v2)]);
+});
+
+test("Case B standalone sign follows the current digest and a fresh Cat 1 receipt obligation", async (t) => {
+  const { events, v1, v2, render } = await orderEpisode(true);
+  const calls = captureActions(t);
+  for (const skew of [{ gates: [v1.gate] }, { hash: "" }, { messages: [...events, { ...events[0], message_id: "new-finding" }] }]) {
+    const button = render(CaseView, skew).buttons.find((b) => b.children === "Sign order");
+    assert.equal(button?.disabled, true);
+  }
+  assert.deepEqual(calls, []);
+  await clickSign(render(CaseView), "primary block");
+  assert.deepEqual(calls, [expectedApproval(v2)]);
+});
+
+test("readback selection and final display distinguish explicit history from receipt-linked logical refs", async () => {
+  const { key, events, v1, v2, thread, render } = await orderEpisode(true);
+  const logical = v1.ref.split("/_history/")[0];
+  const activeRef = `${draft.resource_type}/syn-active/_history/`;
+  const version = activeRef + "1", nextVersion = activeRef + "2";
+  function value(...refs) {
+    return { source: "Synthetic HAPI", resource: {
+      resourceType: draft.resource_type, id: "syn-active", status: "active", intent: "order",
+      subject: { reference: thread.patient_ref }, meta: { versionId: "1" }, basedOn: refs.map((reference) => ({ reference })),
+    } };
+  }
+  for (const refs of [[v1.ref], [logical], [logical, v1.ref]]) {
+    assert.doesNotMatch(render(CaseView, { chart: { ehr_readback: value(...refs) } }).html, /<dt>Order ID/);
+  }
+  const current = orderState(key, events, events, [v2.gate], v2.hash);
+  const normalized = value(logical);
+  const receipts = { [v1.hash]: { fhir_version_ref: version, ehr_readback: normalized } };
+  assert.deepEqual(readbackFor(current, receipts, normalized), { version: undefined, readback: undefined });
+  receipts[v2.hash] = { fhir_version_ref: nextVersion };
+  assert.equal(readbackFor(current, receipts, normalized).readback, undefined);
+  const activated = value(logical);
+  activated.resource.meta.versionId = "2";
+  assert.deepEqual(readbackFor(current, receipts, activated), { version: nextVersion, readback: activated });
+  for (const [refs, receipt, matches] of [
+    [[v1.ref], version, false], [[logical, v1.ref], version, false], [[logical], undefined, false],
+    [[logical], nextVersion, false], [[logical], version, true], [[v2.ref], version, true],
+  ]) {
+    const html = renderToStaticMarkup(createElement(ReadbackCard, {
+      value: value(...refs), version: receipt, draftRef: v2.ref, signed: true, display: "Test", patient: thread.patient_ref,
+    }));
+    assert.equal(html.includes("<dd>syn-active</dd>"), matches);
+    assert.equal(html.includes(`data-fhir-ref="${v2.ref}"`), matches);
+  }
 });
 
 test("sendInstruction requests approval, approves, and posts only the patient instruction", async (t) => {

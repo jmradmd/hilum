@@ -27,7 +27,6 @@ import {
   type ChartPatient,
   type Context,
   type Persona,
-  type Readback,
   type Receipt,
   type Thread,
 } from "./api";
@@ -42,9 +41,10 @@ import {
   ORDER_INTERVALS,
   sendInstruction,
   signOrder,
+  type ActionResult,
 } from "./approvals";
 import { OrderCard, orderState, readbackFor } from "./OrderCard";
-import { chooseOption, OptionCard, SignOrderFollow, signOrderKey, type PolicyPreset } from "./OptionCards";
+import { chooseOption, isSigningCard, OptionCard, recommendedOrder, SignOrderFollow, type PolicyPreset } from "./OptionCards";
 import { AgentTraceDrawer } from "./AgentTraceDrawer";
 import { readable } from "./evidence";
 import { PatientLink } from "./PatientLink";
@@ -202,11 +202,8 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
   const [verified, setVerified] = useState("");
   const [choiceNote, setChoiceNote] = useState("");
   const [policy, setPolicy] = useState<PolicyPreset>("ACR");
-  const [signedOrders, setSignedOrders] = useState<
-    Record<string, { version?: string; readback?: Readback }>
-  >({});
-  const recordSigned = (key: string, r: { fhir_version_ref?: string; ehr_readback?: Readback }) =>
-    setSignedOrders((prev) => ({ ...prev, [key]: { version: r.fhir_version_ref, readback: r.ehr_readback } }));
+  // The subject digest covers both order_key and the versioned draft ref.
+  const [receiptsByHash, setReceiptsByHash] = useState<Record<string, ActionResult>>({});
   const [expectedInstruction, setExpectedInstruction] = useState("");
   useEffect(() => {
     void computeSubjectHash(instructionSubject).then(setExpectedInstruction, (e) => setError(reason(e)));
@@ -328,7 +325,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
   // One-click choices addressed to the ordering clinician, mirrored from the coordination feed.
   const byId = new Map(events.map((m) => [m.message_id, m]));
   const proposals = events.filter((m) => {
-    if (m.type !== "proposal" || optionsOf(m).length === 0) return false;
+    if (m.type !== "proposal" || (!optionsOf(m).length && !isSigningCard(m))) return false;
     const to = targetOf(m, byId);
     return to === undefined || to === "provider";
   });
@@ -351,15 +348,17 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
   const signWith = (key: string, state: ReturnType<typeof orderState>) => () =>
     void run("order", async () => {
       const body = state.draft?.body;
-      if (!state.gate || !body || !eligibleProposal(body, key)) throw new Error("Versioned proposal unavailable.");
-      recordSigned(key, await signOrder(token, id, state.gate, body));
+      if (!state.gate?.subject_hash || !body || !eligibleProposal(body, key)) throw new Error("Versioned proposal unavailable.");
+      const hash = state.gate.subject_hash;
+      const receipt = await signOrder(token, id, state.gate, body);
+      setReceiptsByHash((prev) => ({ ...prev, [hash]: receipt }));
     });
   const ackReady = Boolean(ackId && !needsAck);
   // The provider agent's sign card signs its bound order in place, with the same gate as the order card.
   const signFollow = (proposal: (typeof events)[number]) => {
-    const key = signOrderKey(proposal);
-    if (!key) return undefined;
-    const state = orderState(key, events, events, gates, orderHashes[key]);
+    const bound = recommendedOrder(proposal, events, gates, orderHashes);
+    if (!bound) return undefined;
+    const { key, state } = bound;
     return (
       <SignOrderFollow
         orderKey={key}
@@ -424,8 +423,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
       Agent activity &amp; verification
     </button>
   );
-  const ctaVersion = signedOrders.cta_pe?.version;
-  const ctaReadback = readbackFor(draftRef, signedOrders.cta_pe?.readback, context?.ehr_readback);
+  const { version: ctaVersion, readback: ctaReadback } = readbackFor(cta, receiptsByHash, context?.ehr_readback);
   const orderCard = (key: string, state: ReturnType<typeof orderState>, cautions: string[]) => (
     <OrderCard
       key={key}
@@ -435,8 +433,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
       interval={ORDER_INTERVALS[key]}
       disabled={disabled}
       ackReady={ackReady}
-      version={signedOrders[key]?.version}
-      readback={readbackFor(state.draftRef, signedOrders[key]?.readback, context?.ehr_readback)}
+      {...readbackFor(state, receiptsByHash, context?.ehr_readback)}
       patient={thread.patient_ref}
       sign={signWith(key, state)}
       open={(ref) => setDrawer({ ref })}
@@ -678,13 +675,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
                     <button
                       className="primary block"
                       disabled={disabled || !ackReady || !orderGate || !draft || !eligibleDraft(draft.body)}
-                      onClick={() =>
-                        void run("order", async () => {
-                          if (!orderGate || !draft || !eligibleDraft(draft.body))
-                            throw new Error("Versioned proposal unavailable.");
-                          recordSigned("cta_pe", await signOrder(token, id, orderGate, draft.body));
-                        })
-                      }
+                      onClick={signWith("cta_pe", cta)}
                     >
                       Sign order
                     </button>

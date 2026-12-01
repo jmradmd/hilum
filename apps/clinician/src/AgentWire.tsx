@@ -10,8 +10,7 @@ import {
   type DisclosureRequest,
 } from "./approvals";
 import { readable } from "./evidence";
-import { orderState } from "./OrderCard";
-import { chooseOption, OptionCard, SignOrderFollow, signOrderKey, type PolicyPreset } from "./OptionCards";
+import { chooseOption, isSigningCard, OptionCard, recommendedOrder, SignOrderFollow, type PolicyPreset } from "./OptionCards";
 import { receiptGate } from "./receiptGate";
 import { useFeed, useThreadSocket } from "./sync";
 import {
@@ -365,33 +364,42 @@ function WireFeed({
     });
 
   function followUp(proposal: Message) {
-    if (!thread) return undefined;
-    // The sign card binds its order directly; other cards follow the human's chosen option.
-    let key = signOrderKey(proposal);
-    if (!key) {
+    if (!thread || !snapshot) return undefined;
+    if (!isSigningCard(proposal)) {
       const answer = answerTo(events, proposal);
-      key = answer && optionsOf(proposal).find((o) => o.label === answer.body.text)?.orderKey;
+      const key = answer && optionsOf(proposal).find((o) => o.label === answer.body.text)?.orderKey;
+      const orderset = guidelineOrderset(thread)?.orderset;
+      if (!key || !orderset || events.some((m) => m.type === "order_draft" && m.body.order_key === key)) return undefined;
+      return (
+        <div className="option-follow">
+          <span className="muted">Awaiting the versioned order proposal.</span>
+          <button
+            type="button"
+            className="wire-pill"
+            disabled={Boolean(busy)}
+            onClick={() =>
+              void run("draft:" + key, async () => {
+                await draftOnly(token, threadId, orderset, key);
+                return "Order proposal requested.";
+              })
+            }
+          >
+            Prepare order proposal
+          </button>
+        </div>
+      );
     }
-    if (!key) return undefined;
-    const orderKey = key;
-    const state = orderState(orderKey, events, events, thread.open_gates, snapshot?.orderHashes[orderKey]);
-    const orderset = guidelineOrderset(thread)?.orderset;
+    const bound = recommendedOrder(proposal, events, thread.open_gates, snapshot.orderHashes);
+    if (!bound) return undefined;
+    const { key: orderKey, state } = bound;
+    const receipt = receiptGate(thread, events);
     return (
       <SignOrderFollow
         orderKey={orderKey}
         state={state}
-        ackReady={!receiptGate(thread, events).pending}
+        ackReady={Boolean(receipt.ack && !receipt.pending)}
         eligible={Boolean(state.draft && eligibleProposal(state.draft.body, orderKey))}
         busy={Boolean(busy)}
-        onPrepare={
-          orderset
-            ? () =>
-                void run("draft:" + orderKey, async () => {
-                  await draftOnly(token, threadId, orderset, orderKey);
-                  return "Order proposal requested.";
-                })
-            : undefined
-        }
         onSign={() =>
           void run("sign:" + orderKey, async () => {
             const body = state.draft?.body;
@@ -501,7 +509,7 @@ function WireFeed({
           const to = targetOf(m, byId);
           const verified = snapshot?.verified[m.message_id];
           const engine = engineLabel(engineOf(m, traces?.traces.get(m.message_id)), demoMode);
-          const isCard = optionsOf(m).length > 0;
+          const isCard = optionsOf(m).length > 0 || isSigningCard(m);
           const mine = m.sender.actor_type === "human";
           return (
             <li
