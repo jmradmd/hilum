@@ -154,6 +154,7 @@ def test_env_backfills_without_rotating_or_printing_secrets(repo_root, tmp_path)
     assert all(values[k] == v for k, v in original.items())
     assert values["HILUM_DB_PASSWORD"] and envfile.stat().st_mode & 0o077 == 0
     assert values["OPENPACS_PHI_EGRESS_ALLOW"] == "ollama,vllm,mlx"
+    assert values["LLM_SERVICE_TIER"] == "priority"
     output += generate()
     assert envfile.read_bytes() == updated
     assert not any(value in output for value in [*original.values(), values["HILUM_DB_PASSWORD"]])
@@ -172,6 +173,7 @@ def test_env_backfills_without_rotating_or_printing_secrets(repo_root, tmp_path)
     fresh_vals = dict(line.split("=", 1) for line in (fresh / ".env").read_text().splitlines()
                       if line and not line.startswith("#") and "=" in line)
     assert fresh_vals["OPENPACS_PHI_EGRESS_ALLOW"] == "ollama,vllm,mlx"
+    assert fresh_vals["LLM_SERVICE_TIER"] == "priority"
 
 
 def test_seed_sample_blank_env_and_fetch_assets_fallback(repo_root, monkeypatch):

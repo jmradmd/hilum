@@ -60,18 +60,36 @@ jobs:
             --branch "$BRANCH" --base "$base" --head HEAD --actor "$PR_AUTHOR" "${issue_args[@]}"
       - name: Install project and verify clinical strings
         run: |
-          python3 -m pip install . av
+          python3 -m pip install . av python-multipart
           python3 config/generate_clinical_strings.py --check
-      - name: Check Wave 1 and 2 implementations
-        if: startsWith(github.head_ref, 'wt/w1-') || startsWith(github.head_ref, 'wt/w2-')
+      - name: Check anti-stub and OpenAPI contracts across repository
+        run: python3 scripts/check_anti_stub.py --paths hilum openpacs apps integrations scripts config tests --check-skips --check-openapi
+      - name: Check worktree branch implementations
+        if: startsWith(github.head_ref, 'wt/')
         env:
           BRANCH: ${{ github.head_ref }}
         run: python3 scripts/check_anti_stub.py --branch "$BRANCH" --check-skips --check-openapi
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - run: node scripts/ui-lint.mjs
-      - name: Install pinned gitleaks and scan history
+      - name: Verify UI lint and JS/TS packages
+        run: |
+          node scripts/ui-lint.mjs
+          npm --prefix openpacs/extension install --no-package-lock
+          npm --prefix openpacs/extension run typecheck
+          npm --prefix openpacs/extension test
+          if node -e 'const p=require("./openpacs/extension/package.json"); process.exit(p.scripts && p.scripts["check:dist"] ? 0 : 1)'; then
+            npm --prefix openpacs/extension run check:dist
+          fi
+          npm --prefix apps/clinician install --no-package-lock
+          npm --prefix apps/clinician run build
+          npm --prefix apps/clinician test
+          npm --prefix apps/patient install --no-package-lock
+          npm --prefix apps/patient test
+          npm --prefix hilum/sdk/ts install --no-package-lock
+          npm --prefix hilum/sdk/ts run build
+          npm --prefix hilum/sdk/ts test
+      - name: Install pinned gitleaks and scan history and working tree
         run: |
           set -euo pipefail
           tmp=$(mktemp -d)
@@ -83,4 +101,5 @@ jobs:
            go build -mod=readonly -o "$tmp/gitleaks" .)
           export PATH="$tmp:$PATH"
           gitleaks git --config scripts/gitleaks.toml --redact --no-banner
-      - run: python3 -m pytest -q -m "not live and not postgres"
+          gitleaks dir . --config scripts/gitleaks.toml --redact --no-banner
+      - run: python3 -m pytest -q -rs -m "not live and not postgres"

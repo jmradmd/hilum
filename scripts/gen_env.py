@@ -20,7 +20,7 @@ DEFAULTS = {
     "LIVE_LLM_PROVIDER": "openai",
     "LIVE_LLM_MODEL": "gpt-6.2-sol",
     "LLM_REASONING_EFFORT": "low",
-    "LLM_SERVICE_TIER": "default",
+    "LLM_SERVICE_TIER": "priority",
     "AGENT_RUNTIME": "native",
 }
 
