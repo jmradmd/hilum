@@ -91,6 +91,27 @@ def study_accessions(study):
     )]
 
 
+_DEMO_SUBJECTS = {
+    accession: study["subject"]["reference"]
+    for study in SEED.values() if study["resourceType"] == "ImagingStudy"
+    for accession in study_accessions(study)
+}
+
+
+def patient_first_name(patient, accession):
+    """Prefer the current chart, with a subject-matched synthetic study fallback."""
+    def first(resource):
+        names = resource.get("name") or []
+        given = names[0].get("given") if names else None
+        return given[0].strip() if given and isinstance(given[0], str) else ""
+
+    name = first(patient)
+    subject = _DEMO_SUBJECTS.get(accession)
+    if not name and subject == "Patient/" + patient.get("id", ""):
+        name = first(SEED[subject])
+    return name
+
+
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "host.docker.internal"})
 
 

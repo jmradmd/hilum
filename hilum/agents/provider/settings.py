@@ -5,6 +5,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
+SENDER = dict(participant_id="provider-agent", role="ordering_provider", actor_type="agent")
 literal = (ROOT / "apps/shared/clinical-strings.ts").read_text().split("export const CLINICAL_STRINGS = ", 1)[1]
 COPY, _ = json.JSONDecoder().raw_decode(literal)
 INSTITUTION = yaml.safe_load((ROOT / "config/institution.yaml").read_bytes())

@@ -6,11 +6,38 @@ import httpx
 
 from hilum.llm.evidence import require, verify_resource
 from hilum.llm.jcs import sha256_jcs
-from .chart import coded
-from .settings import COPY, ER, ORDERSETS, SCENARIOS, ProviderError, forbidden
+from .chart import ALLERGY, coded, patient_first_name
+from .settings import COPY, ER, ORDERSETS, SCENARIOS, SENDER, ProviderError, forbidden
 
 REF = re.compile(r"ServiceRequest/([A-Za-z0-9.-]{1,64})/_history/([A-Za-z0-9.-]{1,64})")
 SYSTEM = "urn:hilum:provider:service-request"
+
+
+def signing_details(order):
+    key = order["order_key"]
+    return dict(target_id=key, recommended_order_key=key, order_key_a=key, option_a="Sign Order",
+                recommended="option_a", gate_type="order_draft", fhir_draft_ref=order["fhir_draft_ref"],
+                subject_hash=sha256_jcs(order))
+
+
+async def publish_cta_review(turn, cta, backlog, anchor):
+    if await turn.service.traces.is_chaos_offline():
+        return
+    details = signing_details(cta)
+    for msg in backlog:
+        body = msg["body"]
+        if (msg["sender"] == SENDER and body.get("proposal_type") == "provider_sign_recommended_order"
+                and isinstance(body.get("details"), dict) and body["details"].get("subject_hash") == details["subject_hash"]):
+            return
+    first = patient_first_name(await turn.chart.open(), turn.thread["accession"])
+    caution = cta["cautions"][0].split(". ", 1)[-1]
+    summary = f"{first}: CTA PE draft prepared for ED review. {caution}"
+    refs = [turn.chart.patient, ALLERGY, cta["fhir_draft_ref"]]
+    body = dict(proposal_type="provider_sign_recommended_order", summary=summary,
+                details=dict(details, patient_first_name=first, prompt_kind="provider_sign_recommended_order"),
+                context_items=[dict(label="to:ordering_provider", fhir_refs=refs)])
+    await turn.publish("proposal", body, refs=refs, tool="prepare_cta_review",
+                       result={"draft": cta, "patient_first_name": first}, trigger=anchor)
 
 
 def changed():
@@ -163,6 +190,9 @@ class Orders:
                 published = await turn.publish("approval_request", approval, tool="render_instruction",
                                                result=instruction, trigger=anchor)
                 anchor = published["message_id"]
+        cta = next((d for d in drafts if d["order_key"] == "cta_pe"), None)
+        if cta and any(m["type"] == "safety_net" and m["sender"]["actor_type"] == "system" for m in backlog):
+            await publish_cta_review(turn, cta, backlog, anchor)
         return dict(thread_id=turn.id, orderset=name, order_drafts=drafts, instruction_approval_request=approval)
 
     async def activate(self, turn, approval_id, target, digest, *, before_receipt=None):
