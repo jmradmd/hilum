@@ -201,6 +201,53 @@ async def test_order_and_prefetch_share_trusted_patient_binding(gateway_app, mon
     assert all("iodinated contrast" in card["detail"].lower() for card in cards)
 
 
+@pytest.mark.parametrize(("code", "display", "expect_contrast"), [
+    # Code-first contrast orderset LOINCs (including code-only without display text).
+    ("79077-4", None, True),
+    ("24556-3", None, True),
+    ("36950-4", None, True),
+    # Code-first non-contrast orderset LOINCs with actual "without IV contrast" wording.
+    ("30668-8", "MR abdomen without IV contrast, chemical-shift adrenal protocol", False),
+    ("36953-8", "CT abdomen without IV contrast, 12-month adrenal follow-up", False),
+    ("58740-2", "MRCP abdomen without IV contrast, 6-month pancreatic cyst follow-up", False),
+    ("30668-8", None, False),
+    # Text-only fallback (no LOINC): IV/intravenous negation vs mixed without-and-with phases.
+    (None, "MR abdomen without IV contrast", False),
+    (None, "CT abdomen without intravenous contrast", False),
+    (None, "CT abdomen non-contrast", False),
+    (None, "CT abdomen without and with IV contrast", True),
+    (None, "MR abdomen with and without intravenous contrast", True),
+])
+async def test_cds_order_sign_code_first_loinc_and_iv_negation(
+    gateway_app, monkeypatch, code, display, expect_contrast
+):
+    monkeypatch.setattr(cds_smart, "_threads", AsyncMock(return_value=([], True)))
+    concept = {}
+    if code is not None:
+        concept["coding"] = [{"system": "http://loinc.org", "code": code}]
+    if display is not None:
+        concept["text"] = display
+    order = {
+        "resourceType": "ServiceRequest",
+        "status": "draft",
+        "intent": "proposal",
+        "subject": {"reference": "Patient/syn-patient-casec"},
+        "code": concept,
+    }
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway_app), base_url="http://test") as http:
+        response = await http.post("/cds-services/hilum-order-sign", json={
+            "hook": "order-sign",
+            "context": {"patientId": "syn-patient-casec", "draftOrders": order},
+        })
+    assert response.status_code == 200
+    cards = response.json()["cards"]
+    details = " ".join(card["detail"].lower() for card in cards)
+    if expect_contrast:
+        assert "iohexol" in details and ("egfr" in details or "glomerular" in details)
+    else:
+        assert cards == []
+
+
 def test_cds_smart_has_zero_llm_imports():
     for rel in ("integrations/adapters/app.py", "integrations/adapters/cds_smart.py", "integrations/wintehr/smart.py"):
         path = Path(cds_smart.ROOT) / rel
