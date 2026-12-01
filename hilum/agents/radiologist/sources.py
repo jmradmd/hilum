@@ -159,12 +159,16 @@ class Sources:
             and (not params.get("patient") or patient_of(r) == params["patient"])
         ]
 
-    async def study(self, *, study_instance_uid=None, accession=None, patient_ref=None):
-        if not (study_instance_uid or accession or patient_ref):
+    async def study(
+        self, *, study_instance_uid=None, accession=None, patient_ref=None, series_instance_uid=None
+    ):
+        if not (study_instance_uid or accession or patient_ref or series_instance_uid):
             raise ValueError("Study context required")
         params = {"patient": patient_ref} if patient_ref else {}
         if study_instance_uid or accession:
             params["identifier"] = accession or f"urn:dicom:uid|urn:oid:{study_instance_uid}"
+        if series_instance_uid:
+            params["series"] = series_instance_uid
         studies = await self.search("ImagingStudy", **params)
         matches = []
         for study in studies:
@@ -174,6 +178,9 @@ class Sources:
                 and acc
                 and (not study_instance_uid or study_instance_uid == uid)
                 and (not accession or accession == acc)
+                and (not series_instance_uid or any(
+                    s.get("uid") == series_instance_uid for s in study.get("series", [])
+                ))
             ):
                 matches.append(study)
         if len(matches) != 1:
@@ -234,6 +241,11 @@ class Sources:
             instances = await self.qido(f"{root}/{series_uid}/instances", includefield="00280008")
             if instances is None:
                 raise ValueError("Incomplete live instance metadata")
+            # QIDO response order is not necessarily acquisition order.
+            if all(tag(item, "00200013") is not None for item in instances):
+                instances = sorted(
+                    instances, key=lambda item: (int(tag(item, "00200013")), str(tag(item, "00080018")))
+                )
             clips = []
             for item in instances:
                 sop = tag(item, "00080018")
@@ -271,13 +283,18 @@ def laterality(text):
     }
 
 
-def choose_image(series, summary, key_image=None):
+def matching_series(series, summary):
     sides = laterality(summary)
     if sides:
         series = [s for s in series if not (laterality(s["description"]) - sides)]
     number = re.search(r"\bseries\s+(\d+)\b", summary, re.I)
     if number:
         series = [s for s in series if s["number"] == int(number[1])]
+    return series
+
+
+def choose_image(series, summary, key_image=None):
+    series = matching_series(series, summary)
     if key_image:
         for row in series:
             if key_image.get("series_instance_uid", row["uid"]) != row["uid"]:
@@ -304,3 +321,52 @@ def choose_image(series, summary, key_image=None):
         "series_instance_uid": row["uid"],
         "sop_instance_uid": row["instances"][0]["sop_instance_uid"],
     }
+
+
+def representative_image(rows, summary):
+    """Choose a navigation reference, not a claim that a lesion is visible on that slice."""
+    def clinical_terms(text):
+        text = re.sub(r"\b(?:without contrast|(?:non|pre)[- ]?contrast)\b", "noncontrast", text.lower())
+        text = re.sub(r"\bhepatic\b", "liver", text)
+        return set(re.findall(r"[a-z][a-z0-9]*", text)) - {"the", "of", "a", "with", "and", "on", "series", "mr", "ct", "mri"}
+
+    # A delayed follow-up appointment is not a request for the delayed contrast phase.
+    text = re.sub(r"\bdelayed\s+follow[- ]?up\b", "followup", summary.lower())
+    words = clinical_terms(text)
+
+    def rank(row):
+        labels = clinical_terms(row["description"])
+        return (
+            bool(labels & {"scout", "localizer", "topogram"}),
+            -len(words & labels & {"arterial", "portal", "delayed", "noncontrast"}),
+            "delayed" in labels and "delayed" not in words,
+            -len(words & labels),
+            not bool(labels & {"arterial", "ctpa", "cta", "angio", "angiogram", "angiography"}),
+            not bool(labels & {"contrast", "enhanced", "portal"}),
+            row["number"],
+            row["uid"],
+        )
+
+    candidates = [
+        row for row in matching_series(rows, summary)
+        if row["instances"] and len(row["instances"]) == row.get("instance_count", len(row["instances"]))
+    ]
+    if not candidates:
+        return None
+    row = min(candidates, key=rank)
+    instances = row["instances"]
+    return row, {
+        "series_instance_uid": row["uid"],
+        "sop_instance_uid": instances[len(instances) // 2]["sop_instance_uid"],
+    }
+
+
+def finding_image(study, rows, summary, key_image):
+    try:
+        return choose_image(rows, summary, key_image)
+    except ValueError:
+        if key_image is not None:
+            raise
+        if any(m.get("code") in {"CT", "MR"} for m in study.get("modality", [])):
+            return representative_image(rows, summary)
+        return None

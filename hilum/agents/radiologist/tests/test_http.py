@@ -5,10 +5,11 @@ from uuid import uuid4
 
 import pytest
 from pydicom import dcmread
-from openpacs.hanging import get_canonical_preset, validate_viewer_command
+from openpacs.hanging import get_canonical_preset, make_viewer_command, validate_viewer_command
 
 from hilum.agents.radiologist.relay import persistent_key
 from hilum.agents.radiologist.turns import tools_for
+from hilum.agents.runner import DETERMINISTIC_FALLBACK
 from hilum.llm import ToolCall
 
 from .conftest import ACCESSION, SERIES, STUDY
@@ -103,6 +104,72 @@ def test_private_route_authorization(service, relay):
         token = relay.token(participant_id="other")
         assert client.get(traces, headers={"Authorization": token}).status_code == 403
         assert relay.requests[-1].headers["authorization"] == token
+
+
+def test_offline_history_is_a_verified_patient_overview(service, monkeypatch):
+    with service() as client:
+        monkeypatch.setenv("LLM_CHAOS_OFFLINE", "1")
+        request = {"accession": ACCESSION, "question": "What's the clinical history?"}
+        result = client.post(API + "/chart-qa", json=request).json()
+        assert result["grounding_gate"] == "REFUSED" and result["chaos_offline"]
+        assert result["answer"].startswith(DETERMINISTIC_FALLBACK + "\n")
+        for ref, text in (("Procedure/syn-proc-tka", "Right total knee arthroplasty"),
+                          ("Condition/syn-cond-hematoma", "Postoperative surgical-site hematoma")):
+            assert ref in result["cited_refs"] and text in result["answer"]
+        assert result["fhir_refs"] == result["cited_refs"]
+        assert client.post(API + "/chart-qa", json=request).json()["answer"] == result["answer"]
+
+
+@pytest.mark.parametrize("text,context,uid", [
+    ("Open the R GSV images", {"accession": ACCESSION}, "2.25.293490652033384329016656309892594439006"),
+    ("Show rt CFV", {"study_instance_uid": STUDY}, "2.25.21606783315368826440756906258381676593"),
+    ("Open SFV mid-thigh", {"accession": ACCESSION}, "2.25.261045302567016750137736083455984964808"),
+    ("Open series 4", {"study_instance_uid": STUDY, "accession": "SYN-ACC-000001"}, SERIES),
+    ("Open rt greater saphenous", {"viewer_series": [
+        {"series_number": 2, "series_instance_uid": "2.25.293490652033384329016656309892594439006",
+         "description": "R great saphenous junction, compression"},
+    ]}, "2.25.293490652033384329016656309892594439006"),
+    ("Show portal venous phase", {"accession": "SYN-ACC-D002"}, "2.25.69852056975875050566302651940506880614"),
+])
+def test_series_navigation(service, text, context, uid):
+    with service() as client:
+        result = client.post(API + "/hanging/interpret", json={"text": text, **context}).json()
+        validate_viewer_command(result)
+        assert (result["command"], result["params"]) == ("selectSeries", {"series_instance_uid": uid})
+
+
+def test_series_refusals_and_mr_protocol_readiness(service):
+    with service() as client:
+        def interpret(text, **context):
+            return client.post(API + "/hanging/interpret", json={"text": text, **context})
+
+        assert interpret("Open left pop", accession=ACCESSION).json()["ok"] is False
+        assert interpret("Show TIRM", accession="SYN-ACC-D002").json()["ok"] is False
+        assert interpret("Open series 4", accession="unknown").json()["ok"] is False
+        assert interpret("2x2", accession="unknown").json()["command"] == "setLayout"
+        assert interpret("Open the R GSV images", accession=ACCESSION, viewer_series=[
+            {"series_instance_uid": "2.25.123", "description": "R GSV"}
+        ]).status_code == 422
+        assert interpret("lung window", accession="SYN-ACC-D002").json()["error"]["message"] == "CT windows are unavailable on MRI"
+        assert interpret("cta-pe", modality="MR").json()["ok"] is False
+        text = "Hang liver MRI multiphasic with prior"
+        assert interpret(text, accession="SYN-ACC-D002").json()["command"] == "openpacs.applyHangingProtocol"
+        assert interpret(text, study_metadata={"modality": "MR", "series": []}).json()["ok"] is False
+
+
+def test_catalog_aware_interpreter_uses_the_same_membership_check_and_fallback(service, monkeypatch):
+    def interpret(text, modality, last_command_id, *, series_catalog):
+        assert SERIES in {row["series_instance_uid"] for row in series_catalog}
+        if text == "foreign series":
+            return make_viewer_command("selectSeries", {"series_instance_uid": "2.25.404"})
+        return None
+
+    monkeypatch.setattr("hilum.agents.radiologist.hanging.interpret_utterance", interpret)
+    with service() as client:
+        path = API + "/hanging/interpret"
+        assert client.post(path, json={"text": "foreign series", "accession": ACCESSION}).json()["ok"] is False
+        command = client.post(path, json={"text": "Show right pop", "accession": ACCESSION}).json()
+        assert command["params"] == {"series_instance_uid": SERIES}
 
 
 def test_hanging_and_persistent_workspace(service):

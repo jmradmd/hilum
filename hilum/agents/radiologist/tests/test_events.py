@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from hilum.agents.traces import AgentTraceRecorder, derive_trace_idempotency_key
+from hilum.agents.radiologist.sources import identifiers, representative_image
 from hilum.llm import LLMResponse
 from hilum.llm.evidence import validator
 from hilum.relay import crypto
@@ -240,6 +241,98 @@ def test_model_hanging_output_is_data_only(service, payload, status):
             "/r/v1/hanging/interpret", json={"text": "an unknown utterance", "current_modality": "US"}
         ).json()
         assert result.get("error", {}).get("code", result["command"]) == status
+
+
+@pytest.mark.parametrize("permitted", [True, False])
+def test_fenced_model_selection_requires_current_study_membership(service, permitted):
+    class Router:
+        async def complete(self, request):
+            catalog = json.loads(request.messages[-1].content)["series_catalog"]
+            assert {row["series_number"] for row in catalog} == {1, 2, 3, 4}
+            params = {"series_instance_uid": SERIES if permitted else "2.25.123"}
+            command = json.dumps({"command": "selectSeries", "params": params})
+            return LLMResponse(f"```json\n{command}\n```", [], "local", "test", 0, {})
+
+    with service(router=Router()) as client:
+        result = client.post("/r/v1/hanging/interpret", json={
+            "text": "Bring up the vessel behind the knee", "accession": ACCESSION,
+        }).json()
+        if permitted:
+            assert result["command"] == "selectSeries" and result["params"] == {"series_instance_uid": SERIES}
+        else:
+            assert result["ok"] is False and "params" not in result
+
+
+@pytest.mark.parametrize("case,series_number,category", [("B001", 1, 1), ("C001", 2, 3), ("D002", 7, 3)])
+async def test_multislice_draft_and_signed_imaging_answer(service, relay, case, series_number, category):
+    accession = "SYN-ACC-" + case
+
+    class Router:
+        mode = "live"
+
+        async def complete(self, req):
+            return LLMResponse(f"Series {series_number}.", [], "local", "test", 0, {})
+
+    def qido(req):
+        if req.url.path == f"/dicom-web/studies/{study_uid}/series":
+            return httpx.Response(200, json=[
+                {"0020000E": {"Value": [s["uid"]]}, "00200011": {"Value": [s["number"]]},
+                 "0008103E": {"Value": [s["description"]]}}
+                for s in reversed(series)
+            ])
+        uid = req.url.path.split("/")[-2]
+        assert req.url.path == f"/dicom-web/studies/{study_uid}/series/{uid}/instances"
+        count = next(s["numberOfInstances"] for s in series if s["uid"] == uid)
+        return httpx.Response(200, json=[
+            {"00080018": {"Value": [f"{uid}.{i}"]}, "00200013": {"Value": [i]}}
+            for i in reversed(range(1, count + 1))
+        ])
+
+    with service(router=Router(), orthanc_url="http://orthanc", transport=httpx.MockTransport(qido)) as client:
+        state = client.app.state
+        study = await state.sources.study(accession=accession)
+        study_uid, _ = identifiers(study)
+        series = [*study["series"], {"uid": "2.25.100", "number": 0, "description": "Scout", "numberOfInstances": 3}]
+        target = next(s for s in series if s["number"] == series_number)
+        image = {
+            "series_instance_uid": target["uid"],
+            "sop_instance_uid": f"{target['uid']}.{target['numberOfInstances'] // 2 + 1}",
+        }
+        response = client.post("/r/v1/findings/draft", json={"accession": accession})
+        assert response.status_code == 200, response.text
+        draft = response.json()
+        assert draft["key_image"] == image and draft["category"] == category
+        assert client.post("/r/v1/findings/draft", json={
+            "accession": accession, "key_image": {**image, "sop_instance_uid": "2.25.404"},
+        }).status_code == 422
+
+        # A clinician can send the finding without attaching the draft's suggested image.
+        finding = envelope(relay, RAD, "finding", {
+            "accession": accession, "summary": draft["summary"].rstrip(".") + ".", "category": category,
+        })
+        q = envelope(relay, PROVIDER, "question", {"text": "Which series shows the reported finding?"})
+        answer = await state.turns.clinical_answer(q, finding, 1, q["authn"], study["subject"]["reference"])
+        verify_envelope_or_raise(answer, relay.rad.public_jwk())
+        assert answer["body"]["imaging_refs"] == [image]
+        assert answer["body"]["text"] == f"Finding {finding['message_id']}: {finding['body']['summary']} Series {series_number}."
+        rows = await state.turns.traces.list_for_thread(relay.tid)
+        assert rows[-1].status == "UNLOCKED" and rows[-1].message_id == answer["message_id"]
+        finding["body"]["key_image"] = {**image, "sop_instance_uid": "2.25.404"}
+        q["message_id"] = str(uuid4())
+        assert await state.turns.clinical_answer(q, finding, 2, q["authn"], study["subject"]["reference"]) is None
+
+
+def test_representative_image_respects_anatomy_phase_and_incomplete_metadata():
+    rows = [
+        {"number": i, "uid": f"2.25.{i}", "description": label, "instances": [
+            {"sop_instance_uid": f"2.25.{i}.{n}"} for n in range(3)
+        ]}
+        for i, label in enumerate(["Scout liver", "CT angiogram", "Hepatic with contrast", "Liver delayed"])
+    ]
+    assert representative_image(rows, "Liver nodule")[0] == rows[2]
+    assert representative_image(rows, "Liver nodule on delayed phase")[0] == rows[3]
+    assert representative_image(rows, "Liver nodule on series 5") is None
+    assert representative_image([{**rows[2], "instance_count": 180}], "Liver nodule") is None
 
 
 def test_lifespan_registers_public_key_and_answers_role_socket(service, relay, monkeypatch):
