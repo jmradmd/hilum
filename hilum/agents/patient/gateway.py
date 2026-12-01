@@ -14,6 +14,7 @@ from uuid import uuid4
 import yaml
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from hilum.protocol import locales
 from hilum.relay.jcs import canonicalize
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -29,6 +30,10 @@ DIAGNOSTIC = re.compile(
     re.IGNORECASE,
 )
 WIRE_KEY = re.compile(r"[A-Za-z0-9_.:-]{16,128}")
+# Red-flag terms of every enabled, clinically approved non-English locale pack.
+# Loaded at import so a broken or unapproved enabled pack stops the gateway (fail closed).
+LOCALE_RED_FLAG_TERMS = tuple(locales.locale_red_flag_terms())
+EMERGENCY_NUMBER = locales.check_institution_emergency_number()
 
 
 def enabled(value):
@@ -45,10 +50,8 @@ def validate_safe_dial_config(app_profile, demo_safe_dial=False):
 
 
 def normalize_for_screen(text):
-    text = unicodedata.normalize("NFKC", text).lower()
-    text = text.translate(str.maketrans("", "", "'‘’ʼ\u00ad"))
-    text = "".join(" " if unicodedata.category(char).startswith("P") else char for char in text)
-    return "".join(text.split())
+    # One definition for the gateway and the locale checks; also folds accents and other marks.
+    return locales.normalize_for_screen(text)
 
 
 def load_question_library(path=LIBRARY_PATH):
@@ -72,7 +75,8 @@ def load_question_library(path=LIBRARY_PATH):
 def screen_free_text(text, library=None):
     library = load_question_library() if library is None else library
     normalized = normalize_for_screen(text)
-    return [term for term in library["free_text_screen"]["terms"] if normalize_for_screen(term) in normalized]
+    terms = dict.fromkeys([*library["free_text_screen"]["terms"], *LOCALE_RED_FLAG_TERMS])
+    return [term for term in terms if normalize_for_screen(term) in normalized]
 
 
 def _item(item_id, library):
@@ -115,8 +119,10 @@ def _wire_key(key, token=None):
     return "pat:" + hashlib.sha256(key.encode()).hexdigest()
 
 
-def prepare_submissions(library, *, kind, text, matches, item_id, selected, base_key, token=None):
+def prepare_submissions(library, *, kind, text, matches, item_id, selected, base_key, token=None, locale=None):
     key = base_key or str(uuid4())
+    if locale is not None and (not locales.LOCALE_TAG.fullmatch(locale)):
+        raise ValueError("Invalid language")
     if text is not None:
         if selected or not text.strip() or kind == "answer" or (item_id is not None and item_id not in ITEM_IDS):
             raise ValueError("Invalid written response")
@@ -126,6 +132,10 @@ def prepare_submissions(library, *, kind, text, matches, item_id, selected, base
                 body["matched_terms"] = matches
             if item_id is not None:
                 body["item_id"] = item_id
+            # Design decision B: the patient's language travels with free text so the English-speaking
+            # team knows a qualified medical interpreter is needed (no machine translation).
+            if locale not in (None, locales.BASE_LOCALE):
+                body["locale"] = locale
             return [Submission("symptom_report", body, _wire_key(key, token))]
         return [Submission("question", {"text": text}, _wire_key(key, token))]
 

@@ -499,3 +499,8 @@ p code {
     gap: 6px;
   }
 }
+/* Design decision B: interpreter needed for non-English patient text (no machine translation). */
+.interpreter-needed {
+  color: var(--warning);
+  font-weight: 600;
+}

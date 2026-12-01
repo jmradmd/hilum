@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { resolveTelAction, type DialConfig, type Phone } from "./safety";
+import { DIALABLE_PHONES, resolveTelAction, type DialConfig, type Phone } from "./safety";
 
 export function SafeTelLink({ phone, label, config, className }: {
   phone: Phone; label: string; config: DialConfig; className?: string
@@ -13,9 +13,12 @@ export function SafeTelLink({ phone, label, config, className }: {
   </>;
 }
 
+// Phone numbers are digits and hyphens only, so they need no regex escaping.
+const PHONE_PATTERN = new RegExp(`\\b(${DIALABLE_PHONES.join("|")})\\b`);
+
 export function ContactText({ text, config }: { text: string; config: DialConfig }) {
-  return <>{text.split(/\b(911|555-0100)\b/).map((part, i) =>
-    part === "911" || part === "555-0100"
+  return <>{text.split(PHONE_PATTERN).map((part, i) =>
+    DIALABLE_PHONES.includes(part)
       ? <SafeTelLink key={i} phone={part} label={part} config={config} className="inline-phone" />
       : part)}</>;
 }

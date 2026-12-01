@@ -1,4 +1,4 @@
-import { FREE_TEXT_RED_FLAG_TERMS } from "../../shared/clinical-strings";
+import { ALL_RED_FLAG_TERMS, EMERGENCY_NUMBER } from "../../shared/clinical-strings";
 
 export interface DialConfig {
   appProfile: string;
@@ -11,21 +11,35 @@ export function validateSafeDialConfig(appProfile: string, demoSafeDial: boolean
   }
 }
 
-export type Phone = "911" | "555-0100";
+export const INSTITUTION_PHONE = "555-0100";
+export type Phone = string;
+
+// The facility's emergency number from config/institution.yaml ("911": the app is used in the US).
+// It depends on where the facility is, not on the patient's language, so Japanese speakers also dial 911.
+export function emergencyNumber(): string {
+  return EMERGENCY_NUMBER;
+}
+
+// Only the facility's emergency number and its own phone may become tel: links.
+export const DIALABLE_PHONES: readonly string[] = [EMERGENCY_NUMBER, INSTITUTION_PHONE];
 
 export function resolveTelAction(phone: Phone, config: DialConfig) {
   validateSafeDialConfig(config.appProfile, config.demoSafeDial);
+  if (!DIALABLE_PHONES.includes(phone)) throw new Error("Phone number is not in the approved clinical library");
   return config.demoSafeDial
     ? { kind: "button" as const, message: `Demo safety lock active: ${phone} call intercepted for stage demonstration.` }
     : { kind: "link" as const, href: `tel:${phone}` };
 }
 
+// Same folding as hilum/protocol/locales.py normalize_for_screen: NFKD after NFKC, so accents and
+// other combining marks fall out with the punctuation below ("coracao" matches "coração").
 function normalize(value: string) {
-  return value.normalize("NFKC").toLowerCase().replace(/[\u0027\u2018\u2019\u02bc\u00ad]/gu, "")
+  return value.normalize("NFKC").toLowerCase().normalize("NFKD").replace(/[\u0027\u2018\u2019\u02bc\u00ad]/gu, "")
     .replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s/gu, "");
 }
 
-const terms = FREE_TEXT_RED_FLAG_TERMS.map(term => ({ term, needle: normalize(term) }));
+// English terms plus every enabled, clinically approved locale pack (see config/question-library/locales).
+const terms = ALL_RED_FLAG_TERMS.map(term => ({ term, needle: normalize(term) }));
 
 export function screenFreeTextRedFlags(input: string) {
   const text = normalize(input);

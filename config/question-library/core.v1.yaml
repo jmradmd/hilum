@@ -2,8 +2,20 @@ library_id: hilum.core
 version: 1.1.0
 supported_locales:
 - en
+- ja
 disabled_locales:
   es: held_pending_qualified_translator_ruling_6
+  zh-Hans: held_pending_clinical_review
+  pt-BR: held_pending_clinical_review
+  fr: held_pending_clinical_review
+  de: held_pending_clinical_review
+  it: held_pending_clinical_review
+  ko: held_pending_clinical_review
+  sw: held_pending_clinical_review
+  vi: held_pending_clinical_review
+  th: held_pending_clinical_review
+  id: held_pending_clinical_review
+  ar: held_pending_clinical_review
 items:
   pe.symptom_check:
     prompt: 'Select any symptoms you have right now:'
@@ -201,6 +213,37 @@ joint_commission_report_template: Category {cat} finding communicated electronic
 judge_presets:
   Medication: Why was anticoagulation stopped?
   Imaging: Which ultrasound clip confirms the DVT?
+patient_ui:
+  check_in_title: Care Check-In
+  page_heading: Patient check-in
+  back: Back
+  close: Close
+  large_print_on: Use large print
+  large_print_off: Use standard print
+  language: Language
+  emergency_strip: Call 911 if you have an emergency.
+  opening: Opening your check-in...
+  unavailable_title: Check-in unavailable
+  try_again: Try again
+  dob_title: Confirm your date of birth
+  dob_label: Date of birth
+  continue: Continue
+  dob_error: Check your date of birth and try again.
+  retry_error: Please try again.
+  open_error: Your check-in could not be opened. Please try again.
+  updates_error: Updates are unavailable. Trying again.
+  send_response: Send response
+  send_to_care_team: Send to care team
+  response_sent: Response sent.
+  sending: Sending your response...
+  waiting_connection: Waiting for a connection. Keep this page open.
+  storage_issue: This browser could not save your check-in. Keep this page open.
+  rejected: Your response could not be sent.
+  companion_label: Questions about your visit?
+  companion_hint: Ask about parking, check-in, or what to expect at your visit. For urgent symptoms, use the checklist above or call 911.
+  ask_button: Ask a question
+  asking: Getting answer...
+  question_error: Your question could not be answered. Please try again.
 regulatory_notice: Not FDA-cleared — research and evaluation use.
 synthetic_badge: SYNTHETIC DATA
 replay_badge: REPLAY

@@ -161,7 +161,7 @@ class Service:
                 ]
                 key = record["public_jwk"]
             verify_envelope_or_raise(source, key)
-            result = analyze(source["body"]["text"])
+            result = analyze(source["body"]["text"], locale=source["body"].get("locale"))
             trigger = source["message_id"]
             for kind in ("proposal", "status"):
                 if pending := await self.delivery.pending(tid):

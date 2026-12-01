@@ -45,6 +45,7 @@ class AdvocateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=4000)
     possible_red_flag: bool = False
+    locale: str | None = Field(default=None, pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")
 
 
 def sender(claims):
@@ -317,7 +318,7 @@ def create_app(*, service=None, authorizer=None):
         backlog = await thread_context(client, str(id), person)
         if any(map(emergency, backlog)) or (client and await service.paused(client, str(id))):
             raise HTTPException(409, "Non-emergency coordination paused")
-        return {"visibility": CLINICAL, **analyze(body.text, possible_red_flag=body.possible_red_flag)}
+        return {"visibility": CLINICAL, **analyze(body.text, possible_red_flag=body.possible_red_flag, locale=body.locale)}
 
     return app
 

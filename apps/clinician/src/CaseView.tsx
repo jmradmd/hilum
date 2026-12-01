@@ -23,6 +23,7 @@ import {
   type Receipt,
   type Thread,
 } from "./api";
+import { INTERPRETER_NOTICE, needsInterpreter } from "./language";
 import {
   act,
   eligibleDraft,
@@ -344,6 +345,10 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
           {finding?.body.summary && <h3>{readable(finding.body.summary)}</h3>}
           {emergency && symptoms.length > 0 && (
             <p className="symptoms">Reported symptoms · {symptoms.join(", ")}</p>
+          )}
+          {/* Design decision B: flag for an interpreter instead of machine-translating patient text. */}
+          {needsInterpreter(events) && (
+            <p className="interpreter-needed" role="status">{INTERPRETER_NOTICE}</p>
           )}
           {active ? (
             <p className="muted">

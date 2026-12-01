@@ -56,6 +56,8 @@ class Answer(BaseModel):
     red_flag: bool | None = None
     possible_red_flag: bool | None = None
     matched_terms: list[str] | None = None
+    # The language the patient chose on the phone (design decision B: interpreter, not translation).
+    locale: str | None = Field(default=None, pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")
 
 
 class CompanionRequest(BaseModel):
@@ -63,6 +65,7 @@ class CompanionRequest(BaseModel):
 
     text: str = Field(min_length=1, max_length=4000, validation_alias=AliasChoices("text", "question"))
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
+    locale: str | None = Field(default=None, pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")
 
 
 class Relay:
@@ -401,7 +404,7 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
             selected = body.selected_option_ids or ([body.selected_option_id] if body.selected_option_id is not None else [])
             submissions = gateway.prepare_submissions(
                 library, kind=body.type, text=body.text, matches=matches, item_id=body.item_id,
-                selected=selected, base_key=_sanitize_key(token, body.idempotency_key),
+                selected=selected, base_key=_sanitize_key(token, body.idempotency_key), locale=body.locale,
             )
         except ValueError as exc:
             raise PatientError(422, "INVALID_REQUEST", str(exc)) from exc
@@ -482,6 +485,7 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
                 item_id=None,
                 selected=[],
                 base_key=_sanitize_key(token, body.idempotency_key),
+                locale=body.locale,
             )
             for submission in submissions:
                 receipt = local.post(token, session, submission) if local is not None else await relay.post(
@@ -499,6 +503,7 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
             offline=offline,
             demo_mode=os.getenv("DEMO_MODE", "live"),
             model_caller=companion_model_caller,
+            locale=body.locale,
         )
         return {
             **link_fields(),

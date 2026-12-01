@@ -142,3 +142,7 @@ a { color: var(--primary); }
 .inline-phone { display: inline; min-height: auto; font: inherit; color: var(--primary); border: 0;
   background: transparent; padding: 0; text-decoration: underline; }
 .dial-notice { display: block; background: #FEE2E2; color: #7F1D1D; border-radius: .4rem; padding: .6rem; margin-top: .5rem; }
+/* Language choice: shown only when a clinically approved language pack is enabled. */
+.language-switch { display: flex; align-items: center; gap: .5rem; margin: .5rem 0; }
+.language-switch select { font: inherit; min-height: 2.75rem; padding: .25rem .5rem; border: 1px solid #BCC6D3;
+  border-radius: .5rem; background: var(--surface); color: var(--ink); }
