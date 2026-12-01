@@ -110,7 +110,7 @@ export function ClinicianChat({ sessions, token, autoExpand, activeId, unread, r
         data-testid="clinician-chat-launcher" aria-expanded={chatOpen} aria-controls="clinician-chat-drawer"
         onClick={() => chatOpen ? close() : setChatOpen(true)}>
         <img src="/mark.svg" alt="" width={14} height={14} /> Hilum Chat
-        {urgent || unreadCount > 0 ? <span className="chat-count" aria-label={urgent ? "Urgent case" : unreadCount + " unread"}>
+        {urgent || unreadCount > 0 ? <span className="chat-count" aria-label={urgent ? "Urgent alert" : unreadCount + " unread"}>
           {urgent ? "!" : unreadCount}
         </span> : null}
       </button>
