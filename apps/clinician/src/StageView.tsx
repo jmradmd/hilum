@@ -30,7 +30,6 @@ interface StageCaseSpec {
   scenarioId: string;
   patientRef: string;
   category: 1 | 2 | 3;
-  partyId: string;
   summary: string;
 }
 
@@ -44,7 +43,6 @@ const STAGE_CASES: readonly StageCaseSpec[] = [
     scenarioId: "hero.dvt-pe",
     patientRef: "Patient/syn-patient-casea",
     category: 2,
-    partyId: "pat-maribel",
     summary: "Acute right popliteal vein DVT",
   },
   {
@@ -56,7 +54,6 @@ const STAGE_CASES: readonly StageCaseSpec[] = [
     scenarioId: "critical.two-party",
     patientRef: "Patient/syn-patient-caseb",
     category: 1,
-    partyId: "pat-desmond",
     summary: "Bilateral central pulmonary embolism with right ventricular strain",
   },
   {
@@ -68,7 +65,6 @@ const STAGE_CASES: readonly StageCaseSpec[] = [
     scenarioId: "followup.incidental",
     patientRef: "Patient/syn-patient-casec",
     category: 3,
-    partyId: "pat-corinne",
     summary: "Indeterminate right adrenal nodule requiring follow-up",
   },
   {
@@ -80,7 +76,6 @@ const STAGE_CASES: readonly StageCaseSpec[] = [
     scenarioId: "followup.incidental",
     patientRef: "Patient/syn-patient-cased",
     category: 3,
-    partyId: "pat-leonard",
     summary: "Arterial-phase hyperenhancing hepatic observation on multiphasic liver MRI",
   },
 ];
@@ -121,10 +116,13 @@ export function StageView() {
     return raw === "b" || raw === "c" || raw === "d" ? raw : "a";
   })();
   const initialSpec = CASE_BY_ID[initialCase];
-  const viewerUrlFor = (spec: StageCaseSpec) => `${viewerOrigin}/openpacs?StudyInstanceUIDs=${spec.studyUid}`;
-  const patientUrlFor = (spec: StageCaseSpec, embed: boolean) => {
+  // The embed flag tells OpenPACS it runs inside /stage; the standalone link opens the full viewer.
+  const viewerUrlFor = (spec: StageCaseSpec, embed = true) =>
+    `${viewerOrigin}/openpacs?StudyInstanceUIDs=${spec.studyUid}` + (embed ? "&embed=1" : "");
+  const patientUrlFor = (spec: StageCaseSpec, embed: boolean, threadId?: string) => {
     const qs = new URLSearchParams();
     if (spec.id !== "a") qs.set("case", spec.id);
+    if (threadId) qs.set("thread_id", threadId);
     if (embed) qs.set("embed", "1");
     const s = qs.toString();
     return s ? `${patientOrigin}/?${s}` : `${patientOrigin}/`;
@@ -134,7 +132,8 @@ export function StageView() {
   const [token, setToken] = useState("");
   const [chaosOffline, setChaosOffline] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState("");
+  const [status, setStatusText] = useState({ text: "", error: false });
+  const setStatus = (text: string, error = false) => setStatusText({ text, error });
   const [viewerSrc, setViewerSrc] = useState(() => viewerUrlFor(initialSpec));
   const [clinicianSrc, setClinicianSrc] = useState(() =>
     initialCase === "a"
@@ -142,6 +141,7 @@ export function StageView() {
       : `${clinicianOrigin}/?accession=${part(initialSpec.accession)}&embed=1`,
   );
   const [patientSrc, setPatientSrc] = useState(() => patientUrlFor(initialSpec, true));
+  const [activeThread, setActiveThread] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
 
   // Pane layout state. Visibility and solo are CSS-only: iframes never unmount or reload.
@@ -169,7 +169,11 @@ export function StageView() {
     if (key === "1") setSolo("pacs");
     else if (key === "2") setSolo("clinician");
     else if (key === "3") setSolo("patient");
-    else if (key === "0" || key === "Escape") setSolo(null);
+    else if (key === "0" || key === "Escape") {
+      // Restore clears both Solo and any pane hidden from the dock.
+      setSolo(null);
+      setVisible(ALL_VISIBLE);
+    }
   }, []);
 
   const togglePane = (pane: PaneId) => {
@@ -217,11 +221,16 @@ export function StageView() {
   // Cross-origin iframe clicks never reach this document, but they blur the window and move
   // document.activeElement onto the iframe. While the stage window stays blurred, keep
   // watching so a jump from one iframe straight into another still moves the emphasis.
+  // Only a change of activeElement moves the emphasis. Cornerstone canvases cancel pointerdown,
+  // so a PACS click leaves activeElement on the previous iframe and relies on hilum:pane-focus,
+  // which a stale poll must not overwrite.
   useEffect(() => {
     let watch: number | undefined;
+    let lastActive: Element | null = document.activeElement;
     const sync = () => {
       const active = document.activeElement;
-      if (!active) return;
+      if (!active || active === lastActive) return;
+      lastActive = active;
       if (active === pacsFrameRef.current) setFocused("pacs");
       else if (active === clinicianFrameRef.current) setFocused("clinician");
       else if (active === patientFrameRef.current) setFocused("patient");
@@ -231,7 +240,10 @@ export function StageView() {
       window.clearInterval(watch);
       watch = window.setInterval(sync, 250);
     };
-    const onFocus = () => window.clearInterval(watch);
+    const onFocus = () => {
+      window.clearInterval(watch);
+      lastActive = document.activeElement;
+    };
     window.addEventListener("blur", onBlur);
     window.addEventListener("focus", onFocus);
     return () => {
@@ -283,7 +295,7 @@ export function StageView() {
         }
       } catch (e) {
         if (!ctl.signal.aborted) {
-          setStatus("Mode status unavailable: " + reason(e));
+          setStatus("Mode status unavailable: " + reason(e), true);
         }
       }
     })();
@@ -304,7 +316,7 @@ export function StageView() {
       setReloadKey((k) => k + 1);
       setStatus(next ? "Chaos offline enabled" : "Live AI restored");
     } catch (e) {
-      setStatus(reason(e));
+      setStatus(reason(e), true);
     } finally {
       setBusy(false);
     }
@@ -333,7 +345,10 @@ export function StageView() {
       const threads = list<Thread>(
         await api("/v1/threads?accession=" + part(spec.accession), auth),
         "threads",
-      ).filter((t) => t.accession === spec.accession && t.state !== "CLOSED");
+      )
+        .filter((t) => t.accession === spec.accession && t.state !== "CLOSED")
+        // Newest first, the same rule the patient portal uses, so both phones bind to one thread.
+        .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""));
       let thread: Thread | undefined = forceReset ? undefined : threads[0];
       if (!thread) {
         if (spec.id === "a" && !forceReset) {
@@ -351,11 +366,18 @@ export function StageView() {
             participants: [
               { participant_id: "demo-radiologist", role: "radiologist", actor_type: "human" },
               { participant_id: "demo-provider", role: "ordering_provider", actor_type: "human" },
+              ...["demo-covering-do", "demo-covering-pa", "demo-covering-np"].map((participant_id) => ({
+                participant_id,
+                role: "covering_provider",
+                actor_type: "human",
+              })),
+              { participant_id: "demo-technologist", role: "technologist", actor_type: "human" },
               { participant_id: "radiologist-agent", role: "radiologist", actor_type: "agent" },
               { participant_id: "provider-agent", role: "ordering_provider", actor_type: "agent" },
               { participant_id: "demo-navigator", role: "care_navigator", actor_type: "human" },
               { participant_id: "navigator-agent", role: "care_navigator", actor_type: "agent" },
-              { participant_id: spec.partyId, role: "patient", actor_type: "human" },
+              // A thread-scoped patient party keeps a reset from colliding with older consents.
+              { participant_id: `pat-${spec.id}-${threadId.slice(0, 8)}`, role: "patient", actor_type: "human" },
             ],
           });
           await api("/v1/human/actions", radAuth, {
@@ -375,19 +397,30 @@ export function StageView() {
       }
       setViewerSrc(viewerUrlFor(spec));
       setClinicianSrc(`${clinicianOrigin}/?thread_id=${part(thread.thread_id)}&embed=1`);
-      setPatientSrc(patientUrlFor(spec, true));
+      setPatientSrc(patientUrlFor(spec, true, thread.thread_id));
+      setActiveThread(thread.thread_id);
       setReloadKey((k) => k + 1);
       setStatus(`${spec.shortLabel} ready`);
     } catch (e) {
       setViewerSrc(viewerUrlFor(spec));
       setClinicianSrc(`${clinicianOrigin}/?accession=${part(spec.accession)}&embed=1`);
       setPatientSrc(patientUrlFor(spec, true));
+      setActiveThread("");
       setReloadKey((k) => k + 1);
-      setStatus(reason(e));
+      setStatus(reason(e), true);
     } finally {
       setBusy(false);
     }
   }
+
+  // A ?case=b|c|d deep link binds the clinician pane to that case's thread, not an accession lookup.
+  const initialSelect = useRef(false);
+  useEffect(() => {
+    if (initialSelect.current || initialCase === "a") return;
+    initialSelect.current = true;
+    void selectCase(initialCase);
+    // Runs once on mount; selectCase reads the latest state when it is called.
+  }, []);
 
   const paneClass = (pane: PaneId, base: string) =>
     [base, "stage-pane", `pane-${pane}`, !effective[pane] && "is-hidden", focused === pane && "is-focused"]
@@ -416,9 +449,12 @@ export function StageView() {
           <img src="/mark.svg" alt="" width={18} height={18} decoding="async" />
           <strong>OpenPACS + Hilum</strong>
           <span className="stage-tag">3-Pane Stage</span>
-          {status && (
-            <span className="stage-status" role="status">
-              {status}
+          {status.text && (
+            <span
+              className={"stage-status" + (status.error ? " is-error" : "")}
+              role={status.error ? "alert" : "status"}
+            >
+              {status.text}
             </span>
           )}
         </div>
@@ -457,13 +493,23 @@ export function StageView() {
             {chaosOffline ? "Chaos Offline" : "Live AI"}
           </button>
           <div className="stage-links" aria-label="Standalone app links">
-            <a href={viewerUrlFor(CASE_BY_ID[activeCase])} target="_blank" rel="noreferrer">
+            <a href={viewerUrlFor(CASE_BY_ID[activeCase], false)} target="_blank" rel="noreferrer">
               PACS
             </a>
-            <a href={`${clinicianOrigin}/`} target="_blank" rel="noreferrer">
+            <a
+              href={
+                activeThread
+                  ? `${clinicianOrigin}/?thread_id=${part(activeThread)}`
+                  : activeCase === "a"
+                    ? `${clinicianOrigin}/`
+                    : `${clinicianOrigin}/?accession=${part(CASE_BY_ID[activeCase].accession)}`
+              }
+              target="_blank"
+              rel="noreferrer"
+            >
               Clinician
             </a>
-            <a href={patientUrlFor(CASE_BY_ID[activeCase], false)} target="_blank" rel="noreferrer">
+            <a href={patientUrlFor(CASE_BY_ID[activeCase], false, activeThread || undefined)} target="_blank" rel="noreferrer">
               Patient
             </a>
           </div>

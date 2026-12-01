@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import QRCode from "qrcode";
-import { api, config, isHero, reason, type Context, type Thread } from "./api";
+import { api, caseKeyOf, config, dobOf, isHero, reason, type Context, type Thread } from "./api";
 
-function patientUrl(token: string) {
+// Non-hero synthetic cases carry ?case= so the portal opens the matching patient context.
+function patientUrl(token: string, caseKey?: string) {
   const base = new URL(config.PUBLIC_PATIENT_BASE_URL);
   if (!["https:", "http:"].includes(base.protocol) || !/^[A-Za-z0-9_-]+$/.test(token))
     throw new Error("Invalid check-in link.");
-  return base.href.replace(/\/$/, "") + "/l/" + token;
+  return base.href.replace(/\/$/, "") + "/l/" + token + (caseKey ? "?case=" + caseKey : "");
 }
 function Qr({ url }: { url: string }) {
   const { path, size } = useMemo(() => {
@@ -51,12 +52,13 @@ export function PatientLink({
     party = thread.participants.find(
       (p) => p.role === "patient" && p.actor_type === "human",
     )?.participant_id;
-  const dob = context?.patient?.dob ?? (isHero(thread) ? "1958-03-14" : undefined);
+  const dob = dobOf(context?.patient) ?? (isHero(thread) ? "1958-03-14" : undefined);
+  const caseKey = isHero(thread) ? undefined : caseKeyOf(thread.patient_ref);
   const provided = context?.enrollment_token || context?.patient_link?.match(/\/l\/([\w-]+)$/)?.[1];
   useEffect(() => {
     let current = true;
     async function load() {
-      if (provided) return patientUrl(provided);
+      if (provided) return patientUrl(provided, caseKey);
       if (!allowed || !party || !dob) throw new Error("Check-in link unavailable.");
       let job = links.get(id);
       if (!job) {
@@ -64,7 +66,7 @@ export function PatientLink({
           thread_id: id,
           party_id: party,
           dob,
-        }).then((r) => patientUrl(r.token));
+        }).then((r) => patientUrl(r.token, caseKey));
         links.set(id, job);
       }
       try {
@@ -87,7 +89,7 @@ export function PatientLink({
     return () => {
       current = false;
     };
-  }, [id, party, dob, allowed, token, provided, links, retry]);
+  }, [id, party, dob, caseKey, allowed, token, provided, links, retry]);
   return (
     <aside className="checkin">
       <h3>Patient check-in</h3>

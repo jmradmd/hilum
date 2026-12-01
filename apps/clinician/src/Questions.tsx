@@ -1,11 +1,36 @@
 import { useEffect, useState } from "react";
 import { CHAOS_OFFLINE_BADGE, JUDGE_PRESETS } from "../../shared";
-import { api, list, providerPath, reason, type Answer, type Context } from "./api";
+import { api, heroAccession, list, providerPath, reason, type Answer, type Context } from "./api";
 import { matchLabel, readable } from "./evidence";
+
+// Case A keeps the approved judge presets verbatim. Other synthetic cases get prompts that
+// match their own chart and imaging (CTA chest, CT abdomen, multiphasic liver MRI).
+const CASE_PROMPTS: Record<string, readonly (readonly [string, string])[]> = {
+  "SYN-ACC-B001": [
+    ["Medication", "Why was apixaban held?"],
+    ["Labs", "What are the latest troponin and NT-proBNP results?"],
+    ["Imaging", "Which CTA series shows the central emboli and right ventricular strain?"],
+  ],
+  "SYN-ACC-C001": [
+    ["Medication", "Why is metformin on hold?"],
+    ["Labs", "What is her latest eGFR?"],
+    ["Imaging", "Which CT series shows the right adrenal nodule?"],
+  ],
+  "SYN-ACC-D002": [
+    ["Labs", "How has his AFP trended?"],
+    ["Medication", "What antiviral therapy is he taking?"],
+    ["Imaging", "How does the liver observation compare with the prior MRI?"],
+  ],
+};
+export function quickPrompts(accession?: string): readonly (readonly [string, string])[] {
+  if (accession && accession !== heroAccession && CASE_PROMPTS[accession]) return CASE_PROMPTS[accession];
+  return (["Medication", "Imaging"] as const).map((k) => [k, JUDGE_PRESETS[k]] as const);
+}
 
 export function Questions({
   id,
   token,
+  accession,
   context,
   offline,
   open,
@@ -13,6 +38,7 @@ export function Questions({
 }: {
   id: string;
   token: string;
+  accession?: string;
   context?: Context;
   offline: boolean;
   open: (ref: string, detail: string) => void;
@@ -49,10 +75,11 @@ export function Questions({
     });
     return () => ctl.abort();
   }, [missingModel, id, token, onProvenance]);
-  async function ask(question: string) {
+  async function ask(question: string, typed = false) {
     if (!question.trim() || pending) return;
     setPending(true);
     setError("");
+    if (typed) setInput("");
     try {
       const reply = await api<Answer>(providerPath(id) + "/ask", token, {
         client_request_id: crypto.randomUUID(),
@@ -72,6 +99,8 @@ export function Questions({
       );
     } catch (e) {
       setError(reason(e));
+      // Give a failed typed question back so the clinician can retry it.
+      if (typed) setInput((current) => current || question);
     } finally {
       setPending(false);
     }
@@ -82,7 +111,7 @@ export function Questions({
         className="ask-form"
         onSubmit={(e) => {
           e.preventDefault();
-          void ask(input);
+          void ask(input, true);
         }}
       >
         <input
@@ -97,15 +126,9 @@ export function Questions({
       </form>
       <div className="presets" aria-label="Quick clinical prompts">
         <span className="presets-label">Quick ask</span>
-        {(["Medication", "Imaging"] as const).map((k) => (
-          <button
-            type="button"
-            disabled={pending}
-            key={k}
-            title={JUDGE_PRESETS[k]}
-            onClick={() => void ask(JUDGE_PRESETS[k])}
-          >
-            {k}
+        {quickPrompts(accession).map(([label, prompt]) => (
+          <button type="button" disabled={pending} key={label} title={prompt} onClick={() => void ask(prompt)}>
+            {label}
           </button>
         ))}
       </div>
@@ -113,7 +136,8 @@ export function Questions({
       {error && <p role="alert">{error}</p>}
       {result && (
         <article className="assistant-reply">
-          <p className="reply-question">{readable(result.question)}</p>
+          {/* The clinician's own words are shown exactly as typed. */}
+          <p className="reply-question">{result.question}</p>
           <p className="reply-answer">{readable(result.reply.answer)}</p>
           <div className="reply-footer">
             {result.reply.cited_refs.length > 0 && (

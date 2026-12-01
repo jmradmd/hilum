@@ -20,8 +20,16 @@ export function referenceLabel(ref: string) {
   if (/cta/i.test(id)) return "CTA Pulmonary Arteries order";
   return clinicalLabels[type] ?? "Clinical record";
 }
+// Ordinary English words ("Patient", "Procedure", "Observation") stay untouched in prose.
+// Only an actual resource reference (Type/id) or a bare multi-word FHIR type token is relabelled.
+const proseWords = new Set(["Patient", "Procedure", "Observation"]);
+const technicalTypes = Object.keys(clinicalLabels).filter((type) => !proseWords.has(type));
 const resourcePattern = new RegExp(
-  "\\b(?:" + Object.keys(clinicalLabels).join("|") + ")(?:/[\\w./-]+)?\\b",
+  "\\b(?:(?:" +
+    Object.keys(clinicalLabels).join("|") +
+    ")/[\\w.-]+(?:/_history/[\\w.-]+)?|(?:" +
+    technicalTypes.join("|") +
+    ")\\b)",
   "g",
 );
 export function readable(text: string) {
