@@ -87,6 +87,27 @@ test("dispatcher card admits only verified slots, signed labels and an actual re
   }
 });
 
+test("dispatcher card renders verified B, C and D facts without importing another patient's history", () => {
+  const cases = [
+    { age_sex: "61M", recent_surgery: "19 days post laparoscopic sigmoid colectomy",
+      outpatient_imaging_today: "CTA pulmonary arteries", medication_stop_reason: "Apixaban held before surgery",
+      contrast_allergy: "Mild amoxicillin allergy" },
+    { age_sex: "54F", recent_surgery: "Prior laparoscopic appendectomy",
+      outpatient_imaging_today: "CT abdomen and pelvis", medication_stop_reason: "Metformin held for iodinated contrast CT",
+      contrast_allergy: "Mild iohexol allergy" },
+    { age_sex: "63M", recent_surgery: "Prior percutaneous ultrasound-guided non-targeted liver biopsy",
+      outpatient_imaging_today: "Outpatient multiphasic liver MRI today", medication_stop_reason: "Ibuprofen stopped",
+      contrast_allergy: "Mild sulfamethoxazole-trimethoprim allergy" },
+  ];
+  for (const fields of cases) assert.deepEqual(buildEmsSummaryLines(fields, [], false), Object.values(fields));
+  assert.deepEqual(buildEmsSummaryLines({ slots: { age: 63, sex: "M", exam: "multiphasic liver MRI" },
+    patient_reported_symptoms: "Reporting shortness of breath" }, ["Chest pain"], false),
+  ["63M", "Reporting chest pain, shortness of breath", "Outpatient multiphasic liver MRI today"]);
+  assert.deepEqual(buildEmsSummaryLines({ patient_reported_symptoms: "Reporting no chest pain",
+    recent_surgery: "Prior liver biopsy: malignant", contrast_allergy: "Mild iohexol allergy. See scan results.",
+    medication_stop_reason: "Blood thinner stopped POD2 for surgical hematoma; lung cancer" }, [], false), []);
+});
+
 test("only delivered library instructions and allowed slots reach the patient", () => {
   const payload = { item_id: "instr.go_for_imaging_now", rendered_text: "untrusted",
     slots: { location: "Lakeside", arrive_by: "3 pm" } };

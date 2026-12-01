@@ -27,7 +27,7 @@ function handset(t, { route = "/l/synthetic", profile = "demo", dial = "1", hand
   const style = doc.createElement("style");
   style.textContent = css;
   doc.head.appendChild(style);
-  window.__OPENPACS_PATIENT_CONFIG__ = { APP_PROFILE: profile, DEMO_SAFE_DIAL: dial };
+  window.__OPENPACS_PATIENT_CONFIG__ = { APP_PROFILE: profile ?? undefined, DEMO_SAFE_DIAL: dial };
   const calls = [];
   window.fetch = async (path, init = {}) => {
     assert.equal(init.credentials, "include");
@@ -147,6 +147,37 @@ test("an urgent logistics question takes the symptom report path before any comp
   assert.deepEqual(phone.calls.filter(c => c.body).map(c => c.body.type ?? c.body.selected_option_id), ["symptom_report", "yes"]);
 });
 
+for (const id of ["report", "question"]) {
+  test(`#${id}: plain Enter submits through the safety screen; modified and IME Enter do not`, async t => {
+    const phone = handset(t, { initial: { verified: true } });
+    await until(() => phone.$("#question"));
+    if (id === "report") {
+      phone.$(".explain").click();
+      await until(() => phone.$("#report"));
+    }
+    const selector = "#" + id;
+    const enter = (options = {}) => phone.$(selector).dispatchEvent(new phone.window.KeyboardEvent("keydown", {
+      key: "Enter", cancelable: true, bubbles: true, ...options,
+    }));
+    await phone.input(selector, "   ");
+    assert.equal(enter(), false);
+    await phone.input(selector, "I am having new shortness of breath");
+    for (const options of [{ shiftKey: true }, { altKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+      assert.equal(enter(options), true, "Leave the browser's edit/composition action intact");
+    }
+    assert.equal(phone.calls.filter(c => c.body).length, 0);
+    assert.equal(enter(), false);
+    assert.ok(phone.$("#confirm-prompt"));
+    assert.equal(phone.$("#question"), null);
+    assert.deepEqual(phone.calls.filter(c => c.body).map(c => [c.body.type, c.body.matched_terms]),
+      [["symptom_report", ["shortness of breath"]]]);
+    phone.button(CLINICAL_STRINGS.items["pe.symptom_confirm"].options[0].label).click();
+    phone.button(EMS_SUMMARY_CARD.button_label).click();
+    await until(() => phone.$('[data-testid="ems-summary-card"]'));
+    assert.ok(phone.text().includes("Reporting shortness of breath"));
+  });
+}
+
 test("negative confirmation preserves the report and circuit while displaying the signed response", async t => {
   const phone = handset(t, { initial: { verified: true } });
   await until(() => phone.$(".explain"));
@@ -192,6 +223,8 @@ test("ordinary answers and logistics questions complete through the DOB flow", a
 
 test("a returning patient sees approved instructions and an existing emergency only after verification", async t => {
   const messages = [
+    { type: "symptom_report", sender: { role: "patient" }, body: { possible_red_flag: true, text: "I am having new chest pain" } },
+    { type: "answer", sender: { role: "patient" }, body: { item_id: "pe.symptom_confirm", selected_option_id: "yes" } },
     { type: "safety_net", visibility: { scope: "all_participants" }, body: { item_id: "sn.emergency_now" } },
     { type: "answer", body: { item_id: "pe.symptom_check", selected_option_id: "difficulty_breathing" } },
     { type: "patient_instruction", body: { item_id: "instr.go_to_ed_now", slots: {
@@ -207,6 +240,7 @@ test("a returning patient sees approved instructions and an existing emergency o
   phone.button(EMS_SUMMARY_CARD.button_label).click();
   await until(() => phone.$('[data-testid="ems-summary-card"]'));
   assert.ok(phone.text().includes("Reporting difficulty breathing"));
+  assert.ok(phone.text().includes("Reporting difficulty breathing, chest pain"));
   assert.ok(!phone.text().includes("68F"));
 });
 
@@ -302,4 +336,40 @@ test("bare home route places urgent banner above 2x3 tiles, opens symptom check 
   assert.equal(phone.$("#dob-input"), null);
   assert.equal(phone.window.location.pathname, "/l/demo-active");
   assert.ok(phone.calls.some(c => c.path === "/p/v1/demo/active-checkin" && c.init.method === "POST"));
+});
+
+test("companion shortcut preserves the selected thread and focuses the question", async t => {
+  const phone = handset(t, { route: "/?case=d&thread_id=one%2Ftwo&embed=1", initial: { verified: true, token: "checkin" } });
+  await until(() => phone.button("Care Companion"));
+  phone.button("Care Companion").click();
+  await until(() => phone.doc.activeElement?.id === "question");
+  assert.equal(phone.calls[0].path, "/p/v1/demo/active-checkin?case=d&thread_id=one%2Ftwo");
+  phone.button("Back").click();
+  await until(() => phone.text().includes("Hi, Leonard"));
+  assert.equal(new URLSearchParams(phone.window.location.search).get("thread_id"), "one/two");
+});
+
+test("manual codes get friendly validation and are trimmed before navigation", async t => {
+  const phone = handset(t, { route: "/" });
+  await until(() => phone.button("Have a code?"));
+  phone.button("Have a code?").click();
+  await until(() => phone.$("#check-code"));
+  await phone.input("#check-code", "bad code!");
+  phone.button("Continue").click();
+  await until(() => phone.$("#check-code-message")?.textContent === "Check the code and try again.");
+  assert.equal(phone.calls.length, 0);
+  await phone.input("#check-code", " token-123 ");
+  phone.button("Continue").click();
+  await until(() => phone.window.location.pathname === "/l/token-123");
+  assert.ok(phone.button("Back"));
+});
+
+test("a private link without portal context does not borrow a demo identity or chart", async t => {
+  const phone = handset(t, { profile: null, dial: "0", initial: { verified: true, emergency_now: true } });
+  await until(() => phone.$(".emergency"));
+  assert.equal(phone.$(".patient-avatar"), null);
+  assert.equal(phone.button("Back"), undefined);
+  phone.button(EMS_SUMMARY_CARD.button_label).click();
+  await until(() => phone.$('[data-testid="ems-summary-card"]'));
+  assert.ok(!phone.text().includes("68F"));
 });

@@ -11,6 +11,8 @@ cases:
   closure: followup_observed
 - case: D
   accession: SYN-ACC-D002
+  category: 3
+  finding: Arterial-phase hyperenhancing hepatic observation on multiphasic liver MRI
   prior_accession: SYN-ACC-D001
   prior_interval_days: 218
   modality: MR

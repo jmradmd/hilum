@@ -18,9 +18,10 @@ const CASE_NAMES: Record<CaseKey, { name: string; initial: string }> = {
   d: { name: "Leonard", initial: "L" },
 };
 
-function parseCaseKey(): CaseKey {
-  const raw = (new URLSearchParams(window.location.search).get("case") || "a").trim().toLowerCase();
-  return raw === "b" || raw === "c" || raw === "d" ? raw : "a";
+function parseCaseKey(): CaseKey | null {
+  const raw = new URLSearchParams(window.location.search).get("case")?.trim().toLowerCase();
+  if (raw === "a" || raw === "b" || raw === "c" || raw === "d") return raw;
+  return !parseToken() || window.history.state?.fromPortal === true ? "a" : null;
 }
 
 function parseToken() {
@@ -29,16 +30,18 @@ function parseToken() {
   return value && TOKEN_PATTERN.test(value) ? value : "";
 }
 
-function keepQuery(path: string, embedded: boolean, caseKey: CaseKey) {
+function keepQuery(path: string, caseKey: CaseKey, embedded = false) {
   const params = new URLSearchParams();
   if (caseKey !== "a") params.set("case", caseKey);
+  const threadId = new URLSearchParams(window.location.search).get("thread_id");
+  if (threadId) params.set("thread_id", threadId);
   if (embedded) params.set("embed", "1");
   const qs = params.toString();
   return qs ? `${path}?${qs}` : path;
 }
 
 type CheckInData = Record<string, unknown>;
-type OpenCheckIn = (token: string, initialData?: CheckInData) => void;
+type OpenCheckIn = (token: string, initialData?: CheckInData, focusCompanion?: boolean) => void;
 
 type Tile = { id: string; label: string; badge?: number; icon: string; target: "checkin" | "results" | "info" };
 
@@ -96,6 +99,7 @@ function PortalHome({ onOpen, caseKey }: { onOpen: OpenCheckIn; caseKey: CaseKey
   const [opening, setOpening] = useState(false);
   const [focusCode, setFocusCode] = useState(0);
   const inFlight = useRef(false);
+  const companionIntent = useRef(false);
   const mounted = useRef(true);
   const codeInput = useRef<HTMLInputElement>(null);
 
@@ -114,19 +118,20 @@ function PortalHome({ onOpen, caseKey }: { onOpen: OpenCheckIn; caseKey: CaseKey
     setFocusCode(n => n + 1);
   }
 
-  async function openActiveCheckIn() {
+  async function openActiveCheckIn(focusCompanion = false) {
     if (inFlight.current) return;
     inFlight.current = true;
+    companionIntent.current = focusCompanion;
     setOpening(true);
     setNotice("");
     try {
-      const endpoint = caseKey === "a" ? ACTIVE_CHECKIN_PATH : `${ACTIVE_CHECKIN_PATH}?case=${caseKey}`;
+      const endpoint = keepQuery(ACTIVE_CHECKIN_PATH, caseKey);
       const response = await fetch(endpoint, { method: "POST", credentials: "include", cache: "no-store" });
       if (!response.ok) throw new Error("Check-in is not available");
       const reply = await readReply(response);
       if (typeof reply.token !== "string" || !TOKEN_PATTERN.test(reply.token)) throw new Error("Check-in is not available");
       if (!mounted.current) return;
-      onOpen(reply.token, reply);
+      onOpen(reply.token, reply, focusCompanion);
     } catch {
       if (mounted.current) revealCode(CODE_FALLBACK_MESSAGE);
     } finally {
@@ -142,7 +147,7 @@ function PortalHome({ onOpen, caseKey }: { onOpen: OpenCheckIn; caseKey: CaseKey
       setCodeMessage("Check the code and try again.");
       return;
     }
-    onOpen(value);
+    onOpen(value, undefined, companionIntent.current);
   }
 
   return <div className="home">
@@ -158,7 +163,7 @@ function PortalHome({ onOpen, caseKey }: { onOpen: OpenCheckIn; caseKey: CaseKey
         <h2 id="urgent-heading">Urgent care team message</h2>
       </div>
       <p className="urgent-prompt">Please tell us how you are feeling right now.</p>
-      <button type="button" className="urgent-cta" disabled={opening} aria-busy={opening} onClick={openActiveCheckIn}>
+      <button type="button" className="urgent-cta" disabled={opening} aria-busy={opening} onClick={() => void openActiveCheckIn()}>
         {opening ? "Opening check-in..." : "Start Urgent Symptom Check"}
       </button>
     </section>
@@ -166,7 +171,7 @@ function PortalHome({ onOpen, caseKey }: { onOpen: OpenCheckIn; caseKey: CaseKey
     <section className="tile-grid" aria-label="Portal shortcuts">
       {TILES.map(tile => <button type="button" key={tile.id} className="portal-tile"
         disabled={opening && tile.target === "checkin"} onClick={() => {
-          if (tile.target === "checkin") void openActiveCheckIn();
+          if (tile.target === "checkin") void openActiveCheckIn(tile.id === "companion");
           else if (tile.target === "results") setNotice("New imaging results are under care team review.");
           else setNotice(`${tile.label} details are available after opening your check-in.`);
         }}>
@@ -198,7 +203,7 @@ function PortalHome({ onOpen, caseKey }: { onOpen: OpenCheckIn; caseKey: CaseKey
 
     <section className="code-area" aria-label="Check-in code">
       {!showCode && <button type="button" className="code-link" onClick={() => revealCode()}>Have a code?</button>}
-      {showCode && <form className="code-entry" onSubmit={submitCode}>
+      {showCode && <form className="code-entry" noValidate onSubmit={submitCode}>
         <label htmlFor="check-code">Check-in code</label>
         {codeMessage && <p id="check-code-message" className="code-message" role="alert">{codeMessage}</p>}
         <input ref={codeInput} id="check-code" value={code} onChange={e => setCode(e.target.value)}
@@ -210,7 +215,9 @@ function PortalHome({ onOpen, caseKey }: { onOpen: OpenCheckIn; caseKey: CaseKey
   </div>;
 }
 
-function Enrollment({ token, initialData, config, onReplay }: { token: string; initialData?: CheckInData; config: Config; onReplay: () => void }) {
+function Enrollment({ token, initialData, config, onReplay, focusCompanion }: {
+  token: string; initialData?: CheckInData; config: Config; onReplay: () => void; focusCompanion: boolean;
+}) {
   const hydrated = !!initialData && (initialData.verified === true || initialData.dob_verified === true);
   const [stage, setStage] = useState<"loading" | "dob" | "ready" | "locked" | "unavailable">(hydrated ? "ready" : "loading");
   const [data, setData] = useState<CheckInData>(() => hydrated && initialData ? initialData : {});
@@ -314,7 +321,7 @@ function Enrollment({ token, initialData, config, onReplay }: { token: string; i
   }
 
   if (stage === "ready") return <>
-    <CheckIn token={token} config={config} data={data} onAccess={access} onEmergency={rememberEmergency} />
+    <CheckIn token={token} config={config} data={data} onAccess={access} onEmergency={rememberEmergency} focusCompanion={focusCompanion} />
     {error && <p role="status">{error}</p>}
   </>;
   return <>
@@ -339,8 +346,9 @@ function Enrollment({ token, initialData, config, onReplay }: { token: string; i
 export default function App() {
   const [config] = useState(() => readConfig(window.__OPENPACS_PATIENT_CONFIG__));
   const [isEmbedded] = useState(() => new URLSearchParams(window.location.search).get("embed") === "1");
-  const [caseKey, setCaseKey] = useState<CaseKey>(parseCaseKey);
+  const [caseKey, setCaseKey] = useState(parseCaseKey);
   const [token, setToken] = useState(parseToken);
+  const [focusCompanion, setFocusCompanion] = useState(false);
   const [initialData, setInitialData] = useState<CheckInData | undefined>();
   const [replay, setReplay] = useState(config.demoMode === "replay");
   const [large, setLarge] = useState(false);
@@ -375,6 +383,7 @@ export default function App() {
   useEffect(() => {
     function sync() {
       setInitialData(undefined);
+      setFocusCompanion(false);
       setCaseKey(parseCaseKey());
       setToken(parseToken());
     }
@@ -382,15 +391,17 @@ export default function App() {
     return () => window.removeEventListener("popstate", sync);
   }, []);
 
-  const openCheckIn = useCallback<OpenCheckIn>((next, data) => {
-    window.history.pushState(null, "", keepQuery("/l/" + encodeURIComponent(next), isEmbedded, caseKey));
+  const openCheckIn = useCallback<OpenCheckIn>((next, data, companion = false) => {
+    window.history.pushState({ fromPortal: true }, "", keepQuery("/l/" + encodeURIComponent(next), caseKey ?? "a", isEmbedded));
     setInitialData(data);
+    setFocusCompanion(companion);
     setToken(next);
     resetScroll();
   }, [isEmbedded, caseKey, resetScroll]);
 
   const goHome = () => {
-    window.history.pushState(null, "", keepQuery("/", isEmbedded, caseKey));
+    if (!caseKey) return;
+    window.history.pushState(null, "", keepQuery("/", caseKey, isEmbedded));
     setInitialData(undefined);
     setToken("");
     resetScroll();
@@ -402,7 +413,7 @@ export default function App() {
     <StatusBar />
     <header className="app-bar portal-header">
       <div className="bar-lead">
-        {token
+        {token && caseKey
           ? <button type="button" className="bar-back" onClick={goHome}>
               <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="18" height="18" fill="none"
                 stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -416,7 +427,7 @@ export default function App() {
       <div className="bar-actions">
         <button type="button" className="font-toggle" aria-label={large ? "Use standard print" : "Use large print"}
           aria-pressed={large} onClick={toggleLarge}>Aa</button>
-        <span className="avatar patient-avatar" aria-hidden="true">{CASE_NAMES[caseKey].initial}</span>
+        {caseKey && <span className="avatar patient-avatar" aria-hidden="true">{CASE_NAMES[caseKey].initial}</span>}
       </div>
     </header>
     <div className="phone-scroll" ref={scrollArea}>
@@ -426,9 +437,9 @@ export default function App() {
               <h1>Patient check-in</h1>
               <p className="emergency-strip">Call 911 if you have an emergency.</p>
             </div>
-            <Enrollment key={token} token={token} initialData={initialData} config={config} onReplay={onReplay} />
+            <Enrollment key={token} token={token} initialData={initialData} config={config} onReplay={onReplay} focusCompanion={focusCompanion} />
           </>
-        : <PortalHome onOpen={openCheckIn} caseKey={caseKey} />}
+        : <PortalHome onOpen={openCheckIn} caseKey={caseKey ?? "a"} />}
       <footer className="app-footer">
         <span className="badge synthetic">{SYNTHETIC_BADGE}</span>
         {replay && <span className="badge replay">{REPLAY_BADGE}</span>}

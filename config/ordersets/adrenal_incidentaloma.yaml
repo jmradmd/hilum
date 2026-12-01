@@ -3,13 +3,16 @@ indication: indeterminate right adrenal nodule
 human_signature_required: true
 orders:
 - order_key: adrenal_mri_or_ct_followup
-  display: Adrenal MRI or CT follow-up
+  display: MR abdomen without and with IV contrast, adrenal protocol
   resource_type: ServiceRequest
   system: http://loinc.org
-  code: 36813-4
+  code: 24556-3
   status: draft
   intent: proposal
   interval: P12M
+  cautions:
+  - Prior iodinated contrast allergy (iohexol). Review with radiology whether noncontrast chemical-shift MRI is sufficient.
+  - CKD stage 3a (eGFR 54). Metformin was held for the prior iodinated contrast CT; review renal function and current medication status.
 - order_key: plasma_metanephrines
   display: Plasma free metanephrines
   resource_type: ServiceRequest

@@ -1,5 +1,5 @@
 import { CLINICAL_STRINGS, formatClinicalString } from "../../shared/clinical-strings";
-import { record } from "./emsCard";
+import { namedSymptom, record } from "./emsCard";
 import { isPatientText } from "./safety";
 
 export async function readReply(response: Response) {
@@ -30,6 +30,23 @@ export function reportedOptions(data: Record<string, unknown>): string[] {
   const answers = messages(data).filter(m => m.type === "answer").map(m => record(m.body))
     .filter(body => body.item_id === "pe.symptom_check").map(body => body.selected_option_id);
   return [...new Set([...options, ...answers].filter((id): id is string => typeof id === "string"))];
+}
+
+export function confirmedReportSymptoms(data: Record<string, unknown>): string[] {
+  const confirmed: string[] = [];
+  const pending: (string | undefined)[] = [];
+  for (const envelope of messages(data)) {
+    const role = record(envelope.sender).role;
+    if (role !== "patient" && role !== "patient_proxy") continue;
+    const body = record(envelope.body);
+    if (envelope.type === "symptom_report" && body.possible_red_flag === true) {
+      pending.push(typeof body.text === "string" && body.discloses_result !== true ? namedSymptom(body.text) : undefined);
+    } else if (envelope.type === "answer" && body.item_id === "pe.symptom_confirm") {
+      if (pending.length === 1 && pending[0] && body.selected_option_id === "yes") confirmed.push(pending[0]);
+      pending.length = 0;
+    }
+  }
+  return confirmed;
 }
 
 export function pendingConfirmId(data: Record<string, unknown>): string | undefined {
