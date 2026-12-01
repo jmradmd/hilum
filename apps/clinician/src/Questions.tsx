@@ -22,9 +22,15 @@ const CASE_PROMPTS: Record<string, readonly (readonly [string, string])[]> = {
     ["Imaging", "How does the liver observation compare with the prior MRI?"],
   ],
 };
+// Any other non-hero accession gets chart-safe prompts so Case A wording never leaks onto it.
+const GENERIC_PROMPTS: readonly (readonly [string, string])[] = [
+  ["History", "What is the pertinent clinical history for this exam?"],
+  ["Imaging", "Which series shows the key finding?"],
+];
 export function quickPrompts(accession?: string): readonly (readonly [string, string])[] {
-  if (accession && accession !== heroAccession && CASE_PROMPTS[accession]) return CASE_PROMPTS[accession];
-  return (["Medication", "Imaging"] as const).map((k) => [k, JUDGE_PRESETS[k]] as const);
+  if (!accession || accession === heroAccession)
+    return (["Medication", "Imaging"] as const).map((k) => [k, JUDGE_PRESETS[k]] as const);
+  return CASE_PROMPTS[accession] ?? GENERIC_PROMPTS;
 }
 
 export function Questions({

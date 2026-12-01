@@ -1,5 +1,16 @@
 import { canonicalizeJcs, computeSubjectHash, verifyDetachedEd25519Jws, type Ed25519PublicJwk } from "../../shared";
-import { api, keys, list, messages, part, providerPath, threadPath, type Message, type Thread } from "./api";
+import {
+  api,
+  keys,
+  list,
+  messages,
+  part,
+  providerPath,
+  RequestFailure,
+  threadPath,
+  type Message,
+  type Thread,
+} from "./api";
 
 // Coordination feed helpers shared by the /stage AgentWire column and the clinician case mirror.
 
@@ -85,27 +96,37 @@ export interface TraceRow {
 }
 
 export type Engine =
-  | { kind: "llm"; model: string; ms: number }
+  | { kind: "llm"; model: string; ms: number; replay?: boolean }
   | { kind: "policy" }
   | { kind: "human" }
   | { kind: "unknown" };
 
-const DETERMINISTIC_MODELS = new Set(["", "deterministic", "replay", "native"]);
+const LLM_MODEL = /^(gpt-|o\d|claude-|gemini-|llama|qwen|mistral|phi|gemma|medgemma)/i;
+const NOT_INFERENCE = new Set(["REFUSED", "DENIED"]);
 
-// Only a recorded trace with a real model earns a model label. Native runner turns stamp the model
-// from the reply, so the runtime alone never hides it. Everything else is deterministic policy.
+function isLlmRow(t: TraceRow) {
+  return LLM_MODEL.test((t.model ?? "").trim()) && !NOT_INFERENCE.has(t.status);
+}
+
+// Only a known model family on a row that actually ran earns a model label; markers such as
+// "policy", "deterministic" or tool names never do. The signed turn's gate row names the model.
 export function engineOf(m: Message, traces: TraceRow[] | undefined): Engine {
   if (m.sender.actor_type === "human") return { kind: "human" };
   if (m.sender.actor_type === "system" || sideOf(m.sender.role) === "system") return { kind: "policy" };
   if (!traces?.length) return { kind: "unknown" };
-  const llm = traces.filter((t) => !DETERMINISTIC_MODELS.has((t.model ?? "").trim()));
+  const llm = traces.filter(isLlmRow);
   if (!llm.length) return { kind: "policy" };
+  const gate = llm.find((t) => t.tool_name === "grounding_gate" && t.status === "UNLOCKED");
   const ms = traces.reduce((sum, t) => sum + (Number.isFinite(t.duration_ms) ? t.duration_ms : 0), 0);
-  return { kind: "llm", model: llm[llm.length - 1].model, ms: Math.round(ms) };
+  const replay = traces.some((t) => t.runtime === "replay");
+  return { kind: "llm", model: (gate ?? llm[llm.length - 1]).model.trim(), ms: Math.round(ms), replay };
 }
 
 export function engineLabel(engine: Engine, demoMode?: string): string | undefined {
-  if (engine.kind === "llm") return (demoMode === "replay" ? "Replay · " : "") + `${engine.model} · ${engine.ms}ms`;
+  if (engine.kind === "llm")
+    return (
+      (demoMode === "replay" || engine.replay ? "Replay · " : "") + engine.model + (engine.ms > 0 ? ` · ${engine.ms}ms` : "")
+    );
   if (engine.kind === "policy") return "Deterministic policy";
   if (engine.kind === "unknown") return "Trace not yet attached";
   return undefined;
@@ -177,8 +198,11 @@ export interface WireSnapshot {
   messages: Message[];
   orderHashes: Record<string, string>;
   verified: Record<string, boolean>;
-  traces: Map<string, TraceRow[]>;
   verifyError?: string;
+}
+
+export interface TraceSnapshot {
+  traces: Map<string, TraceRow[]>;
   traceError?: string;
 }
 
@@ -192,28 +216,37 @@ export async function loadWire(id: string, token: string, signal: AbortSignal): 
   for (const m of events) if (m.type === "order_draft" && m.body.order_key) latest.set(m.body.order_key, m);
   const orderHashes: Record<string, string> = {};
   for (const [key, m] of latest) orderHashes[key] = await computeSubjectHash(m.body);
-  const [verified, provider, radiologist, navigator] = await Promise.allSettled([
-    verifyAll(events, token, signal),
+  try {
+    return { thread, messages: events, orderHashes, verified: await verifyAll(events, token, signal) };
+  } catch (e) {
+    if (signal.aborted) throw e;
+    return { thread, messages: events, orderHashes, verified: {}, verifyError: describe(e) };
+  }
+}
+
+// Agent traces for the wire, fetched apart from the messages. Any failed source is reported.
+export async function loadTraces(id: string, token: string, signal: AbortSignal): Promise<TraceSnapshot> {
+  const sources = await Promise.allSettled([
     traceRows(providerPath(id) + "/traces", token, signal),
     traceRows("/r/v1/threads/" + part(id) + "/traces", token, signal),
-    // Technologist and navigator agent traces; an older navigator without the route reads as none.
-    traceRows("/n/v1/threads/" + part(id) + "/traces", token, signal).catch((): TraceRow[] => []),
+    // Technologist and navigator agent traces; only an older navigator without the route reads as none.
+    traceRows("/n/v1/threads/" + part(id) + "/traces", token, signal).catch((e: unknown): TraceRow[] => {
+      if (e instanceof RequestFailure && e.status === 404) return [];
+      throw e;
+    }),
   ]);
+  // All backends share one trace table, so the same row can arrive from every source; count it once.
   const traces = new Map<string, TraceRow[]>();
-  for (const source of [provider, radiologist, navigator])
+  const seen = new Set<string>();
+  for (const source of sources)
     if (source.status === "fulfilled")
-      for (const row of source.value)
-        if (row.message_id) traces.set(row.message_id, [...(traces.get(row.message_id) ?? []), row]);
-  const failed = [provider, radiologist].filter((s) => s.status === "rejected");
-  return {
-    thread,
-    messages: events,
-    orderHashes,
-    verified: verified.status === "fulfilled" ? verified.value : {},
-    verifyError: verified.status === "rejected" ? describe(verified.reason) : undefined,
-    traces,
-    traceError: failed.length === 2 ? "Agent traces unavailable." : undefined,
-  };
+      for (const row of source.value) {
+        if (!row.message_id || (row.trace_id && seen.has(row.trace_id))) continue;
+        if (row.trace_id) seen.add(row.trace_id);
+        traces.set(row.message_id, [...(traces.get(row.message_id) ?? []), row]);
+      }
+  const failed = sources.filter((s) => s.status === "rejected");
+  return { traces, traceError: failed.length ? "Agent traces unavailable." : undefined };
 }
 
 function describe(e: unknown) {

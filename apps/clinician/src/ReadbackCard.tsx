@@ -2,15 +2,19 @@ import { useEffect, useState } from "react";
 import { config, type EhrOrder, type Readback } from "./api";
 import { readable } from "./evidence";
 
-// HAPI stores basedOn as the logical reference, so ".../_history/1" and the bare id both match.
-export function basedOnDraft(order: Pick<EhrOrder, "basedOn"> | undefined, draftRef: string) {
-  const logical = draftRef.split("/_history/")[0];
-  return Boolean(
-    draftRef &&
-      order?.basedOn?.some(
-        (b) => b.reference === draftRef || b.reference.split("/_history/")[0] === logical,
-      ),
-  );
+export function orderVersion(order?: EhrOrder) {
+  return order?.resourceType && order.id && order.meta?.versionId
+    ? `${order.resourceType}/${order.id}/_history/${order.meta.versionId}`
+    : undefined;
+}
+
+export function basedOnDraft(order: EhrOrder | undefined, draftRef: string, version?: string) {
+  const logical = /^(ServiceRequest\/[\w.-]+)\/_history\/[\w.-]+$/.exec(draftRef)?.[1];
+  if (!logical || !order || (version !== undefined && orderVersion(order) !== version)) return false;
+  const refs = order.basedOn?.map((b) => b.reference) ?? [];
+  if (refs.some((r) => r?.startsWith(logical + "/_history/") && r !== draftRef)) return false;
+  // HAPI can drop the draft version. Only its exact activation receipt disambiguates a bare ref.
+  return refs.includes(draftRef) || (version !== undefined && refs.includes(logical));
 }
 
 export function ReadbackCard({
@@ -94,9 +98,8 @@ export function ReadbackCard({
     r?.status === "active" &&
     r.intent === "order" &&
     r.meta?.versionId &&
-    (!ref || (r.id === ref[1] && r.meta.versionId === ref[2])) &&
     r.subject?.reference === patient &&
-    basedOnDraft(r, draftRef);
+    basedOnDraft(r, draftRef, version);
   if (!r || !matches || !source)
     return (
       <section className="readback">

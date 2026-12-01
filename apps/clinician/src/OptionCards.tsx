@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
-import type { Message } from "./api";
+import type { Gate, Message } from "./api";
 import { readable } from "./evidence";
+import { orderState, type OrderState } from "./OrderCard";
 import {
   detailsOf,
   draftOnly,
@@ -67,6 +68,7 @@ export interface ChooseArgs {
 // One click records the human answer verbatim. The ordering agent starts the Radiology consult from
 // that signed answer; a protocol option with an order key prepares only that order. Signing stays separate.
 export async function chooseOption({ threadId, proposal, option, answerToken, providerToken, orderset }: ChooseArgs) {
+  if (isSigningCard(proposal)) throw new Error("Versioned proposal unavailable.");
   await postAnswer(answerToken, threadId, proposal, option.label);
   if (isConsultOption(option.label)) return "Answer recorded. Radiology consult requested.";
   try {
@@ -81,17 +83,27 @@ export async function chooseOption({ threadId, proposal, option, answerToken, pr
   return "Answer recorded.";
 }
 
-// The provider agent's sign card is bound to one order: the signature is the gate action itself.
-export function signOrderKey(proposal: Message) {
-  const details = detailsOf(proposal);
-  if (text(details, "prompt_kind") !== SIGN_RECOMMENDED_ORDER) return undefined;
-  return text(details, "order_key_a") || text(details, "recommended_order_key") || undefined;
+export function isSigningCard(proposal: Message) {
+  return proposal.type === "proposal" && (
+    proposal.body.proposal_type === SIGN_RECOMMENDED_ORDER ||
+    detailsOf(proposal).prompt_kind === SIGN_RECOMMENDED_ORDER ||
+    optionsOf(proposal).some((o) => o.label.toLowerCase() === "sign order")
+  );
 }
 
-export interface SignFollowState {
-  draft?: Message;
-  gate?: unknown;
-  signed?: unknown;
+export function recommendedOrder(proposal: Message, events: Message[], gates: Gate[], hashes: Record<string, string>) {
+  const { prompt_kind, target_id, recommended_order_key, order_key_a, gate_type, subject_hash, fhir_draft_ref } =
+    detailsOf(proposal);
+  if (
+    proposal.type !== "proposal" || (proposal.body.proposal_type ?? prompt_kind) !== SIGN_RECOMMENDED_ORDER ||
+    (prompt_kind !== undefined && prompt_kind !== SIGN_RECOMMENDED_ORDER) ||
+    proposal.sender.role !== "ordering_provider" || proposal.sender.actor_type !== "agent" ||
+    typeof target_id !== "string" || !target_id || target_id !== order_key_a || target_id !== recommended_order_key ||
+    gate_type !== "order_draft" || typeof subject_hash !== "string" || !/^[0-9a-f]{64}$/.test(subject_hash) ||
+    typeof fhir_draft_ref !== "string" || !/^ServiceRequest\/[\w.-]+\/_history\/[\w.-]+$/.test(fhir_draft_ref)
+  ) return undefined;
+  const state = orderState(target_id, events, events, gates, hashes[target_id], { subject_hash, fhir_draft_ref });
+  return state.gate || state.signed ? { key: target_id, state } : undefined;
 }
 
 // Gate-bound order follow-up shared by the coordination feed and the clinician case mirror.
@@ -102,27 +114,15 @@ export function SignOrderFollow({
   eligible,
   busy,
   onSign,
-  onPrepare,
 }: {
   orderKey: string;
-  state: SignFollowState;
+  state: OrderState;
   ackReady: boolean;
   eligible: boolean;
   busy: boolean;
   onSign: () => void;
-  onPrepare?: () => void;
 }) {
-  if (!state.draft)
-    return (
-      <div className="option-follow">
-        <span className="muted">Awaiting the versioned order proposal.</span>
-        {onPrepare && (
-          <button type="button" className="wire-pill" disabled={busy} onClick={onPrepare}>
-            Prepare order proposal
-          </button>
-        )}
-      </div>
-    );
+  if (!state.draft) return null;
   const display = state.draft.body.display;
   const orderName = display ? readable(display) : humanKey(orderKey);
   if (state.signed && !state.gate) return <p className="option-follow success">Signed order · {orderName}</p>;
@@ -179,7 +179,7 @@ export function OptionCard({
   const activePolicy = policy ?? asPolicyPreset(details.policy_preset) ?? "ACR";
   const chosen = answer?.body.text;
   // A sign card shows the gate-bound signature directly; an answer button would sign nothing.
-  const signInPlace = kind === SIGN_RECOMMENDED_ORDER && Boolean(followUp);
+  const signInPlace = isSigningCard(proposal);
   return (
     <article
       className={"option-card" + (kind ? " kind-" + kind.replace(/[^a-z0-9_-]/gi, "") : "") + (held ? " is-held" : "")}
@@ -252,7 +252,9 @@ export function OptionCard({
           </div>
         </div>
       )}
-      {signInPlace ? null : chosen ? (
+      {signInPlace ? (
+        followUp ?? <p className="option-follow muted" role="status">Draft details changed. Review the source order.</p>
+      ) : chosen ? (
         <p className="option-card-answered" role="status">
           Chosen · {readable(chosen)}
         </p>
@@ -275,7 +277,7 @@ export function OptionCard({
           ))}
         </div>
       )}
-      {followUp}
+      {!signInPlace && followUp}
     </article>
   );
 }

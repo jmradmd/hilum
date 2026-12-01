@@ -27,7 +27,7 @@ import {
 import { CaseView } from "./CaseView";
 import { DirectoryView } from "./DirectoryView";
 import { NavigatorView } from "./NavigatorView";
-import { StageView } from "./StageView";
+import { StageView, trustedLocalOrigin } from "./StageView";
 import { PhoneStatusBar } from "./StatusBar";
 import { readable } from "./evidence";
 import { useFeed } from "./sync";
@@ -177,6 +177,7 @@ function Inbox({
       onProvenance={onProvenance}
       links={links}
       standalone={Boolean(accession || requested)}
+      initialPatient={patients?.get(activeId)}
     />
   );
   const status = (
@@ -481,7 +482,12 @@ export default function App() {
   );
   useEffect(() => {
     if (!embedded || isStage || window.parent === window) return;
-    const post = (message: Record<string, string>) => window.parent?.postMessage(message, "*");
+    // Post only to a loopback /stage parent; an untrusted framer gets no focus or key signals.
+    const parentOrigin = trustedLocalOrigin(
+      document.referrer || `${location.protocol}//${location.hostname}:3100`,
+    );
+    if (!parentOrigin) return;
+    const post = (message: Record<string, string>) => window.parent?.postMessage(message, parentOrigin);
     const onPointerDown = () => post({ type: "hilum:pane-focus", pane: "clinician" });
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.altKey || e.metaKey || e.ctrlKey) return;

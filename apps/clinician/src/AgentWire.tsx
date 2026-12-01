@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { EMS_SUMMARY_CARD, SN_EMERGENCY_NOW } from "../../shared";
-import { humanize, reason, RequestFailure, type Message } from "./api";
-import { eligibleProposal, guidelineOrderset, signOrder } from "./approvals";
+import { api, humanize, reason, RequestFailure, type Gate, type Message } from "./api";
+import {
+  approveDisclosure,
+  disclosureRequest,
+  eligibleProposal,
+  guidelineOrderset,
+  signOrder,
+  type DisclosureRequest,
+} from "./approvals";
 import { readable } from "./evidence";
-import { orderState } from "./OrderCard";
-import { chooseOption, OptionCard, SignOrderFollow, signOrderKey, type PolicyPreset } from "./OptionCards";
+import { chooseOption, isSigningCard, OptionCard, recommendedOrder, SignOrderFollow, type PolicyPreset } from "./OptionCards";
 import { receiptGate } from "./receiptGate";
 import { useFeed, useThreadSocket } from "./sync";
 import {
@@ -15,6 +21,7 @@ import {
   isBreakthrough,
   LANES,
   laneOf,
+  loadTraces,
   loadWire,
   logCourseCorrection,
   nearMisses,
@@ -29,6 +36,7 @@ import {
   type NearMisses,
   type ProposalOption,
   type Side,
+  type TraceSnapshot,
   type WireSnapshot,
 } from "./wire";
 
@@ -41,7 +49,24 @@ export interface WireStats {
   unread: number;
   patientLive: boolean;
   patientEnrolled: boolean;
+  closed: boolean;
   breakthroughId?: string;
+}
+
+type NoteSender = "provider" | "rad";
+const NOTE_SENDERS: readonly { id: NoteSender; label: string }[] = [
+  { id: "provider", label: "Provider" },
+  { id: "rad", label: "Radiologist" },
+];
+
+// The forgotten-documentation prompt's verbal option records a human radiologist communication.
+const FORGOTTEN_DOC = "forgotten_doc";
+const VERBAL_CONSULT_OPTION = "Log a verbal consultation";
+
+function isVerbalConsult(proposal: Message, option: ProposalOption) {
+  const details = proposal.body.details;
+  const kind = details && typeof details === "object" ? details.prompt_kind : undefined;
+  return kind === FORGOTTEN_DOC && (option.label === VERBAL_CONSULT_OPTION || option.slot === "b");
 }
 
 interface Props {
@@ -100,6 +125,52 @@ function bodyText(m: Message): string {
     (typeof b.details === "string" ? b.details : undefined) ??
     humanize(m.type, true);
   return raw;
+}
+
+// An open disclosure gate bound to its verified approval_request: verbatim summary and digest.
+export function DisclosureCard({
+  gate,
+  match,
+  disabled,
+  onApprove,
+  className = "panel approval-card",
+}: {
+  gate: Gate;
+  match: DisclosureRequest;
+  disabled: boolean;
+  onApprove: () => void;
+  className?: string;
+}) {
+  const digest = gate.subject_hash ?? "";
+  return (
+    <section className={className + " disclosure-card"} data-testid="disclosure-gate">
+      <div className="approval-head">
+        <h3>Patient summary</h3>
+        <span className="metadata digest-badge" title={digest}>
+          Digest {digest.slice(0, 12)}
+        </span>
+      </div>
+      <blockquote className="approval-section">{match.summary}</blockquote>
+      <button
+        type="button"
+        className="primary block"
+        data-testid="approve-disclosure"
+        aria-label="Approve patient summary"
+        disabled={disabled}
+        onClick={onApprove}
+      >
+        Approve
+      </button>
+    </section>
+  );
+}
+
+// Open disclosure gates that match a verified approval_request on the same digest.
+export function disclosureCards(gates: Gate[], events: Message[], verified: Record<string, boolean>) {
+  return gates.flatMap((gate) => {
+    const match = disclosureRequest(events, gate, verified);
+    return match ? [{ gate, match }] : [];
+  });
 }
 
 function clock(iso?: string) {
@@ -163,15 +234,20 @@ function WireFeed({
 }: Props) {
   const load = useCallback((signal: AbortSignal) => loadWire(threadId, token, signal), [threadId, token]);
   const feed = useFeed<WireSnapshot>(load, 3000);
+  // Traces load on their own feed so a slow trace endpoint never holds back new messages.
+  const loadTrace = useCallback((signal: AbortSignal) => loadTraces(threadId, token, signal), [threadId, token]);
+  const traceFeed = useFeed<TraceSnapshot>(loadTrace, 3000);
   useThreadSocket(token, threadId, feed.refresh);
   const [lane, setLane] = useState<Lane>("all");
   const [busy, setBusy] = useState("");
   const [note, setNote] = useState("");
+  const [sender, setSender] = useState<NoteSender>("provider");
   const seen = useRef<Set<string> | null>(null);
   const visible = display === "inline" || open;
   const listRef = useRef<HTMLOListElement>(null);
 
   const snapshot = feed.data;
+  const traces = traceFeed.data;
   const events = snapshot?.messages ?? [];
   const byId = useMemo(() => new Map(events.map((m) => [m.message_id, m])), [events]);
   const thread = snapshot?.thread;
@@ -205,17 +281,33 @@ function WireFeed({
   const patientLive = patientEngaged(events);
   const patientEnrolled = Boolean(thread?.participants?.some((p) => p.role === "patient"));
   const activeBreakthroughId = breakthroughActive ? breakthrough?.message_id : undefined;
+  // Cat 1 threads and breakthroughs interrupt by design, so they never count as handled in the background.
+  const exchangeIds =
+    critical || breakthroughActive
+      ? []
+      : events
+          .filter((m) => m.sender.actor_type === "agent" && laneOf(m, byId) !== "clinician-patient" && !isBreakthrough(m))
+          .map((m) => m.message_id);
 
-  const statsKey = [agentIds.length, held, unread, patientLive, patientEnrolled, activeBreakthroughId].join("|");
+  const statsKey = [
+    exchangeIds.length,
+    held,
+    unread,
+    patientLive,
+    patientEnrolled,
+    closed,
+    activeBreakthroughId,
+  ].join("|");
   useEffect(() => {
     if (!snapshot) return;
     onStats({
       threadId,
-      exchangeIds: agentIds,
+      exchangeIds,
       held,
       unread,
       patientLive,
       patientEnrolled,
+      closed,
       breakthroughId: activeBreakthroughId,
     });
     // statsKey captures every reported value.
@@ -240,10 +332,16 @@ function WireFeed({
     }
   }
 
+  const disclosures = thread ? disclosureCards(thread.open_gates, events, snapshot?.verified ?? {}) : [];
+  const approve = (gate: Gate, match: DisclosureRequest) => () =>
+    void run("disclosure:" + gate.target_id, async () => {
+      await approveDisclosure(token, threadId, gate, match.summary, match.studyUid, match.sourceRefs);
+    });
+
   const choose = (proposal: Message) => (option: ProposalOption) =>
     void run("choose:" + proposal.message_id, async () => {
       const target = targetOf(proposal, byId) ?? "provider";
-      return chooseOption({
+      const result = await chooseOption({
         threadId,
         proposal,
         option,
@@ -251,36 +349,57 @@ function WireFeed({
         providerToken: token,
         orderset: thread ? guidelineOrderset(thread)?.orderset : undefined,
       });
+      if (!isVerbalConsult(proposal, option)) return result;
+      // A distinct human radiologist status. It is not an acknowledgment and does not close the thread.
+      const radTok = tokenFor ? await tokenFor("rad") : token;
+      await api("/v1/human/actions", radTok, {
+        thread_id: threadId,
+        action: "post",
+        type: "status",
+        visibility: { scope: "clinical_only" },
+        idempotency_key: "verbal-consult:" + proposal.message_id,
+        body: { code: "result_communicated", note: "rad_noted: Verbal consultation logged" },
+      });
+      return result;
     });
 
   function followUp(proposal: Message) {
-    if (!thread) return undefined;
-    // The sign card binds its order directly; other cards follow the human's chosen option.
-    let key = signOrderKey(proposal);
-    if (!key) {
+    if (!thread || !snapshot) return undefined;
+    if (!isSigningCard(proposal)) {
       const answer = answerTo(events, proposal);
-      key = answer && optionsOf(proposal).find((o) => o.label === answer.body.text)?.orderKey;
+      const key = answer && optionsOf(proposal).find((o) => o.label === answer.body.text)?.orderKey;
+      const orderset = guidelineOrderset(thread)?.orderset;
+      if (!key || !orderset || events.some((m) => m.type === "order_draft" && m.body.order_key === key)) return undefined;
+      return (
+        <div className="option-follow">
+          <span className="muted">Awaiting the versioned order proposal.</span>
+          <button
+            type="button"
+            className="wire-pill"
+            disabled={Boolean(busy)}
+            onClick={() =>
+              void run("draft:" + key, async () => {
+                await draftOnly(token, threadId, orderset, key);
+                return "Order proposal requested.";
+              })
+            }
+          >
+            Prepare order proposal
+          </button>
+        </div>
+      );
     }
-    if (!key) return undefined;
-    const orderKey = key;
-    const state = orderState(orderKey, events, events, thread.open_gates, snapshot?.orderHashes[orderKey]);
-    const orderset = guidelineOrderset(thread)?.orderset;
+    const bound = recommendedOrder(proposal, events, thread.open_gates, snapshot.orderHashes);
+    if (!bound) return undefined;
+    const { key: orderKey, state } = bound;
+    const receipt = receiptGate(thread, events);
     return (
       <SignOrderFollow
         orderKey={orderKey}
         state={state}
-        ackReady={!receiptGate(thread, events).pending}
+        ackReady={Boolean(receipt.ack && !receipt.pending)}
         eligible={Boolean(state.draft && eligibleProposal(state.draft.body, orderKey))}
         busy={Boolean(busy)}
-        onPrepare={
-          orderset
-            ? () =>
-                void run("draft:" + orderKey, async () => {
-                  await draftOnly(token, threadId, orderset, orderKey);
-                  return "Order proposal requested.";
-                })
-            : undefined
-        }
         onSign={() =>
           void run("sign:" + orderKey, async () => {
             const body = state.draft?.body;
@@ -298,10 +417,13 @@ function WireFeed({
     const text = note.trim();
     if (!text) return;
     await run("note", async () => {
-      await postInterject(token, threadId, text);
+      const asRad = sender === "rad";
+      const auth = asRad ? await tokenFor("rad") : token;
+      if (asRad) await postInterject(auth, threadId, text, "ordering_provider");
+      else await postInterject(auth, threadId, text);
       setNote("");
       try {
-        await logCourseCorrection(token, threadId, "ordering_provider", text);
+        await logCourseCorrection(auth, threadId, asRad ? "radiologist" : "ordering_provider", text);
       } catch (err) {
         return "Note sent. Course-correction log unavailable: " + reason(err);
       }
@@ -339,6 +461,16 @@ function WireFeed({
           <span>{readable(bodyText(breakthrough))}</span>
         </div>
       )}
+      {disclosures.map(({ gate, match }) => (
+        <DisclosureCard
+          key={gate.target_id + ":" + gate.subject_hash}
+          className="wire-disclosure"
+          gate={gate}
+          match={match}
+          disabled={Boolean(busy) || closed}
+          onApprove={approve(gate, match)}
+        />
+      ))}
       {mode === "between" && pinned.length > 0 && (
         <div className="wire-reveal" data-testid="between-studies-reveal">
           <p className="wire-reveal-line">
@@ -376,8 +508,8 @@ function WireFeed({
           const side = sideOf(m.sender.role) ?? "system";
           const to = targetOf(m, byId);
           const verified = snapshot?.verified[m.message_id];
-          const engine = engineLabel(engineOf(m, snapshot?.traces.get(m.message_id)), demoMode);
-          const isCard = optionsOf(m).length > 0;
+          const engine = engineLabel(engineOf(m, traces?.traces.get(m.message_id)), demoMode);
+          const isCard = optionsOf(m).length > 0 || isSigningCard(m);
           const mine = m.sender.actor_type === "human";
           return (
             <li
@@ -427,8 +559,21 @@ function WireFeed({
           );
         })}
       </ol>
-      {snapshot?.traceError && <p className="wire-note muted">{snapshot.traceError}</p>}
+      {traces?.traceError && <p className="wire-note muted">{traces.traceError}</p>}
       <form className="wire-interject" onSubmit={(e) => void submitNote(e)}>
+        <div className="wire-lanes" role="group" aria-label="Post note as">
+          {NOTE_SENDERS.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              className={"wire-pill" + (sender === s.id ? " is-active" : "")}
+              aria-pressed={sender === s.id}
+              onClick={() => setSender(s.id)}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
         <input
           type="text"
           aria-label="Direct note to thread"

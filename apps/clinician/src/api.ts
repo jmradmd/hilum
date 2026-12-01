@@ -412,9 +412,12 @@ export const heroAccession = "SYN-ACC-A001";
 export const isHero = (t: Thread) => t.accession === heroAccession && t.scenario_id === "hero.dvt-pe";
 export function createHero(token: string, clinician: Persona) {
   const thread_id = "d4157706-78b4-53ed-acc1-13d1edd442c9";
-  const providers = clinician.role === "covering_provider" ? [personas[0], clinician] : [personas[0]];
+  // Every demo persona (ordering, covering DO/PA/NP, care navigator, technologist) is enrolled so
+  // switching persona on the phone still sees Case A. Deduplicated by participant id.
+  const humans = new Map<string, Persona>();
+  for (const p of [...personas, clinician]) if (!humans.has(p.participant_id)) humans.set(p.participant_id, p);
   const participants = [
-    ...providers.map(({ participant_id, role }) => ({ participant_id, role, actor_type: "human" })),
+    ...[...humans.values()].map(({ participant_id, role }) => ({ participant_id, role, actor_type: "human" })),
     { participant_id: "demo-radiologist", role: "radiologist", actor_type: "human" },
     { participant_id: "demo-patient", role: "patient", actor_type: "human" },
     { participant_id: "radiologist-agent", role: "radiologist", actor_type: "agent" },

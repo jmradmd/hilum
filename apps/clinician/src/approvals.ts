@@ -3,7 +3,7 @@ import {
   computeSubjectHash,
   formatClinicalString,
 } from "../../shared";
-import { api, RequestFailure, type Draft, type Gate, type Readback } from "./api";
+import { api, RequestFailure, type Draft, type Gate, type Message, type Readback } from "./api";
 
 export const instructionId = "instr.go_to_ed_now";
 const slots = {
@@ -129,5 +129,76 @@ export async function signOrder(token: string, id: string, gate: Gate, orderSubj
       body: { fhir_version_ref },
     },
     "sign:" + subject_hash,
+  );
+}
+
+// Disclosure gates: the radiologist's approval_request carries only the summary and its digest.
+// The full subject (study UID and source refs) travels on the companion question, when present.
+export interface DisclosureRequest {
+  request: Message;
+  summary: string;
+  studyUid?: string;
+  sourceRefs?: string[];
+}
+const DISCLOSURE_PREFIX = "disclosure:";
+const HEX64 = /^[0-9a-f]{64}$/;
+export function disclosureRequest(
+  events: Message[],
+  gate: Gate,
+  verified: Record<string, boolean>,
+): DisclosureRequest | undefined {
+  if (gate.gate_type !== "disclosure" || !gate.subject_hash) return undefined;
+  const request = events
+    .filter(
+      (m) =>
+        m.type === "approval_request" &&
+        m.body.gate_type === "disclosure" &&
+        m.body.target_id === gate.target_id &&
+        m.body.subject_hash === gate.subject_hash &&
+        typeof m.body.summary === "string" &&
+        m.body.summary.length > 0 &&
+        verified[m.message_id] === true,
+    )
+    .at(-1);
+  if (!request) return undefined;
+  const summary = request.body.summary!;
+  const studyUid = gate.target_id.startsWith(DISCLOSURE_PREFIX)
+    ? gate.target_id.slice(DISCLOSURE_PREFIX.length) || undefined
+    : undefined;
+  const refsOf = (m: Message) =>
+    (m.body.context_items ?? []).flatMap((c) => (Array.isArray(c.fhir_refs) ? c.fhir_refs : []));
+  const companion = events
+    .filter((m) => m.type === "question" && m.body.text === summary && refsOf(m).length > 0)
+    .at(-1);
+  return { request, summary, studyUid, sourceRefs: companion ? refsOf(companion) : undefined };
+}
+// Approve the exact summary digest. With the companion subject in hand the digest is recomputed
+// locally first; any mismatch fails closed as SUBJECT_CHANGED. A relay 409 is never retried.
+export async function approveDisclosure(
+  token: string,
+  threadId: string,
+  gate: Gate,
+  reqSummary: string,
+  studyUid?: string,
+  sourceRefs?: string[],
+) {
+  const subject_hash = gate.subject_hash ?? "";
+  if (gate.gate_type !== "disclosure" || !HEX64.test(subject_hash) || !reqSummary)
+    throw new RequestFailure(409, "SUBJECT_CHANGED");
+  if (studyUid && sourceRefs?.length)
+    checkHash(
+      gate,
+      await computeSubjectHash({
+        version: 1,
+        study_instance_uid: studyUid,
+        text: reqSummary,
+        source_refs: sourceRefs,
+      }),
+    );
+  return act(
+    token,
+    threadId,
+    { action: "approve", gate_type: "disclosure", target_id: gate.target_id, subject_hash },
+    "disclosure:" + gate.target_id + ":" + subject_hash.slice(0, 24) + ":approve",
   );
 }

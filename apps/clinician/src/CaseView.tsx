@@ -24,14 +24,15 @@ import {
   providerPath,
   reason,
   threadPath,
+  type ChartPatient,
   type Context,
   type Persona,
-  type Readback,
   type Receipt,
   type Thread,
 } from "./api";
 import {
   act,
+  approveDisclosure,
   eligibleDraft,
   eligibleProposal,
   guidelineOrderset,
@@ -40,17 +41,19 @@ import {
   ORDER_INTERVALS,
   sendInstruction,
   signOrder,
+  type ActionResult,
 } from "./approvals";
 import { OrderCard, orderState, readbackFor } from "./OrderCard";
-import { chooseOption, OptionCard, SignOrderFollow, signOrderKey, type PolicyPreset } from "./OptionCards";
+import { chooseOption, isSigningCard, OptionCard, recommendedOrder, SignOrderFollow, type PolicyPreset } from "./OptionCards";
 import { AgentTraceDrawer } from "./AgentTraceDrawer";
 import { readable } from "./evidence";
 import { PatientLink } from "./PatientLink";
 import { receiptGate } from "./receiptGate";
 import { ReadbackCard } from "./ReadbackCard";
 import { Questions } from "./Questions";
+import { DisclosureCard, disclosureCards } from "./AgentWire";
 import { useFeed, useThreadSocket } from "./sync";
-import { answerTo, optionsOf, targetOf } from "./wire";
+import { answerTo, optionsOf, targetOf, verifyAll } from "./wire";
 
 type CaseTab = "alert" | "assistant" | "action";
 
@@ -138,8 +141,10 @@ type Props = {
   onProvenance: (model?: string, fallback?: boolean) => void;
   standalone: boolean;
   links: Map<string, Promise<string>>;
+  // Inbox patient row, so the header shows demographics before the chart context resolves.
+  initialPatient?: ChartPatient;
 };
-export function CaseView({ id, token, persona, offline, onProvenance, standalone, links }: Props) {
+export function CaseView({ id, token, persona, offline, onProvenance, standalone, links, initialPatient }: Props) {
   const load = useCallback(
     async (signal: AbortSignal) => {
       const [thread, events] = await Promise.all([
@@ -158,7 +163,18 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
         if (m.type === "order_draft" && m.body.order_key) latest.set(m.body.order_key, m);
       const orderHashes: Record<string, string> = {};
       for (const [key, m] of latest) orderHashes[key] = await computeSubjectHash(m.body);
-      return { thread, events, orderHashes, orderHash: orderHashes.cta_pe };
+      // Only a signature-verified disclosure request can back an approval card.
+      const requests = events.filter((m) => m.type === "approval_request" && m.body.gate_type === "disclosure");
+      let verified: Record<string, boolean> = {},
+        verifyError = "";
+      if (requests.length)
+        try {
+          verified = await verifyAll(requests, token, signal);
+        } catch (e) {
+          if (signal.aborted) throw e;
+          verifyError = reason(e);
+        }
+      return { thread, events, orderHashes, orderHash: orderHashes.cta_pe, verified, verifyError };
     },
     [id, token],
   );
@@ -166,9 +182,18 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
     (s: AbortSignal) => api<Context>(providerPath(id) + "/context", token, undefined, s),
     [id, token],
   );
+  // The chart context is heavy (FHIR read plus claims): poll it slowly, and refresh it when the
+  // thread category or the number of open gates changes.
   const feed = useFeed(load),
-    chart = useFeed(loadContext);
+    chart = useFeed(loadContext, 30000);
   useThreadSocket(token, id, feed.refresh);
+  const chartKey = feed.data ? `${feed.data.thread.category}|${feed.data.thread.open_gates.length}` : "";
+  const lastChartKey = useRef("");
+  useEffect(() => {
+    if (!chartKey) return;
+    if (lastChartKey.current && lastChartKey.current !== chartKey) chart.refresh();
+    lastChartKey.current = chartKey;
+  }, [chartKey, chart.refresh]);
   const [tab, setTab] = useState<CaseTab>("alert");
   const [drawer, setDrawer] = useState<{ ref: string; detail?: string }>();
   const [processing, setProcessing] = useState(""),
@@ -177,11 +202,8 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
   const [verified, setVerified] = useState("");
   const [choiceNote, setChoiceNote] = useState("");
   const [policy, setPolicy] = useState<PolicyPreset>("ACR");
-  const [signedOrders, setSignedOrders] = useState<
-    Record<string, { version?: string; readback?: Readback }>
-  >({});
-  const recordSigned = (key: string, r: { fhir_version_ref?: string; ehr_readback?: Readback }) =>
-    setSignedOrders((prev) => ({ ...prev, [key]: { version: r.fhir_version_ref, readback: r.ehr_readback } }));
+  // The subject digest covers both order_key and the versioned draft ref.
+  const [receiptsByHash, setReceiptsByHash] = useState<Record<string, ActionResult>>({});
   const [expectedInstruction, setExpectedInstruction] = useState("");
   useEffect(() => {
     void computeSubjectHash(instructionSubject).then(setExpectedInstruction, (e) => setError(reason(e)));
@@ -244,7 +266,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
     if (prepareEpisode) void prepare(prepareEpisode, false);
   }, [prepareEpisode, prepare]);
   if (!feed.data) return <p role="status">{feed.error || "Loading case…"}</p>;
-  const { thread, events, orderHash, orderHashes } = feed.data;
+  const { thread, events, orderHash, orderHashes, verified: verifiedRequests, verifyError } = feed.data;
   const context = chart.data;
   const last = (type: string) => events.filter((m) => m.type === type).at(-1);
   const finding = last("finding"),
@@ -298,10 +320,12 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
     state: orderState(key, events, events, gates, orderHashes[key]),
   }));
   const missingKeys = guidelineOrders.filter((o) => !o.state.draft).map((o) => o.key);
+  const disclosures = disclosureCards(gates, events, verifiedRequests ?? {});
+  const disclosureError = gates.some((g) => g.gate_type === "disclosure") ? verifyError : "";
   // One-click choices addressed to the ordering clinician, mirrored from the coordination feed.
   const byId = new Map(events.map((m) => [m.message_id, m]));
   const proposals = events.filter((m) => {
-    if (m.type !== "proposal" || optionsOf(m).length === 0) return false;
+    if (m.type !== "proposal" || (!optionsOf(m).length && !isSigningCard(m))) return false;
     const to = targetOf(m, byId);
     return to === undefined || to === "provider";
   });
@@ -324,15 +348,17 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
   const signWith = (key: string, state: ReturnType<typeof orderState>) => () =>
     void run("order", async () => {
       const body = state.draft?.body;
-      if (!state.gate || !body || !eligibleProposal(body, key)) throw new Error("Versioned proposal unavailable.");
-      recordSigned(key, await signOrder(token, id, state.gate, body));
+      if (!state.gate?.subject_hash || !body || !eligibleProposal(body, key)) throw new Error("Versioned proposal unavailable.");
+      const hash = state.gate.subject_hash;
+      const receipt = await signOrder(token, id, state.gate, body);
+      setReceiptsByHash((prev) => ({ ...prev, [hash]: receipt }));
     });
   const ackReady = Boolean(ackId && !needsAck);
   // The provider agent's sign card signs its bound order in place, with the same gate as the order card.
   const signFollow = (proposal: (typeof events)[number]) => {
-    const key = signOrderKey(proposal);
-    if (!key) return undefined;
-    const state = orderState(key, events, events, gates, orderHashes[key]);
+    const bound = recommendedOrder(proposal, events, gates, orderHashes);
+    if (!bound) return undefined;
+    const { key, state } = bound;
     return (
       <SignOrderFollow
         orderKey={key}
@@ -376,7 +402,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
       </section>
     );
   // The hero chart is known locally, so its header never waits on the chart request.
-  const chartPatient = context?.patient ?? (hero ? heroPatient : undefined);
+  const chartPatient = context?.patient ?? initialPatient ?? (hero ? heroPatient : undefined);
   const name = displayPatientName(chartPatient, thread.patient_ref);
   const dob = dobOf(chartPatient),
     mrn = mrnOf(chartPatient),
@@ -397,8 +423,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
       Agent activity &amp; verification
     </button>
   );
-  const ctaVersion = signedOrders.cta_pe?.version;
-  const ctaReadback = readbackFor(draftRef, signedOrders.cta_pe?.readback, context?.ehr_readback);
+  const { version: ctaVersion, readback: ctaReadback } = readbackFor(cta, receiptsByHash, context?.ehr_readback);
   const orderCard = (key: string, state: ReturnType<typeof orderState>, cautions: string[]) => (
     <OrderCard
       key={key}
@@ -408,8 +433,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
       interval={ORDER_INTERVALS[key]}
       disabled={disabled}
       ackReady={ackReady}
-      version={signedOrders[key]?.version}
-      readback={readbackFor(state.draftRef, signedOrders[key]?.readback, context?.ehr_readback)}
+      {...readbackFor(state, receiptsByHash, context?.ehr_readback)}
       patient={thread.patient_ref}
       sign={signWith(key, state)}
       open={(ref) => setDrawer({ ref })}
@@ -591,6 +615,20 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
                 {choiceNote && <p role="status">{choiceNote}</p>}
               </section>
             )}
+            {disclosures.map(({ gate: g, match }) => (
+              <DisclosureCard
+                key={g.target_id + ":" + g.subject_hash}
+                gate={g}
+                match={match}
+                disabled={disabled}
+                onApprove={() =>
+                  void run("disclosure", async () => {
+                    await approveDisclosure(token, id, g, match.summary, match.studyUid, match.sourceRefs);
+                  })
+                }
+              />
+            ))}
+            {disclosureError && <p className="muted">Signature check unavailable. {disclosureError}</p>}
             {pe ? (
               <>
                 <section className="panel approval-card" data-testid={instructionId}>
@@ -637,13 +675,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
                     <button
                       className="primary block"
                       disabled={disabled || !ackReady || !orderGate || !draft || !eligibleDraft(draft.body)}
-                      onClick={() =>
-                        void run("order", async () => {
-                          if (!orderGate || !draft || !eligibleDraft(draft.body))
-                            throw new Error("Versioned proposal unavailable.");
-                          recordSigned("cta_pe", await signOrder(token, id, orderGate, draft.body));
-                        })
-                      }
+                      onClick={signWith("cta_pe", cta)}
                     >
                       Sign order
                     </button>
