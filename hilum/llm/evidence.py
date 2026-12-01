@@ -34,8 +34,7 @@ FHIR_REF = re.compile(rf"\b(?:{_FHIR_RESOURCE_TYPES})/[A-Za-z0-9.-]{{1,64}}(?:/_
 _DICOM_UID = re.compile(r"(?<![.\w])[012](?:\.[0-9]+){2,}(?!\w)")
 _FRAME = re.compile(r"^\s*[,;:(-]?\s*frame\s+(\d+)\b", re.IGNORECASE)
 _GUIDELINES = _PROTOCOL.parents[2] / "config/guidelines"
-# Lowercase common words an agent may glue onto a FHIR type in prose ("Appointment/slot").
-# Real cited IDs (syn-patient-casea, 123, example-1) are not on this list and stay intact.
+# Common words with an established prose rendering ("Appointment/slot" -> "appointment slot").
 _PROSE_SLASH_WORDS = frozenset("""
     proxy caregiver guardian family relative representative surrogate spouse parent partner
     contact contacts slot slots visit visits reminder reminders prior authorization auth
@@ -52,8 +51,6 @@ _PERSON_WORDS = frozenset({"proxy", "caregiver", "guardian", "family", "relative
                            "representative", "surrogate", "spouse", "parent", "partner",
                            "contact", "contacts", "provider", "physician", "clinician",
                            "doctor", "nurse", "staff", "referrer"})
-_PROSE_SLASH = re.compile(
-    rf"(?<![\w/.-])({_FHIR_RESOURCE_TYPES})/([A-Za-z]+)(?![\w-]|\.\w|/)")
 _EM_DASH = re.compile("[ \t]*,?[ \t]*\u2014[ \t]*")
 ALLOWED_RESOURCE_CHECKS = frozenset(
     {"laterality", "status", "active_anticoagulant", "active_med_search_complete"}
@@ -64,23 +61,21 @@ def _humanize_type(resource_type):
     return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", resource_type).lower()
 
 
-def _prose_slash(match):
-    resource_type, word = match.group(1), match.group(2)
-    lowered = word.lower()
-    if lowered not in _PROSE_SLASH_WORDS:
-        return match.group(0)
-    joiner = " or " if resource_type in _PERSON_TYPES and lowered in _PERSON_WORDS else " "
-    return _humanize_type(resource_type) + joiner + lowered
+def sanitize_agent_prose(text: str, cited_fhir_refs=()) -> str:
+    """Clean narrative shorthand without rewriting declared or ID-like references."""
+    def prose_slash(match):
+        raw = match.group()
+        ref = raw.rstrip(".")
+        resource_type, word = ref.split("/", 1)
+        if ref in cited_fhir_refs or not re.fullmatch(r"[A-Za-z]+", word):
+            return raw
+        lowered = word.lower()
+        if lowered not in _PROSE_SLASH_WORDS:
+            return raw.replace("/", " ", 1)
+        joiner = " or " if resource_type in _PERSON_TYPES and lowered in _PERSON_WORDS else " "
+        return _humanize_type(resource_type) + joiner + lowered + raw[len(ref):]
 
-
-def sanitize_agent_prose(text: str) -> str:
-    """Rewrite accidental `<FhirType>/word` prose and Unicode em dashes before signing.
-
-    `Patient/Proxy` -> `patient or proxy`, `Appointment/slot` -> `appointment slot`.
-    Cited references such as `Patient/syn-patient-casea`, `Observation/123` and
-    `ServiceRequest/1350/_history/1` are left unchanged.
-    """
-    text = _PROSE_SLASH.sub(_prose_slash, text)
+    text = FHIR_REF.sub(prose_slash, text)
     text = _EM_DASH.sub(", ", text)
     # A dash that opened a line or the text has no clause to join.
     return re.sub(r"(?m)^, ", "", text)

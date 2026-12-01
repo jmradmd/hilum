@@ -12,6 +12,7 @@ from .replay import ReplayStore
 from .types import ChaosOfflineError, LLMProviderError, LLMRequest, LLMResponse, LLMTimeoutError
 
 DEFAULT_TIMEOUT_S = 8.0
+MIN_FALLBACK_BUDGET_S = 1.5
 _ADAPTERS = {"openai": openai_compat, "ollama": openai_compat, "vllm": openai_compat,
              "mlx": openai_compat, "anthropic": anthropic_provider, "gemini": google_provider}
 
@@ -26,12 +27,23 @@ async def check_chaos(check):
         raise ChaosOfflineError("LLM_CHAOS_OFFLINE")
 
 
+def _fallback_requests(req):
+    if (req.provider, req.model) != ("openai", "gpt-6.2-sol"):
+        return
+    if os.getenv("OPENAI_API_KEY", "").strip():
+        yield replace(req, model="gpt-6.1-terra",
+                      reasoning_effort="medium" if any(m.images for m in req.messages) else "low")
+    if os.getenv("ANTHROPIC_API_KEY", "").strip() and "anthropic" in parse_allowed_providers():
+        yield replace(req, provider="anthropic", model="claude-sonnet-4-6")
+
+
 class LLMRouter:
     def __init__(self, *, mode=None, replay_dir=None, record_to_replay=False, record=False,
                  chaos_check=None, http_client: httpx.AsyncClient | None = None):
         from hilum.agents.traces import AgentTraceRecorder
 
-        self.mode = mode or os.getenv("DEMO_MODE", "live")
+        self.mode = mode or ("replay" if os.getenv("AGENT_RUNTIME", "").strip() == "replay"
+                             else os.getenv("DEMO_MODE", "live"))
         if self.mode not in {"live", "local", "replay"}:
             raise ValueError("unknown DEMO_MODE")
         self.replay_store = ReplayStore(replay_dir)
@@ -55,7 +67,7 @@ class LLMRouter:
         self.service_tier = os.getenv("LLM_SERVICE_TIER", "priority")
 
     def list_models(self):
-        choices = dict.fromkeys([self._live, self._local, ("openai", "gpt-6.2-sol"),
+        choices = dict.fromkeys([("openai", "gpt-6.2-sol"), ("openai", "gpt-6.1-terra"), self._live, self._local,
                                  ("openai", "gpt-6.2-astra"), ("anthropic", "claude-sonnet-4-6"),
                                  (self.provider, self.model)])
         allowed = parse_allowed_providers()
@@ -90,36 +102,54 @@ class LLMRouter:
             deadline = min(deadline, req.deadline_monotonic)
         if deadline <= started:
             raise LLMTimeoutError("turn deadline elapsed")
+        attempt = req
+        fallbacks = _fallback_requests(req)
         try:
             async with asyncio.timeout(deadline - started):
-                await check_chaos(self.chaos_check)
-                check_egress_allowed(req.provider)
-                adapter = _ADAPTERS[req.provider]
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise LLMTimeoutError("turn deadline elapsed")
-                if self._client is None:
-                    async with httpx.AsyncClient(trust_env=False) as client:
-                        response = await adapter.complete(client, req, remaining)
-                else:
-                    response = await adapter.complete(self._client, req, remaining)
-                ids = [c.id for c in response.tool_calls]
-                if len(set(ids)) != len(ids) or any(
-                    not isinstance(c.id, str) or not c.id or not isinstance(c.arguments, dict)
-                    or not isinstance(c.name, str) or not c.name for c in response.tool_calls
-                ):
-                    raise ValueError("invalid tool call")
+                while True:
+                    await check_chaos(self.chaos_check)
+                    check_egress_allowed(attempt.provider)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= (0 if attempt is req else MIN_FALLBACK_BUDGET_S):
+                        raise LLMTimeoutError("insufficient time for LLM call")
+                    try:
+                        response = await self._call_provider(attempt, remaining)
+                        break
+                    except (LLMProviderError, LLMTimeoutError):
+                        if deadline - time.monotonic() <= MIN_FALLBACK_BUDGET_S:
+                            raise
+                        attempt = next(fallbacks, None)
+                        if attempt is None:
+                            raise
+        except TimeoutError:
+            raise LLMTimeoutError("LLM call timed out") from None
+        response.latency_ms = round((time.monotonic() - started) * 1000)
+        if self.record_to_replay:
+            self.replay_store.record(req, response)
+        self._remember(req, response)
+        return response
+
+    async def _call_provider(self, req, remaining):
+        try:
+            adapter = _ADAPTERS[req.provider]
+            if self._client is None:
+                async with httpx.AsyncClient(trust_env=False) as client:
+                    response = await adapter.complete(client, req, remaining)
+            else:
+                response = await adapter.complete(self._client, req, remaining)
+            ids = [c.id for c in response.tool_calls]
+            if len(set(ids)) != len(ids) or any(
+                not isinstance(c.id, str) or not c.id or not isinstance(c.arguments, dict)
+                or not isinstance(c.name, str) or not c.name for c in response.tool_calls
+            ):
+                raise ValueError("invalid tool call")
+            return response
         except (TimeoutError, httpx.TimeoutException):
             raise LLMTimeoutError("LLM call timed out") from None
         except httpx.HTTPStatusError as exc:
             raise LLMProviderError(f"{req.provider} HTTP {exc.response.status_code}") from None
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             raise LLMProviderError(f"{req.provider} call failed ({type(exc).__name__})") from None
-        response.latency_ms = round((time.monotonic() - started) * 1000)
-        if self.record_to_replay:
-            self.replay_store.record(req, response)
-        self._remember(req, response)
-        return response
 
     def _remember(self, req, response):
         choice = req.provider or self.provider, req.model or self.model
