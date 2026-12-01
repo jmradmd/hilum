@@ -5,6 +5,7 @@ RUN pip install --no-cache-dir 'fastapi>=0.115' 'uvicorn[standard]>=0.30' 'pydan
 COPY hilum/__init__.py hilum/__init__.py
 COPY hilum/protocol hilum/protocol
 COPY hilum/relay hilum/relay
+COPY deploy/postgres/demo-journals.sql deploy/postgres/demo-journals.sql
 COPY config/question-library config/question-library
 COPY config/institution.yaml config/institution.yaml
 RUN install -d -m 0700 -o 65534 -g 65534 /var/lib/hilum-relay
