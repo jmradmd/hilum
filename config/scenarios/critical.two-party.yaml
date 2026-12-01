@@ -6,7 +6,7 @@ participants:
 - radiologist
 - ordering_provider
 visibility: clinical_only
-finding: Acute bilateral central/saddle-type pulmonary embolism; bedside TTE and troponin advised for RV risk stratification
+finding: Acute bilateral central pulmonary embolism (RV/LV = 0.89); bedside TTE and troponin advised for RV risk stratification
 study:
   modality: CT
   dataset: FUMPE PAT005
