@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Offline Spec-TDD tests for the 4th-Party Care Navigator & Technologist service (:8160)."""
 
+import asyncio
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -8,7 +10,7 @@ import httpx
 import pytest
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from hilum.agents.navigator import advocate, app as nav_app_mod, relay as nav_relay
+from hilum.agents.navigator import advocate, app as nav_app_mod, coordination as nav_coord, relay as nav_relay
 from hilum.agents.patient import gateway
 from hilum.agents.traces import derive_trace_idempotency_key
 from hilum.sdk.py import verify_envelope_or_raise
@@ -47,7 +49,155 @@ async def test_healthz_reports_non_acknowledging_care_navigator(nav_app):
         assert body["contract_version"] == "1.1.0"
         assert body["role"] == "care_navigator"
         assert body["may_acknowledge"] is False
+        assert body["demo_mode"] in {"live", "replay"}
+        assert body["agent_runtime"] in {"native", "replay"}
         assert body["kid"]
+
+
+@pytest.mark.parametrize(
+    ("demo_env", "runtime_env", "tech_mode", "expected_mode", "expected_runtime"),
+    [
+        ("live", "native", "live", "live", "native"),
+        ("live", "replay", "replay", "replay", "replay"),
+        ("replay", "native", "replay", "replay", "native"),
+        ("live", "native", "replay", "replay", "native"),
+    ],
+)
+async def test_healthz_reports_demo_mode_and_agent_runtime(
+    monkeypatch, demo_env, runtime_env, tech_mode, expected_mode, expected_runtime
+):
+    monkeypatch.delenv("RELAY_URL", raising=False)
+    monkeypatch.delenv("HILUM_DB_URL", raising=False)
+    monkeypatch.delenv("NAVIGATOR_STATE_DIR", raising=False)
+    monkeypatch.setenv("APP_PROFILE", "test")
+    monkeypatch.setenv("DEMO_MODE", demo_env)
+    monkeypatch.setenv("AGENT_RUNTIME", runtime_env)
+
+    nav_router = nav_coord.ConversationRouter(mode="replay" if (demo_env == "replay" or runtime_env == "replay") else "live")
+    tech_router = nav_coord.ConversationRouter(mode=tech_mode)
+    service = nav_relay.Service(nav_relay.SENDER, router=nav_router)
+    tech = nav_relay.Service(nav_relay.TECH, router=tech_router)
+    app = nav_app_mod.create_app(service=service, technologist=tech, authorizer=_authorizer())
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http:
+        resp = await http.get("/healthz")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["demo_mode"] == expected_mode
+    assert body["agent_runtime"] == expected_runtime
+
+
+async def test_queue_fetches_backlogs_concurrently_within_semaphore_and_skips_403_404(monkeypatch):
+    monkeypatch.delenv("RELAY_URL", raising=False)
+    monkeypatch.delenv("HILUM_DB_URL", raising=False)
+    monkeypatch.delenv("NAVIGATOR_STATE_DIR", raising=False)
+    monkeypatch.setenv("APP_PROFILE", "test")
+
+    nav_member = {"actor_type": "human", "role": "care_navigator", "participant_id": "nav-human-1"}
+    other_member = {"actor_type": "human", "role": "ordering_provider", "participant_id": "doc-1"}
+    eligible_ids = [f"tid-{i}" for i in range(12)]
+    threads = [
+        {"thread_id": tid, "accession": f"SYN-ACC-{tid}", "state": "OPEN", "participants": [nav_member]}
+        for tid in eligible_ids
+    ]
+    threads.append({"thread_id": "tid-closed", "accession": "SYN-ACC-CL", "state": "CLOSED", "participants": [nav_member]})
+    threads.append({"thread_id": "tid-other", "accession": "SYN-ACC-OT", "state": "OPEN", "participants": [other_member]})
+
+    in_flight = 0
+    max_in_flight = 0
+    reached_parallel = asyncio.Event()
+    requested = []
+
+    class FakeClient:
+        async def list_threads(self):
+            return {"threads": threads}
+
+        async def list_messages(self, tid):
+            nonlocal in_flight, max_in_flight
+            requested.append(tid)
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            if max_in_flight >= 2:
+                reached_parallel.set()
+            try:
+                await asyncio.sleep(0.02)
+                if tid == "tid-2":
+                    req = httpx.Request("GET", f"http://relay.test/v1/threads/{tid}/messages")
+                    raise httpx.HTTPStatusError("forbidden", request=req, response=httpx.Response(403, request=req))
+                if tid == "tid-5":
+                    req = httpx.Request("GET", f"http://relay.test/v1/threads/{tid}/messages")
+                    raise httpx.HTTPStatusError("not found", request=req, response=httpx.Response(404, request=req))
+                if tid == "tid-11":
+                    return {"messages": [{"envelope": {"type": "status", "sender": nav_member, "body": {"code": "exam_completed"}}}]}
+                return {"messages": []}
+            finally:
+                in_flight -= 1
+
+    service = nav_relay.Service()
+
+    @asynccontextmanager
+    async def fake_session(_token):
+        yield FakeClient()
+
+    service.session = fake_session
+    app = nav_app_mod.create_app(service=service, authorizer=_authorizer())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http:
+        resp = await http.get("/nav/v1/queue", headers={"Authorization": "Bearer test-token"})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["items"] == body["queue"]
+    returned_ids = [item["thread_id"] for item in body["items"]]
+    assert returned_ids == [tid for tid in eligible_ids if tid not in {"tid-2", "tid-5", "tid-11"}]
+    assert set(requested) == set(eligible_ids)
+    assert reached_parallel.is_set()
+    assert 2 <= max_in_flight <= nav_app_mod.QUEUE_FETCHES
+
+
+async def test_queue_cancels_remaining_fetches_and_surfaces_upstream_500(monkeypatch):
+    monkeypatch.delenv("RELAY_URL", raising=False)
+    monkeypatch.delenv("HILUM_DB_URL", raising=False)
+    monkeypatch.delenv("NAVIGATOR_STATE_DIR", raising=False)
+    monkeypatch.setenv("APP_PROFILE", "test")
+
+    nav_member = {"actor_type": "human", "role": "care_navigator", "participant_id": "nav-human-1"}
+    threads = [
+        {"thread_id": "tid-fail", "accession": "SYN-ACC-1", "state": "OPEN", "participants": [nav_member]},
+        {"thread_id": "tid-slow", "accession": "SYN-ACC-2", "state": "OPEN", "participants": [nav_member]},
+    ]
+    slow_started = asyncio.Event()
+    slow_cancelled = False
+
+    class FailingClient:
+        async def list_threads(self):
+            return {"threads": threads}
+
+        async def list_messages(self, tid):
+            nonlocal slow_cancelled
+            if tid == "tid-fail":
+                await asyncio.wait_for(slow_started.wait(), timeout=2)
+                req = httpx.Request("GET", f"http://relay.test/v1/threads/{tid}/messages")
+                raise httpx.HTTPStatusError("server error", request=req, response=httpx.Response(500, request=req))
+            slow_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                slow_cancelled = True
+                raise
+
+    service = nav_relay.Service()
+
+    @asynccontextmanager
+    async def fake_session(_token):
+        yield FailingClient()
+
+    service.session = fake_session
+    app = nav_app_mod.create_app(service=service, authorizer=_authorizer())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http:
+        resp = await http.get("/nav/v1/queue", headers={"Authorization": "Bearer test-token"})
+
+    assert resp.status_code == 500
+    assert slow_cancelled is True
 
 
 async def test_handoff_accept_and_exam_milestones_scan_complete_invariant(nav_app):
