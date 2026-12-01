@@ -11,11 +11,14 @@ export function record(value: unknown): Record<string, unknown> {
     ? value as Record<string, unknown> : {};
 }
 
-const procedure = /right (?:knee replacement|total knee arthroplasty)|(?:laparoscopic )?(?:sigmoid colectomy|appendectomy)|(?:percutaneous ultrasound-guided non-targeted )?liver biopsy|esophagogastroduodenoscopy(?: for variceal screening)?/;
+const procedure = /right (?:knee replacement|total knee arthroplasty)|(?:laparoscopic )?(?:sigmoid colectomy|appendectomy)|(?:(?:percutaneous )?ultrasound-guided (?:non-targeted )?)?liver biopsy|upper endoscopy \(EGD\)|esophagogastroduodenoscopy(?: for variceal screening)?/;
 const exam = /(?:leg |right leg )?ultrasound|CTA pulmonary arteries|chest CT angiogram|CT abdomen(?: and pelvis|\/pelvis)|abdominal CT|(?:multiphasic )?liver MRI/;
 const stopReason = /surgical(?:-site)? hematoma(?: with hemoglobin drop from \d{1,2}\.\d to \d{1,2}\.\d g\/dL\.?)?|(?:postoperative |post-op )?(?:GI|anastomotic) bleed(?:ing)?/;
 const severity = /mild|moderate|severe/;
 const allergen = /iodinated (?:CT )?contrast|iohexol|amoxicillin|penicillin|sulfamethoxazole-trimethoprim/;
+const singleMedStop = `(?:blood thinner|apixaban) (?:stopped|held|on hold)(?: POD\\d{1,3}| before surgery)?(?: for (?:${stopReason.source}))?`
+  + "|metformin (?:stopped|held|on hold)(?: for (?:IV |iodinated )?contrast(?: CT)?)?|(?:naproxen|ibuprofen) stopped";
+const singleAllergy = `(?:(?:${severity.source}) )?(?:${allergen.source}) allergy`;
 const whole = (pattern: string) => new RegExp(`^(?:${pattern})$`, "i");
 const vocabulary: Record<string, RegExp> = {
   sex: /^[FM]$/i, procedure: whole(procedure.source), exam: whole(exam.source),
@@ -25,9 +28,8 @@ const SAFE_RENDERED_FIELD: Record<string, RegExp> = {
   age_sex: /^\d{1,3}[FM]$/i,
   recent_surgery: whole(`(?:\\d{1,4} days post |prior )?(?:${procedure.source})`),
   outpatient_imaging_today: whole(`(?:outpatient )?(?:${exam.source})(?: today)?`),
-  medication_stop_reason: whole(`(?:blood thinner|apixaban) (?:stopped|held)(?: POD\\d{1,3}| before surgery)?(?: for (?:${stopReason.source}))?`
-    + "|metformin held(?: for (?:IV |iodinated )?contrast(?: CT)?)?|(?:naproxen|ibuprofen) stopped"),
-  contrast_allergy: whole(`(?:(?:${severity.source}) )?(?:${allergen.source}) allergy`),
+  medication_stop_reason: whole(`(?:${singleMedStop})(?:; (?:${singleMedStop}))*`),
+  contrast_allergy: whole(`${singleAllergy}(?:; ${singleAllergy})*`),
 };
 
 // Only known chart vocabulary may fill the frozen templates.
