@@ -309,8 +309,8 @@ test("bare home route places urgent banner above 2x3 tiles, opens symptom check 
   const bodyText = phone.text();
   assert.ok(bodyText.includes("Patient Care Portal"));
   assert.ok(bodyText.includes("Hi, Maribel"));
-  assert.ok(bodyText.includes("Urgent care team message"));
   assert.ok(bodyText.includes("Urgent: tell us how you feel right now."));
+  assert.ok(!bodyText.includes("Urgent care team message"));
   assert.ok(bodyText.includes("Your Updates"));
   assert.ok(bodyText.includes("Imaging results in review"));
   assert.ok(!bodyText.includes("Powered by Hilum"));

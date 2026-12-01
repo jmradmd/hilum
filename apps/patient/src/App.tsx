@@ -211,9 +211,8 @@ function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey:
           <circle cx="12" cy="12" r="9" />
           <path d="M12 7.5v5M12 16.2v.1" />
         </svg>
-        <h2 id="urgent-heading">Urgent care team message</h2>
+        <h2 id="urgent-heading">Urgent: tell us how you feel right now.</h2>
       </div>
-      <p className="urgent-prompt">Urgent: tell us how you feel right now.</p>
       <button type="button" className="urgent-cta" disabled={opening} aria-busy={opening} onClick={() => void openActiveCheckIn()}>
         {opening ? "Opening check-in..." : "Start Urgent Symptom Check"}
       </button>
