@@ -14,9 +14,13 @@ import {
   providerPath,
   reason,
   RequestFailure,
-  type Persona,
   type Thread,
 } from "./api";
+import {
+  CASE_BY_ID, STAGE_CASES, RADIOLOGIST, createStageThread, devLogin, postStageFinding,
+  type CaseId, type StageCaseSpec,
+} from "./cases";
+export { stageThreadParticipants } from "./cases";
 import { POLICY_PRESETS, type PolicyPreset } from "./OptionCards";
 import { PhoneStatusBar } from "./StatusBar";
 import { TimeWarpBar } from "./TimeWarpBar";
@@ -29,21 +33,6 @@ const VARIANTS: readonly { id: ScenarioVariant; label: string }[] = [
   { id: "3A", label: "3A: Known Outside Mets" },
   { id: "3B", label: "3B: New First-Time Cancer" },
 ];
-
-function devLogin(persona: Pick<Persona, "participant_id" | "role" | "name" | "credential">) {
-  return api<{ token: string }>("/v1/dev/login", "", {
-    participant_id: persona.participant_id,
-    role: persona.role,
-    actor_type: "human",
-    actor_display: persona.name,
-    ...(persona.credential ? { actor_credential: persona.credential } : {}),
-  }).then((login) => {
-    if (!login.token) throw new Error(`${persona.name} sign-in returned no session.`);
-    return login.token;
-  });
-}
-
-const RADIOLOGIST = { participant_id: "demo-radiologist", role: "radiologist", name: "Dr. Marcus Chen", credential: "MD" } as const;
 
 function resolveOrigin(candidate: string | null | undefined, fallback: string) {
   if (!candidate) return fallback;
@@ -79,95 +68,6 @@ function resolvePatientOrigin() {
   const fallback = `${location.protocol}//${location.hostname}:3200`;
   return resolveOrigin(config.PUBLIC_PATIENT_BASE_URL, fallback);
 }
-
-type CaseId = "a" | "b" | "c" | "d";
-
-interface StageCaseSpec {
-  id: CaseId;
-  label: string;
-  shortLabel: string;
-  accession: string;
-  studyUid: string;
-  scenarioId: string;
-  patientRef: string;
-  category: 1 | 2 | 3;
-  summary: string;
-}
-
-export function stageThreadParticipants(caseId: StageCaseSpec["id"], threadId: string) {
-  return [
-    { participant_id: "demo-radiologist", role: "radiologist", actor_type: "human" },
-    { participant_id: "demo-provider", role: "ordering_provider", actor_type: "human" },
-    ...["demo-covering-do", "demo-covering-pa", "demo-covering-np"].map((participant_id) => ({
-      participant_id,
-      role: "covering_provider",
-      actor_type: "human",
-    })),
-    { participant_id: "demo-technologist", role: "technologist", actor_type: "human" },
-    ...(caseId === "a"
-      ? [{ participant_id: `demo-patient-${threadId.slice(0, 8)}`, role: "patient", actor_type: "human" }]
-      : []),
-    { participant_id: "radiologist-agent", role: "radiologist", actor_type: "agent" },
-    { participant_id: "provider-agent", role: "ordering_provider", actor_type: "agent" },
-    { participant_id: "technologist-agent", role: "technologist", actor_type: "agent" },
-    { participant_id: "demo-navigator", role: "care_navigator", actor_type: "human" },
-    { participant_id: "navigator-agent", role: "care_navigator", actor_type: "agent" },
-  ];
-}
-
-const STAGE_CASES: readonly StageCaseSpec[] = [
-  {
-    id: "a",
-    label: "Case A · Maribel",
-    shortLabel: "Case A",
-    accession: heroAccession,
-    studyUid: "2.25.106828933299230927860245623211830043018",
-    scenarioId: "hero.dvt-pe",
-    patientRef: "Patient/syn-patient-casea",
-    category: 2,
-    summary: "Acute right popliteal vein DVT",
-  },
-  {
-    id: "b",
-    label: "Case B · Desmond",
-    shortLabel: "Case B",
-    accession: "SYN-ACC-B001",
-    studyUid: "2.25.193699809292390621605462878773911168288",
-    scenarioId: "critical.two-party",
-    patientRef: "Patient/syn-patient-caseb",
-    category: 1,
-    summary: "Acute bilateral central pulmonary embolism; RV risk stratification advised",
-  },
-  {
-    id: "c",
-    label: "Case C · Corinne",
-    shortLabel: "Case C",
-    accession: "SYN-ACC-C001",
-    studyUid: "2.25.32816404978747237876866242326013674973",
-    scenarioId: "followup.incidental",
-    patientRef: "Patient/syn-patient-casec",
-    category: 3,
-    summary: "Indeterminate right adrenal nodule requiring follow-up",
-  },
-  {
-    id: "d",
-    label: "Case D · Leonard",
-    shortLabel: "Case D",
-    accession: "SYN-ACC-D002",
-    studyUid: "2.25.339812623941248221255554995207735409444",
-    scenarioId: "followup.incidental",
-    patientRef: "Patient/syn-patient-cased",
-    category: 2,
-    summary: "Arterial-phase hyperenhancing hepatic observation on multiphasic liver MRI",
-  },
-];
-
-const CASE_BY_ID: Record<CaseId, StageCaseSpec> = {
-  a: STAGE_CASES[0],
-  b: STAGE_CASES[1],
-  c: STAGE_CASES[2],
-  d: STAGE_CASES[3],
-};
 
 type PaneId = "pacs" | "clinician" | "patient";
 type Visibility = Record<PaneId, boolean>;
@@ -247,6 +147,22 @@ export function StageView() {
   const caseInFlight = useRef(false);
   const chaosInFlight = useRef(false);
   const [demoMode, setDemoMode] = useState(config.DEMO_MODE);
+  const [demoOpen, setDemoOpen] = useState(false);
+  const demoWrap = useRef<HTMLDivElement>(null);
+  const demoButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!demoOpen) return;
+    const outside = (event: PointerEvent) => {
+      if (!event.composedPath().includes(demoWrap.current!)) setDemoOpen(false);
+    };
+    const blurred = () => setDemoOpen(false); // Pointer moved into an embedded frame.
+    document.addEventListener("pointerdown", outside);
+    window.addEventListener("blur", blurred);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      window.removeEventListener("blur", blurred);
+    };
+  }, [demoOpen]);
   const tokens = useRef(new Map<Side, Promise<string>>());
 
   // Pane layout state. Visibility and solo are CSS-only: iframes never unmount or reload.
@@ -299,6 +215,11 @@ export function StageView() {
   // Keyboard shortcuts: 1/2/3 solo a pane, 0 or Escape restores. Alt+digit also works (macOS Option).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (demoOpen && e.key === "Escape") {
+        setDemoOpen(false);
+        demoButton.current?.focus();
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.shiftKey || isTyping(e.target)) return;
       const key = e.key === "Escape" ? "Escape" : (KEY_CODES[e.code] ?? (/^[0-3]$/.test(e.key) ? e.key : null));
       if (!key) return;
@@ -307,21 +228,25 @@ export function StageView() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [applyKey]);
+  }, [applyKey, demoOpen]);
 
   // Messages from embedded panes: focus emphasis and forwarded shortcut keys.
   useEffect(() => {
     const trusted = new Set([viewerOrigin, clinicianOrigin, patientOrigin]);
     const onMessage = (e: MessageEvent) => {
       if (!trusted.has(e.origin)) return;
-      const data = e.data as { type?: unknown; pane?: unknown; key?: unknown } | null;
+      const data = e.data as { type?: unknown; pane?: unknown; key?: unknown; caseId?: unknown } | null;
       if (!data || typeof data !== "object") return;
-      if (data.type === "hilum:pane-focus" && isPane(data.pane)) setFocused(data.pane);
+      if (data.type === "hilum:select-case" && (e.origin === viewerOrigin || e.origin === clinicianOrigin)) {
+        if (data.caseId === "a" || data.caseId === "b" || data.caseId === "c" || data.caseId === "d") {
+          void selectCase(data.caseId, false);
+        }
+      } else if (data.type === "hilum:pane-focus" && isPane(data.pane)) setFocused(data.pane);
       else if (data.type === "hilum:stage-key" && typeof data.key === "string") applyKey(data.key);
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [applyKey, viewerOrigin, clinicianOrigin, patientOrigin]);
+  });
 
   // Cross-origin iframe clicks never reach this document, but they blur the window and move
   // document.activeElement onto the iframe. While the stage window stays blurred, keep
@@ -466,22 +391,14 @@ export function StageView() {
       let threadId = activeThread;
       if (activeCase === "d" && variant !== undefined && variant !== next) {
         const radAuth = await ensureRadToken();
-        const newThreadId = crypto.randomUUID();
         const spec = CASE_BY_ID.d;
-        await api<Thread>("/v1/threads", radAuth, {
-          thread_id: newThreadId,
-          accession: spec.accession,
-          scenario_id: spec.scenarioId,
-          patient_ref: spec.patientRef,
-          category: spec.category,
-          participants: stageThreadParticipants("d", newThreadId),
-        });
-        await postStageFinding(radAuth, newThreadId, spec);
-        threadId = newThreadId;
+        const created = await createStageThread(radAuth, spec);
+        threadId = created.thread_id;
+        await postStageFinding(radAuth, threadId, spec);
         if (seq !== variantSeq.current) return;
-        setActiveThread(newThreadId);
-        setClinicianSrc(`${clinicianOrigin}/?thread_id=${part(newThreadId)}&embed=1`);
-        setPatientSrc(patientUrlFor(spec, true, newThreadId));
+        setActiveThread(threadId);
+        setClinicianSrc(`${clinicianOrigin}/?thread_id=${part(threadId)}&embed=1`);
+        setPatientSrc(patientUrlFor(spec, true, threadId));
         setPatientCase("d");
       }
       const auth = await ensureToken();
@@ -587,22 +504,6 @@ export function StageView() {
 
   const ensureRadToken = () => tokenFor("rad");
 
-  // The stage finding is idempotent per thread, so re-posting it to repair a thread is safe.
-  const postStageFinding = (radAuth: string, threadId: string, spec: StageCaseSpec) =>
-    api("/v1/human/actions", radAuth, {
-      thread_id: threadId,
-      action: "post",
-      type: "finding",
-      visibility: { scope: "clinical_only" },
-      idempotency_key: `stage-finding:${threadId}`,
-      body: {
-        study_instance_uid: spec.studyUid,
-        accession: spec.accession,
-        category: spec.category,
-        summary: spec.summary,
-      },
-    });
-
   async function selectCase(caseId: CaseId, forceReset = false) {
     if (caseInFlight.current || chaosInFlight.current) return;
     caseInFlight.current = true;
@@ -642,15 +543,7 @@ export function StageView() {
           thread = await createHero(auth, personas[0]);
         } else {
           const radAuth = await ensureRadToken();
-          const threadId = crypto.randomUUID();
-          thread = await api<Thread>("/v1/threads", radAuth, {
-            thread_id: threadId,
-            accession: spec.accession,
-            scenario_id: spec.scenarioId,
-            patient_ref: spec.patientRef,
-            category: spec.category,
-            participants: stageThreadParticipants(spec.id, threadId),
-          });
+          thread = await createStageThread(radAuth, spec);
           await postStageFinding(radAuth, thread.thread_id, spec);
         }
       } else if (spec.id !== "a") {
@@ -712,26 +605,9 @@ export function StageView() {
 
   return (
     <div className="stage-shell" data-testid="stage-shell">
-      <header className="stage-bar">
+      <header className="stage-bar" data-testid="stage-bar">
         <div className="stage-brand">
-          <img src="/mark.svg" alt="" width={18} height={18} decoding="async" />
-          <strong>OpenPACS + Hilum</strong>
-          <span className="stage-tag">3-Pane Stage</span>
-          {demoMode === "replay" && (
-            <span className="badge replay" data-testid="stage-replay-badge">
-              {REPLAY_BADGE}
-            </span>
-          )}
-          {status.text && (
-            <span
-              className={"stage-status" + (status.error ? " is-error" : "")}
-              role={status.error ? "alert" : "status"}
-            >
-              {status.text}
-            </span>
-          )}
-        </div>
-        <div className="stage-controls">
+          <img src="/mark.svg" alt="Hilum" width={18} height={18} />
           <div className="stage-cases" role="group" aria-label="Stage case switcher" data-testid="stage-case-switcher">
             {STAGE_CASES.map((c) => (
               <button
@@ -740,13 +616,138 @@ export function StageView() {
                 className={"stage-case-pill" + (activeCase === c.id ? " is-active" : "")}
                 data-testid={`stage-case-${c.id}`}
                 aria-pressed={activeCase === c.id}
+                title={c.label}
                 disabled={busy}
                 onClick={() => void selectCase(c.id, false)}
               >
-                {c.label}
+                {c.shortLabel}
               </button>
             ))}
           </div>
+          {activeCase === "d" && (
+            <div className="stage-case-variants" role="group" aria-label="Case D scenario">
+              {VARIANTS.map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  className={"stage-case-pill" + (variant === v.id ? " is-active" : "")}
+                  aria-pressed={variant === v.id}
+                  aria-label={v.label}
+                  title={v.label}
+                  disabled={busy || variantPending}
+                  onClick={() => void chooseVariant(v.id)}
+                >
+                  {v.id}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        {status.error
+          ? <span className="stage-status is-error" role="alert">{status.text}</span>
+          : <span className="stage-status sr-only" role="status">{status.text}</span>}
+        <div className="stage-controls">
+          <div className="stage-mode" role="group" aria-label="Reading mode">
+            <button
+              type="button"
+              className={"stage-mode-pill" + (mode === "reading" ? " is-active" : "")}
+              aria-pressed={mode === "reading"}
+              onClick={() => setMode("reading")}
+            >
+              Reading<span className="sr-only"> Study</span>
+            </button>
+            <button
+              type="button"
+              className={"stage-mode-pill" + (mode === "between" ? " is-active" : "")}
+              aria-pressed={mode === "between"}
+              onClick={() => setMode("between")}
+            >
+              Between Studies
+            </button>
+          </div>
+          <span className="stage-counter" data-testid="stage-counter" data-cases-read={casesRead} data-handled={handled.size} aria-live="polite">
+            {casesRead} read · {handled.size} handled
+            {mode === "reading" && Boolean(stats?.held) && <span className="stage-counter-held">{stats?.held} waiting</span>}
+          </span>
+          <div className="stage-demo-wrap" ref={demoWrap}>
+            <button type="button" ref={demoButton} className="stage-btn stage-btn-demo" data-testid="stage-demo-popover-btn"
+              aria-expanded={demoOpen} aria-controls="stage-demo-popover" onClick={() => setDemoOpen(!demoOpen)}>
+              Demo ▾
+            </button>
+            <div id="stage-demo-popover" className="stage-demo-popover" data-testid="stage-demo-popover" hidden={!demoOpen}>
+              <div className="stage-simulation" role="group" aria-label="Simulated cases read">
+                <button type="button" className="stage-sub-btn" onClick={() => setCasesRead((n) => n + 1)}>
+                  +1 case
+                </button>
+                <button
+                  type="button"
+                  className="stage-sub-btn"
+                  title={`Jump to ${DEMO_CASES_READ} cases read`}
+                  onClick={() => setCasesRead(DEMO_CASES_READ)}
+                >
+                  {DEMO_CASES_READ}
+                </button>
+              </div>
+              <TimeWarpBar
+                threadId={activeThread}
+                getToken={ensureToken}
+                outcomes={activeCase === "d" && variant === "3B"}
+                onStatus={setStatus}
+              />
+              {activeCase === "c" && (
+                <div className="stage-variants" role="group" aria-label="Follow-up policy preset">
+                  <span className="stage-preset-caption">Illustrative institutional policy preset</span>
+                  {POLICY_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={"stage-sub-pill" + (policy === p.id ? " is-active" : "")}
+                      aria-pressed={policy === p.id}
+                      title={p.note}
+                      disabled={Boolean(stats?.closed)}
+                      onClick={() => void choosePolicy(p.id)}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="stage-links" aria-label="Standalone app links">
+                <a href={viewerUrlFor(CASE_BY_ID[activeCase], false)} target="_blank" rel="noreferrer">
+                  PACS
+                </a>
+                <a
+                  href={
+                    activeThread
+                      ? `${clinicianOrigin}/?thread_id=${part(activeThread)}`
+                      : activeCase === "a"
+                        ? `${clinicianOrigin}/`
+                        : `${clinicianOrigin}/?accession=${part(CASE_BY_ID[activeCase].accession)}`
+                  }
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Clinician
+                </a>
+                {activeCase !== "a" && !stats?.patientEnrolled ? (
+                  // No patient is enrolled on a clinical-only case, so the portal has no thread to open.
+                  <span
+                    className="pill disabled"
+                    aria-disabled="true"
+                    title="Patient portal stays idle until patient enrollment."
+                  >
+                    Patient
+                  </span>
+                ) : (
+                  <a href={patientUrlFor(CASE_BY_ID[activeCase], false, activeThread || undefined)} target="_blank" rel="noreferrer">
+                    Patient
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+        <div className="stage-actions">
           <button
             type="button"
             className="stage-btn"
@@ -758,123 +759,16 @@ export function StageView() {
           </button>
           <button
             type="button"
-            className={"stage-btn " + (chaosOffline ? "stage-btn-chaos" : "stage-btn-live")}
+            className={"stage-btn " + (chaosOffline || demoMode === "replay" ? "stage-btn-chaos" : "stage-btn-live")}
             disabled={busy}
             aria-pressed={chaosOffline}
             onClick={() => void toggleChaos()}
           >
             {chaosOffline ? "Chaos Offline" : demoMode === "replay" ? "Replay AI" : "Live AI"}
           </button>
-          <div className="stage-links" aria-label="Standalone app links">
-            <a href={viewerUrlFor(CASE_BY_ID[activeCase], false)} target="_blank" rel="noreferrer">
-              PACS
-            </a>
-            <a
-              href={
-                activeThread
-                  ? `${clinicianOrigin}/?thread_id=${part(activeThread)}`
-                  : activeCase === "a"
-                    ? `${clinicianOrigin}/`
-                    : `${clinicianOrigin}/?accession=${part(CASE_BY_ID[activeCase].accession)}`
-              }
-              target="_blank"
-              rel="noreferrer"
-            >
-              Clinician
-            </a>
-            {activeCase !== "a" && !stats?.patientEnrolled ? (
-              // No patient is enrolled on a clinical-only case, so the portal has no thread to open.
-              <span
-                className="pill disabled"
-                aria-disabled="true"
-                title="Patient portal stays idle until patient enrollment."
-              >
-                Patient
-              </span>
-            ) : (
-              <a href={patientUrlFor(CASE_BY_ID[activeCase], false, activeThread || undefined)} target="_blank" rel="noreferrer">
-                Patient
-              </a>
-            )}
-          </div>
+          {demoMode === "replay" && <span className="badge replay" data-testid="stage-replay-badge">{REPLAY_BADGE}</span>}
         </div>
       </header>
-      <div className="stage-subbar" data-testid="stage-subbar">
-        <div className="stage-mode" role="group" aria-label="Reading mode">
-          <button
-            type="button"
-            className={"stage-mode-pill" + (mode === "reading" ? " is-active" : "")}
-            aria-pressed={mode === "reading"}
-            onClick={() => setMode("reading")}
-          >
-            Reading Study
-          </button>
-          <button
-            type="button"
-            className={"stage-mode-pill" + (mode === "between" ? " is-active" : "")}
-            aria-pressed={mode === "between"}
-            onClick={() => setMode("between")}
-          >
-            Between Studies
-          </button>
-        </div>
-        <span className="stage-counter" data-testid="stage-counter" aria-live="polite">
-          <strong>Cases read: {casesRead}</strong>
-          <span>| {handled.size} background exchanges handled without phone interruption</span>
-          {mode === "reading" && Boolean(stats?.held) && <span className="stage-counter-held">{stats?.held} waiting</span>}
-        </span>
-        <button type="button" className="stage-sub-btn" onClick={() => setCasesRead((n) => n + 1)}>
-          +1 case
-        </button>
-        <button
-          type="button"
-          className="stage-sub-btn"
-          title={`Jump to ${DEMO_CASES_READ} cases read`}
-          onClick={() => setCasesRead(DEMO_CASES_READ)}
-        >
-          {DEMO_CASES_READ}
-        </button>
-        <TimeWarpBar
-          threadId={activeThread}
-          getToken={ensureToken}
-          outcomes={activeCase === "d" && variant === "3B"}
-          onStatus={setStatus}
-        />
-        {activeCase === "d" && (
-          <div className="stage-variants" role="group" aria-label="Case D scenario">
-            {VARIANTS.map((v) => (
-              <button
-                key={v.id}
-                type="button"
-                className={"stage-sub-pill" + (variant === v.id ? " is-active" : "")}
-                aria-pressed={variant === v.id}
-                disabled={busy || variantPending}
-                onClick={() => void chooseVariant(v.id)}
-              >
-                {v.label}
-              </button>
-            ))}
-          </div>
-        )}
-        {activeCase === "c" && (
-          <div className="stage-variants" role="group" aria-label="Follow-up policy preset">
-            <span className="stage-preset-caption">Illustrative institutional policy preset</span>
-            {POLICY_PRESETS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                className={"stage-sub-pill" + (policy === p.id ? " is-active" : "")}
-                aria-pressed={policy === p.id}
-                title={p.note}
-                disabled={Boolean(stats?.closed)}
-                onClick={() => void choosePolicy(p.id)}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
       <div className={"stage-grid " + layout + (wireDisplay === "inline" ? " wire-inline" : "")}>
         <section
           className={paneClass("pacs", "stage-workstation")}

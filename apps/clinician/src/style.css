@@ -499,6 +499,96 @@ h3 {
   font-weight: 600;
 }
 
+.inbox-card.urgent { border-left: 2px solid #B91C1C; }
+.inbox-card:hover { border-color: #94A3B8; }
+.inbox-card .inbox-patient { font-weight: 400; }
+.inbox-study, .inbox-finding { font-size: 12px; line-height: 1.4; color: #475569; }
+.inbox-study { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.inbox-chip {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 100px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.priority-0 { background: #FEF2F2; color: #B91C1C; }
+.priority-1 { background: #EFF6FF; color: #1D4ED8; }
+.priority-2 { background: #F0FDF4; color: #166534; }
+.priority-3 { background: #F8FAFC; color: #475569; }
+.unread-dot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; background: #2563EB; border-radius: 50%; }
+
+/* Anchor fixed chat controls to the simulated handset on desktop. */
+.shell { transform: translate(0); }
+.clinician-chat-launcher {
+  position: fixed;
+  bottom: 58px;
+  right: 12px;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 100px;
+  background: #1E3A5F;
+  color: #FFFFFF;
+  border: 1px solid #2E5A8A;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.55;
+  transition: opacity 150ms ease-out;
+}
+.clinician-chat-launcher:is(:hover, :focus-visible, .has-unread, .is-urgent, .is-open) { opacity: 1; }
+.chat-count {
+  min-width: 18px;
+  height: 18px;
+  border-radius: 100px;
+  background: #2563EB;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 18px;
+}
+.clinician-chat-launcher.is-urgent .chat-count { background: #B91C1C; }
+.clinician-chat-drawer {
+  position: fixed;
+  bottom: 100px;
+  right: 12px;
+  z-index: 41;
+  box-sizing: border-box;
+  width: min(340px, calc(100% - 24px));
+  max-height: min(480px, calc(100% - 112px));
+  overflow: auto;
+  border: 1px solid #D8DEE9;
+  border-radius: 12px;
+  background: #FFFFFF;
+  box-shadow: 0 4px 20px rgb(0 0 0 / 0.12);
+  color: #1E3A5F;
+}
+.chat-sessions { display: grid; max-height: 180px; overflow: auto; }
+.chat-sessions button, .chat-chart {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+}
+.chat-sessions button {
+  width: 100%;
+  color: #1E3A5F;
+  background: #FFFFFF;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+  font-size: 13px;
+}
+.chat-sessions button[aria-pressed="true"], .chat-sessions button:hover { background: #F1F5F9; }
+.chat-conversation { padding: 8px 12px; border-top: 1px solid #D8DEE9; }
+.chat-chart { padding: 0; }
+.chat-messages { max-height: 140px; overflow: auto; overflow-wrap: anywhere; }
+.chat-messages p { font-size: 12px; }
+.chat-conversation form { display: flex; gap: 6px; }
+.chat-conversation input { flex: 1 1 0; width: 0; min-width: 0; }
 .inbox-earlier {
   display: grid;
   gap: 6px;
@@ -1239,62 +1329,47 @@ p code {
   overflow: hidden;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 .stage-bar {
-  height: 36px;
-  flex: 0 0 36px;
-  background-color: #0F172A;
+  box-sizing: border-box;
+  height: 40px;
+  max-height: 44px;
+  flex: 0 0 40px;
+  background: #0F172A;
   color: #FFFFFF;
   border-bottom: 1px solid #1E293B;
-  padding: 0 16px;
-  min-width: 0;
+  padding: 0 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  overflow: visible;
+  gap: 10px;
   font-size: 12px;
   white-space: nowrap;
+  z-index: 20;
 }
 
-.stage-brand,
-.stage-controls,
-.stage-links {
+.stage-brand, .stage-controls, .stage-actions, .stage-links, .stage-simulation, .stage-case-variants {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
+  gap: 6px;
 }
 
-.stage-brand {
-  flex: 1 1 auto;
-  overflow: hidden;
-}
-
-.stage-brand strong,
-.stage-tag {
-  flex: 0 0 auto;
-}
-
-.stage-status {
-  min-width: 0;
-  white-space: nowrap;
-}
-
-.stage-brand img {
-  display: block;
-  width: 18px;
-  height: 18px;
-  flex: 0 0 18px;
-}
-
-.stage-brand strong {
-  font-size: 13px;
-  letter-spacing: -0.01em;
-}
-
-.stage-controls {
-  flex-shrink: 0;
-  min-width: 0;
-}
+.stage-brand img { flex: 0 0 18px; }
+.stage-controls { margin-left: auto; }
+.stage-case-variants { border-left: 1px solid #475569; padding-left: 6px; gap: 2px; }
+.stage-case-variants .stage-case-pill { font-size: 10.5px; padding: 2px 6px; }
 
 .stage-cases {
   display: inline-flex;
@@ -1331,51 +1406,16 @@ p code {
   color: #0F172A;
 }
 
-@media (max-width: 1160px) {
-  .stage-bar {
-    gap: 6px;
-    padding: 0 12px;
-  }
-
-  .stage-tag,
-  .stage-status:not(.is-error) {
-    display: none;
-  }
-
-  /* No room in the bar: errors drop below it as a toast so a failed switch is never silent. */
-  .stage-status.is-error {
-    position: fixed;
-    top: 42px;
-    left: 12px;
-    z-index: 10;
-    max-width: calc(100vw - 24px);
-    padding: 4px 10px;
-    border-radius: 8px;
-    background-color: #B91C1C;
-    color: #FFFFFF;
-    white-space: normal;
-  }
-
-  .stage-case-pill {
-    font-size: 10.5px;
-    padding: 2px 6px;
-  }
-}
-
-.stage-tag {
-  background-color: #1E293B;
-  border: 1px solid rgb(255 255 255 / 0.24);
-  border-radius: 100px;
-  padding: 1px 8px;
-  font-size: 11px;
-  color: #E2E8F0;
-}
-
-.stage-status {
-  color: #E2E8F0;
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.stage-status.is-error {
+  position: absolute;
+  top: 42px;
+  left: 12px;
+  max-width: calc(100vw - 24px);
+  padding: 4px 10px;
+  border-radius: 8px;
+  background-color: #B91C1C;
+  color: #FFFFFF;
+  white-space: normal;
 }
 
 .stage-btn {
@@ -1406,22 +1446,37 @@ p code {
   outline-color: #FFFFFF;
 }
 
-.stage-links a {
+.stage-btn-demo {
+  background: #1E293B;
   color: #E2E8F0;
-  text-decoration: none;
-  font-weight: 600;
-  font-size: 11px;
-  line-height: 1.4;
-  padding: 2px 6px;
-  border-radius: 6px;
-  border: 1px solid rgb(255 255 255 / 0.22);
-  font-variant-numeric: tabular-nums;
+  border-color: #475569;
 }
 
-.stage-links a:hover {
-  background-color: #1E293B;
-  color: #FFFFFF;
+.stage-btn-demo:hover { background: #334155; }
+.stage-demo-wrap { position: relative; }
+.stage-demo-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: min(310px, 90vw);
+  padding: 8px 0;
+  background: #FFFFFF;
+  color: #1E3A5F;
+  border-radius: 10px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.14);
+  z-index: 50;
+  white-space: normal;
 }
+
+.stage-demo-popover[hidden], .clinician-chat-drawer[hidden] { display: none !important; }
+.stage-demo-popover > div { width: 100%; padding: 6px 14px; box-sizing: border-box; }
+.stage-demo-popover > div + div { border-top: 1px solid #E2E8F0; }
+.stage-demo-popover :is(a, button):focus-visible { outline-color: #1D4ED8; }
+.stage-demo-popover .stage-variants { display: flex; flex-wrap: wrap; gap: 4px; }
+.stage-links a { color: #1D4ED8; padding: 2px 6px; font-weight: 600; }
+.stage-links a:hover { background: #F1F5F9; }
+.stage-preset-caption { flex-basis: 100%; }
+.stage-bar .badge.replay { color: #FDE68A; background: #39290A; border: 1px solid #B45309; }
 
 /* Flex layout. Panes stay mounted while hidden, so iframes never reload. */
 .stage-grid {
@@ -1753,30 +1808,13 @@ p code {
   }
 }
 
-/* Stage subbar: reading mode, counter, simulated time and scenario controls. */
-.stage-subbar {
-  flex: 0 0 auto;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  padding: 5px 16px;
-  background-color: #FFFFFF;
-  border-bottom: 1px solid #E2E8F0;
-  color: #1E3A5F;
-  font-size: 11px;
-  min-width: 0;
-}
-
-.stage-mode,
-.stage-variants {
+.stage-mode {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
   padding: 2px;
-  border: 1px solid #CBD5E1;
+  border: 1px solid #475569;
   border-radius: 100px;
-  background-color: #F8FAFC;
+  background: #1E293B;
 }
 
 .stage-mode-pill,
@@ -1796,7 +1834,9 @@ p code {
   white-space: nowrap;
 }
 
-.stage-mode-pill.is-active,
+.stage-mode-pill { color: #CBD5E1; }
+.stage-mode-pill.is-active { color: #0F172A; background: #FFFFFF; }
+
 .stage-sub-pill.is-active,
 .wire-pill.is-active {
   background-color: #0F2942;
@@ -1829,13 +1869,10 @@ p code {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 10px;
-  border-radius: 100px;
-  background-color: #EEF2F7;
-  border: 1px solid #CBD5E1;
-  color: #0F2942;
+  margin: 0 4px;
+  font-size: 11px;
+  color: #CBD5E1;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 .stage-counter-held {

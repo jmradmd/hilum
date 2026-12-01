@@ -1,17 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CHAOS_OFFLINE_BADGE, RegulatoryBar } from "../../shared";
 import {
-  ageSexOf,
   api,
   canReceive,
   CATEGORY_LABEL,
   clockUtc,
   config,
-  createHero,
   dedupeThreads,
-  displayPatientName,
   heroAccession,
-  heroPatient,
   humanize,
   isHero,
   isOpenThread,
@@ -24,6 +20,8 @@ import {
   type Persona,
   type Thread,
 } from "./api";
+import { caseResolver, indexSessions, type ClinicalSession } from "./inbox";
+import { ClinicianChat } from "./ClinicianChat";
 import { CaseView } from "./CaseView";
 import { DirectoryView } from "./DirectoryView";
 import { NavigatorView } from "./NavigatorView";
@@ -47,25 +45,21 @@ function shortPersonaLabel(p: Persona) {
 
 type InboxRow = { thread_id: string; patient?: ChartPatient };
 
-function InboxCard({ thread, patient, open }: { thread: Thread; patient?: ChartPatient; open: () => void }) {
-  const chart = patient ?? (isHero(thread) ? heroPatient : undefined);
-  const ageSex = ageSexOf(chart);
-  const time = clockUtc(thread.updated_at);
+function InboxCard({ row, unread, open }: { row: ClinicalSession; unread: boolean; open: () => void }) {
   return (
     <div role="listitem">
-      <button type="button" className="inbox-card" onClick={open}>
+      <button type="button" className={"inbox-card" + (row.rank === 0 ? " urgent" : "")}
+        data-testid={"inbox-row-" + row.key} onClick={open}>
         <span className="inbox-card-top">
           <strong className="inbox-patient">
-            {displayPatientName(chart, thread.patient_ref)}
-            {ageSex && <small> · {ageSex}</small>}
+            {unread && <span className="unread-dot" aria-label="Unread" />}
+            {row.name}{row.ageSex && <small> · {row.ageSex}</small>}
           </strong>
-          <span className={"category cat" + thread.category}>Cat {thread.category}</span>
+          <span className={"inbox-chip priority-" + row.rank}>{row.status}</span>
         </span>
-        <span className="inbox-card-meta">
-          {[readable(thread.accession), CATEGORY_LABEL[thread.category], isOpenThread(thread) ? "" : humanize(thread.state, true), time]
-            .filter(Boolean)
-            .join(" · ")}
-        </span>
+        <span className="inbox-study">{row.study} <span className={"category cat" + row.category}>Cat {row.category}</span></span>
+        {row.summary && <span className="inbox-finding">{row.summary}</span>}
+        {row.time && <small className="inbox-card-meta">{row.thread ? "Updated" : "Study"} · {row.time}</small>}
       </button>
     </div>
   );
@@ -77,12 +71,14 @@ function Inbox({
   offline,
   onProvenance,
   onUnreadCount,
+  children,
 }: {
   token: string;
   persona: Persona;
   offline: boolean;
   onProvenance: (model?: string, fallback?: boolean) => void;
   onUnreadCount: (count: number) => void;
+  children?: ReactNode;
 }) {
   const params = new URLSearchParams(location.search),
     accession = params.get("accession"),
@@ -95,71 +91,58 @@ function Inbox({
     [creating, setCreating] = useState(false),
     [err, setErr] = useState("");
   const [links] = useState(() => new Map<string, Promise<string>>());
-  const load = useCallback(
-    async (signal: AbortSignal) => {
-      const [threads, inbox] = await Promise.allSettled([
-        api<unknown>(
-          "/v1/threads" + (accession ? "?accession=" + part(accession) : ""),
-          token,
-          undefined,
-          signal,
-        ),
-        api<unknown>("/pr/v1/inbox", token, undefined, signal),
-      ]);
-      if (threads.status === "rejected") throw threads.reason;
-      const all = list<Thread>(threads.value, "threads");
-      const rows =
-        inbox.status === "fulfilled" ? list<InboxRow>(inbox.value, "threads", "inbox", "items") : [];
-      const ranks = new Map(rows.map((r, i) => [r.thread_id, i]));
-      // Keep the chart patient the provider inbox already resolved for each thread.
-      const patients = new Map<string, ChartPatient>();
-      for (const r of rows) if (r.patient && typeof r.patient === "object") patients.set(r.thread_id, r.patient);
-      const sorted = all
-        .filter((t) => !accession || t.accession === accession)
-        .sort(
-          (a, b) =>
-            a.category - b.category ||
-            (ranks.get(a.thread_id) ?? Infinity) - (ranks.get(b.thread_id) ?? Infinity) ||
-            b.updated_at.localeCompare(a.updated_at),
-        );
-      return { threads: sorted, patients };
-    },
-    [accession, token],
-  );
+  const load = useCallback(async (signal: AbortSignal) =>
+    list<Thread>(await api("/v1/threads", token, undefined, signal), "threads"), [token]);
+  const loadPatients = useCallback(async (signal: AbortSignal) => {
+    const rows = list<InboxRow>(await api("/pr/v1/inbox", token, undefined, signal), "threads", "inbox", "items");
+    return new Map(rows.flatMap(r => r.patient ? [[r.thread_id, r.patient] as const] : []));
+  }, [token]);
   const feed = useFeed(load);
-  const threads = feed.data?.threads ?? [];
-  const patients = feed.data?.patients;
-  // One card per accession; older or expired episodes collapse below the active list.
-  const { primary, earlier } = dedupeThreads(threads);
-  const chosen = threads.find((t) => t.thread_id === selected);
-  const activeId = accession
-    ? (chosen ?? threads[0])?.thread_id
-    : detail
-      ? selected || (primary.find(isHero) ?? primary[0])?.thread_id
-      : undefined;
-  const actionable = primary.filter(isOpenThread).length;
+  const patients = useFeed(loadPatients).data;
+  const all = feed.data ?? [];
+  const { sessions, earlier } = indexSessions(all, patients);
+  const threads = accession ? all.filter(t => t.accession === accession)
+    .sort((a, b) => Number(isOpenThread(b)) - Number(isOpenThread(a)) || b.updated_at.localeCompare(a.updated_at)) : all;
+  const chosen = threads.find(t => t.thread_id === selected);
+  // On initial stage load, follow the same newest open hero episode as the viewer.
+  const hero = embedded && detail && !selected
+    ? dedupeThreads(all.filter(t => isHero(t) && isOpenThread(t))).primary[0] : undefined;
+  const activeId = accession ? (chosen ?? threads[0])?.thread_id
+    : detail ? selected || hero?.thread_id || sessions.find(s => s.thread)?.thread?.thread_id
+    : undefined;
+  const [seen, setSeen] = useState(() => new Map<string, string>());
+  const markRead = useCallback((t: Thread) => setSeen(previous => {
+    if (previous.get(t.thread_id) === t.updated_at) return previous;
+    return new Map(previous).set(t.thread_id, t.updated_at);
+  }), []);
+  const current = all.find(t => t.thread_id === activeId);
   useEffect(() => {
-    onUnreadCount(actionable);
-  }, [actionable, onUnreadCount]);
-  async function openCase() {
-    setCreating(true);
+    if (current && !children) markRead(current);
+  }, [current, children, markRead]);
+  const unread = (s: ClinicalSession) => s.thread
+    ? isOpenThread(s.thread) && seen.get(s.thread.thread_id) !== s.thread.updated_at : s.rank < 2;
+  const count = sessions.filter(s => s.thread && unread(s)).length;
+  useEffect(() => { onUnreadCount(count); }, [count, onUnreadCount]);
+  const resolve = useMemo(() => caseResolver(token, persona, feed.refresh), [token, persona, feed.refresh]);
+  const selection = useRef(0);
+  const [focusRequest, setFocusRequest] = useState(params.get("focus") === "assistant" ? 1 : 0);
+  async function openRow(row: ClinicalSession) {
+    const attempt = ++selection.current;
     setErr("");
+    setCreating(true);
     try {
-      const found = list<Thread>(
-        await api("/v1/threads?accession=" + part(heroAccession), token),
-        "threads",
-      ).find((t) => t.accession === heroAccession);
-      const t = found ?? (await createHero(token, persona));
-      select(t.thread_id);
-      feed.refresh();
+      const thread = await resolve(row);
+      if (selection.current === attempt) open(thread.thread_id);
     } catch (e) {
-      setErr(reason(e));
-      feed.refresh();
+      if (selection.current === attempt) setErr(reason(e));
     } finally {
-      setCreating(false);
+      if (selection.current === attempt) setCreating(false);
     }
   }
-  function open(id: string) {
+  function open(id: string, focus = false) {
+    selection.current++;
+    setCreating(false);
+    setFocusRequest(n => focus ? n + 1 : 0);
     select(id);
     setDetail(true);
   }
@@ -176,8 +159,8 @@ function Inbox({
       offline={offline}
       onProvenance={onProvenance}
       links={links}
-      standalone={Boolean(accession || requested)}
-      initialPatient={patients?.get(activeId)}
+      focusRequest={focusRequest}
+      initialPatient={patients?.get(activeId) ?? sessions.find(s => s.thread?.thread_id === activeId)?.chart}
     />
   );
   const status = (
@@ -190,8 +173,18 @@ function Inbox({
       {!feed.data && !feed.error && !activeId && <p role="status">Loading cases…</p>}
     </>
   );
-  if (accession)
-    return (
+  const chat = <ClinicianChat sessions={sessions} activeId={activeId} unread={unread} resolve={resolve} markRead={markRead}
+    token={token} personaId={persona.participant_id} autoExpand={!embedded && !requested}
+    openChart={thread => {
+      if (children || accession) {
+        location.assign(withEmbed("/?thread_id=" + part(thread.thread_id) + "&focus=assistant", embedded));
+      } else {
+        open(thread.thread_id, true);
+      }
+    }} />;
+  let content;
+  if (children) content = children;
+  else if (accession) content = (
       <>
         <form className="lookup" action="/">
           {embedded && <input type="hidden" name="embed" value="1" />}
@@ -224,7 +217,7 @@ function Inbox({
           <section className="panel empty">
             <p>No accessible case found.</p>
             {accession === heroAccession && canReceive(persona) && (
-              <button className="primary" disabled={creating} onClick={openCase}>
+              <button className="primary" disabled={creating} onClick={() => void openRow(sessions.find(s => s.key === "a")!)}>
                 Open case
               </button>
             )}
@@ -234,8 +227,7 @@ function Inbox({
         {caseView}
       </>
     );
-  if (detail && (activeId || selected))
-    return (
+  else if (detail && activeId) content = (
       <>
         <div className="back-bar">
           <button type="button" className="back-button" onClick={back}>
@@ -246,33 +238,26 @@ function Inbox({
         {caseView}
       </>
     );
-  return (
+  else content = (
     <>
       {status}
-      {feed.data && threads.length === 0 && !feed.error && (
-        <section className="panel empty">
-          <p>Waiting on radiology. Nothing for you to do yet.</p>
-        </section>
-      )}
-      {primary.length > 0 && (
-        <div className="inbox-list" role="list" aria-label="Active clinical messages">
-          {primary.map((t) => (
-            <InboxCard key={t.thread_id} thread={t} patient={patients?.get(t.thread_id)} open={() => open(t.thread_id)} />
-          ))}
-        </div>
-      )}
+      {err && <p role="alert">{err}</p>}
+      <div className="inbox-list" role="list" aria-label="Active clinical messages" aria-busy={creating}>
+        {sessions.map(row => <InboxCard key={row.key} row={row} unread={unread(row)} open={() => void openRow(row)} />)}
+      </div>
       {earlier.length > 0 && (
         <details className="inbox-earlier">
           <summary>Earlier episodes ({earlier.length})</summary>
           <div className="inbox-list" role="list" aria-label="Earlier episodes">
-            {earlier.map((t) => (
-              <InboxCard key={t.thread_id} thread={t} patient={patients?.get(t.thread_id)} open={() => open(t.thread_id)} />
+            {earlier.map(row => (
+              <InboxCard key={row.key} row={row} unread={false} open={() => open(row.thread!.thread_id)} />
             ))}
           </div>
         </details>
       )}
     </>
   );
+  return <>{content}{chat}</>;
 }
 
 function NavIcon({ kind }: { kind: string }) {
@@ -432,20 +417,12 @@ function Session({
           </p>
         )}
         {!token && !error && <p role="status">Signing in...</p>}
-        {token &&
-          (view === "navigator" ? (
-            <NavigatorView token={token} persona={persona} onSwitchPersona={change} />
-          ) : view === "directory" ? (
-            <DirectoryView token={token} persona={persona} />
-          ) : (
-            <Inbox
-              token={token}
-              persona={persona}
-              offline={chaosOffline}
-              onProvenance={reportProvenance}
-              onUnreadCount={setUnread}
-            />
-          ))}
+        {token && (
+          <Inbox token={token} persona={persona} offline={chaosOffline} onProvenance={reportProvenance} onUnreadCount={setUnread}>
+            {view === "navigator" ? <NavigatorView token={token} persona={persona} onSwitchPersona={change} />
+              : view === "directory" ? <DirectoryView token={token} persona={persona} /> : null}
+          </Inbox>
+        )}
         <footer className="reg-footer">
           {/* Chaos state lives in the mast badge only, so the footer never duplicates it. */}
           <RegulatoryBar

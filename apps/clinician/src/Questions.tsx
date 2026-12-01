@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CHAOS_OFFLINE_BADGE, JUDGE_PRESETS } from "../../shared";
 import { api, heroAccession, list, providerPath, reason, type Answer, type Context } from "./api";
 import { matchLabel, readable } from "./evidence";
@@ -41,15 +41,21 @@ export function Questions({
   offline,
   open,
   onProvenance,
+  focusRequest,
 }: {
   id: string;
   token: string;
   accession?: string;
   context?: Context;
+  focusRequest?: number;
   offline: boolean;
   open: (ref: string, detail: string) => void;
   onProvenance: (model?: string, fallback?: boolean) => void;
 }) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (focusRequest) inputRef.current?.focus();
+  }, [focusRequest]);
   const [input, setInput] = useState(""),
     [pending, setPending] = useState(false),
     [error, setError] = useState("");
@@ -121,6 +127,7 @@ export function Questions({
         }}
       >
         <input
+          ref={inputRef}
           aria-label="Custom clinical question"
           placeholder="Ask about chart, meds, or imaging…"
           value={input}
