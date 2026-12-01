@@ -9,6 +9,7 @@
  *   node scripts/measure_stage_latency.mjs [--runs 3] [--rows all|csv] [--json report.json] [--spend-log spend.jsonl] [--allow-large]
  */
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { openStage, chooseCase, startEpisode } from '../tests/e2e/stage-episode.cjs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -26,7 +27,6 @@ const URLS = {
   relay: (process.env.RELAY_URL || 'http://127.0.0.1:8100').replace(/\/$/, ''),
 };
 
-const PACS_IFRAME = 'iframe[title="OpenPACS Viewer"]';
 const PHONE_IFRAME = 'iframe[title="Clinician Mobile EHR"]';
 const TURN_TIMEOUT_MS = 45_000;
 
@@ -186,30 +186,8 @@ async function readTeedPacsTurn(sidebar) {
 }
 
 async function openStageFreshCase(page, caseId) {
-  await page.goto(`${URLS.clinician}/stage`);
-  await page.getByTestId(`stage-case-${caseId}`).click();
-  await page.locator('.stage-status').getByText(`Case ${caseId.toUpperCase()} ready`, { exact: true }).waitFor({ timeout: 20_000 });
-  const created = page.waitForResponse(
-    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/v1/threads',
-    { timeout: 20_000 },
-  );
-  await page.getByRole('button', { name: 'Reset', exact: true }).click();
-  const createdJson = await (await created).json();
-  const tid = createdJson.thread_id;
-  if (!tid) throw new Error(`Reset on Case ${caseId} returned no thread_id`);
-  await page.waitForFunction(
-    ({ sel, tid }) => {
-      const src = document.querySelector(sel)?.getAttribute('src') || '';
-      return src.includes(encodeURIComponent(tid));
-    },
-    { sel: PACS_IFRAME, tid },
-    { timeout: 15_000 },
-  );
-  const pacsSrc = await page.locator(PACS_IFRAME).getAttribute('src');
-  const study = new URL(pacsSrc).searchParams.get('StudyInstanceUIDs');
-  const frame = page.frameLocator(PACS_IFRAME);
-  await frame.locator(`html[data-openpacs-study-ready="${study}"]`).waitFor({ timeout: 20_000 });
-  return { tid, study, sidebar: frame.getByTestId('openpacs-sidebar'), wire: page.locator('section.stage-wire') };
+  await openStage(page, `${URLS.clinician}/stage`);
+  return chooseCase(page, caseId);
 }
 
 async function measurePacs1Turn(context) {
@@ -253,7 +231,8 @@ async function measurePacs1Turn(context) {
 async function measurePacsWadoVision(context) {
   const page = await context.newPage();
   try {
-    const { sidebar } = await openStageFreshCase(page, 'd');
+    const view = await openStageFreshCase(page, 'd');
+    const { sidebar } = await startEpisode(page, 'd', view);
     await teeNextPacsTurn(sidebar);
     await sidebar.getByRole('textbox').fill('scroll to the liver observation');
     const respWait = page.waitForResponse(
@@ -293,14 +272,15 @@ async function measurePacsWadoVision(context) {
 async function measureRadTechLocation(context) {
   const page = await context.newPage();
   try {
-    const { wire } = await openStageFreshCase(page, 'b');
-    const techRows = wire.locator('li.side-tech[data-lane="rad-tech"]').filter({ hasText: /ED CT Bay 2/i });
-    const beforeCount = await techRows.count();
-    const t0 = performance.now();
-    await wire.getByRole('button', { name: 'Rad <-> Tech', exact: true }).click();
-    const tech = techRows.nth(beforeCount);
-    await tech.locator('.wire-verified').waitFor({ state: 'visible', timeout: TURN_TIMEOUT_MS });
-    const ui_ms = performance.now() - t0;
+    const view = await openStageFreshCase(page, 'b');
+    const tech = view.wire.locator('li.side-tech[data-lane="rad-tech"]').filter({ hasText: /ED CT Bay 2/i }).first();
+    let ui_ms;
+    await startEpisode(page, 'b', view, async trigger => {
+      const start = performance.now();
+      await trigger.click();
+      await tech.locator('.wire-verified').waitFor({ state: 'visible', timeout: TURN_TIMEOUT_MS });
+      ui_ms = performance.now() - start;
+    });
     await tech.locator('.wire-engine').filter({ hasNotText: /Trace not yet attached/i }).waitFor({
       state: 'visible', timeout: 5_000,
     }).catch(() => { /* best-effort trace badge wait */ });
@@ -320,12 +300,10 @@ async function measureRadTechLocation(context) {
 async function measureCaseCFlows(context, needConsult, needPreauth) {
   const page = await context.newPage();
   try {
-    const { sidebar, wire } = await openStageFreshCase(page, 'c');
-    await page.getByRole('button', { name: 'Reading Study', exact: true }).click();
+    const view = await openStageFreshCase(page, 'c');
+    await page.getByRole('button', { name: /^Reading(?: Study)?$/ }).click();
+    const { wire } = await startEpisode(page, 'c', view);
     const phone = page.frameLocator(PHONE_IFRAME);
-    await sidebar.getByRole('tab', { name: 'Report' }).click();
-    await sidebar.getByRole('button', { name: 'Sign report', exact: true }).click();
-    await sidebar.getByRole('heading', { name: 'Signed report' }).waitFor({ state: 'visible', timeout: 15_000 });
     await phone.getByRole('tab', { name: 'Action' }).click();
     const consultBtn = phone
       .locator('[data-prompt-kind="incidental_provider"]')

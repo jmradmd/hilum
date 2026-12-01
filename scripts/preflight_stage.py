@@ -7,7 +7,7 @@ Verifies local stack posture without touching SIIM or printing secret/PIN values
 - PATIENT_BIND=0.0.0.0 requires PATIENT_DEMO_PIN (reports set/unset only).
 - Replay manifest SHA-256 hashes match all recorded cassettes/WAVs and strip pixel base64.
 - Relay chaos circuit-breaker is off, demo mode matches --expect-mode, and audit chain verifies.
-- Radiologist model catalog matches expected mode and from_replay posture.
+- Four service health endpoints and the radiologist model catalog agree with the expected mode.
 - Active threads have verified login/listing, no stray patient participants on clinical-only
   Cases B/C/D, no missing finding roots, and no stale open Category 2 threads near PT3M.
 - Local Orthanc has all 6 required demo studies and local WintEHR HAPI serves Cases A-D while
@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -231,12 +232,30 @@ def _parse_iso(ts: object) -> datetime | None:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+def check_service_health(tx: Transport, services: dict[str, str], expect_mode: str) -> list[str]:
+    errors = []
+    runtime = "replay" if expect_mode == "replay" else "native"
+    for service, base in services.items():
+        url = base.rstrip("/") + "/healthz"
+        expected = {"status": "ok", "demo_mode": expect_mode}
+        if service != "patient-gateway":
+            expected["agent_runtime"] = runtime
+        status, payload = tx("GET", url, None, None)
+        actual = {key: payload.get(key) if isinstance(payload, dict) else None for key in expected}
+        if status != 200 or actual != expected:
+            errors.append(f"{service} {url} expected {expected}, got {actual} (HTTP {status})")
+    return errors
+
+
 def run_preflight(
     *,
     expect_mode: str = "live",
     stage_url: str = "http://localhost:3100/stage",
     relay_url: str = "http://127.0.0.1:8100",
     rad_url: str = "http://127.0.0.1:8110",
+    provider_url: str = "http://127.0.0.1:8120",
+    navigator_url: str = "http://127.0.0.1:8160",
+    patient_url: str = "http://127.0.0.1:8140",
     orthanc_url: str = "http://127.0.0.1:8042",
     fhir_base: str = "http://127.0.0.1:8888/fhir",
     env_map: dict[str, str] | None = None,
@@ -266,9 +285,13 @@ def run_preflight(
 
     errors: list[str] = []
     errors.extend(check_stage_origin(stage_url))
+    services = {
+        "radiologist-agent": rad_url, "provider-agent": provider_url,
+        "navigator-agent": navigator_url, "patient-gateway": patient_url,
+    }
     for label, target_url in (
         ("relay_url", relay_url),
-        ("rad_url", rad_url),
+        *services.items(),
         ("orthanc_url", orthanc_url),
         ("fhir_base", fhir_base),
     ):
@@ -288,11 +311,23 @@ def run_preflight(
     if offline_only:
         return {"ok": not errors, "expect_mode": expect_mode, "env_posture": posture, "checks": checks, "errors": errors}
 
-    tx = transport or _http_get
+    send = transport or _http_get
+
+    def tx(method, url, headers, body):
+        try:
+            return send(method, url, headers, body)
+        except (OSError, http.client.HTTPException) as exc:
+            errors.append(f"{method} {url} unavailable during {expect_mode} preflight: {exc}")
+            return 0, {}
+
     relay = relay_url.rstrip("/")
     rad = rad_url.rstrip("/")
     orthanc = orthanc_url.rstrip("/")
     fhir = fhir_base.rstrip("/")
+
+    health_errors = check_service_health(tx, services, expect_mode)
+    checks["service_health_ok"] = not health_errors
+    errors.extend(health_errors)
 
     # Obtain demo clinician token for read-only thread inspection (and optional --reset-chaos).
     token = ""
@@ -316,13 +351,13 @@ def run_preflight(
     chaos_off = st_chaos == 200 and isinstance(chaos_res, dict) and chaos_res.get("llm_chaos_offline") is False
     checks["chaos_offline_clear"] = chaos_off
     if not chaos_off:
-        errors.append(f"Relay /v1/demo/chaos reported llm_chaos_offline!=False (HTTP {st_chaos}: {chaos_res})")
+        errors.append(f"Relay {relay}/v1/demo/chaos reported llm_chaos_offline!=False (HTTP {st_chaos}: {chaos_res})")
 
     st_mode, mode_res = tx("GET", f"{relay}/v1/demo/mode", auth_headers, None)
     actual_mode = (mode_res.get("demo_mode") or mode_res.get("mode")) if isinstance(mode_res, dict) else None
     checks["relay_demo_mode"] = actual_mode
     if st_mode != 200 or actual_mode != expect_mode:
-        errors.append(f"Relay /v1/demo/mode expected '{expect_mode}', got '{actual_mode}' (HTTP {st_mode})")
+        errors.append(f"Relay {relay}/v1/demo/mode expected '{expect_mode}', got '{actual_mode}' (HTTP {st_mode})")
 
     st_audit, audit_res = tx("GET", f"{relay}/v1/audit/verify", None, None)
     audit_ok = st_audit == 200 and isinstance(audit_res, dict) and audit_res.get("ok") is True
@@ -338,12 +373,12 @@ def run_preflight(
         if selected else None
     )
     if st_models != 200 or not selected:
-        errors.append(f"Radiologist /r/v1/models missing selected model (HTTP {st_models})")
+        errors.append(f"Radiologist {rad}/r/v1/models missing selected {expect_mode} model (HTTP {st_models})")
     else:
         if selected.get("mode") and selected.get("mode") != expect_mode:
-            errors.append(f"Radiologist model mode '{selected.get('mode')}' != expected '{expect_mode}'")
+            errors.append(f"Radiologist {rad}/r/v1/models mode '{selected.get('mode')}' != expected '{expect_mode}'")
         if "from_replay" in selected and bool(selected["from_replay"]) is not (expect_mode == "replay"):
-            errors.append(f"Radiologist selected from_replay={selected['from_replay']} mismatches expect_mode={expect_mode}")
+            errors.append(f"Radiologist {rad}/r/v1/models selected from_replay={selected['from_replay']} mismatches expect_mode={expect_mode}")
 
     # Inspect active threads for N1 orphan patient enrollments and B6 stale Cat 2 timers (fail closed).
     st_threads, threads_res = tx("GET", f"{relay}/v1/threads", auth_headers, None)
@@ -452,6 +487,9 @@ def main() -> int:
     parser.add_argument("--stage-url", default="http://localhost:3100/stage")
     parser.add_argument("--relay-url", default="http://127.0.0.1:8100")
     parser.add_argument("--rad-url", default="http://127.0.0.1:8110")
+    parser.add_argument("--provider-url", default="http://127.0.0.1:8120")
+    parser.add_argument("--navigator-url", default="http://127.0.0.1:8160")
+    parser.add_argument("--patient-url", default="http://127.0.0.1:8140")
     parser.add_argument("--orthanc-url", default="http://127.0.0.1:8042")
     parser.add_argument("--fhir-base", default="http://127.0.0.1:8888/fhir")
     parser.add_argument("--max-open-thread-age-s", type=int, default=120)
@@ -467,6 +505,9 @@ def main() -> int:
         stage_url=args.stage_url,
         relay_url=args.relay_url,
         rad_url=args.rad_url,
+        provider_url=args.provider_url,
+        navigator_url=args.navigator_url,
+        patient_url=args.patient_url,
         orthanc_url=args.orthanc_url,
         fhir_base=args.fhir_base,
         max_open_thread_age_s=args.max_open_thread_age_s,

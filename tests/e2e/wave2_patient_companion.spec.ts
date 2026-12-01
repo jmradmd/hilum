@@ -76,17 +76,20 @@ test('Patient PWA companion answers calm logistics questions, mutes on red-flag,
   // Separate clean enrollment under LLM_CHAOS_OFFLINE=1 displays "Assistant offline" and hides companion input.
   const offlineEnroll = await createPatientEnrollment(request);
   const chaosUrl = `${env.radAgentUrl}/r/v1/demo/llm-chaos`;
-  await json(await request.post(chaosUrl, { headers: bearer(provToken), data: { offline: true } }));
   const offlineCtx = await browser.newContext({
     viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
   });
   try {
+    await json(await request.post(chaosUrl, { headers: bearer(provToken), data: { offline: true } }));
     const page = await offlineCtx.newPage();
     await openSymptomChecklist(page, offlineEnroll.path);
     await expect(page.getByTestId('companion-status')).toContainText(COMPANION_BANNERS.offline);
     await expect(page.locator('#question')).toBeHidden();
   } finally {
-    await offlineCtx.close();
-    await request.post(chaosUrl, { headers: bearer(provToken), data: { offline: false } });
+    try {
+      await json(await request.post(chaosUrl, { headers: bearer(provToken), data: { offline: false } }));
+    } finally {
+      await offlineCtx.close();
+    }
   }
 });
