@@ -94,6 +94,19 @@ if (typeof fetch === 'function') {
 var OPENPACS_GLOBAL_UX_CSS = [
   ':root { --openpacs-strip-h: 18px; }',
   'html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; background: #000000; }',
+  '/* Trackpad jitter: Cornerstone leaves |deltaY| < 1 wheel events unhandled, so a two-finger',
+  '   gesture used to chain into the page (and the /stage host) and bounce or flash scrollbars. */',
+  'html, body { overscroll-behavior: none; }',
+  '.viewport-wrapper, .cornerstone-viewport-element {',
+  '  overflow: hidden !important;',
+  '  overscroll-behavior: none;',
+  '}',
+  '[data-cy="viewport-grid"], [data-cy="viewport-pane"] { overscroll-behavior: none; }',
+  '/* Scrollable panes reserve their scrollbar lane so it never changes the panel width. */',
+  '.ohif-scrollbar, [data-theme="pacs"] {',
+  '  scrollbar-gutter: stable;',
+  '  overscroll-behavior: contain;',
+  '}',
   'body { display: flex; flex-direction: column; }',
   '/* Regulatory notice docked as a quiet 18px footer below #root */',
   '#openpacs-regulatory-strip {',
@@ -380,11 +393,13 @@ function renderRegulatoryStrip(status) {
   }
 }
 
-// Hilum F1 Master mark: pure single-path SVG (96x96 viewBox).
+// Hilum F1 Master mark: pure single-path SVG (96x96 viewBox). The favicon sets it on a
+// white disc so the dark mark stays legible on dark browser tabs.
 var HILUM_F1_PATH =
   'M14.4,43.6 C14.1,40.8 14,38.0 14,35 C14,22 24,12 41,12 C67,12 84,27 84,48 C84,69 67,84 41,84 C24,84 14,74 14,61 C14,58.0 14.1,55.2 14.4,52.4 L32,51.6 C41.5,51.3 48.2,57.6 55.8,68.2 C57.5,70.6 60.8,70.5 62.1,68.0 C63.0,66.3 62.6,64.2 61.2,62.6 C56.2,56.9 52.8,53.7 50.6,52.2 C49.0,51.1 49.4,50.7 51.4,50.7 L65.8,50.7 C68.1,50.7 69.6,49.5 69.6,48.0 C69.6,46.5 68.1,45.3 65.8,45.3 L51.4,45.3 C49.4,45.3 49.0,44.9 50.6,43.8 C52.8,42.3 56.2,39.1 61.2,33.4 C62.6,31.8 63.0,29.7 62.1,28.0 C60.8,25.5 57.5,25.4 55.8,27.8 C48.2,38.4 41.5,44.7 32,44.4 Z';
 var HILUM_LIGHT_MARK_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Hilum">' +
+  '<circle cx="48" cy="48" r="46" fill="#FFFFFF"/>' +
   '<path fill="#0F172A" d="' + HILUM_F1_PATH + '"/>' +
   '</svg>';
 var HILUM_FAVICON_HREF = 'data:image/svg+xml,' + encodeURIComponent(HILUM_LIGHT_MARK_SVG);
@@ -464,6 +479,9 @@ function scheduleStageResize() {
 var stageResizeObserver = null;
 var stageObservedRoot = null;
 var stageObservedSizes = typeof WeakMap === 'function' ? new WeakMap() : null;
+// Sub-pixel rounding flips and transient 1-2px scrollbar or layout wobble must not resize
+// the WebGL canvases, which would reflow the layout and feed this observer again.
+var STAGE_RESIZE_MIN_DELTA = 2;
 
 function observeStageResize() {
   if (typeof ResizeObserver !== 'function' || typeof document === 'undefined') return;
@@ -472,14 +490,19 @@ function observeStageResize() {
       var changed = false;
       for (var i = 0; i < entries.length; i++) {
         var rect = entries[i].contentRect || {};
-        var w = Math.round(rect.width || 0);
-        var h = Math.round(rect.height || 0);
+        var w = rect.width || 0;
+        var h = rect.height || 0;
         if (w <= 0 || h <= 0) {
           if (stageObservedSizes) stageObservedSizes.set(entries[i].target, { w: 0, h: 0 });
           continue;
         }
         var prev = stageObservedSizes && stageObservedSizes.get(entries[i].target);
-        if (prev && prev.w === w && prev.h === h) continue;
+        if (
+          prev &&
+          Math.abs(prev.w - w) <= STAGE_RESIZE_MIN_DELTA &&
+          Math.abs(prev.h - h) <= STAGE_RESIZE_MIN_DELTA
+        )
+          continue;
         if (stageObservedSizes) stageObservedSizes.set(entries[i].target, { w: w, h: h });
         if (prev) changed = true;
       }
