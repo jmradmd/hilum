@@ -198,6 +198,8 @@ order_cautions:
     function (eGFR) before activating anticoagulation.'
 joint_commission_report_template: Category {cat} finding communicated electronically to and acknowledged by {name}, {credential}
   ({role}), at {time} on {date}; verification {ack_id}.
+communication_timeline_template: "Clinical communication summary ({date}): initial outreach to {recipient} at {initial_time}; {outcome_summary}; verification {verification_ref}."
+verbal_consult_report_template: "Findings discussed directly with {recipient} ({role}) at {time} on {date}; verification {verification_ref}."
 judge_presets:
   Medication: Why was anticoagulation stopped?
   Imaging: Which ultrasound clip confirms the DVT?
