@@ -74,6 +74,7 @@ def _publish(path, data):
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
+            os.chmod(f.name, 0o644)
             os.replace(f.name, path)
         finally:
             Path(f.name).unlink(missing_ok=True)

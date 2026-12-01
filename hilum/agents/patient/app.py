@@ -12,6 +12,7 @@ from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import date, datetime
+from pathlib import Path
 from threading import Lock
 from typing import Literal
 from uuid import UUID, uuid4
@@ -197,6 +198,38 @@ def _is_loopback(ip: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def _docker_bridge_gateways() -> set[str]:
+    if not Path("/.dockerenv").exists():
+        return set()
+    try:
+        lines = Path("/proc/net/route").read_text(encoding="utf-8").splitlines()[1:]
+    except OSError:
+        return set()
+    gateways: set[str] = set()
+    for line in lines:
+        cols = line.split()
+        if len(cols) >= 3 and cols[1] == "00000000":
+            try:
+                raw = bytes.fromhex(cols[2])
+                if len(raw) == 4:
+                    gateways.add(str(ipaddress.IPv4Address(int.from_bytes(raw, "little"))))
+            except ValueError:
+                continue
+    return gateways
+
+
+def _is_local_host_checkin(client_ip: str, expected_pin: str) -> bool:
+    if _is_loopback(client_ip):
+        return True
+    if expected_pin:
+        return False
+    patient_bind = os.getenv("PATIENT_BIND", "127.0.0.1")
+    openpacs_bind = os.getenv("OPENPACS_BIND", "127.0.0.1")
+    if not (_is_loopback(patient_bind) and _is_loopback(openpacs_bind)):
+        return False
+    return client_ip in _docker_bridge_gateways()
 
 
 def _is_trusted_proxy(host: str) -> bool:
@@ -472,8 +505,8 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
         if profile not in {"demo", "test"}:
             raise PatientError(404, "NOT_FOUND", "Not found")
         client_ip = _client_ip(request)
-        if not _is_loopback(client_ip):
-            expected_pin = os.getenv("PATIENT_DEMO_PIN", "").strip()
+        expected_pin = os.getenv("PATIENT_DEMO_PIN", "").strip()
+        if not _is_local_host_checkin(client_ip, expected_pin):
             supplied_pin = (request.headers.get("X-Patient-Demo-Pin") or request.query_params.get("pin") or "").strip()
             if not expected_pin or not hmac.compare_digest(supplied_pin, expected_pin):
                 raise PatientError(403, "FORBIDDEN", "Demo check-in requires authorization")
