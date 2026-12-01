@@ -611,6 +611,43 @@ def test_demo_active_checkin_allows_docker_bridge_gateway_only_when_loopback_bou
         assert gw_lan_blocked.status_code == 403
 
 
+async def test_g4_7_trusted_proxy_allows_bridge_gateway_and_rejects_spoofed_rfc1918_peer(monkeypatch):
+    from hilum.agents.patient import app as patient_app
+
+    monkeypatch.delenv("PATIENT_DEMO_PIN", raising=False)
+    monkeypatch.delenv("PATIENT_TRUSTED_PROXIES", raising=False)
+    monkeypatch.setenv("PATIENT_BIND", "127.0.0.1")
+    monkeypatch.setenv("OPENPACS_BIND", "127.0.0.1")
+    monkeypatch.setattr(patient_app, "_docker_bridge_gateways", lambda: {"192.168.158.1"})
+    monkeypatch.setattr(patient_app, "_docker_patient_app_ips", lambda: {"192.168.158.5"})
+
+    app_instance = create_app(local_enrollments={TOKEN: enrollment()})
+
+    # Positive (G4-7): trusted patient-app proxy forwarding Docker bridge gateway with empty PIN -> 200
+    trusted_transport = httpx.ASGITransport(app=app_instance, client=("192.168.158.5", 54321))
+    async with httpx.AsyncClient(transport=trusted_transport, base_url="http://patient-gateway:8140") as proxy_client:
+        ok = await proxy_client.post("/p/v1/demo/active-checkin", headers={"X-Real-IP": "192.168.158.1"})
+        assert ok.status_code == 200
+
+    # Negative (G4-7): non-proxy RFC1918 peer spoofing X-Real-IP: 127.0.0.1 -> 403 FORBIDDEN (empty PIN & set PIN)
+    spoof_transport = httpx.ASGITransport(app=app_instance, client=("192.168.1.50", 54321))
+    async with httpx.AsyncClient(transport=spoof_transport, base_url="http://patient-gateway:8140") as attacker:
+        blocked_no_pin = await attacker.post(
+            "/p/v1/demo/active-checkin",
+            headers={"X-Real-IP": "127.0.0.1", "X-Forwarded-For": "127.0.0.1"},
+        )
+        assert blocked_no_pin.status_code == 403
+        assert blocked_no_pin.json()["error"]["code"] == "FORBIDDEN"
+
+        monkeypatch.setenv("PATIENT_DEMO_PIN", "stage-pin-99")
+        blocked_with_pin = await attacker.post(
+            "/p/v1/demo/active-checkin",
+            headers={"X-Real-IP": "127.0.0.1", "X-Forwarded-For": "127.0.0.1"},
+        )
+        assert blocked_with_pin.status_code == 403
+        assert blocked_with_pin.json()["error"]["code"] == "FORBIDDEN"
+
+
 def test_companion_rate_limit_degrades_to_200_deterministic_without_throttling_red_flags(monkeypatch):
     monkeypatch.setenv("DEMO_MODE", "live")
     monkeypatch.delenv("AGENT_RUNTIME", raising=False)

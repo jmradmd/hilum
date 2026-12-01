@@ -1,5 +1,6 @@
 """State-gated, plain-English patient logistics helper (pure httpx, zero LLM SDK imports)."""
 
+import ipaddress
 import json
 import os
 import re
@@ -9,13 +10,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
+from urllib.parse import urlparse
 
 import httpx
 
 from . import gateway
 
 
-class LiveBudgetExceeded(Exception):
+class LiveBudgetExceeded(RuntimeError):
     pass
 
 
@@ -23,29 +25,39 @@ _SPEND_LOCK = Lock()
 _SPEND_COUNT = 0
 
 
-def _record_live_spend(provider: str, model: str, caller: str) -> None:
+def _parse_live_budget() -> int | None:
+    raw = os.getenv("LIVE_CALL_BUDGET", "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        raise LiveBudgetExceeded(f"invalid LIVE_CALL_BUDGET={raw!r}; refusing live call") from None
+
+
+def _record_live_spend(provider: str, model: str, caller: str) -> int:
     """Enforce optional LIVE_CALL_BUDGET and append JSONL telemetry to LLM_SPEND_LOG without importing hilum.llm."""
     global _SPEND_COUNT
-    raw_budget = os.getenv("LIVE_CALL_BUDGET", "").strip()
-    budget = int(raw_budget) if raw_budget.isdigit() else None
     log_path = os.getenv("LLM_SPEND_LOG", "").strip()
     with _SPEND_LOCK:
-        if budget is not None and _SPEND_COUNT >= budget:
+        budget = _parse_live_budget()
+        seq = _SPEND_COUNT + 1
+        if budget is not None and seq > budget:
             raise LiveBudgetExceeded(f"Live call budget ({budget}) exceeded")
-        _SPEND_COUNT += 1
-        count = _SPEND_COUNT
         if log_path:
             entry = {
-                "ts": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
                 "provider": provider,
                 "model": model,
                 "caller": caller,
-                "count": count,
+                "seq": seq,
             }
             path = Path(log_path)
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(entry, sort_keys=True) + "\n")
+                fh.write(json.dumps(entry, separators=(",", ":")) + "\n")
+        _SPEND_COUNT = seq
+        return seq
 
 PAUSED_MESSAGE = "Assistant paused. Follow the emergency instructions above."
 OFFLINE_MESSAGE = "Assistant offline"
@@ -186,9 +198,36 @@ def _egress_allowed(provider: str) -> bool:
     return provider.lower() in allowed
 
 
+_LOCAL_IP_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
+
+def _is_local_ollama_url(url: str) -> bool:
+    try:
+        parts = urlparse(url)
+    except ValueError:
+        return False
+    if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None or parts.password is not None:
+        return False
+    host = parts.hostname.strip().lower().rstrip(".")
+    if host in {"localhost", "host.docker.internal", "ollama"} or host.endswith((".localhost", ".test")):
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+        return any(addr in net for net in _LOCAL_IP_NETS)
+    except ValueError:
+        return False
+
+
 async def _call_local_ollama(question: str, client: httpx.AsyncClient) -> tuple[str | None, int]:
-    base = os.getenv("OLLAMA_BASE_URL", "").strip().rstrip("/")
-    if not base or not _egress_allowed("ollama"):
+    base = (os.getenv("OLLAMA_BASE_URL") or "").strip().rstrip("/")
+    if not base or not _egress_allowed("ollama") or not _is_local_ollama_url(base):
         return None, 0
     model = os.getenv("LOCAL_LLM_MODEL", "qwen2.5:3b")
     try:
@@ -231,8 +270,8 @@ async def _call_live_http(question: str, client: httpx.AsyncClient) -> tuple[str
     if not _egress_allowed(provider):
         return None, 0
     if provider == "openai" and (key := os.getenv("OPENAI_API_KEY", "").strip()):
-        base = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-        model = os.getenv("LIVE_LLM_MODEL", "gpt-6.2-sol").strip() or "gpt-6.2-sol"
+        base = (os.getenv("LLM_BASE_URL") or "").strip().rstrip("/") or "https://api.openai.com/v1"
+        model = (os.getenv("LIVE_LLM_MODEL") or "").strip() or "gpt-6.2-sol"
         effort = os.getenv("LLM_REASONING_EFFORT", "low").strip() or "low"
         tier = os.getenv("LLM_SERVICE_TIER", "default").strip().lower() or "default"
         attempts: list[tuple[str, str, str]] = [(model, effort, tier)]
@@ -278,8 +317,8 @@ async def _call_live_http(question: str, client: httpx.AsyncClient) -> tuple[str
         # Never forward an Anthropic key to a base URL configured for the other provider.
         base, model = "https://api.anthropic.com", "claude-sonnet-4-6"
         if not auto_anthropic:
-            base = os.getenv("LLM_BASE_URL", base).rstrip("/")
-            model = os.getenv("LIVE_LLM_MODEL", model)
+            base = (os.getenv("LLM_BASE_URL") or "").strip().rstrip("/") or base
+            model = (os.getenv("LIVE_LLM_MODEL") or "").strip() or model
         try:
             _record_live_spend("anthropic", model, "patient_companion")
         except LiveBudgetExceeded:

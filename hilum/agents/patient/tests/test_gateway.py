@@ -147,6 +147,18 @@ def test_ems_card_refuses_v03_case_c_and_d_diagnostic_terms(phrase):
                            "care_team_alert_receipt", "age_sex"}
 
 
+@pytest.mark.parametrize(("report", "expected"), [
+    ("I have chest pain and I don't know why", "Reporting chest pain"),
+    ("No relief, chest pain is worse", "Reporting chest pain"),
+    ("chest pain, not getting better", "Reporting chest pain"),
+    ("I have chest pain, not shortness of breath", "Reporting chest pain"),
+    ("I do not have any chest pain", None),
+])
+def test_ems_evaluates_negation_per_term_within_narrow_pre_term_window(report, expected):
+    card = gateway.build_ems_summary_card(symptom_reports=[report], library=LIBRARY)
+    assert card.get("patient_reported_symptoms") == expected
+
+
 def test_gateway_module_has_zero_llm_or_http_client_imports():
     import ast
     from pathlib import Path

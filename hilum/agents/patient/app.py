@@ -7,6 +7,7 @@ import ipaddress
 import json
 import logging
 import os
+import socket
 import time
 from collections import deque
 from contextlib import asynccontextmanager
@@ -232,15 +233,36 @@ def _is_local_host_checkin(client_ip: str, expected_pin: str) -> bool:
     return client_ip in _docker_bridge_gateways()
 
 
+def _docker_patient_app_ips() -> set[str]:
+    if not Path("/.dockerenv").exists():
+        return set()
+    try:
+        infos = socket.getaddrinfo("patient-app", None)
+    except OSError:
+        return set()
+    ips: set[str] = set()
+    for _family, _type, _proto, _canon, sockaddr in infos:
+        if sockaddr and sockaddr[0]:
+            ips.add(str(sockaddr[0]).strip().lower())
+    return ips
+
+
+def _trusted_proxy_ips() -> set[str]:
+    configured = {
+        part.strip().lower()
+        for part in os.getenv("PATIENT_TRUSTED_PROXIES", "").split(",")
+        if part.strip()
+    }
+    return configured | _docker_patient_app_ips()
+
+
 def _is_trusted_proxy(host: str) -> bool:
     peer = (host or "").strip().lower()
-    if peer in {"localhost", "testclient"}:
-        return True
-    try:
-        addr = ipaddress.ip_address(peer)
-        return addr.is_loopback or addr.is_private
-    except ValueError:
+    if not peer:
         return False
+    if _is_loopback(peer):
+        return True
+    return peer in _trusted_proxy_ips()
 
 
 def _client_ip(request: Request) -> str:
