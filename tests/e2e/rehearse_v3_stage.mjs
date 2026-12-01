@@ -419,10 +419,11 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     await signAnyway.click();
     await caseD.sidebar.getByRole('heading', { name: 'Signed report' }).waitFor({ timeout: 15_000 });
     await btn(page, 'Between Studies').click();
-    const verbalBtn = btn(
-      caseD.wire.locator('[data-prompt-kind="forgotten_doc"]').first(),
-      'Log a verbal consultation',
-    );
+    const verbalBtn = caseD.wire
+      .locator('[data-prompt-kind="forgotten_doc"]')
+      .first()
+      .getByRole('button', { name: /Log a verbal consultation/i })
+      .first();
     await verbalBtn.waitFor({ state: 'visible', timeout: TURN_TIMEOUT });
     await Promise.all([
       page.waitForResponse(
