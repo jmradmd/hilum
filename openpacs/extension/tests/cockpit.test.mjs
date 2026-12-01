@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { getEventListeners } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 import ts from 'typescript';
+import { mountReport } from './report-host.mjs';
 
 const src = new URL('../src/', import.meta.url);
 const clinicalStrings = new URL('../../../apps/shared/clinical-strings.ts', import.meta.url);
@@ -19,7 +21,9 @@ const hooks = registerHooks({
       if (specifier === '../../apps/shared/clinical-strings') {
         return nextResolve(clinicalStrings.href, context);
       }
-      if (specifier === './api') return nextResolve(new URL('api.ts', src).href, context);
+      if (specifier === 'openpacs:validate')
+        return nextResolve(new URL('./validate.mjs', import.meta.url).href, context);
+      if (/^\.\/\w+$/.test(specifier)) return nextResolve(new URL(specifier + '.ts', src).href, context);
     }
     return nextResolve(specifier, context);
   },
@@ -27,9 +31,11 @@ const hooks = registerHooks({
     if (bundleUrls.has(url)) {
       return { format: 'module', source: readFileSync(new URL(url), 'utf8'), shortCircuit: true };
     }
-    if (url === clinicalStrings.href || (url.startsWith(src.href) && url.endsWith('.ts'))) {
+    if (url === clinicalStrings.href || (url.startsWith(src.href) && /\.tsx?$/.test(url))) {
       const { outputText } = ts.transpileModule(readFileSync(new URL(url), 'utf8'), {
-        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+        compilerOptions: {
+          module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
+        },
       });
       return { format: 'module', source: outputText, shortCircuit: true };
     }
@@ -38,7 +44,9 @@ const hooks = registerHooks({
 });
 const { default: extension } = await import('../../viewer/dist/extension.js');
 const { default: openpacsMode } = await import('../../viewer/dist/mode.js');
-const { communicationDetail, verifyDetached } = await import('../src/jcsVerify.ts');
+const { communicationDetail, verifiedCommunicationTimeline, verifyDetached } = await import('../src/jcsVerify.ts');
+const { Viewer } = await import('../src/viewerCommands.ts');
+const { Report, insertIntoReport } = await import('../src/Report.tsx');
 const { resolvePatientBaseUrl, serializeMeasurements } = await import('../src/api.ts');
 const { formatCommunicationReceipt } = await import(clinicalStrings.href);
 hooks.deregister();
@@ -82,8 +90,7 @@ function setTestGlobal(t, key, value) {
   });
 }
 
-function viewerFixture(t, displays = [displaySet(1)], requestedUid = studyUid) {
-  t.after(() => extension.onModeExit());
+function viewerContext(t, displays = [displaySet(1)], requestedUid = studyUid) {
   const location = new URL('https://viewer.example/openpacs?StudyInstanceUIDs=' + requestedUid);
   const attributes = new Map();
   const document = {
@@ -95,7 +102,7 @@ function viewerFixture(t, displays = [displaySet(1)], requestedUid = studyUid) {
     getElementById: (id) => (id === 'openpacs-sidebar-style' ? { id } : null),
   };
   const localStorage = { setItem: t.mock.fn(), getItem: () => null };
-  const window = { location };
+  const window = Object.assign(new EventTarget(), { location });
   setTestGlobal(t, 'location', location);
   setTestGlobal(t, 'document', document);
   setTestGlobal(t, 'window', window);
@@ -117,6 +124,7 @@ function viewerFixture(t, displays = [displaySet(1)], requestedUid = studyUid) {
       let slice = 0;
       let voiRange = initialRange;
       live.set(id, {
+        element: new EventTarget(),
         getCamera: () => camera,
         getCurrentImageIdIndex: () => slice,
         getProperties: () => ({ voiRange }),
@@ -171,18 +179,30 @@ function viewerFixture(t, displays = [displaySet(1)], requestedUid = studyUid) {
       },
     },
   };
+  return { context, document, localStorage, location, viewport };
+}
+
+function viewerFixture(t, displays, requestedUid) {
+  t.after(() => extension.onModeExit());
+  const fixture = viewerContext(t, displays, requestedUid);
+  const { context } = fixture;
   const commands = extension.getCommandsModule(context);
   extension.onModeEnter(context);
   return {
     commands,
-    document,
-    localStorage,
-    location,
-    viewport,
+    ...fixture,
     state: () => commands.definitions.getViewportState.commandFn(),
     execute: (request) => commands.definitions.execute.commandFn(request),
     undoDepth: () => window.openpacsViewer.getUndoStackDepth(),
   };
+}
+
+function sourceViewer(t, displays) {
+  const { context } = viewerContext(t, displays);
+  const viewer = new Viewer(context);
+  viewer.imaging.snapshot();
+  t.after(() => viewer.destroy());
+  return viewer;
 }
 
 function request(command, params = {}) {
@@ -331,6 +351,154 @@ test('layout, series selection and slice navigation update the targeted viewport
   }
   assert.deepEqual(viewer.state(), before);
   assert.equal(viewer.undoDepth(), 3);
+});
+
+test('live CT frame references and SOP jumps follow reversed display order, not metadata order', async (t) => {
+  const series = displaySet(1);
+  const viewer = sourceViewer(t, [series]);
+  const im = viewer.imaging;
+  const reversed = series.instances.map((i) => i.SOPInstanceUID).reverse();
+  im.live(viewportId).getImageIds = () => reversed.map((sop) => `wadors:/instances/${sop}/frames/1`);
+  assert.deepEqual(im.resolveFrames(viewportId), reversed.map((sopUID, viewportIndex0) => ({
+    studyUID: studyUid, seriesUID: series.SeriesInstanceUID, sopUID, frame1: 1, viewportIndex0,
+  })));
+  const resolve = (params) => im.resolveTargetIndex(im.pane(), series, params);
+  assert.equal(resolve({ sop_instance_uid: reversed[0] }), 0);
+  assert.equal(resolve({ sop_instance_uid: reversed[2], frame: 1 }), 2);
+  assert.equal(resolve({ frame: 1 }), -1);
+  assert.equal(resolve({ sop_instance_uid: reversed[0], frame: 2 }), -1);
+  assert.equal(resolve({ sop_instance_uid: '2.25.999' }), -1);
+  const result = await succeeds(viewer, request('jumpToSlice', { sop_instance_uid: reversed[2] }));
+  assert.partialDeepStrictEqual(result, { slice_index: 2, sop_instance_uid: reversed[2], frame1: 1 });
+  assert.equal(im.live(viewportId).getCurrentImageIdIndex(), 2);
+});
+
+test('US clip expands one SOP into 100 addressable frames without live image IDs', async (t) => {
+  const sop = '2.25.401';
+  const series = displaySet(2, { Modality: 'US', instances: [{ SOPInstanceUID: sop, NumberOfFrames: '100' }] });
+  const viewer = sourceViewer(t, [series]);
+  const im = viewer.imaging;
+  const expected = Array.from({ length: 100 }, (_, i) => ({
+    studyUID: studyUid, seriesUID: series.SeriesInstanceUID, sopUID: sop, frame1: i + 1, viewportIndex0: i,
+  }));
+  assert.deepEqual(im.resolveFrames(), expected);
+  const resolve = (params) => im.resolveTargetIndex(im.pane(), series, params);
+  for (const frame of [1, 53, 100]) {
+    assert.equal(resolve({ frame }), frame - 1);
+    assert.equal(resolve({ sop_instance_uid: sop, frame }), frame - 1);
+  }
+  for (const target of [{ frame: 0 }, { frame: 101 }, { frame: 1.5 }, { slice_index: 100 }])
+    assert.equal(resolve(target), -1);
+  await succeeds(viewer, request('jumpToSlice', { sop_instance_uid: sop, frame: 100 }));
+  const key = await succeeds(viewer, request('openpacs.captureKeyImage'));
+  assert.deepEqual(key.key_image, { sop_instance_uid: sop, series_instance_uid: series.SeriesInstanceUID, frame: 100 });
+});
+
+test('a live viewport that accepts the seek but does not move returns SEEK_FAILED and no Undo', async (t) => {
+  const viewer = sourceViewer(t);
+  const before = viewer.getViewportState();
+  const live = viewer.imaging.live(viewportId);
+  const seek = t.mock.method(live, 'setImageIdIndex', async () => {});
+  let now = 0;
+  t.mock.method(performance, 'now', () => (now += 4001));
+  const reply = await viewer.execute(request('jumpToSlice', { slice_index: 2 }));
+  assert.partialDeepStrictEqual(reply, { ok: false, error: { code: 'SEEK_FAILED', retryable: true } });
+  assert.deepEqual(seek.mock.calls.map((c) => c.arguments), [[2]]);
+  assert.deepEqual(viewer.getViewportState(), before);
+  assert.equal(viewer.getUndoStackDepth(), 0);
+});
+
+for (const reason of ['completed', 'stopped', 'escape', 'wheel']) {
+  test(`cine ${reason}: visits the planned frames and one Undo restores the whole prior view`, async (t) => {
+    const original = displaySet(1), series = displaySet(2);
+    const viewer = sourceViewer(t, [original, series]);
+    const page = window;
+    let element;
+    await succeeds(viewer, request('jumpToSlice', { slice_index: 2 }));
+    const before = viewer.getViewportState();
+    const previousDepth = viewer.getUndoStackDepth();
+    const frames = [2, 0, 1].map((i) => ({ sop_instance_uid: series.instances[i].SOPInstanceUID, frame1: 1 }));
+    const steps = [];
+    viewer.addEventListener('change', () => {
+      const current = viewer.cineStatus?.current;
+      if (!current) return;
+      element = viewer.imaging.live(viewportId).element;
+      const pane = viewer.getViewportState().viewports[0];
+      steps.push([current, pane.sliceIndex, pane.sopInstanceUID, pane.voi.window_width, viewer.getUndoStackDepth()]);
+      if (current === 1) {
+        page.dispatchEvent(new Event('wheel'));
+        page.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Enter' }));
+      }
+      if (current !== 2) return;
+      if (reason === 'stopped') viewer.stopCine();
+      if (reason === 'escape') page.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+      if (reason === 'wheel') element.dispatchEvent(new Event('wheel'));
+    });
+    const reply = await viewer.executeAnimated({
+      series_instance_uid: series.SeriesInstanceUID, frames, window_preset: 'lung', fps: 60,
+    });
+    const count = reason === 'completed' ? 3 : 2;
+    assert.partialDeepStrictEqual(reply, { ok: true, result: { status: reason, total: 3, frames_played: count } });
+    assert.deepEqual(steps, [2, 0, 1].slice(0, count).map((index, i) =>
+      [i + 1, index, frames[i].sop_instance_uid, 1500, previousDepth]));
+    assert.equal(viewer.cineStatus, null);
+    assert.equal(getEventListeners(element, 'wheel').length, 0);
+    assert.equal(getEventListeners(page, 'keydown').length, 0);
+    viewer.stopCine();
+    assert.equal(viewer.getUndoStackDepth(), previousDepth + 1);
+    const undo = { command_id: reply.result.command_id };
+    assert.deepEqual(await succeeds(viewer, request('openpacs.undo', undo)), { restored: undo.command_id });
+    assert.deepEqual(viewer.getViewportState(), before);
+    assert.equal(viewer.getUndoStackDepth(), previousDepth);
+    await rejectsCommand(viewer, request('openpacs.undo', undo), 'UNDO_UNAVAILABLE');
+  });
+}
+
+test('US cine seeks the requested range in live clip order at the acquisition frame rate', async (t) => {
+  const sop = '2.25.411';
+  const series = displaySet(3, { Modality: 'US', instances: [{ SOPInstanceUID: sop, NumberOfFrames: 5, FrameTime: 20 }] });
+  const viewer = sourceViewer(t, [series]);
+  const live = viewer.imaging.live(viewportId);
+  live.getImageIds = () => [5, 4, 3, 2, 1].map((n) => `wadors:/instances/${sop}/frames/${n}`);
+  const seek = t.mock.method(live, 'setImageIdIndex');
+  const before = viewer.getViewportState();
+  const reply = await viewer.executeAnimated({
+    series_instance_uid: series.SeriesInstanceUID, start_frame1: 2, end_frame1: 4,
+  });
+  assert.partialDeepStrictEqual(reply, { ok: true, result: { status: 'completed', frames_played: 3, fps: 50 } });
+  assert.deepEqual(seek.mock.calls.map((c) => c.arguments[0]), [3, 2, 1]);
+  assert.equal(viewer.getViewportState().viewports[0].frame1, 4);
+  assert.equal(viewer.getUndoStackDepth(), 1);
+  await succeeds(viewer, request('openpacs.undo', { command_id: reply.result.command_id }));
+  assert.deepEqual(viewer.getViewportState(), before);
+  assert.equal(viewer.getUndoStackDepth(), 0);
+});
+
+test('Undo requested while the stopped cine seek is in flight restores after that seek', async (t) => {
+  const series = displaySet(1);
+  const viewer = sourceViewer(t, [series]);
+  const before = viewer.getViewportState();
+  const live = viewer.imaging.live(viewportId);
+  const move = live.setImageIdIndex.bind(live);
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const seek = t.mock.method(live, 'setImageIdIndex', async (index) => {
+    started.resolve();
+    await release.promise;
+    await move(index);
+  });
+  const playback = viewer.executeAnimated({ series_instance_uid: series.SeriesInstanceUID, start_frame1: 2 });
+  await started.promise;
+  viewer.stopCine();
+  const id = viewer.receipt?.id, depthAtStop = viewer.getUndoStackDepth();
+  const undo = succeeds(viewer, request('openpacs.undo', { command_id: id }));
+  release.resolve();
+  const [reply, restored] = await Promise.all([playback, undo]);
+  assert.equal(depthAtStop, 1);
+  assert.partialDeepStrictEqual(reply, { ok: true, result: { status: 'stopped', command_id: id } });
+  assert.deepEqual(restored, { restored: id });
+  assert.deepEqual(seek.mock.calls.map((c) => c.arguments[0]), [1, 0]);
+  assert.deepEqual(viewer.getViewportState(), before);
+  assert.equal(viewer.getUndoStackDepth(), 0);
 });
 
 function caseD() {
@@ -537,9 +705,8 @@ test('detached verification matches all six golden vectors and detects payload c
   assert.equal(await verifyDetached(tampered, public_jwk), false);
 });
 
-function receiptFixture(t) {
+function signer(kid) {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const kid = 'test-identity';
   const jwk = { ...publicKey.export({ format: 'jwk' }), kid };
   const encode = (value) => Buffer.from(JSON.stringify(value, (_, item) => {
     if (!item || item.constructor !== Object) return item;
@@ -554,6 +721,11 @@ function receiptFixture(t) {
       jws: header + '..' + sign(null, Buffer.from(header + '.' + encode(value)), privateKey).toString('base64url'),
     },
   });
+  return { jwk, signed };
+}
+
+function receiptFixture(t, page) {
+  const { jwk, signed } = signer('test-identity');
   const threadId = 'test-thread';
   const ackId = 'test-ack';
   const noteId = 'test-note';
@@ -585,16 +757,170 @@ function receiptFixture(t) {
     [proofPath, signed(proof)],
     ['/v1/jwks', { keys: [jwk] }],
   ]);
-  const fetch = t.mock.fn(async (url, options) => {
-    assert.equal(options.method, 'GET');
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.method, url === '/v1/human/actions' ? 'POST' : 'GET');
     assert.equal(options.headers.Authorization, 'Bearer synthetic-access');
     assert.ok(responses.has(url), 'Unexpected request: ' + url);
     return Response.json(responses.get(url));
   });
-  setTestGlobal(t, 'window', { config: { openpacs: { identityKeyId: kid, getAccessToken: async () => 'synthetic-access' } } });
-  setTestGlobal(t, 'fetch', fetch);
+  const config = { openpacs: { identityKeyId: jwk.kid, getAccessToken: async () => 'synthetic-access' } };
+  if (page) page.config = config;
+  else setTestGlobal(t, 'window', { config });
   return { ack, ackId, fetch, messagesPath, noteId, proof, proofPath, responses, signed, threadId };
 }
+
+function timelineFixture(t, page) {
+  const fixture = receiptFixture(t, page);
+  const { ack, responses, messagesPath, signed, threadId } = fixture;
+  const agent = signer('test-agent');
+  responses.get('/v1/jwks').keys.unshift(agent.jwk);
+  const sender = { actor_type: 'agent', role: 'radiologist' };
+  const event = (id, sequence, time, type, body) => ({
+    thread_id: threadId, message_id: id, sequence, created_at: `2026-04-20T13:${time}Z`, type, body, sender,
+  });
+  const messages = [
+    agent.signed(event('outreach', 1, '00:00', 'finding', { category: 2 })),
+    agent.signed(event('reminder', 2, '05:00', 'status', { code: 'reminder' })),
+    agent.signed(event('escalation', 3, '08:00', 'status', { code: 'escalated' })),
+    agent.signed(event('safety-net', 4, '10:00', 'safety_net', { category: 1 })),
+    signed({ ...ack, sequence: 5, created_at: '2026-04-20T13:15:30Z' }),
+    signed({
+      ...event('consult', 6, '17:00', 'status', { code: 'result_communicated' }),
+      sender: { actor_type: 'human', role: 'radiologist' }, authn: ack.authn,
+    }),
+  ];
+  responses.set(messagesPath, { messages: messages.map((envelope) => ({ envelope })) });
+  return { ...fixture, messages, agent };
+}
+
+test('timeline uses ordered, signed outreach and contact events, not chat or another thread', async (t) => {
+  const { threadId, ackId, messages, responses, messagesPath } = timelineFixture(t);
+  responses.set(messagesPath, [
+    { ...messages[0], thread_id: 'other-thread' },
+    { thread_id: threadId, type: 'question', body: { text: 'Not evidence of contact.' } },
+    ...messages.toReversed().map((envelope) => ({ envelope })),
+  ]);
+  const summary = await verifiedCommunicationTimeline(threadId);
+  assert.deepEqual(summary.refs, ['outreach', 'reminder', 'escalation', 'safety-net', ackId, 'consult']);
+  assert.deepEqual(summary.events.map((e) => [e.kind, e.minutes_after_outreach]), [
+    ['outreach', 0], ['reminder', 5], ['escalated', 8], ['safety_net', 10],
+    ['acknowledged', 16], ['result_communicated', 17],
+  ]);
+  assert.match(summary.timeline, /acknowledged by Dr\. Rivera, DO \(covering provider\) at 13:15 UTC/);
+  assert.match(summary.verbalConsult, /Dr\. Rivera, DO \(covering provider\).*13:17 UTC.*verification consult/);
+  assert.equal(summary.text, summary.timeline + ' ' + summary.verbalConsult);
+});
+
+test('one altered envelope of any contributing kind invalidates the entire timeline', async (t) => {
+  const { threadId, messages, responses, messagesPath } = timelineFixture(t);
+  for (const [i, message] of messages.entries()) {
+    responses.set(messagesPath, messages.with(i, { ...message, created_at: '2026-04-20T16:00:00Z' }));
+    await assert.rejects(verifiedCommunicationTimeline(threadId), /Communication record could not be verified/, message.message_id);
+  }
+});
+
+test('timeline requires the pinned identity signer for humans and a current registry key for agents', async (t) => {
+  const { threadId, messages, responses, messagesPath, agent } = timelineFixture(t);
+  const { signature, ...ack } = messages[4];
+  for (const replacement of [
+    ack,
+    agent.signed(ack),
+    { ...ack, signature: { ...signature, jws: messages[5].signature.jws } },
+  ]) {
+    responses.set(messagesPath, messages.with(4, replacement));
+    await assert.rejects(verifiedCommunicationTimeline(threadId), /Communication record could not be verified/);
+  }
+  responses.set(messagesPath, messages);
+  agent.jwk.revoked_at = '2026-04-19T13:00:00Z';
+  await assert.rejects(verifiedCommunicationTimeline(threadId), /Communication record could not be verified/);
+});
+
+test('Zoop, draft hold, signed base and addendum survive report updates and receipt polls', async (t) => {
+  const viewer = sourceViewer(t);
+  const { threadId, messages, messagesPath, responses, proof, proofPath, signed, fetch } = timelineFixture(t, window);
+  viewer.threadId = threadId;
+  Object.assign(viewer.report, { findings: 'Synthetic finding.', impression: 'Synthetic impression.' });
+  const approvals = [];
+  viewer.addEventListener('change', () => {
+    if (viewer.approval) {
+      approvals.push(viewer.approval.params.text);
+      viewer.approval.resolve(true);
+    }
+  });
+  responses.set(messagesPath, [messages[0]]);
+  const initial = (await verifiedCommunicationTimeline(threadId)).text;
+  const realTimeout = globalThis.setTimeout;
+  let poll;
+  // Drive the real receipt-poll callback without a 2.5s wall-clock wait.
+  t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
+    if (ms !== 2500) return realTimeout(callback, ms, ...args);
+    poll = callback;
+  });
+  const ui = mountReport(Report, { viewer, thread: threadId, study: studyUid, visible: true, busy: false });
+  try {
+    await t.waitFor(() => { assert.ok(poll); ui.button('Zoop into Report'); });
+    ui.click('Hold in draft');
+    ui.render();
+    assert.equal(ui.button('Sign report').attributes.has('disabled'), true);
+    await ui.click('Zoop into Report');
+    assert.deepEqual(approvals, [initial]);
+    ui.render();
+    assert.equal(ui.button('In report').attributes.has('disabled'), true);
+    assert.deepEqual(viewer.report.communicationEntries, [initial]);
+    assert.equal(viewer.report.communication, initial);
+
+    responses.set(messagesPath, messages);
+    await poll();
+    await poll();
+    ui.render({ visible: false });
+    assert.deepEqual(viewer.report.communicationEntries, [initial]);
+    const communication = initial + '\n' + proof.report_statement;
+    assert.equal(viewer.report.communication, communication);
+    assert.equal(viewer.report.heldInDraft, true);
+    assert.equal(viewer.report.signed, false);
+
+    poll = undefined;
+    ui.render({ visible: true });
+    await t.waitFor(() => { assert.ok(poll); ui.button('Zoop into Report'); });
+    assert.equal(ui.button('Sign report').attributes.has('disabled'), true);
+    ui.click('Hold in draft');
+    ui.render();
+    responses.set('/v1/human/actions', {});
+    await ui.click('Sign report');
+    ui.render();
+    const actions = fetch.mock.calls.filter(({ arguments: [url] }) => url === '/v1/human/actions');
+    assert.equal(actions.length, 1);
+    assert.partialDeepStrictEqual(JSON.parse(actions[0].arguments[1].body), { thread_id: threadId, body: { code: 'report_signed' } });
+    assert.equal(ui.button('Sign report').attributes.has('disabled'), true);
+
+    const updated = (await verifiedCommunicationTimeline(threadId)).text;
+    assert.notEqual(updated, initial);
+    responses.set(messagesPath, messages.with(0, { ...messages[0], sequence: 999 }));
+    await assert.rejects(ui.click('Zoop into Report'), /Communication record could not be verified/);
+    assert.equal(viewer.report.addendum, '');
+    responses.set(messagesPath, messages);
+    await ui.click('Zoop into Report');
+    const extra = { section: 'findings', text: 'Synthetic clarification.', source_refs: ['test-reference'] };
+    await insertIntoReport(viewer, extra);
+    assert.deepEqual(approvals, [initial, updated, updated, extra.text]);
+    const { report_statement, ...nextProof } = proof;
+    responses.set(proofPath, signed({ ...nextProof, acknowledged_at: '2026-04-20T13:45:00Z' }));
+    assert.notEqual((await communicationDetail(threadId)).sentence, report_statement);
+    await poll();
+    ui.render({ visible: false });
+    assert.deepEqual(viewer.report.communicationEntries, [initial]);
+    assert.equal(viewer.report.addendum, updated + '\n' + extra.text);
+    assert.equal(viewer.report.signed, true);
+    assert.equal(viewer.report.heldInDraft, false);
+    assert.equal(viewer.report.communication, communication);
+    assert.equal(viewer.report.findings, 'Synthetic finding.');
+    assert.equal(viewer.report.impression, 'Synthetic impression.');
+    assert.ok(ui.paragraphs().includes(initial));
+    assert.ok(ui.paragraphs().includes(viewer.report.addendum));
+  } finally {
+    ui.unmount();
+  }
+});
 
 test('Joint Commission receipt uses the verified clinician and skips a newer review note', async (t) => {
   const { ackId, fetch, messagesPath, noteId, proof, threadId } = receiptFixture(t);
