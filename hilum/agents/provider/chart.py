@@ -8,7 +8,7 @@ import httpx
 
 from hilum.llm.evidence import FHIR_REF, require, verify_resource
 from hilum.llm.jcs import sha256_jcs
-from .settings import COPY, RX, SEED
+from .settings import COPY, OUTSIDE_REFS, RX, SEED, outside_resources
 
 MED = "MedicationRequest/syn-medreq-enoxaparin"
 TKA = "Procedure/syn-proc-tka"
@@ -122,12 +122,14 @@ def _resolve_next_fhir_url(base_url: str, reply_url: str, page: dict, next_link:
 
 
 class Chart:
-    def __init__(self, http, base, patient, allow_seed, proposals):
+    def __init__(self, http, base, patient, allow_seed, proposals, scenario_variant=None):
         require(re.fullmatch(r"Patient/[A-Za-z0-9.-]{1,64}", patient), "Invalid patient reference")
         self.http, self.base, self.patient = http, base.rstrip("/") + "/", patient
         self.allow_seed, self.proposals = allow_seed, proposals
         self.offline = False
         self.observed = {}
+        self.scenario_variant = scenario_variant
+        self.team_refs = set()
 
     async def open(self):
         try:
@@ -140,7 +142,11 @@ class Chart:
 
     async def read(self, ref, *, authoritative=False):
         require(FHIR_REF.fullmatch(ref), "Invalid FHIR reference")
-        if not authoritative and ref in self.proposals:
+        if ref.partition("/_history/")[0] in OUTSIDE_REFS:
+            require(self.patient == "Patient/syn-patient-cased" and self.scenario_variant == "3A"
+                    and not authoritative, "Outside report not active for this chart")
+            resource = outside_resources().get(ref)
+        elif not authoritative and ref in self.proposals:
             resource = self.proposals[ref]
         elif not authoritative and self.offline:
             resource = SEED.get(ref)
@@ -150,7 +156,7 @@ class Chart:
             resource = response.json()
         verify_resource(ref, resource)
         owner = resource.get("subject", resource.get("patient", {})).get("reference")
-        require(ref == self.patient or owner == self.patient, "FHIR patient mismatch")
+        require(ref == self.patient or owner == self.patient or ref in self.team_refs, "FHIR patient mismatch")
         digest = sha256_jcs(resource)
         require(self.observed.setdefault(ref, digest) == digest, "Chart changed during verification")
         return resource
@@ -324,6 +330,10 @@ class Chart:
                 r for ref, r in SEED.items()
                 if "/_history/" not in ref and isinstance(r, dict) and r.get("resourceType") == kind
             ]
+        if self.scenario_variant == "3A" and self.patient == "Patient/syn-patient-cased" and kind in {
+            "DiagnosticReport", "DocumentReference"
+        }:
+            rows.extend(r for r in outside_resources().values() if r["resourceType"] == kind)
         seen_ids = set()
         refs_to_read = []
         tracked = {ref.partition("/_history/")[0] for ref in self.proposals} if kind == "ServiceRequest" else set()
@@ -336,6 +346,8 @@ class Chart:
             if skip_proposals and (r.get("intent") == "proposal" or r.get("status") == "draft"):
                 continue
             ref = f"{kind}/{rid}"
+            if ref in OUTSIDE_REFS and self.scenario_variant != "3A":
+                continue
             if ref in exclude_refs or (kind == "ServiceRequest" and not rid.startswith("syn-") and ref not in tracked):
                 continue
             seen_ids.add(rid)
@@ -355,6 +367,8 @@ class Chart:
     async def _multi_patient_claims(self, claims, add, *, exclude_refs=()):
         kinds = ("Condition", "Procedure", "MedicationRequest", "AllergyIntolerance", "Observation", "ServiceRequest",
                  "ImagingStudy")
+        if self.patient != "Patient/syn-patient-casea":
+            kinds += ("DiagnosticReport", "DocumentReference", "CareTeam")
         grouped = dict(
             zip(
                 kinds,
@@ -365,6 +379,46 @@ class Chart:
                 strict=True,
             )
         )
+
+        for kind, statuses, field in (("DiagnosticReport", {"final", "amended", "corrected"}, "conclusion"),
+                                      ("DocumentReference", {"current"}, "description")):
+            for item in grouped.get(kind, []):
+                if (item.get("status") in statuses and item.get("docStatus") != "entered-in-error"
+                        and item.get(field)):
+                    ref = f"{kind}/{item['id']}"
+                    title = _concept_text(item.get("code") or item.get("type"))
+                    when = str(item.get("effectiveDateTime") or item.get("issued") or item.get("date") or "")[:10]
+                    claims.append(dict(claim_id=item["id"], template="outside_report" if ref in OUTSIDE_REFS
+                                       else "report_recorded", label="Record match", status="verified",
+                                       text=": ".join(filter(None, [title, item[field]])), fhir_refs=[ref],
+                                       fields=dict(display=title, date=when, status=item["status"], value=item[field])))
+        for team in grouped.get("CareTeam", []):
+            if team.get("status") != "active":
+                continue
+            for member in team.get("participant", []):
+                ref = member.get("member", {}).get("reference", "")
+                if (not ref.startswith("PractitionerRole/") or
+                        not any(_concept_text(r).lower() == "ordering provider" for r in member.get("role", []))):
+                    continue
+                self.team_refs.add(ref)
+                role = await self.read(ref)
+                phones = [p["value"] for p in role.get("telecom", [])
+                          if p.get("system") == "phone" and p.get("use") != "old" and p.get("value")]
+                if role.get("active") is not True or not phones:
+                    continue
+                refs = [ref, f"CareTeam/{team['id']}"]
+                fields = {"callback_phone": phones[0]}
+                clinician = role.get("practitioner", {}).get("reference", "")
+                if clinician.startswith("Practitioner/"):
+                    self.team_refs.add(clinician)
+                    practitioner = await self.read(clinician)
+                    name = next(iter(practitioner.get("name", [])), {})
+                    fields["ordering_md"] = " ".join(filter(None, [*name.get("given", []), name.get("family"),
+                                                                   *name.get("suffix", [])]))
+                    refs.append(clinician)
+                claims.append(dict(claim_id=role["id"], template="ordering_provider_callback", label="Record match",
+                                   status="verified", text=f"Ordering clinician: {fields.get('ordering_md', '')}, "
+                                   f"callback {phones[0]}.", fhir_refs=refs, fields=fields))
 
         active_orders = [
             sr for sr in grouped["ServiceRequest"]
@@ -448,7 +502,8 @@ class Chart:
                     template="procedure_recorded",
                     label="Record match",
                     status="verified",
-                    text=f"{display} performed {perf_raw or 'previously'} (status {proc['status']}).",
+                    text=(f"{display} performed {perf_raw or 'previously'} (status {proc['status']}). "
+                          + _quoted(_notes(proc))).rstrip(),
                     fhir_refs=[ref],
                     fields=dict(display=display, status=proc["status"], date=perf_raw or "recorded"),
                 ))

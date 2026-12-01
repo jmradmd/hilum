@@ -21,6 +21,15 @@ SEED = {entry["request"]["url"]: entry["resource"]
         for path in (ROOT / "data/seed").glob("case-*-fhir.json")
         for entry in json.loads(path.read_bytes())["entry"]}
 
+OUTSIDE_REPORT = ROOT / "data/seed/variants/d-outside-report.fhir.json"
+OUTSIDE_REFS = {"DiagnosticReport/syn-dr-d-outside-onc", "DocumentReference/syn-doc-d-outside-onc"}
+
+
+def outside_resources():
+    return {entry["request"]["url"]: entry["resource"]
+            for entry in json.loads(OUTSIDE_REPORT.read_bytes())["entry"]}
+
+
 class ProviderError(Exception):
     def __init__(self, status, code, message):
         super().__init__(message)
