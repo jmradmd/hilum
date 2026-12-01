@@ -607,7 +607,13 @@ test('all four interactive agentic chat inputs sit front-and-center above the fo
 
     const partnerLauncher = pacsFrame.getByTestId('openpacs-partner-launcher');
     await expectInViewport(partnerLauncher, 'OpenPACS Reading Partner launcher');
-    await expect.poll(async () => Number(await partnerLauncher.evaluate(el => getComputedStyle(el).opacity))).toBeCloseTo(0.55, 2);
+    await expect.poll(async () => {
+      const { opacity, active } = await partnerLauncher.evaluate((el) => ({
+        opacity: Number(getComputedStyle(el).opacity),
+        active: el.classList.contains('has-unread') || el.classList.contains('is-urgent') || el.matches(':hover, :focus-visible'),
+      }));
+      return Math.abs(opacity - (active ? 1 : 0.55)) < 0.02;
+    }).toBe(true);
 
     // 2. Clinician phone (Acknowledge Receipt + single <Questions /> chat above the fold on default Alert tab!)
     const clinFrame = page.frameLocator('iframe[title="Clinician Mobile EHR"]');

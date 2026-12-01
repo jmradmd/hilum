@@ -517,11 +517,15 @@ console.log(JSON.stringify({ measurements, calls }));
 
 def test_stageview_and_report_source_seams_match_closed_contracts():
     """Guard F10-1 (/v1/threads no undeclared study_instance_uid) and F10-2 (POST /communication-summary)."""
-    stage_src = (REPO_ROOT / "apps/clinician/src/StageView.tsx").read_text(encoding="utf-8")
+    stage_src = "\n".join(
+        (REPO_ROOT / rel).read_text(encoding="utf-8")
+        for rel in ("apps/clinician/src/StageView.tsx", "apps/clinician/src/cases.ts")
+        if (REPO_ROOT / rel).exists()
+    )
     thread_call = re.search(r'api<Thread>\("/v1/threads",\s*radAuth,\s*\{(?P<body>.*?)\}\);', stage_src, re.S)
-    assert thread_call is not None, "Expected /v1/threads creation call in StageView.tsx"
+    assert thread_call is not None, "Expected /v1/threads creation call in StageView.tsx / cases.ts"
     assert "study_instance_uid" not in thread_call.group("body"), (
-        "StageView.tsx must not send undeclared study_instance_uid to strict ThreadInput"
+        "StageView.tsx / cases.ts must not send undeclared study_instance_uid to strict ThreadInput"
     )
 
     report_src = (REPO_ROOT / "openpacs/extension/src/Report.tsx").read_text(encoding="utf-8")
