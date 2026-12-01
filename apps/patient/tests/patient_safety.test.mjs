@@ -177,13 +177,15 @@ test("dispatcher card renders exact gateway.build_ems_summary_card payloads for 
 test("only delivered library instructions and allowed slots reach the patient", () => {
   const payload = { item_id: "instr.go_for_imaging_now", rendered_text: "untrusted",
     slots: { location: "Lakeside", arrive_by: "3 pm" } };
-  const text = deliveredText({ type: "patient_instruction", body: payload });
+  const post = { type: "patient_instruction", sender: { actor_type: "human", role: "ordering_provider" },
+    visibility: { scope: "all_participants" }, body: payload };
+  const text = deliveredText(post);
   assert.ok(text.includes("Lakeside") && text.includes("3 pm"));
   assert.ok(!text.includes(payload.rendered_text));
   for (const override of [{ discloses_result: true }, { audience: "clinical_only" }, { status: "draft" }]) {
-    assert.equal(deliveredText({ ...payload, ...override }), undefined);
+    assert.equal(deliveredText({ ...post, ...override }), undefined);
   }
-  assert.equal(deliveredText({ ...payload, slots: { location: "nodule", arrive_by: "3 pm" } }), undefined);
+  assert.equal(deliveredText({ ...post, body: { ...payload, slots: { location: "nodule", arrive_by: "3 pm" } } }), undefined);
   for (const id of ["status.scan_complete", "notice.handoff_human", "notice.thread_closed"]) {
     assert.equal(deliveredText(id), CLINICAL_STRINGS.items[id].text);
   }

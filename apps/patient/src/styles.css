@@ -317,6 +317,13 @@ main.embedded-shell .phone-scroll {
 .option input { width: 1.2rem; height: 1.2rem; accent-color: var(--primary); margin: 0; flex-shrink: 0; }
 .explain { display: inline-flex; align-items: center; min-height: 48px; margin-top: .25rem; font-weight: 600;
   padding: 0; border: 0; background: transparent; color: var(--primary); text-decoration: underline; }
+.care-team-instruction {
+  margin: 0 var(--gutter) .85rem; padding: .85rem 1rem; border-radius: 12px;
+  background: #EFF6FF; color: #172554; border: 2px solid #1D4ED8; overflow-wrap: anywhere;
+}
+.home .care-team-instruction { margin-inline: 0; }
+.care-team-instruction h2 { margin: 0; font-size: 1.1rem; line-height: 1.25; }
+.care-team-instruction p { margin: .5rem 0 0; line-height: 1.45; }
 .emergency { background: #8B1026; color: #FFFFFF; }
 .emergency, #confirm-prompt { scroll-margin-top: 76px; }
 .emergency h2 { font-size: 1.75rem; }
@@ -368,6 +375,9 @@ main.embedded-shell #question { min-height: 44px; height: 44px; padding: 6px 8px
   .patient-avatar { width: 26px; height: 26px; font-size: 11.5px; }
   .home { padding-bottom: 8px; }
   .greeting { font-size: 1.16rem; margin: 6px 0 5px; }
+  .care-team-instruction { padding: .6rem; }
+  .care-team-instruction h2 { font-size: 1rem; }
+  .care-team-instruction p { font-size: .95rem; line-height: 1.4; }
   .urgent-alert { padding: 8px 10px; margin-bottom: 8px; border-radius: 12px; }
   .urgent-title { gap: 6px; margin-bottom: 6px; }
   .urgent-icon { width: 16px; height: 16px; }

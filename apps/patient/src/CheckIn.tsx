@@ -5,7 +5,7 @@ import { CompanionLauncher } from "./CompanionLauncher";
 import { ContactText, SafeTelLink } from "./SafeTelLink";
 import type { Config } from "./config";
 import { buildEmsSummaryLines, namedSymptom, record } from "./emsCard";
-import { confirmedReportSymptoms, hasEmergency, notices, pendingConfirmId, readReply, reportedOptions } from "./gateway";
+import { checkInClosed, confirmedReportSymptoms, deliveredInstructions, hasEmergency, notices, pendingConfirmId, readReply, reportedOptions } from "./gateway";
 import { linkPath, optionKey, OutboxQueue } from "./outbox";
 import { isPatientText, screenFreeTextRedFlags } from "./safety";
 
@@ -17,6 +17,15 @@ function submitOnEnter(e: KeyboardEvent<HTMLTextAreaElement>) {
   if (e.key !== "Enter" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
   e.preventDefault();
   if (e.currentTarget.value.trim()) e.currentTarget.form?.requestSubmit();
+}
+
+export function CareTeamInstructionCard({ instructions, config }: { instructions: string[]; config: Config }) {
+  if (!instructions.length) return null;
+  return <section className="care-team-instruction" data-testid="care-team-instruction-card"
+    role="status" aria-labelledby="care-team-heading">
+    <h2 id="care-team-heading">Message from Your Care Team</h2>
+    {instructions.map((text, index) => <p key={index}><ContactText text={text} config={config} /></p>)}
+  </section>;
 }
 
 export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompanion, initialCompanionQuestion, onConsumeInitialQuestion }: {
@@ -65,8 +74,7 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
     || (data.circuit_breaker_open === true && data.companion_banner !== COMPANION_BANNERS.offline && !chaosOffline);
   const circuitBreakerOpen = pausedForEmergency || data.circuit_breaker_open === true;
   const delivered = notices(data);
-  const closed = delivered.includes(CLINICAL_STRINGS.items["notice.thread_closed"].text)
-    || delivered.includes(CLINICAL_STRINGS.items["notice.handoff_human"].text);
+  const closed = checkInClosed(delivered);
   const canAsk = !circuitBreakerOpen && !chaosOffline && !closed && data.companion_enabled !== false;
 
   useEffect(() => {
@@ -247,6 +255,7 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
       <button className="summary-toggle" aria-expanded={summary} onClick={() => setSummary(!summary)}>{EMS_SUMMARY_CARD.button_label}</button>
       {summary && <ul data-testid="ems-summary-card">{buildEmsSummaryLines(facts, symptomLabels, receipt).map(line => <li key={line}>{line}</li>)}</ul>}
     </>, urgentCard)}
+    <CareTeamInstructionCard instructions={deliveredInstructions(data)} config={config} />
     {pausedForEmergency || circuitBreakerOpen || chaosOffline ? <p className="assistant-status" role="status" data-testid="companion-status">
       {pausedForEmergency ? COMPANION_BANNERS.paused_emergency : COMPANION_BANNERS.offline}</p> : null}
     {delivered.map(text => <section className="sheet" key={text}><ContactText text={text} config={config} /></section>)}

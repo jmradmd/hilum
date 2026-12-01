@@ -68,6 +68,46 @@ test("390x844 dark OS, emergency latency and two independent in-flight answers",
   await page.getByText(SN_EMERGENCY_NOW.status_confirmed, { exact: true }).waitFor();
 });
 
+test("delivered ER address stays in the first screen on check-in and verified portal home", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const post = { type: "patient_instruction", visibility: { scope: "all_participants" },
+    sender: { actor_type: "human", role: "ordering_provider" }, body: {
+      item_id: "instr.go_to_ed_now", discloses_result: false, slots: {
+        nearest_er_name: "Lakeside Memorial Emergency Department", nearest_er_address: "250 E Superior St, Chicago, IL 60611",
+      },
+    } };
+  for (const [width, height, route] of [[390, 844, "/"], [270, 770, "/?embed=1"]]) {
+    const page = await browser.newPage({ viewport: { width, height } });
+    await page.route("**/*", req => {
+      const url = new URL(req.request().url());
+      assert.equal(url.origin, origin);
+      if (url.pathname.startsWith("/p/v1/")) return req.fulfill({ json: { token: "checkin", verified: true, messages: [post] } });
+      return serveShell(req, url);
+    });
+    const card = page.getByTestId("care-team-instruction-card");
+    async function assertVisibleAddress() {
+      await card.waitFor();
+      assert.ok((await card.innerText()).includes(post.body.slots.nearest_er_address));
+      const rect = await card.boundingBox();
+      const header = await page.locator(".app-bar").boundingBox();
+      assert.ok(rect.y >= header.y + header.height && rect.y + rect.height <= height,
+        `Instruction card outside ${width}x${height} viewport: ${JSON.stringify(rect)}`);
+    }
+    await page.goto(origin + route);
+    await page.getByRole("button", { name: "Start Urgent Symptom Check" }).click();
+    await assertVisibleAddress();
+    await page.getByRole("checkbox").first().click();
+    await page.locator(".emergency").getByText(SN_EMERGENCY_NOW.title, { exact: true }).waitFor();
+    await assertVisibleAddress();
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await assertVisibleAddress();
+    await page.reload();
+    await assertVisibleAddress();
+    await page.close();
+  }
+});
+
 test("keyboard submission brings the urgent prompt and emergency heading below the sticky bar", async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
