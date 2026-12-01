@@ -588,6 +588,29 @@ def test_demo_active_checkin_blocks_non_loopback_without_pin_and_rate_limits(mon
         assert limited.json()["error"]["code"] == "RATE_LIMITED"
 
 
+def test_demo_active_checkin_allows_docker_bridge_gateway_only_when_loopback_bound(monkeypatch):
+    from hilum.agents.patient import app as patient_app
+
+    monkeypatch.delenv("PATIENT_DEMO_PIN", raising=False)
+    monkeypatch.setenv("PATIENT_BIND", "127.0.0.1")
+    monkeypatch.setenv("OPENPACS_BIND", "127.0.0.1")
+    monkeypatch.setattr(patient_app, "_docker_bridge_gateways", lambda: {"192.168.158.1"})
+
+    with TestClient(create_app(local_enrollments={TOKEN: enrollment()})) as client:
+        # Arbitrary LAN IP still fails closed even without PATIENT_DEMO_PIN
+        lan = client.post("/p/v1/demo/active-checkin", headers={"X-Real-IP": "192.168.1.42"})
+        assert lan.status_code == 403
+
+        # Docker bridge gateway succeeds when host ports are loopback-bound and no PIN is set
+        gw_ok = client.post("/p/v1/demo/active-checkin", headers={"X-Real-IP": "192.168.158.1"})
+        assert gw_ok.status_code == 200
+
+        # When PATIENT_BIND=0.0.0.0, even the Docker bridge gateway requires PATIENT_DEMO_PIN
+        monkeypatch.setenv("PATIENT_BIND", "0.0.0.0")
+        gw_lan_blocked = client.post("/p/v1/demo/active-checkin", headers={"X-Real-IP": "192.168.158.1"})
+        assert gw_lan_blocked.status_code == 403
+
+
 def test_companion_rate_limit_degrades_to_200_deterministic_without_throttling_red_flags(monkeypatch):
     monkeypatch.setenv("DEMO_MODE", "live")
     monkeypatch.delenv("AGENT_RUNTIME", raising=False)

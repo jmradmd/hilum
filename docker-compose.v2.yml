@@ -48,6 +48,8 @@ x-patient: &patient
 
 x-patient-gateway: &patient-gateway-env
   <<: [*patient, *backend]
+  PATIENT_BIND: ${PATIENT_BIND:-127.0.0.1}
+  OPENPACS_BIND: ${OPENPACS_BIND:-127.0.0.1}
   PATIENT_DEMO_PIN: ${PATIENT_DEMO_PIN:-}
   LIVE_CALL_BUDGET: ${LIVE_CALL_BUDGET:-}
   LLM_SPEND_LOG: ${LLM_SPEND_LOG:-}
