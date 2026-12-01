@@ -246,7 +246,11 @@ def test_typed_pacs_turn():
             {"thread_id": THREAD, "accession": "SYN-ACC-D002", "variant": "3A", "policy_preset": "ACR"},
             {"thread_id": THREAD, "variant": "3A"},
         ),
-        (ProviderVariant, {"thread_id": THREAD, "scenario_variant": "3B"}, {"thread_id": THREAD, "variant": "3B"}),
+        (
+            ProviderVariant,
+            {"thread_id": THREAD, "scenario_variant": "3B"},
+            {"thread_id": THREAD, "scenario_variant": "3B", "policy": "ACR"},
+        ),
         # The current UI posts the human answer only. Explicit consult clients use topic, not a request ID.
         (ConsultRequest, {"topic": "adrenal"}, {"client_request_id": THREAD}),
         (SchedulingRequest, {"policy_preset": "NY"}, {"policy": "NY"}),
@@ -353,6 +357,7 @@ globalThis.fetch = async (url, init = {}) => {
 const hooks = registerAppHooks();
 const wire = await import('./apps/clinician/src/wire.ts');
 const api = await import('./apps/clinician/src/api.ts');
+const { createStageThread, STAGE_CASES } = await import('./apps/clinician/src/cases.ts');
 const approvals = await import('./apps/clinician/src/approvals.ts');
 const { computeSubjectHash } = await import('./apps/shared/jcs.ts');
 hooks.deregister();
@@ -365,6 +370,8 @@ const proposal = {
   sender: { participant_id: 'provider-agent', role: 'ordering_provider', actor_type: 'agent' },
   body: {},
 };
+// Exercise the exported factory explicitly. Opening a Stage case must never invoke it.
+for (const spec of STAGE_CASES) await createStageThread('tok', spec);
 await wire.postAnswer('tok', tid, proposal, 'Stage non-contrast adrenal MRI directly');
 await wire.draftOnly('tok', tid, 'adrenal_incidentaloma', 'adrenal_mri_chemical_shift');
 await wire.postInterject('tok', tid, 'Hold for call', 'radiologist');
@@ -415,7 +422,13 @@ await approvals.approveDisclosure(
 console.log(JSON.stringify(calls));
 """
     calls = _run_node(script)
-    assert len(calls) == 16
+    factory_calls = calls[:4]
+    assert [call["body"]["accession"] for call in factory_calls] == [
+        "SYN-ACC-A001", "SYN-ACC-B001", "SYN-ACC-C001", "SYN-ACC-D002",
+    ]
+    assert all(call["url"] == "/v1/threads" and call["method"] == "POST" for call in factory_calls)
+    assert all("study_instance_uid" not in call["body"] for call in factory_calls)
+    assert len(calls[4:]) == 16
     for call in calls:
         _assert_captured_call(call)
     # Seed #1 clinician disclosure approval must carry exact gate_type, target_id, and subject_hash
@@ -515,19 +528,7 @@ console.log(JSON.stringify({ measurements, calls }));
         )
 
 
-def test_stageview_and_report_source_seams_match_closed_contracts():
-    """Guard F10-1 (/v1/threads no undeclared study_instance_uid) and F10-2 (POST /communication-summary)."""
-    stage_src = "\n".join(
-        (REPO_ROOT / rel).read_text(encoding="utf-8")
-        for rel in ("apps/clinician/src/StageView.tsx", "apps/clinician/src/cases.ts")
-        if (REPO_ROOT / rel).exists()
-    )
-    thread_call = re.search(r'api<Thread>\("/v1/threads",\s*radAuth,\s*\{(?P<body>.*?)\}\);', stage_src, re.S)
-    assert thread_call is not None, "Expected /v1/threads creation call in StageView.tsx / cases.ts"
-    assert "study_instance_uid" not in thread_call.group("body"), (
-        "StageView.tsx / cases.ts must not send undeclared study_instance_uid to strict ThreadInput"
-    )
-
+def test_report_communication_summary_posts_empty_object():
     report_src = (REPO_ROOT / "openpacs/extension/src/Report.tsx").read_text(encoding="utf-8")
     summary_call = re.search(
         r"api\(\s*'/r/v1/threads/'\s*\+\s*encodeURIComponent\(thread\)\s*\+\s*'/communication-summary',\s*(?P<arg>[^,\n]+)",

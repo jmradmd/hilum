@@ -1,3 +1,4 @@
+import { openStage, reloadCase, resetCase, chooseCase, chooseVariant, startEpisode } from './stage-episode.cjs';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { withDemoPopover } from './stage-demo.cjs';
@@ -100,41 +101,30 @@ function verified(result: PacsTurn) {
   return result;
 }
 
-// Reuse no previous run's approvals, milestone journal, or signed report. Only
-// press Reset if the switcher reused an existing thread rather than creating one.
+async function checkDispatchRecipients(page: Page, sidebar: Locator) {
+  for (const [text, patient] of [
+    ['patient has a DVT, notify the provider', false],
+    ['there is an acute right popliteal DVT, notify the provider and patient', true],
+  ] as const) {
+    const result = verified(await readTurn(page, sidebar, text, { accession: CASE_A.accession }));
+    expect(result.proposed_actions.filter(action => action.kind === 'dispatch_finding')).toEqual([
+      expect.objectContaining({ notify_provider: true, notify_patient: patient, human_confirmation_required: true }),
+    ]);
+    const card = sidebar.getByTestId('finding-dispatch-confirm');
+    await expect(card).toHaveCount(1);
+    await expect(card).toContainText(patient ? 'Ordering Provider + Patient Check-In' : 'Ordering Provider');
+    if (!patient) await expect(card).not.toContainText('Ordering Provider + Patient Check-In');
+    await card.getByTestId('cancel-finding-dispatch').click();
+    await expect(card).toBeHidden();
+  }
+}
+
 async function selectCase(page: Page, id: keyof typeof accession) {
   const replayBadge = page.getByTestId('stage-replay-badge');
   if (mode === 'replay') await expect(replayBadge).toHaveText(REPLAY_BADGE);
   else await expect(replayBadge).toHaveCount(0);
-  const chosen = page.getByTestId(`stage-case-${id}`);
-  const [lookup] = await Promise.all([
-    page.waitForResponse(r => isResponse(r, 'GET', '/v1/threads') &&
-      new URL(r.url()).searchParams.get('accession') === accession[id] && r.frame() === page.mainFrame()),
-    chosen.click(),
-  ]);
-  const { threads } = await json<{ threads: { state: string }[] }>(lookup);
-  await expect(page.locator('.stage-status')).toHaveText(`Case ${id.toUpperCase()} ready`);
-  let resetThreadId: string | undefined;
-  if (threads.some(t => !['CLOSED', 'EXPIRED'].includes(t.state))) {
-    const [created] = await Promise.all([
-      page.waitForResponse(r => isResponse(r, 'POST', '/v1/threads')),
-      button(page, 'Reset').click(),
-    ]);
-    resetThreadId = (await json<{ thread_id: string }>(created, 201)).thread_id;
-  }
-  const url = await withDemoPopover(page, async () => {
-    const link = page.getByRole('link', { name: 'Clinician', exact: true });
-    if (resetThreadId) await expect(link).toHaveAttribute('href', new RegExp(resetThreadId));
-    return link.getAttribute('href');
-  });
-  const tid = new URL(url!).searchParams.get('thread_id');
-  if (!tid) throw new Error('Stage did not bind the case to a thread');
-  const frame = page.frameLocator(pacs);
-  const study = new URL((await page.locator(pacs).getAttribute('src'))!).searchParams.get('StudyInstanceUIDs')!;
-  await expect(frame.locator('html')).toHaveAttribute('data-openpacs-study-ready', study);
-  const sidebar = frame.getByTestId('openpacs-sidebar');
-  await expect(sidebar.getByText('Waiting for activity.', { exact: true })).toBeAttached();
-  return { tid, study, sidebar, wire: page.locator('section.stage-wire') };
+  const view = await chooseCase(page, id);
+  return startEpisode(page, id, view);
 }
 
 async function idlePatient(page: Page) {
@@ -214,7 +204,8 @@ test('typed PACS selection, cine, single Undo, US modality block and verified WA
   await button(sidebar, 'Undo').click();
   await expect.poll(() => viewport(sidebar)).toEqual(before);
 
-  await page.goto(`${env.clinicianUrl}/stage`);
+  const curtain = await openStage(page, `${env.clinicianUrl}/stage`);
+  await checkDispatchRecipients(page, curtain.sidebar);
   const d = await selectCase(page, 'd');
   const visual = verified(await readTurn(page, d.sidebar, 'scroll to the liver observation', { accession: accession.d, thread_id: d.tid }));
   expect(visual.provenance.metadata_source).toBe('dicomweb');
@@ -247,7 +238,7 @@ test('typed PACS selection, cine, single Undo, US modality block and verified WA
 });
 
 test('stage keeps PACS open; live acute location check, narrative +10m and confirmed report timeline', async ({ page }) => {
-  await page.goto(`${env.clinicianUrl}/stage`);
+  await openStage(page, `${env.clinicianUrl}/stage`);
   await expect(page.locator('.stage-grid')).toHaveCSS('display', 'flex');
   await expect(page.locator('.stage-grid > section.stage-wire:nth-child(2)')).toBeVisible();
   expect((await page.locator(pacs).boundingBox())!.width).toBeGreaterThanOrEqual(660);
@@ -265,7 +256,8 @@ test('stage keeps PACS open; live acute location check, narrative +10m and confi
     await page.request.get(`${env.relayUrl}/v1/threads?accession=${accession.b}`, { headers: bearer(token) }))).threads.length;
   expect(threadsAfter).toBe(threadsBefore);
 
-  await button(wire, 'Rad <-> Tech').click();
+  await expect(wire.getByRole('group', { name: 'Conversation lanes' })).toBeHidden();
+  await expect(wire.locator('.wire-breakthrough strong')).toHaveText('Critical');
   const tech = wire.locator('li.side-tech[data-lane="rad-tech"]').filter({ hasText: /ED CT Bay 2/i });
   await liveRow(tech);
   await liveRow(wire.locator('li.side-rad[data-lane="rad-tech"]').filter({ has: page.locator('.wire-bubble') }).first());
@@ -277,7 +269,6 @@ test('stage keeps PACS open; live acute location check, narrative +10m and confi
     type: 'question', sender: { participant_id: 'radiologist-agent' },
   });
   expectEd25519(answer!);
-  await button(wire, 'All').click();
   const before = clockOffset(tid);
   const [warped] = await withDemoPopover(page, () => Promise.all([
     page.waitForResponse(r => isResponse(r, 'POST', '/v1/demo/time-warp')),
@@ -337,19 +328,11 @@ test('stage keeps PACS open; live acute location check, narrative +10m and confi
 });
 
 test('incidental follow-up buffers the radiology decision and signs only the selected MRI for scheduling', async ({ page }) => {
-  await page.goto(`${env.clinicianUrl}/stage`);
+  await openStage(page, `${env.clinicianUrl}/stage`);
   const { tid, sidebar, wire } = await selectCase(page, 'c');
   await idlePatient(page);
   await page.getByRole('button', { name: /^Reading(?: Study)?$/ }).click();
   const phone = page.frameLocator('iframe[title="Clinician Mobile EHR"]');
-  await sidebar.getByRole('tab', { name: 'Report' }).click();
-  const [check] = await Promise.all([
-    page.waitForResponse(r => isResponse(r, 'POST', `/r/v1/threads/${tid}/forgotten-doc-check`)),
-    button(sidebar, 'Sign report').click(),
-  ]);
-  expect(check.request().postDataJSON()).toEqual({ communication_documented: false });
-  expect(await json(check)).toMatchObject({ needed: false });
-  await expect(sidebar.getByRole('heading', { name: 'Signed report' })).toBeVisible();
   await phone.getByRole('tab', { name: 'Action' }).click();
   const consult = phone.locator('[data-prompt-kind="incidental_provider"]').getByRole('button', { name: /Not sure which protocol -- check with Radiology/i });
   await expect(consult).toBeVisible(live);
@@ -424,33 +407,18 @@ test('incidental follow-up buffers the radiology decision and signs only the sel
 });
 
 test('outside oncology history is isolated to 3A; disclosure gate, first-contact draft hold and callback reminder in 3B', async ({ page }) => {
-  await page.goto(`${env.clinicianUrl}/stage`);
-  const { tid, study, sidebar, wire } = await selectCase(page, 'd');
+  await openStage(page, `${env.clinicianUrl}/stage`);
+  await chooseCase(page, 'd');
+  const view3A = await chooseVariant(page, '3A');
+  const { tid, study, sidebar, wire } = await startEpisode(page, 'd', view3A);
   const token = await devLogin(page.request, env.clinicianParty);
   const threadD = await json<{ category: number }>(
     await page.request.get(`${env.relayUrl}/v1/threads/${tid}`, { headers: bearer(token) }));
   expect(threadD.category).toBe(2);
 
-  let activeTid = tid;
   const question = 'Does this patient have any history of cancer or outside oncology reports?';
   const outside = ['DiagnosticReport/syn-dr-d-outside-onc', 'DocumentReference/syn-doc-d-outside-onc'];
-  async function askVariant(variant: '3A' | '3B') {
-    const [responses] = await Promise.all([
-      Promise.all(['r', 'pr'].map(prefix => page.waitForResponse(r => isResponse(r, 'POST', `/${prefix}/v1/demo/scenario-variant`)))),
-      page.getByRole('button', { name: new RegExp(`^${variant}(?::|$)`) }).click(),
-    ]);
-    const [rad, provider] = responses;
-    expect(rad.status()).toBe(200);
-    expect(provider.status()).toBe(200);
-    const radJson = rad.request().postDataJSON() as { thread_id: string; accession: string; variant: string; policy_preset: string };
-    if (variant === '3A') expect(radJson.thread_id).toBe(tid);
-    else expect(radJson.thread_id).not.toBe(tid);
-    activeTid = radJson.thread_id;
-    expect(radJson).toEqual({ thread_id: activeTid, accession: accession.d, variant, policy_preset: 'ACR' });
-    expect(provider.request().postDataJSON()).toEqual({ thread_id: activeTid, scenario_variant: variant });
-    return readTurn(page, sidebar, question, { accession: accession.d, thread_id: activeTid, scenario_variant: variant });
-  }
-  const known = verified(await askVariant('3A'));
+  const known = verified(await readTurn(page, sidebar, question, { accession: accession.d, thread_id: tid, scenario_variant: '3A' }));
   expect(known.cited_refs).toEqual(expect.arrayContaining(outside));
   await expect(sidebar.locator('.agent-turn')).toContainText(known.reply_text);
   if (known.commands.some(c => c.command === 'openpacs.reportInsert'))
@@ -537,7 +505,10 @@ test('outside oncology history is isolated to 3A; disclosure gate, first-contact
   expect(tamperAfter.status()).toBe(409);
   expect(JSON.stringify(await tamperAfter.json())).toMatch(/"SUBJECT_CHANGED"/);
 
-  const current = verified(await askVariant('3B'));
+  const view3B = await chooseVariant(page, '3B');
+  const { tid: activeTid } = await startEpisode(page, 'd', view3B);
+  expect(activeTid).not.toBe(tid);
+  const current = verified(await readTurn(page, sidebar, question, { accession: accession.d, thread_id: activeTid, scenario_variant: '3B' }));
   expect(current.cited_refs.filter(ref => outside.includes(ref))).toEqual([]);
   expect(current.cited_refs).toContain('ImagingStudy/syn-img-d001');
   await expect(sidebar.locator('.agent-turn')).toContainText(current.reply_text);
@@ -563,16 +534,34 @@ test('outside oncology history is isolated to 3A; disclosure gate, first-contact
   const finalMessages = await getMessages(page.request, token, activeTid);
   expect(finalMessages.filter(m => m.type === 'status' &&
     (m.body.code === 'timer_fired' || m.body.code === 'escalated'))).toEqual([]);
+
+  await withDemoPopover(page, () => button(page.getByTestId('time-warp-bar'), '+6h').click());
+  await expect(wire.locator('[data-prompt-kind="cancer_3b_outreach"]').first()).toBeAttached(live);
+  await button(sidebar, 'Hold in draft').click();
+  await button(sidebar, 'Sign report').click();
+  await button(sidebar, 'Sign anyway').click();
+  await expect(sidebar.getByRole('heading', { name: 'Signed report' })).toBeVisible();
+  await expect(wire.locator('[data-prompt-kind="forgotten_doc"]').first()).toBeAttached(live);
 });
 
 test('all four interactive agentic chat inputs sit front-and-center above the fold at 1600x960 and 1440x900', async ({ page }) => {
   for (const vp of [{ width: 1600, height: 960 }, { width: 1440, height: 900 }]) {
     await page.setViewportSize(vp);
-    await page.goto(`${env.clinicianUrl}/stage`);
-    if (vp.width === 1600) {
-      await button(page, 'Reset').click();
-      await expect(page.locator('.stage-status')).toContainText('Case A ready', { timeout: 25_000 });
-    }
+    if (vp.width === 1600) await openStage(page, `${env.clinicianUrl}/stage`);
+    else await reloadCase(page, 'a');
+    const curtain = await resetCase(page, 'a');
+    const pacsBox = await page.locator('.pane-pacs').boundingBox();
+    const patientBox = await page.locator('.pane-patient').boundingBox();
+    const clinicianBox = await page.locator('.pane-clinician').boundingBox();
+    expect(pacsBox!.x).toBeLessThan(patientBox!.x);
+    expect(patientBox!.x).toBeLessThan(clinicianBox!.x);
+    for (const control of [
+      curtain.sidebar.getByRole('tab', { name: 'Send finding' }),
+      curtain.sidebar.getByRole('button', { name: 'Chaos off' }),
+      curtain.sidebar.getByRole('heading', { name: 'Viewer shortcuts' }),
+      curtain.sidebar.getByRole('button', { name: 'Play WAV command' }),
+    ]) await expect(control).toBeHidden();
+    await startEpisode(page, 'a', curtain);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
     const barBox = await page.locator('header.stage-bar').boundingBox();
     expect(barBox).not.toBeNull();

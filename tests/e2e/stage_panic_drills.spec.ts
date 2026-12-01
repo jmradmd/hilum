@@ -1,3 +1,4 @@
+import { openStage, reloadCase, resetCase, chooseCase, chooseVariant, startEpisode } from './stage-episode.cjs';
 import { randomUUID } from 'node:crypto';
 import { withDemoPopover } from './stage-demo.cjs';
 import {
@@ -220,8 +221,8 @@ async function expectPacsWidth(page: Page): Promise<void> {
 
 async function expectHonestReplayStageHeader(page: Page): Promise<void> {
   await expect(page.getByTestId('stage-replay-badge')).toHaveText(REPLAY_BADGE);
-  await expect(page.getByRole('button', { name: 'Live AI', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Replay AI', exact: true })).toBeVisible();
+  await expect(page.getByText('Live AI', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Replay AI', { exact: true })).toBeVisible();
 }
 
 async function expectIdlePatient(page: Page): Promise<void> {
@@ -241,53 +242,17 @@ async function expectReplayWireRow(row: Locator): Promise<void> {
   await expect(row.locator('.wire-engine')).toHaveText(/^Replay · .+(?: · \d+ms)?$/, LIVE_TIMEOUT);
 }
 
-async function selectStageCase(
-  page: Page,
-  id: CaseId,
-  options: { resetIfExisting?: boolean; doubleClickPill?: boolean } = {},
-) {
+async function selectStageCase(page: Page, id: CaseId, doubleClickPill = false) {
   await expectHonestReplayStageHeader(page);
-  const chosen = page.getByTestId(`stage-case-${id}`);
-  const [lookup] = await Promise.all([
-    page.waitForResponse(
-      (r) =>
-        isResponse(r, 'GET', '/v1/threads') &&
-        new URL(r.url()).searchParams.get('accession') === ACCESSIONS[id] &&
-        r.frame() === page.mainFrame(),
-    ),
-    options.doubleClickPill ? rapidDoubleClick(page, chosen) : chosen.click(),
-  ]);
-  const { threads } = await json<{ threads: { state: string }[] }>(lookup);
-  await expect(page.locator('.stage-status')).toHaveText(`Case ${id.toUpperCase()} ready`);
-  let resetThreadId: string | undefined;
-  if (options.resetIfExisting && id !== 'a' && threads.some((t) => !['CLOSED', 'EXPIRED'].includes(t.state))) {
-    const [created] = await Promise.all([
-      page.waitForResponse((r) => isResponse(r, 'POST', '/v1/threads')),
-      button(page, 'Reset').click(),
-    ]);
-    resetThreadId = (await json<{ thread_id: string }>(created, 201)).thread_id;
-  }
-  const clinicianHref = await withDemoPopover(page, async () => {
-    const link = page.getByRole('link', { name: 'Clinician', exact: true });
-    if (resetThreadId) await expect(link).toHaveAttribute('href', new RegExp(resetThreadId));
-    return link.getAttribute('href');
-  });
-  const tid = clinicianHref ? new URL(clinicianHref).searchParams.get('thread_id') : null;
-  if (!tid) throw new Error(`Stage did not bind Case ${id.toUpperCase()} to a thread`);
-  const frame = page.frameLocator(PACS_IFRAME);
-  const pacsSrc = await page.locator(PACS_IFRAME).getAttribute('src');
-  const study = new URL(pacsSrc!).searchParams.get('StudyInstanceUIDs')!;
-  await expect(frame.locator('html')).toHaveAttribute('data-openpacs-study-ready', study);
+  const view = await chooseCase(page, id, (target: Locator) =>
+    doubleClickPill ? rapidDoubleClick(page, target) : target.click());
   await expectPacsWidth(page);
-  const sidebar = frame.getByTestId('openpacs-sidebar');
-  await expect(sidebar).toBeVisible();
-  await expect(sidebar.getByText('Waiting for activity.', { exact: true })).toBeAttached();
-  return { tid, study, frame, sidebar, wire: page.locator('section.stage-wire') };
+  return startEpisode(page, id, view, (target: Locator) =>
+    id === 'c' ? rapidDoubleClick(page, target) : target.click());
 }
 
 async function createEnrolledCaseA(
   request: APIRequestContext,
-  options: { includeAgents: boolean },
 ): Promise<{ threadId: string; studyUid: string; patientPath: string; enrollmentToken: string }> {
   const radToken = await devLogin(request, env.radiologistParty);
   const studyUid = await findStudy(request, CASE_A.accession);
@@ -302,14 +267,6 @@ async function createEnrolledCaseA(
     { participant_id: 'demo-navigator', actor_type: 'human', role: 'care_navigator' },
     { participant_id: partyId, actor_type: 'human', role: 'patient' },
   ];
-  if (options.includeAgents) {
-    participants.push(
-      { participant_id: 'radiologist-agent', actor_type: 'agent', role: 'radiologist' },
-      { participant_id: 'provider-agent', actor_type: 'agent', role: 'ordering_provider' },
-      { participant_id: 'technologist-agent', actor_type: 'agent', role: 'technologist' },
-      { participant_id: 'navigator-agent', actor_type: 'agent', role: 'care_navigator' },
-    );
-  }
   const thread = await json<{ thread_id: string }>(
     await request.post(`${env.relayUrl}/v1/threads`, {
       headers: bearer(radToken),
@@ -522,16 +479,14 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
     const egress = await installEgressGuard(page);
     try {
       const token = await devLogin(request, env.clinicianParty);
-      const freshCaseA = await createEnrolledCaseA(request, { includeAgents: true });
 
-      await page.goto(`${STAGE_ORIGIN}/stage`);
+      await openStage(page, `${STAGE_ORIGIN}/stage`);
       await expect(page.getByTestId('stage-shell')).toBeVisible();
       await expectHonestReplayStageHeader(page);
       await expectPacsWidth(page);
 
       // Beat 1A: Case A PACS replay with rapid double-click on Send + cine Stop + 1-click Undo.
       const caseA = await selectStageCase(page, 'a');
-      expect(caseA.tid).toBe(freshCaseA.threadId);
       await caseA.sidebar.getByRole('tab', { name: 'Assistant' }).click();
       const selA = await readReplayTurn(
         page,
@@ -566,12 +521,11 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
 
       // Beat 1B: Case B Cat 1 (skipping optional uncassetted PA bifurcation vision per V3 replay rule),
       // Rad <-> Tech verified exchange, rapid TimeWarp +10m double-click, rapid OptionCard double-click.
-      const caseB = await selectStageCase(page, 'b', { resetIfExisting: true });
+      const caseB = await selectStageCase(page, 'b');
       await expectIdlePatient(page);
-      await button(caseB.wire, 'Rad <-> Tech').click();
+      await expect(caseB.wire.getByRole('group', { name: 'Conversation lanes' })).toBeHidden();
       const techRow = caseB.wire.locator('li.side-tech[data-lane="rad-tech"]').filter({ hasText: /ED CT Bay 2/i });
       await expectReplayWireRow(techRow);
-      await button(caseB.wire, 'All').click();
 
       const warp10m = button(page.getByTestId('time-warp-bar'), '+10m');
       const [firstWarp] = await withDemoPopover(page, () => Promise.all([
@@ -615,7 +569,7 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
 
       // Beat 1C: Return to Case A -> patient 911 on embedded :3200 -> Zoop into Report -> Insert.
       const caseAReturn = await selectStageCase(page, 'a');
-      expect(caseAReturn.tid).toBe(freshCaseA.threadId);
+      expect(caseAReturn.tid).not.toBe(caseA.tid);
       const patientFrame = page.frameLocator(PATIENT_IFRAME);
       await expect(patientFrame.getByText(REPLAY_BADGE, { exact: true })).toBeVisible();
       await patientFrame.getByRole('button', { name: 'Start Urgent Symptom Check', exact: true }).click();
@@ -636,18 +590,10 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
 
       // Beat 2: Case C incidental -> rapid double-click Sign report -> rapid double-click OptionCards
       // -> Reading Study / 40 / Between Studies -> 1-click adrenal MRI protocol -> Sign order -> Scheduler card.
-      const caseC = await selectStageCase(page, 'c', { resetIfExisting: true });
+      const caseC = await selectStageCase(page, 'c');
       await expectIdlePatient(page);
       await page.getByRole('button', { name: /^Reading(?: Study)?$/ }).click();
-      await caseC.sidebar.getByRole('tab', { name: 'Report' }).click();
-      const signReportC = button(caseC.sidebar, 'Sign report');
-      const [docCheckC] = await Promise.all([
-        page.waitForResponse((r) => isResponse(r, 'POST', `/r/v1/threads/${caseC.tid}/forgotten-doc-check`)),
-        rapidDoubleClick(page, signReportC),
-      ]);
-      expect(await json(docCheckC)).toMatchObject({ needed: false });
-      await expect(caseC.sidebar.getByRole('heading', { name: 'Signed report' })).toBeVisible();
-      await expect(signReportC).toBeDisabled();
+      await expect(button(caseC.sidebar, 'Sign report')).toBeDisabled();
 
       const clinicianPhone = page.frameLocator(CLINICIAN_IFRAME);
       await clinicianPhone.getByRole('tab', { name: 'Action' }).click();
@@ -714,29 +660,12 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
 
       // Beat 3: Case D 3A (outside onc + disclosure approval) -> 3B (Hold in draft + Callback 1-3 PM
       // TimeWarp double-click + release Hold -> Sign report -> Sign anyway double-click).
-      const caseD = await selectStageCase(page, 'd', { resetIfExisting: true });
+      await chooseCase(page, 'd');
       await expectIdlePatient(page);
       const cancerQuestion = 'Does this patient have any history of cancer or outside oncology reports?';
       const outsideRefs = ['DiagnosticReport/syn-dr-d-outside-onc', 'DocumentReference/syn-doc-d-outside-onc'];
 
-      const setVariant = async (variant: '3A' | '3B') => {
-        const [responses] = await Promise.all([
-          Promise.all(
-            ['r', 'pr'].map((prefix) =>
-              page.waitForResponse((r) => isResponse(r, 'POST', `/${prefix}/v1/demo/scenario-variant`)),
-            ),
-          ),
-          page.getByRole('button', { name: new RegExp(`^${variant}(?::|$)`) }).click(),
-        ]);
-        for (const res of responses) expect(res.status()).toBe(200);
-        const variantHref = await withDemoPopover(page, () =>
-          page.getByRole('link', { name: 'Clinician', exact: true }).getAttribute('href'),
-        );
-        const nextTid = new URL(variantHref!).searchParams.get('thread_id');
-        if (nextTid) caseD.tid = nextTid;
-      };
-
-      await setVariant('3A');
+      let caseD = await startEpisode(page, 'd', await chooseVariant(page, '3A'));
       const turn3A = await readReplayTurn(
         page,
         caseD.sidebar,
@@ -763,7 +692,7 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
         'Summary approved by the care team. No patient is enrolled on this case yet.',
       );
 
-      await setVariant('3B');
+      caseD = await startEpisode(page, 'd', await chooseVariant(page, '3B'));
       const turn3B = await readReplayTurn(page, caseD.sidebar, cancerQuestion, {
         accession: ACCESSIONS.d,
         thread_id: caseD.tid,
@@ -868,13 +797,14 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
     page.on('request', onRequest);
 
     try {
-      await page.goto(`${STAGE_ORIGIN}/stage`);
+      await openStage(page, `${STAGE_ORIGIN}/stage`);
+      await resetCase(page, 'a');
       await expect(page.getByTestId('stage-shell')).toBeVisible();
       await expectHonestReplayStageHeader(page);
       await expectPacsWidth(page);
 
       // A -> B (double-click pill) -> create +10m card -> C -> D (3A -> 3B + Callback 1-3 PM) -> A.
-      const caseB = await selectStageCase(page, 'b', { resetIfExisting: true, doubleClickPill: true });
+      const caseB = await selectStageCase(page, 'b', true);
       clinicalThreadIds.add(caseB.tid);
       await expectIdlePatient(page);
       parkedClinicalCase = 'b';
@@ -886,32 +816,19 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
       await expect(caseB.wire.locator('[data-prompt-kind="acute_10m"]')).toHaveCount(1, LIVE_TIMEOUT);
 
       parkedClinicalCase = 'c';
-      const caseC = await selectStageCase(page, 'c', { resetIfExisting: true, doubleClickPill: true });
+      const caseC = await selectStageCase(page, 'c', true);
       clinicalThreadIds.add(caseC.tid);
       await expectIdlePatient(page);
 
       parkedClinicalCase = 'd';
-      const caseD = await selectStageCase(page, 'd', { resetIfExisting: true, doubleClickPill: true });
+      const caseD = await selectStageCase(page, 'd', true);
       clinicalThreadIds.add(caseD.tid);
       await expectIdlePatient(page);
       for (const variant of ['3A', '3B'] as const) {
-        const [resps] = await Promise.all([
-          Promise.all(
-            ['r', 'pr'].map((prefix) =>
-              page.waitForResponse((r) => isResponse(r, 'POST', `/${prefix}/v1/demo/scenario-variant`)),
-            ),
-          ),
-          page.getByRole('button', { name: new RegExp(`^${variant}(?::|$)`) }).click(),
-        ]);
-        for (const r of resps) expect(r.status()).toBe(200);
-        const variantHref = await withDemoPopover(page, () =>
-          page.getByRole('link', { name: 'Clinician', exact: true }).getAttribute('href'),
-        );
-        const nextTid = new URL(variantHref!).searchParams.get('thread_id');
-        if (nextTid) {
-          caseD.tid = nextTid;
-          clinicalThreadIds.add(nextTid);
-        }
+        const next = await startEpisode(page, 'd', await chooseVariant(page, variant));
+        expect(next.tid).not.toBe(caseD.tid);
+        caseD.tid = next.tid;
+        clinicalThreadIds.add(next.tid);
       }
       const [warpD] = await withDemoPopover(page, () => Promise.all([
         page.waitForResponse((r) => isResponse(r, 'POST', '/v1/demo/time-warp')),
@@ -930,34 +847,33 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
       await expect(page.locator(PATIENT_IFRAME)).toBeVisible();
 
       // Reload /stage and re-visit B and D to confirm 0 duplicate reminder/action cards and 0 patient calls.
-      await page.reload({ waitUntil: 'domcontentloaded' });
+      await reloadCase(page, 'a');
       await expect(page.getByTestId('stage-shell')).toBeVisible();
       await expectHonestReplayStageHeader(page);
       await expectPacsWidth(page);
 
       const caseBAfterReload = await selectStageCase(page, 'b');
-      expect(caseBAfterReload.tid).toBe(caseB.tid);
+      expect(caseBAfterReload.tid).not.toBe(caseB.tid);
       await expectIdlePatient(page);
       parkedClinicalCase = 'b';
-      await expect(caseBAfterReload.wire.locator('[data-prompt-kind="acute_10m"]')).toHaveCount(1, LIVE_TIMEOUT);
+      await expect(caseBAfterReload.wire.locator('[data-prompt-kind="acute_10m"]')).toHaveCount(0);
 
       parkedClinicalCase = 'd';
       const caseDAfterReload = await selectStageCase(page, 'd');
-      expect(caseDAfterReload.tid).toBe(caseD.tid);
+      expect(caseDAfterReload.tid).not.toBe(caseD.tid);
       await expectIdlePatient(page);
       await expect(
         caseDAfterReload.wire.locator('li').filter({ hasText: /Reminder · Simulated \+3 hours elapsed/ }),
-      ).toHaveCount(1, LIVE_TIMEOUT);
-      await expect(caseDAfterReload.wire.getByTestId('callback-reminder-card')).toHaveCount(1, LIVE_TIMEOUT);
-      await expect(caseDAfterReload.wire.getByTestId('callback-reminder-card')).toContainText('555-0198');
+      ).toHaveCount(0);
+      await expect(caseDAfterReload.wire.getByTestId('callback-reminder-card')).toHaveCount(0);
 
       // Direct reload on a clinical-only deep link (?case=c) must fire 0 patient requests.
       parkedClinicalCase = 'c';
-      await page.goto(`${STAGE_ORIGIN}/stage?case=c`);
+      await openStage(page, `${STAGE_ORIGIN}/stage?case=c`);
       await expect(page.locator('.stage-status')).toHaveText('Case C ready');
       await expectIdlePatient(page);
       await expectPacsWidth(page);
-      await page.reload({ waitUntil: 'domcontentloaded' });
+      await reloadCase(page, 'c');
       await expect(page.locator('.stage-status')).toHaveText('Case C ready');
       await expectIdlePatient(page);
       await expectPacsWidth(page);
@@ -988,7 +904,7 @@ test.describe('Drill B (POST :8100/v1/demo/chaos llm_chaos_offline=true)', () =>
   }) => {
     const token = await devLogin(request, env.clinicianParty);
     const radToken = await devLogin(request, env.radiologistParty);
-    const caseA = await createEnrolledCaseA(request, { includeAgents: false });
+    const caseA = await createEnrolledCaseA(request);
 
     const setChaos = async (enabled: boolean) => {
       const response = await request.post(`${env.relayUrl}/v1/demo/chaos`, {
@@ -1017,13 +933,11 @@ test.describe('Drill B (POST :8100/v1/demo/chaos llm_chaos_offline=true)', () =>
       await page.goto(clinicianThreadUrl(caseA.threadId));
       await expect(page.getByTestId('badge-chaos-offline')).toHaveText(CHAOS_OFFLINE_BADGE);
 
-      await page.goto(`${STAGE_ORIGIN}/stage`);
+      await openStage(page, `${STAGE_ORIGIN}/stage`);
       await expect(page.getByTestId('stage-shell')).toBeVisible();
-      const chaosBtn = page.getByRole('button', { name: 'Chaos Offline', exact: true });
-      await expect(chaosBtn).toBeVisible();
-      await expect(chaosBtn).toHaveAttribute('aria-pressed', 'true');
-      await expect(page.getByRole('button', { name: 'Live AI', exact: true })).toHaveCount(0);
-      await expect(page.getByRole('button', { name: 'Replay AI', exact: true })).toHaveCount(0);
+      await expect(page.getByText('Chaos Offline', { exact: true })).toBeVisible();
+      await expect(page.getByText('Live AI', { exact: true })).toHaveCount(0);
+      await expect(page.getByText('Replay AI', { exact: true })).toHaveCount(0);
 
       // 2. OpenPACS Case A US: honest AI offline badge + deterministic Liver window INVALID_PARAMS.
       const pacsPage = await pacsContext.newPage();

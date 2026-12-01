@@ -136,11 +136,9 @@ async function main() {
   const provToken = await devLogin('ordering_provider', 'demo-provider', 'Dr. Elena Rostova', 'MD');
   const radToken = await devLogin('radiologist', 'demo-radiologist', 'Dr. Marcus Chen', 'MD');
 
-  // Ensure initial chaos state matches requested rehearsal mode.
-  await setChaos(provToken, opts.mode === 'chaos');
-
   const browser = await chromium.launch();
   try {
+    await setChaos(provToken, opts.mode === 'chaos');
     const cockpit = await browser.newContext({ viewport: { width: 1600, height: 960 }, serviceWorkers: 'block' });
     const phone = await browser.newContext({
       viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block',
@@ -441,8 +439,11 @@ async function main() {
     await cockpit.close();
     await phone.close();
   } finally {
-    await browser.close();
-    await setChaos(provToken, false).catch(err => console.error('Chaos cleanup warning:', err));
+    try {
+      await setChaos(provToken, false);
+    } finally {
+      await browser.close();
+    }
   }
 
   const totalSec = Number(((performance.now() - startedAt) / 1000).toFixed(2));

@@ -199,7 +199,7 @@ def test_preflight_stage_enforces_chaos_mode_origin_pin_threads_and_timer_freshn
     required_uids = [s["study_instance_uid"] for s in seed_manifest["studies"]]
     fresh_iso = datetime.now(timezone.utc).isoformat()
 
-    def make_transport(*, mode="live", chaos=False, threads=None, leak_3a=False):
+    def make_transport(*, mode="live", chaos=False, threads=None, leak_3a=False, health_style="ok"):
         seen: list[str] = []
 
         def transport(method: str, url: str, headers: dict | None = None, body: bytes | None = None):
@@ -211,6 +211,11 @@ def test_preflight_stage_enforces_chaos_mode_origin_pin_threads_and_timer_freshn
                 return 200, {"mode": mode}
             if url.endswith("/v1/audit/verify"):
                 return 200, {"ok": True, "length": 42}
+            if url.endswith("/healthz"):
+                health = {"ok": True, "demo_mode": mode} if health_style == "ok" else {"status": "ok", "demo_mode": mode}
+                if ":8140/" not in url:
+                    health["agent_runtime"] = "replay" if mode == "replay" else "native"
+                return 200, health
             if url.endswith("/r/v1/models"):
                 return 200, [
                     {
@@ -258,6 +263,42 @@ def test_preflight_stage_enforces_chaos_mode_origin_pin_threads_and_timer_freshn
     serialized = json.dumps(report)
     assert secret_pin not in serialized and "pw" not in serialized
     assert report["env_posture"]["patient_demo_pin"] == "set"
+
+    for expected_mode, other_mode in (("live", "replay"), ("replay", "live")):
+        for style in ("ok", "status"):
+            healthy, seen = make_transport(mode=expected_mode, health_style=style)
+            def check(tx):
+                return preflight.run_preflight(expect_mode=expected_mode, env_map={}, replay_dir=replay_dir, transport=tx)
+
+            assert check(healthy)["ok"]
+            for port in (8110, 8120, 8160, 8140):
+                url = f"http://127.0.0.1:{port}/healthz"
+                assert f"GET {url}" in seen
+                mismatches = {
+                    ("ok" if style == "ok" else "status"): (False if style == "ok" else "down"),
+                    "demo_mode": other_mode,
+                }
+                if port != 8140:
+                    mismatches["agent_runtime"] = "native" if expected_mode == "replay" else "replay"
+                for field, value in mismatches.items():
+                    def mixed(method, target, headers, body):
+                        status, payload = healthy(method, target, headers, body)
+                        return (status, {**payload, field: value}) if target == url else (status, payload)
+
+                    bad = check(mixed)
+                    assert not bad["ok"]
+                    assert len(bad["errors"]) == 1
+                    assert all(part in bad["errors"][0] for part in (url, expected_mode, field, str(value)))
+
+    def rad_unreachable(method, url, headers, body):
+        if ":8110/" in url:
+            raise ConnectionRefusedError("connection refused")
+        return transport(method, url, headers, body)
+
+    unavailable = preflight.run_preflight(env_map={}, replay_dir=replay_dir, transport=rad_unreachable)
+    assert not unavailable["ok"]
+    for path in ("/healthz", "/r/v1/models"):
+        assert any(f"http://127.0.0.1:8110{path}" in error and "live" in error for error in unavailable["errors"])
 
     # B11: PATIENT_BIND=0.0.0.0 without PATIENT_DEMO_PIN must fail closed.
     bad_pin = preflight.run_preflight(
@@ -393,6 +434,8 @@ def test_stage4b_preflight_fail_closed_auth_envelope_docref_loopback_and_no_redi
                 return 200, {"mode": "live"}
             if url.endswith("/v1/audit/verify"):
                 return 200, {"ok": True, "length": 10}
+            if url.endswith("/healthz"):
+                return 200, {"status": "ok", "demo_mode": "live", "agent_runtime": "native"}
             if url.endswith("/r/v1/models"):
                 return 200, {"models": [{"provider": "openai", "model": "gpt-6.2-sol", "selected": True, "mode": "live", "from_replay": False}]}
             if url.endswith("/v1/threads"):

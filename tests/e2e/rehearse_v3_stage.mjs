@@ -10,7 +10,7 @@
  *   node tests/e2e/rehearse_v3_stage.mjs [--out /path/to/rehearsal]
  */
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { openStage, reloadCase, resetCase, chooseCase, chooseVariant, startEpisode } from './stage-episode.cjs';
 import { withDemoPopover } from './stage-demo.cjs';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -44,13 +44,6 @@ const VIEWPORTS = [
   { tag: '1600x960', width: 1600, height: 960 },
   { tag: '1920x1080', width: 1920, height: 1080 },
 ];
-
-const ACCESSION = {
-  a: 'SYN-ACC-A001',
-  b: 'SYN-ACC-B001',
-  c: 'SYN-ACC-C001',
-  d: 'SYN-ACC-D002',
-};
 
 function parseArgs(argv) {
   const opts = {
@@ -107,99 +100,9 @@ async function pollUntil(fn, label, timeout = TURN_TIMEOUT, interval = 80) {
   throw new Error(`Timed out waiting for ${label} (last=${JSON.stringify(last)})`);
 }
 
-async function ensureEnrolledCaseA(page) {
-  const radLogin = await fetchJson(`${URLS.relay}/v1/dev/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      participant_id: 'demo-radiologist',
-      role: 'radiologist',
-      actor_type: 'human',
-      actor_display: 'Dr. Marcus Chen',
-      actor_credential: 'MD',
-    }),
-  });
-  const radToken = radLogin.token;
-  const caseAParty = `demo-patient-${randomUUID().slice(0, 8)}`;
-  const thread = await fetchJson(`${URLS.relay}/v1/threads`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${radToken}` },
-    body: JSON.stringify({
-      accession: ACCESSION.a,
-      scenario_id: 'hero.dvt-pe',
-      patient_ref: 'Patient/syn-patient-casea',
-      category: 2,
-      participants: [
-        { participant_id: 'demo-radiologist', role: 'radiologist', actor_type: 'human' },
-        { participant_id: 'demo-provider', role: 'ordering_provider', actor_type: 'human' },
-        { participant_id: 'demo-covering-do', role: 'covering_provider', actor_type: 'human' },
-        { participant_id: 'demo-covering-pa', role: 'covering_provider', actor_type: 'human' },
-        { participant_id: 'demo-covering-np', role: 'covering_provider', actor_type: 'human' },
-        { participant_id: 'demo-technologist', role: 'technologist', actor_type: 'human' },
-        { participant_id: 'demo-navigator', role: 'care_navigator', actor_type: 'human' },
-        { participant_id: caseAParty, role: 'patient', actor_type: 'human' },
-        { participant_id: 'radiologist-agent', role: 'radiologist', actor_type: 'agent' },
-        { participant_id: 'provider-agent', role: 'ordering_provider', actor_type: 'agent' },
-        { participant_id: 'technologist-agent', role: 'technologist', actor_type: 'agent' },
-        { participant_id: 'navigator-agent', role: 'care_navigator', actor_type: 'agent' },
-      ],
-    }),
-  }, 201);
-  await fetchJson(`${URLS.relay}/v1/human/actions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${radToken}` },
-    body: JSON.stringify({
-      thread_id: thread.thread_id,
-      action: 'post',
-      type: 'finding',
-      visibility: { scope: 'clinical_only' },
-      idempotency_key: `rehearsal-casea-finding:${thread.thread_id}`,
-      body: {
-        category: 2,
-        accession: ACCESSION.a,
-        summary: 'Acute right popliteal vein DVT',
-      },
-    }),
-  }, 202);
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.getByTestId('stage-shell').waitFor({ state: 'visible', timeout: 20_000 });
-  return selectStageCase(page, 'a', false);
-}
-
-async function selectStageCase(page, id, forceReset = true) {
-  await page.getByTestId(`stage-case-${id}`).click();
-  const ready = page.locator('.stage-status').filter({ hasText: `Case ${id.toUpperCase()} ready` });
-  await ready.waitFor({ state: 'attached', timeout: 20_000 });
-  let expectedTid = null;
-  if (forceReset) {
-    const created = page.waitForResponse(
-      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/v1/threads',
-      { timeout: 20_000 },
-    );
-    await btn(page, 'Reset').click();
-    const res = await created;
-    if (res.status() !== 201) throw new Error(`Reset Case ${id} returned ${res.status()}`);
-    const body = await res.json();
-    expectedTid = body.thread_id;
-    await withDemoPopover(page, () => pollUntil(async () => {
-      const href = await page.getByRole('link', { name: 'Clinician', exact: true }).getAttribute('href');
-      const phoneSrc = await page.locator(PHONE_IFRAME).getAttribute('src');
-      const curPacsSrc = await page.locator(PACS_IFRAME).getAttribute('src');
-      return Boolean(href?.includes(expectedTid) && phoneSrc?.includes(expectedTid) && curPacsSrc?.includes(expectedTid));
-    }, `Reset Case ${id} binding to ${expectedTid}`, 20_000, 60));
-    await ready.waitFor({ state: 'attached', timeout: 20_000 });
-    await page.waitForTimeout(400);
-  }
-  const clinHref = await withDemoPopover(page, () => page.getByRole('link', { name: 'Clinician', exact: true }).getAttribute('href'));
-  const tid = new URL(clinHref).searchParams.get('thread_id');
-  const pacsSrc = await page.locator(PACS_IFRAME).getAttribute('src');
-  const study = new URL(pacsSrc).searchParams.get('StudyInstanceUIDs');
-  const frame = page.frameLocator(PACS_IFRAME);
-  await frame.locator(`html[data-openpacs-study-ready="${study}"]`).waitFor({ timeout: 25_000 });
-  const sidebar = frame.getByTestId('openpacs-sidebar');
-  await sidebar.waitFor({ state: 'visible', timeout: 15_000 });
-  await sidebar.getByText('Waiting for activity.', { exact: true }).waitFor({ state: 'attached', timeout: 15_000 });
-  return { tid, study, frame, sidebar, wire: page.locator('section.stage-wire') };
+async function selectStageCase(page, id) {
+  const view = await chooseCase(page, id);
+  return startEpisode(page, id, view);
 }
 
 async function submitPacs(page, sidebar, text) {
@@ -268,6 +171,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     serviceWorkers: 'block',
   });
   const page = await context.newPage();
+  page.setDefaultTimeout(TURN_TIMEOUT);
   const consoleErrors = [];
   const pageErrors = [];
   page.on('console', (msg) => {
@@ -300,13 +204,15 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
   };
 
   try {
-    await page.goto(`${URLS.clinician}/stage`, { waitUntil: 'domcontentloaded' });
+    await openStage(page, `${URLS.clinician}/stage`);
+    await resetCase(page, 'a');
+    await reloadCase(page, 'a');
     await page.getByTestId('stage-shell').waitFor({ state: 'visible', timeout: 20_000 });
     await page.getByTestId('stage-replay-badge').getByText('REPLAY', { exact: true }).waitFor({ timeout: 10_000 });
 
     // --- BEAT 1 (0:55 - 2:15): Case A GSV + Cine + 1-click Undo ---
     if (beats.has('1')) {
-    const caseA = await ensureEnrolledCaseA(page);
+    const caseA = await selectStageCase(page, 'a');
     await caseA.sidebar.getByRole('tab', { name: 'Assistant' }).click();
     await submitPacs(page, caseA.sidebar, 'open the right great saphenous vein');
     await pollUntil(async () => {
@@ -336,14 +242,12 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
 
     // --- BEAT 1 cont. (1:16 - 1:56): Case B CTPA Rad <-> Tech + +10m ---
     // Optional Case B bifurcation vision cut per DEMO_SCRIPT_V3.md:43,127 in replay mode.
-    const caseB = await selectStageCase(page, 'b', true);
+    const caseB = await selectStageCase(page, 'b');
     await page.getByTestId('stage-patient-idle').getByText('Patient Portal Idle -- Clinical team coordinating first').waitFor({ timeout: 10_000 });
-    await btn(caseB.wire, 'Rad <-> Tech').click();
     const techRow = caseB.wire.locator('li.side-tech[data-lane="rad-tech"]').filter({ hasText: /ED CT Bay 2/i }).first();
     await techRow.locator('.wire-verified').getByText('Verified signature', { exact: true }).waitFor({ timeout: TURN_TIMEOUT });
     await capture('02_beat1_caseb_rad_tech', 'Beat 1 (1:31-1:44)', 'Case B Rad <-> Tech ED CT Bay 2 verified; patient idle');
 
-    await btn(caseB.wire, 'All').click();
     const [warp10] = await withDemoPopover(page, () => Promise.all([
       page.waitForResponse(
         (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/v1/demo/time-warp',
@@ -359,7 +263,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     await escalateBtn.click();
 
     // --- BEAT 1 cont. (1:57 - 2:15): Case A 911 (<10ms) + Zoop into Report ---
-    const caseA2 = await selectStageCase(page, 'a', false);
+    const caseA2 = await selectStageCase(page, 'a');
     const patFrame = page.frameLocator(PATIENT_IFRAME);
     await page.locator(PATIENT_IFRAME).waitFor({ state: 'visible', timeout: 15_000 });
     const startCheckin = patFrame.getByRole('button', { name: 'Start Urgent Symptom Check', exact: true });
@@ -411,11 +315,9 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
 
     // --- BEAT 2 (2:15 - 3:40): Case C Sign -> Consult -> 40/Between Studies -> Protocol -> Sign Order -> Scheduler ---
     if (beats.has('2')) {
-    const caseC = await selectStageCase(page, 'c', true);
+    const caseC = await selectStageCase(page, 'c');
     await page.getByRole('button', { name: /^Reading(?: Study)?$/ }).click();
     const phoneC = page.frameLocator(PHONE_IFRAME);
-    await caseC.sidebar.getByRole('tab', { name: 'Report' }).click();
-    await btn(caseC.sidebar, 'Sign report').click();
     await caseC.sidebar.getByRole('heading', { name: 'Signed report' }).waitFor({ timeout: 15_000 });
     await phoneC.getByRole('tab', { name: 'Action' }).click();
     const consultBtn = phoneC
@@ -450,23 +352,20 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     const schedCard = caseC.wire.getByTestId('scheduler-preauth-card');
     await schedCard.getByText('Same-Day FOV Exam Consolidation', { exact: false }).first().waitFor({ timeout: TURN_TIMEOUT });
     await caseC.wire
-      .locator('li.side-scheduler')
+      .locator('li.side-scheduler[data-lane="provider-scheduler"]')
       .filter({ has: page.getByTestId('scheduler-preauth-card') })
       .locator('.wire-verified')
       .getByText('Verified signature', { exact: true })
       .first()
       .waitFor({ timeout: TURN_TIMEOUT });
-    await btn(caseC.wire, 'Provider <-> Scheduler').click();
     await capture('07_beat2_casec_signed_scheduler', 'Beat 2 (3:14-3:40)', 'Case C signed MRI + Scheduler open-bore pre-auth');
-    await btn(caseC.wire, 'All').click();
     }
 
     // --- BEAT 3 (3:40 - 4:55): Case D 3A Disclosure -> 3B Hold -> Callback 1-3 PM -> Sign Anyway -> Verbal Consult Addendum ---
     if (beats.has('3')) {
-    const caseD = await selectStageCase(page, 'd', true);
+    await chooseCase(page, 'd');
     const questionD = 'Does this patient have any history of cancer or outside oncology reports?';
-    await page.getByRole('button', { name: /^3A(?::|$)/ }).click();
-    await page.locator('.stage-status').filter({ hasText: /Scenario 3A set/i }).waitFor({ state: 'attached', timeout: 10_000 });
+    let caseD = await startEpisode(page, 'd', await chooseVariant(page, '3A'));
     await submitPacs(page, caseD.sidebar, questionD);
     const cancelInsert = btn(caseD.sidebar.locator('.approval'), 'Cancel');
     if (await cancelInsert.isVisible()) await cancelInsert.click();
@@ -482,11 +381,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     ).waitFor({ timeout: 15_000 });
     await capture('08_beat3_cased_3a_disclosure', 'Beat 3 (3:40-4:05)', 'Case D 3A outside oncology + disclosure approved (patient idle)');
 
-    await page.getByRole('button', { name: /^3B(?::|$)/ }).click();
-    await page.locator('.stage-status').filter({ hasText: /Scenario 3B set/i }).waitFor({ state: 'attached', timeout: 10_000 });
-    const clinicianLink = page.getByRole('link', { name: 'Clinician', exact: true });
-    const variantHref = await withDemoPopover(page, () => clinicianLink.getAttribute('href'));
-    caseD.tid = new URL(variantHref).searchParams.get('thread_id');
+    caseD = await startEpisode(page, 'd', await chooseVariant(page, '3B'));
     await submitPacs(page, caseD.sidebar, questionD);
     const holdAction = caseD.sidebar.locator('.proposed-actions').getByRole('button', { name: /(?:hold|keep).*draft/i }).first();
     await holdAction.waitFor({ state: 'visible', timeout: 15_000 });
@@ -521,38 +416,8 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
       .locator('[data-prompt-kind="forgotten_doc"]')
       .getByRole('button', { name: 'Log a verbal consultation', exact: true })
       .first();
-    let forgottenDocMissing = false;
-    try {
-      await verbalBtn.waitFor({ state: 'visible', timeout: 6_000 });
-      await verbalBtn.click();
-    } catch {
-      forgottenDocMissing = true;
-      // Honest replay-gap telemetry: radiologist.forgotten_doc.json is absent in replay cassettes;
-      // post the exact human radiologist status AgentWire.tsx:355 sends so Zoop Addendum UI is still captured.
-      const radLogin = await fetchJson(`${URLS.relay}/v1/dev/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          participant_id: 'demo-radiologist',
-          role: 'radiologist',
-          actor_type: 'human',
-          actor_display: 'Dr. Marcus Chen',
-          actor_credential: 'MD',
-        }),
-      });
-      await fetchJson(`${URLS.relay}/v1/human/actions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${radLogin.token}` },
-        body: JSON.stringify({
-          thread_id: caseD.tid,
-          action: 'post',
-          type: 'status',
-          visibility: { scope: 'clinical_only' },
-          idempotency_key: `rehearsal-verbal-consult:${caseD.tid}`,
-          body: { code: 'result_communicated', note: 'rad_noted: Verbal consultation logged' },
-        }),
-      }, 202);
-    }
+    await verbalBtn.waitFor({ state: 'visible', timeout: TURN_TIMEOUT });
+    await verbalBtn.click();
 
     // Retrigger Report.tsx useCommunicationSummary immediately (works around Report.tsx:263 10s poll lag).
     await caseD.sidebar.getByRole('tab', { name: 'Assistant' }).click();
@@ -583,14 +448,11 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     if (reportTextAfterInsert.includes('No addendum.')) {
       throw new Error(`Case D Addendum remained empty after Zoop Insert. Report tab text:\n${reportTextAfterInsert}`);
     }
-    const cap11 = await capture(
+    await capture(
       '11_beat3_cased_3b_verbal_addendum',
       'Beat 3 (4:33-4:55)',
-      forgottenDocMissing
-        ? 'Case D 3B signed report -> Zoop Addendum (NOTE: radiologist.forgotten_doc.json missing in replay)'
-        : 'Case D 3B verbal consultation -> Zoop Addendum',
+      'Case D 3B verbal consultation -> Zoop Addendum',
     );
-    cap11.forgotten_doc_cassette_missing = forgottenDocMissing;
     }
 
     return {
@@ -654,9 +516,6 @@ async function main() {
     total_console_errors: runs.reduce((sum, r) => sum + r.console_errors.length, 0),
     total_page_errors: runs.reduce((sum, r) => sum + r.page_errors.length, 0),
     case_b_bifurcation_vision: 'skipped_per_DEMO_SCRIPT_V3_cut_rule_in_replay',
-    missing_replay_cassettes: allCaptures.some((c) => c.forgotten_doc_cassette_missing)
-      ? ['radiologist.forgotten_doc.json']
-      : [],
     runs,
   };
 
