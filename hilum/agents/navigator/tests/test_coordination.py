@@ -399,10 +399,13 @@ FACTS_CASE_A = {
     (FACTS_CASE_B, "Emergency encounter is in progress; patient is in ED CT Bay 2 with IV access in place and active technologist supervision."),
     (FACTS_CASE_B, "No, the patient is still in ED CT Bay 2 with IV access in place and technologist supervising him now."),
     (FACTS_CASE_B, "The chart confirms the patient's location is verified in ED CT Bay 2, awaiting transport clearance under continuous technologist supervision."),
-    (FACTS_CASE_B, "The patient is remaining on the scanner table in ED CT Bay 2 with peripheral IV access maintained."),
+    (FACTS_CASE_B, "The patient is remaining in ED CT Bay 2 with IV access maintained."),
     (FACTS_CASE_A, "The patient has already left the imaging department and returned home."),
     (FACTS_CASE_A, "The chart confirms the ambulatory encounter is completed and the patient is no longer here."),
     (FACTS_CASE_A, "No, the patient is not here; the outpatient encounter finished and the patient departed for home."),
+    (FACTS_CASE_A, "The patient is not present in the department and has departed."),
+    (FACTS_CASE_A, "No, the patient is not still here and has departed."),
+    (FACTS_CASE_A, "The patient is no longer present; the outpatient encounter finished and the patient departed for home."),
 ])
 def test_check_location_reply_accepts_natural_logistics_wording(facts, text):
     check_location_reply(text, facts)
@@ -411,10 +414,15 @@ def test_check_location_reply_accepts_natural_logistics_wording(facts, text):
 @pytest.mark.parametrize(("facts", "text", "expected_error"), [
     (FACTS_CASE_B, "The patient is still in ED CT Bay 3 with IV access in place.", "verified bay"),
     (FACTS_CASE_B, "The patient departed for home from ED CT Bay 2.", "verified location scope"),
+    (FACTS_CASE_B, "Not in ED CT Bay 2.", "negates verified location facts"),
+    (FACTS_CASE_B, "No IV access in ED CT Bay 2.", "negates verified location facts"),
     (FACTS_CASE_B, "The patient is not in ED CT Bay 2.", "negates verified location facts"),
     (FACTS_CASE_B, "Patient in ED CT Bay 2 with no IV access.", "negates verified location facts"),
+    (FACTS_CASE_B, "The patient is remaining on the scanner table in ED CT Bay 2 with peripheral IV access maintained.", "verified location scope"),
     (FACTS_CASE_B, "The chart shows patient in ED CT Bay 2 with working IV access.", "verified location scope"),
     (FACTS_CASE_A, "The outpatient ultrasound encounter is completed and the patient departed home.", "verified location scope"),
+    (FACTS_CASE_A, "The patient is still present in the department after discharge.", "verified location scope"),
+    (FACTS_CASE_A, "No, still here and departed.", "verified location scope"),
     (FACTS_CASE_B, "Patient in ED CT Bay 2 has pulmonary embolism.", "verified location scope"),
     (FACTS_CASE_B, "Patient in ED CT Bay 2 started heparin.", "verified location scope"),
     (FACTS_CASE_B, "The patient remains in ED CT Bay 2. Order a contrast-enhanced chest protocol.", "verified location scope"),

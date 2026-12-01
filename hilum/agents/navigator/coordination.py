@@ -268,17 +268,24 @@ def check_location_reply(text, facts):
         record recorded shows last latest tracking updated check checked patient encounter exam examination
         imaging department visit time at currently location as of now presently already here chart charted
         emergency located direct verified verify no not yes are does remaining staying maintained maintains
-        continuous room area scanner table peripheral awaiting clearance transport
+        continuous room area awaiting clearance transport
     """.split())
     finished = facts["status"] == "finished"
-    # A negation may answer the question ("No, ...") or deny presence after departure, never negate a verified fact.
+    # A negation may open with an introductory "No, ..." or deny presence after departure, never negate a verified fact.
+    intro_no = bool(re.match(r"^\s*no\s*,", text, re.I))
     negation_targets = {"longer", "in", "at", "here", "present", "still", "remaining"} if finished else set()
-    require(all(i == 0 or (tokens[i + 1:i + 2] or [""])[0] in negation_targets
+    require(all((i == 0 and word == "no" and intro_no)
+                or (tokens[i + 1:i + 2] or [""])[0] in negation_targets
                 for i, word in enumerate(tokens) if word in {"no", "not"}),
             "Reply negates verified location facts")
     if finished:
+        start = 1 if intro_no else 0
+        for i, word in enumerate(tokens):
+            if word in {"present", "still"}:
+                require(bool(set(tokens[max(start, i - 2):i]) & {"no", "not"}),
+                        "Reply exceeded verified location scope")
         vocabulary.update("completed complete ended closed departed left discharged disposition discharge outpatient "
-                          "outpatients ambulatory returned went longer in suite".split())
+                          "outpatients ambulatory returned went longer in suite present still".split())
         require(words & {"completed", "finished", "departed", "left", "discharged", "ended", "returned", "went"},
                 "Missing encounter disposition")
     else:
