@@ -69,6 +69,52 @@ def test_ems_projects_named_symptoms_without_echoing_narrative():
     assert card["patient_reported_symptoms"] == "Reporting chest pain, can't breathe"
 
 
+@pytest.mark.parametrize(("report", "symptom"), [
+    ("I am having new CHEST PAIN and my report mentioned a lesion", "chest pain"),
+    ("shortness of breath", "shortness of breath"),
+    ("I've noticed shortness OF breath today.", "shortness of breath"),
+    ("No fainting, but I have new chest pain.", "chest pain"),
+])
+def test_ems_projects_only_canonical_substrings(report, symptom):
+    card = gateway.build_ems_summary_card(symptom_reports=[report], library=LIBRARY)
+    assert card["patient_reported_symptoms"] == f"Reporting {symptom}"
+
+
+@pytest.mark.parametrize(("case", "accession", "age", "procedure", "exam", "medication", "allergy"), [
+    ("b", "B001", "61M", "19 days post laparoscopic sigmoid colectomy", "CTA pulmonary arteries today",
+     "Apixaban stopped", "Amoxicillin allergy"),
+    ("c", "C001", "54F", "5600 days post laparoscopic appendectomy", "Outpatient CT abdomen and pelvis today",
+     "Metformin on hold", "Mild iodinated CT contrast allergy; Penicillin allergy"),
+    ("d", "D002", "63M", "372 days post upper endoscopy (EGD)", "Outpatient multiphasic liver MRI today",
+     None, "Sulfamethoxazole-trimethoprim allergy"),
+])
+def test_multicase_ems_uses_outcome_free_chart_facts(case, accession, age, procedure, exam, medication, allergy):
+    chart = gateway.chart_facts(gateway.load_seed_bundle(), f"Patient/syn-patient-case{case}", f"SYN-ACC-{accession}",
+                                date(2026, 11, 30), replay_study_day=True)
+    card = gateway.build_ems_summary_card(chart, library=LIBRARY)
+    assert card["age_sex"] == age
+    assert card["recent_surgery"] == procedure
+    assert card["outpatient_imaging_today"] == exam
+    assert card.get("medication_stop_reason") == medication
+    assert card["contrast_allergy"] == allergy
+
+
+def test_multicase_ems_omits_unverified_evidence():
+    bundle = gateway.load_seed_bundle()
+    for entry in bundle["entry"]:
+        resource = entry["resource"]
+        if resource["resourceType"] == "AllergyIntolerance":
+            resource.pop("verificationStatus")
+        elif resource["resourceType"] == "Procedure":
+            resource["status"] = "in-progress"
+        elif resource["resourceType"] == "MedicationRequest":
+            resource["status"] = "active"
+    chart = gateway.chart_facts(bundle, "Patient/syn-patient-caseb", "SYN-ACC-D002", date(2026, 11, 17))
+    card = gateway.build_ems_summary_card(chart, library=LIBRARY)
+    assert card["age_sex"] == "61M"
+    assert not {"recent_surgery", "outpatient_imaging_today", "medication_stop_reason", "contrast_allergy"} & card.keys()
+
+
 def test_gateway_signer_matches_the_frozen_detached_jws_vectors():
     vectors = json.loads((gateway.ROOT / "hilum/protocol/v1/test-vectors.json").read_text())["vectors"]
     for vector in vectors:

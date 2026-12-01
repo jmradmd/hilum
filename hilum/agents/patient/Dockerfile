@@ -6,7 +6,7 @@ RUN pip install --no-cache-dir 'fastapi>=0.115' 'uvicorn[standard]>=0.30' \
 COPY hilum/__init__.py hilum/
 COPY hilum/relay/__init__.py hilum/relay/jcs.py hilum/relay/
 COPY hilum/agents/patient hilum/agents/patient/
-COPY config/question-library config/question-library/
+COPY apps/shared/clinical-strings.ts apps/shared/clinical-strings.ts
 COPY config/institution.yaml config/institution.yaml
 COPY config/scenarios config/scenarios/
 COPY data/seed data/seed/

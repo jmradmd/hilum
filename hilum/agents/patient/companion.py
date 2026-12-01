@@ -23,7 +23,8 @@ RESULT_OR_DIAGNOSIS_PATTERN = re.compile(
     r"(?:scan|x[\W_]*ray|ultrasound|ct|mri|imaging|study|exam|report|test)[\W_]+"
     r"(?:is|was|looks?|show\w*|found|finds?|finding|detect\w*|reveal\w*|confirm\w*|indicat\w*|came[\W_]+back)|"
     r"diagnos\w*|test[\W_]*result\w*|positive[\W_]*for|negative[\W_]*for|"
-    r"mass(?:es)?|tumor\w*|cancer|lesion\w*|"
+    r"mass(?:es)?|tumor\w*|cancer|lesion\w*|strain\w*|adenoma\w*|adrenal\w*|"
+    r"carcinoma\w*|hepatocellular|hcc|li[\W_]*rads|cirrho\w*|varic\w*|"
     r"finding[\W_]*show\w*|your[\W_]*results?[\W_]*(?:are|show|indicate)"
     r")\b",
     re.IGNORECASE,
@@ -81,10 +82,9 @@ SAFE_FALLBACKS = {
 }
 
 SYSTEM_PROMPT = (
-    "You are a calm, plain-English patient logistics helper. "
-    "Answer only non-emergency scheduling, arrival, preparation, parking, or what-happens-next questions in 55 to 80 words. "
-    "Never share or guess medical test results or diagnoses, never give medication or treatment advice, "
-    "never use technical jargon or em-dashes, and never mention reading levels."
+    "Select the appropriate patient logistics response. Return exactly one label: "
+    "transport (parking, rides or accessibility), prep (arrival or preparation), "
+    "results (requests for findings), medication (medicine questions), or default (other logistics)."
 )
 
 
@@ -175,7 +175,11 @@ async def _call_local_ollama(question: str, client: httpx.AsyncClient) -> tuple[
 
 
 async def _call_live_http(question: str, client: httpx.AsyncClient) -> tuple[str | None, int]:
-    provider = os.getenv("LIVE_LLM_PROVIDER", "openai").strip().lower()
+    provider = os.getenv("LIVE_LLM_PROVIDER", "").strip().lower()
+    auto_anthropic = bool(os.getenv("ANTHROPIC_API_KEY", "").strip()) and (
+        not provider or (provider == "openai" and not os.getenv("OPENAI_API_KEY", "").strip())
+    )
+    provider = "anthropic" if auto_anthropic else provider or "openai"
     if not _egress_allowed(provider):
         return None, 0
     if provider == "openai" and (key := os.getenv("OPENAI_API_KEY", "").strip()):
@@ -204,8 +208,11 @@ async def _call_live_http(question: str, client: httpx.AsyncClient) -> tuple[str
         except (httpx.HTTPError, ValueError, KeyError, IndexError):
             return None, 1  # DETERMINISTIC_FALLBACK: live HTTP error falls back to vetted logistics copy
     if provider == "anthropic" and (key := os.getenv("ANTHROPIC_API_KEY", "").strip()):
-        base = os.getenv("LLM_BASE_URL", "https://api.anthropic.com").rstrip("/")
-        model = os.getenv("LIVE_LLM_MODEL", "claude-sonnet-4-6")
+        # Never forward an Anthropic key to a base URL configured for the other provider.
+        base, model = "https://api.anthropic.com", "claude-sonnet-4-6"
+        if not auto_anthropic:
+            base = os.getenv("LLM_BASE_URL", base).rstrip("/")
+            model = os.getenv("LIVE_LLM_MODEL", model)
         try:
             resp = await client.post(
                 f"{base}/v1/messages",
@@ -338,13 +345,10 @@ async def respond(
             async with httpx.AsyncClient(timeout=6.0, trust_env=False) as client:
                 candidate, llm_calls = await _call_live_http(normalized, client)
 
-    # Step 4: Post-guard strictly enforces discloses_result=False, no dosing advice, no jargon/em-dashes.
-    guarded = False
-    if not candidate or not is_safe_reply(candidate):
-        reply_text = deterministic_reply(normalized)
-        guarded = bool(candidate)
-    else:
-        reply_text = " ".join(_normalize(candidate).split())
+    # A denylist cannot recognize every paraphrase of a finding. Never release model prose.
+    intent = _normalize(candidate).casefold() if candidate and is_safe_reply(candidate) else None
+    guarded = bool(candidate) and intent not in SAFE_FALLBACKS
+    reply_text = SAFE_FALLBACKS[intent] if intent in SAFE_FALLBACKS else deterministic_reply(normalized)
 
     return CompanionReply(
         reply=reply_text,

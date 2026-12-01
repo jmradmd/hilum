@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import date, datetime
 from threading import Lock
 from typing import Literal
@@ -16,7 +17,7 @@ import httpx
 import psycopg
 import yaml
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
@@ -65,6 +66,10 @@ class CompanionRequest(BaseModel):
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
 
+class InactiveThreadConsent(PatientError):
+    pass
+
+
 class Relay:
     def __init__(self, base_url, db_url, transport):
         self.base_url = base_url
@@ -89,6 +94,10 @@ class Relay:
                 return response.json()
             if response.status_code == 423:
                 raise PatientError(423, "LOCKED", "Enrollment locked")
+            if response.status_code == 403 and path == "/v1/enrollments":
+                error = response.json()["error"]
+                if error["code"] == "NOT_PERMITTED" and error["message"] == "Patient consent is inactive for this thread":
+                    raise InactiveThreadConsent(403, error["code"], error["message"])
             if response.status_code in (401, 403):
                 raise unauthenticated()
             if response.status_code in (404, 409, 422):
@@ -292,7 +301,7 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
         if not session:
             raise unauthenticated()
         if local is not None:
-            context = local.context(token, session)
+            context = local.context(token, session, include_messages=include_messages)
         else:
             if not relay.db_url:
                 with lock:
@@ -305,6 +314,25 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
         if include_messages:
             context["messages"] = _visible(context["messages"], approved_status_notes)
         return context
+
+    async def latch_breaker(token, session, thread_id):
+        with lock:
+            opened_threads.add(thread_id)
+        if local is not None:
+            local.open_breaker(token, session)
+        else:
+            await relay.open_breaker(thread_id)
+
+    async def patient_messages(token, session, thread_id, *, after_receipt=False):
+        if local is not None:
+            return local.context(token, session)["messages"]
+        try:
+            return await relay.messages(thread_id, session)
+        except PatientError as exc:
+            if not after_receipt or exc.status != 503:
+                raise
+            LOGGER.warning("Patient message history unavailable after receipt")
+            return []
 
     def card(context, symptoms, reports, alerted):
         chart = gateway.chart_facts(
@@ -340,23 +368,23 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
                 "demo_safe_dial": safe_dial, "app_profile": profile}
 
     DEMO_CASES = {
-        "a": ("SYN-ACC-A001", "Patient/syn-patient-casea", date(1958, 3, 14), "hero.dvt-pe", 2, "pat-maribel"),
-        "b": ("SYN-ACC-B001", "Patient/syn-patient-caseb", date(1965, 3, 24), "critical.two-party", 1, "pat-desmond"),
-        "c": ("SYN-ACC-C001", "Patient/syn-patient-casec", date(1972, 11, 2), "followup.incidental", 3, "pat-corinne"),
-        "d": ("SYN-ACC-D002", "Patient/syn-patient-cased", date(1963, 5, 16), "followup.incidental", 3, "pat-leonard"),
+        "a": ("SYN-ACC-A001", "Patient/syn-patient-casea", date(1958, 3, 14), "hero.dvt-pe", 2),
+        "b": ("SYN-ACC-B001", "Patient/syn-patient-caseb", date(1965, 3, 24), "critical.two-party", 1),
+        "c": ("SYN-ACC-C001", "Patient/syn-patient-casec", date(1972, 11, 2), "followup.incidental", 3),
+        "d": ("SYN-ACC-D002", "Patient/syn-patient-cased", date(1963, 5, 16), "followup.incidental", 3),
     }
 
     @app.post("/p/v1/demo/active-checkin")
-    async def demo_active_checkin(request: Request, response: Response):
+    async def demo_active_checkin(request: Request, response: Response, thread_id: str | None = Query(default=None)):
         if profile not in {"demo", "test"}:
             raise PatientError(404, "NOT_FOUND", "Not found")
         case_key = (request.query_params.get("case") or "a").strip().lower()
         if case_key not in DEMO_CASES:
-            case_key = "a"
-        demo_acc, demo_patient, demo_dob, demo_scenario, demo_cat, demo_party = DEMO_CASES[case_key]
+            raise PatientError(422, "INVALID_REQUEST", "Unknown demo case")
+        demo_acc, demo_patient, demo_dob, demo_scenario, demo_cat = DEMO_CASES[case_key]
         if local is not None:
-            token, dob = local.demo_active_enrollment(demo_dob)
-            verified = local.redeem(token, dob)
+            token = local.demo_active_enrollment(demo_patient, demo_acc, demo_dob, demo_cat, thread_id)
+            verified = local.redeem(token, demo_dob)
             session = verified["token"]
         else:
             clinical = await relay.request("POST", "/v1/dev/login", payload={
@@ -369,15 +397,33 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
             clinical_session = clinical["token"]
             listed = await relay.request("GET", f"/v1/threads?accession={demo_acc}", session=clinical_session)
             candidates = [
-                thread for thread in listed.get("threads", [])
+                thread for thread in listed["threads"]
                 if thread.get("state") != "CLOSED" and thread.get("patient_ref") == demo_patient
+                and thread.get("accession") == demo_acc
             ]
             candidates.sort(
-                key=lambda t: (t.get("updated_at") or t.get("created_at") or "", t.get("created_at") or ""),
+                key=lambda t: (t["thread_id"] == thread_id, t.get("updated_at") or t.get("created_at") or "",
+                               t.get("created_at") or ""),
                 reverse=True,
             )
-            thread = candidates[0] if candidates else None
-            if thread is None:
+
+            async def enroll(tid, party):
+                return await relay.request("POST", "/v1/enrollments", session=clinical_session, payload={
+                    "thread_id": tid, "party_id": party, "dob": demo_dob.isoformat(),
+                })
+
+            for thread in candidates:
+                patient = next((p for p in thread["participants"]
+                                if p["role"] == "patient" and p["actor_type"] == "human"), None)
+                if patient is None:
+                    continue
+                try:
+                    enrolled = await enroll(thread["thread_id"], patient["participant_id"])
+                except InactiveThreadConsent:
+                    continue
+                break
+            else:
+                demo_party = f"pat-{case_key}-{uuid4().hex[:8]}"
                 thread = await relay.request("POST", "/v1/threads", session=clinical_session, payload={
                     "scenario_id": demo_scenario,
                     "accession": demo_acc,
@@ -393,19 +439,7 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
                         {"participant_id": demo_party, "actor_type": "human", "role": "patient"},
                     ],
                 })
-            party_id = next(
-                (
-                    p["participant_id"]
-                    for p in thread.get("participants", [])
-                    if p.get("role") in PATIENT_ROLES and p.get("actor_type") == "human"
-                ),
-                demo_party,
-            )
-            enrolled = await relay.request("POST", "/v1/enrollments", session=clinical_session, payload={
-                "thread_id": thread["thread_id"],
-                "party_id": party_id,
-                "dob": demo_dob.isoformat(),
-            })
+                enrolled = await enroll(thread["thread_id"], demo_party)
             token = enrolled["token"]
             verified = await relay.redeem(token, demo_dob)
             session = verified["token"]
@@ -505,10 +539,7 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
         red_option = any(submission.body.get("red_flag") for submission in submissions)
         negative = body.item_id == gateway.CONFIRM and selected == ["no"]
         if red_option or matches:
-            with lock:
-                opened_threads.add(thread_id)
-            if local is None:
-                await relay.open_breaker(thread_id)
+            await latch_breaker(token, session, thread_id)
         receipts = []
         for submission in submissions:
             receipt = local.post(token, session, submission) if local is not None else await relay.post(
@@ -516,16 +547,7 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
             )
             receipts.append(_sanitize_receipt(receipt))
 
-        if local is not None:
-            messages = local.context(token, session)["messages"]
-        else:
-            try:
-                messages = await relay.messages(thread_id, session)
-            except PatientError as exc:
-                if exc.status != 503:
-                    raise
-                LOGGER.warning("Patient message history unavailable after receipt")
-                messages = []
+        messages = await patient_messages(token, session, thread_id, after_receipt=True)
         emergency, alerted, confirm, screened, symptoms, reports = _history(_visible(messages, approved_status_notes))
         for submission in submissions:
             if submission.kind == "symptom_report" or submission.body.get("red_flag"):
@@ -556,20 +578,12 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
         # Mandatory 34-term red-flag screen runs BEFORE any model or companion logic.
         matches = gateway.screen_free_text(body.text, library)
         session = _credential(request)
-        context = await get_context(token, session, include_messages=True)
+        context = await get_context(token, session, include_messages=not matches)
         thread_id = context["thread_id"]
-        emergency, alerted, confirm, screened, symptoms, reports = _history(context["messages"])
-        with lock:
-            locally_open = thread_id in opened_threads
-        breaker_open = locally_open or bool(context.get("circuit_breaker_open")) or emergency or screened
-        offline = is_chaos_offline(context)
 
         receipts = []
         if matches:
-            with lock:
-                opened_threads.add(thread_id)
-            if local is None:
-                await relay.open_breaker(thread_id)
+            await latch_breaker(token, session, thread_id)
             submissions = gateway.prepare_submissions(
                 library,
                 kind="symptom_report",
@@ -584,18 +598,34 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
                     thread_id, session, submission,
                 )
                 receipts.append(_sanitize_receipt(receipt))
-            alerted = True
-            confirm = True
+            messages = await patient_messages(token, session, thread_id, after_receipt=True)
+            context["messages"] = _visible(messages, approved_status_notes)
+
+        emergency, alerted, confirm, screened, symptoms, reports = _history(context["messages"])
+        if matches:
+            alerted = confirm = True
             reports.add(body.text)
+        with lock:
+            locally_open = thread_id in opened_threads
 
         result = await companion.respond(
             body.text,
             library=library,
-            circuit_breaker_open=breaker_open or bool(matches),
-            offline=offline,
+            circuit_breaker_open=locally_open or context["circuit_breaker_open"] or emergency or screened,
+            offline=is_chaos_offline(context),
             demo_mode=os.getenv("DEMO_MODE", "live"),
             model_caller=companion_model_caller,
         )
+        if not result.circuit_breaker_open:
+            # A different request or worker may have latched the thread during generation.
+            messages = await patient_messages(token, session, thread_id)
+            emergency, alerted, confirm, screened, symptoms, reports = _history(_visible(messages, approved_status_notes))
+            context = await get_context(token, session, include_messages=False)
+            safety = state(context, emergency=emergency, matches=screened)
+            if safety["circuit_breaker_open"]:
+                banner = safety["companion_banner"]
+                result = replace(result, reply=banner, companion_banner=banner, circuit_breaker_open=True,
+                                 chaos_offline=is_chaos_offline(context), guarded=True)
         return {
             **link_fields(),
             "ok": True,

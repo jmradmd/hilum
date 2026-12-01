@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import date
 from hashlib import sha256
 from uuid import uuid4
@@ -181,7 +182,7 @@ def test_production_relay_adapter_uses_verified_session_and_screened_actions(mon
         "participant_id": "pat-a", "enrollment_id": enrollment_id, "thread_id": thread_id,
     })
     actions = []
-    database = {"opened": False, "offline": True, "writes": 0}
+    database = {"opened": False, "offline": True, "writes": 0, "history_available": True}
 
     class SafetyConnection:
         async def __aenter__(self):
@@ -220,6 +221,9 @@ def test_production_relay_adapter_uses_verified_session_and_screened_actions(mon
                                             "accession": "SYN-ACC-A001"})
         if path == f"/v1/threads/{thread_id}/messages":
             assert request.url.params["view"] == "patient"
+            if not database["history_available"]:
+                assert database["opened"] and actions[-1]["body"]["possible_red_flag"]
+                return httpx.Response(503)
             return httpx.Response(200, json={"messages": []})
         assert path == "/v1/human/actions"
         action = json.loads(request.content)
@@ -244,12 +248,20 @@ def test_production_relay_adapter_uses_verified_session_and_screened_actions(mon
             {"item_id": CHECK, "selected_option_ids": ["fainting", "racing_heart"], "idempotency_key": "patient-submit-2"},
         ):
             assert client.post(LINK + "/answer", json=submission).status_code == 202
-    assert database["writes"] == 2
+        assert database["writes"] == 2
+        database.update(opened=False, history_available=False)
+        red = client.post(LINK + "/companion", json={"text": "I am having new chest pain"})
+        assert red.status_code == 200 and red.json()["llm_calls"] == 0
+        assert red.json()["circuit_breaker_open"] and red.json()["care_team_alerted"]
+        assert red.json()["confirm_item"] == LIBRARY["items"][CONFIRM]
+        assert database["writes"] == 3
 
-    assert [action["type"] for action in actions] == ["question", "symptom_report", "symptom_report", "answer", "answer"]
+    assert [action["type"] for action in actions] == [
+        "question", "symptom_report", "symptom_report", "answer", "answer", "symptom_report",
+    ]
     assert actions[1]["body"] == {"text": "I am not gasping", "possible_red_flag": True, "matched_terms": ["gasping"]}
     assert actions[2]["body"] == {"text": "My toe is sore", "possible_red_flag": False}
-    assert [action["idempotency_key"] for action in actions[-2:]] == [
+    assert [action["idempotency_key"] for action in actions[3:5]] == [
         "patient-submit-2:fainting", "patient-submit-2:racing_heart",
     ]
     assert all(action["thread_id"] == thread_id and action["action"] == "post" and
@@ -311,9 +323,51 @@ def test_demo_active_checkin_empty_local_store_creates_demo_active_enrollment():
         assert follow.json()["ok"] is True
 
 
-def test_demo_active_checkin_live_relay_reuses_newest_open_thread_and_cold_starts():
+def test_standalone_demo_checkins_bind_patient_accession_and_dob():
+    wrong_dob = LocalEnrollment(date(1958, 3, 14), patient_ref="Patient/syn-patient-casec", accession="SYN-ACC-C001")
+    prior = LocalEnrollment(date(1963, 5, 16), patient_ref="Patient/syn-patient-cased", accession="SYN-ACC-D001")
+    records = {TOKEN: enrollment(), "wrong-dob": wrong_dob, "prior": prior}
+    with TestClient(create_app(local_enrollments=records)) as client:
+        threads = set()
+        for case, age, dob in (("a", "68F", "1958-03-14"), ("b", "61M", "1965-03-24"),
+                               ("c", "54F", "1972-11-02"), ("d", "63M", "1963-05-16")):
+            path = f"/p/v1/demo/active-checkin?case={case}"
+            response = client.post(path)
+            assert response.status_code == 200
+            data = response.json()
+            assert data["thread_id"] not in threads | {wrong_dob.thread_id, prior.thread_id}
+            threads.add(data["thread_id"])
+            assert data["ems_summary_card"]["age_sex"] == age
+            assert client.post(f"/p/v1/link/{data['token']}/verify-dob", json={"dob": dob}).status_code == 200
+            assert client.post(path).json()["thread_id"] == data["thread_id"]
+
+
+@pytest.mark.parametrize(("status", "code", "reason"), [
+    (401, "UNAUTHENTICATED", "Invalid session"), (403, "NOT_PERMITTED", "Thread access denied"),
+])
+def test_demo_checkin_does_not_retry_other_authorization_failures(status, code, reason):
+    def relay(request):
+        if request.url.path == "/v1/dev/login":
+            return httpx.Response(200, json={"token": "demo-session"})
+        if request.url.path == "/v1/threads":
+            assert request.method == "GET"
+            return httpx.Response(200, json={"threads": [{
+                "thread_id": str(uuid4()), "accession": "SYN-ACC-D002", "patient_ref": "Patient/syn-patient-cased",
+                "state": "OPENED", "participants": [{"role": "patient", "actor_type": "human", "participant_id": "pat-d"}],
+            }]})
+        assert request.url.path == "/v1/enrollments"
+        return httpx.Response(status, json={"error": {"code": code, "message": reason}})
+
+    with TestClient(create_app(relay_transport=httpx.MockTransport(relay))) as client:
+        response = client.post("/p/v1/demo/active-checkin?case=d")
+        assert response.status_code == 401 and "set-cookie" not in response.headers
+
+
+@pytest.mark.parametrize(("collision", "pin_existing"), [(False, False), (True, False), (True, True)])
+def test_demo_active_checkin_live_relay_reuses_newest_open_thread_and_cold_starts(collision, pin_existing):
     key = Ed25519PrivateKey.generate()
     existing_thread_id = str(uuid4())
+    other_thread_id = str(uuid4())
     closed_thread_id = str(uuid4())
     created_thread_id = str(uuid4())
     enrollment_id = str(uuid4())
@@ -328,6 +382,13 @@ def test_demo_active_checkin_live_relay_reuses_newest_open_thread_and_cold_start
 
     # Scenario 1: Existing open Case A thread is selected over CLOSED and older threads.
     calls = []
+    attempted = []
+    other_thread = {
+        "thread_id": other_thread_id, "state": "OPENED", "patient_ref": "Patient/syn-patient-casea",
+        "accession": "SYN-ACC-A001", "updated_at": "2026-11-30T14:30:00Z" if collision else "2026-11-29T11:00:00Z",
+        "participants": [{"participant_id": "pat-casea", "actor_type": "human", "role": "patient"}],
+    }
+    inactive = {"error": {"code": "NOT_PERMITTED", "message": "Patient consent is inactive for this thread"}}
 
     def relay_existing(request):
         calls.append((request.method, request.url.path))
@@ -340,6 +401,7 @@ def test_demo_active_checkin_live_relay_reuses_newest_open_thread_and_cold_start
             assert request.url.params["accession"] == "SYN-ACC-A001"
             assert request.headers["authorization"] == f"Bearer {clinical_jwt}"
             return httpx.Response(200, json={"threads": [
+                other_thread,
                 {
                     "thread_id": closed_thread_id, "state": "CLOSED", "patient_ref": "Patient/syn-patient-casea",
                     "accession": "SYN-ACC-A001", "updated_at": "2026-11-30T15:00:00Z", "participants": [],
@@ -352,6 +414,10 @@ def test_demo_active_checkin_live_relay_reuses_newest_open_thread_and_cold_start
             ]})
         if request.url.path == "/v1/enrollments":
             body = json.loads(request.content)
+            attempted.append(body["thread_id"])
+            if body["thread_id"] == other_thread_id:
+                assert collision and body["party_id"] == "pat-casea"
+                return httpx.Response(403, json=inactive)
             assert body == {"thread_id": existing_thread_id, "party_id": "pat-casea", "dob": "1958-03-14"}
             return httpx.Response(201, json={"enrollment_id": enrollment_id, "thread_id": existing_thread_id,
                                              "party_id": "pat-casea", "token": enrolled_token})
@@ -369,7 +435,7 @@ def test_demo_active_checkin_live_relay_reuses_newest_open_thread_and_cold_start
         raise AssertionError(f"Unexpected relay request: {request.method} {request.url}")
 
     with TestClient(create_app(relay_transport=httpx.MockTransport(relay_existing))) as client:
-        res = client.post("/p/v1/demo/active-checkin")
+        res = client.post("/p/v1/demo/active-checkin", params={"thread_id": existing_thread_id} if pin_existing else {})
         assert res.status_code == 200
         data = res.json()
         assert data["ok"] is True and data["token"] == enrolled_token and data["thread_id"] == existing_thread_id
@@ -379,26 +445,36 @@ def test_demo_active_checkin_live_relay_reuses_newest_open_thread_and_cold_start
                           json={"item_id": CHECK, "selected_option_id": "chest_pain"})
         assert ans.status_code == 202
     assert ("POST", "/v1/threads") not in calls
+    expected_retries = [other_thread_id] if collision and not pin_existing else []
+    assert attempted == [*expected_retries, existing_thread_id]
 
-    # Scenario 2: Cold start creates a Case A thread with pat-maribel when no open thread exists.
+    # No eligible thread: create an isolated patient instead of reusing the conflicting consent.
     created_payloads = []
+    cold_attempts = []
 
     def relay_cold_start(request):
         if request.url.path == "/v1/dev/login":
             return httpx.Response(200, json={"token": clinical_jwt, "token_type": "Bearer"})
         if request.url.path == "/v1/threads" and request.method == "GET":
-            return httpx.Response(200, json={"threads": []})
+            return httpx.Response(200, json={"threads": [other_thread] if collision else []})
         if request.url.path == "/v1/threads" and request.method == "POST":
             body = json.loads(request.content)
             created_payloads.append(body)
             return httpx.Response(201, json={**body, "thread_id": created_thread_id, "state": "CREATED"})
         if request.url.path == "/v1/enrollments":
             body = json.loads(request.content)
-            assert body == {"thread_id": created_thread_id, "party_id": "pat-maribel", "dob": "1958-03-14"}
+            cold_attempts.append(body["thread_id"])
+            if body["thread_id"] == other_thread_id:
+                assert body["party_id"] == "pat-casea"
+                return httpx.Response(403, json=inactive)
+            party, = [p["participant_id"] for p in created_payloads[0]["participants"] if p["role"] == "patient"]
+            assert re.fullmatch(r"pat-a-[0-9a-f]{8}", party)
+            assert body == {"thread_id": created_thread_id, "party_id": party, "dob": "1958-03-14"}
             return httpx.Response(201, json={"enrollment_id": enrollment_id, "thread_id": created_thread_id,
-                                             "party_id": "pat-maribel", "token": "cold-tok"})
+                                             "party_id": party, "token": "cold-tok"})
         if request.url.path == "/v1/enrollments/session":
-            return httpx.Response(200, json={"token": make_patient_jwt(created_thread_id, "pat-maribel"),
+            party, = [p["participant_id"] for p in created_payloads[0]["participants"] if p["role"] == "patient"]
+            return httpx.Response(200, json={"token": make_patient_jwt(created_thread_id, party),
                                              "thread_id": created_thread_id})
         if request.url.path == f"/v1/threads/{created_thread_id}":
             return httpx.Response(200, json={"thread_id": created_thread_id,
@@ -415,5 +491,4 @@ def test_demo_active_checkin_live_relay_reuses_newest_open_thread_and_cold_start
     assert len(created_payloads) == 1
     assert created_payloads[0]["scenario_id"] == "hero.dvt-pe"
     assert created_payloads[0]["category"] == 2
-    assert any(p["participant_id"] == "pat-maribel" and p["role"] == "patient"
-               for p in created_payloads[0]["participants"])
+    assert cold_attempts == ([other_thread_id] if collision else []) + [created_thread_id]
