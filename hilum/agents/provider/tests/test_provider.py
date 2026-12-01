@@ -541,3 +541,41 @@ async def test_a2a_chart_qa_records_latency_delimits_facts_and_replays_or_falls_
     assert miss_res.status_code == 200, miss_res.text
     assert miss_res.json()["grounding_gate"] == "UNLOCKED"
     assert "68F" in miss_res.json()["answer"]
+
+
+async def test_peer_delegation_in_replay_with_recorded_turn1_cassette(world):
+    from hilum.llm import LLMResponse, ReplayMissError
+
+    class RecordedTurn1Router:
+        mode = "replay"
+
+        async def complete(self, req):
+            if len(req.messages) == 2:
+                return LLMResponse(
+                    "",
+                    [ToolCall("call-peer-1", "ask_radiologist_agent", {})],
+                    "openai",
+                    "gpt-6.2-sol",
+                    22,
+                    {},
+                    from_replay=True,
+                )
+            raise ReplayMissError("turn 2 embeds dynamic peer envelope UUIDs/nonces")
+
+    world.service.router = RecordedTurn1Router()
+    world.image_citation = {"sop_instance_uid": "2.25.2222", "frame": 2}
+    res = await ask(world, COPY["judge_presets"]["Imaging"])
+    assert res.status_code == 200, res.text
+    assert res.json()["hops"] == 1 and res.json()["cited_refs"] == ["2.25.2222"]
+    await world.audit()
+
+    class UncassettedRouter:
+        mode = "replay"
+
+        async def complete(self, req):
+            raise ReplayMissError("no cassette for custom question")
+
+    world.service.router = UncassettedRouter()
+    miss = await ask(world, "Uncassetted custom question without peer turn")
+    assert miss.status_code == 503
+

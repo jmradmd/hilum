@@ -401,14 +401,19 @@ class Ask:
                 try:
                     draft = await runner.run_turn(ctx)
                 except ReplayMissError:
-                    if not preset:
-                        raise
-                    manifest = json.loads(service.router.replay_store.manifest.read_bytes())
-                    if not any(c.get("path") == f"cassettes/{ctx.cassette_name}.json" and c.get("status") == "pending"
-                               and c.get("sha256") is None for c in manifest["cassettes"]):
-                        raise
-                    # Pending preset exchanges use verified chart reads or the actual signed peer exchange.
-                    draft = None
+                    if self.peer_result is not None:
+                        # Turn 1 matched the replay cassette and obtained a verified signed peer answer;
+                        # Turn 2 embeds dynamic envelope UUIDs/nonces and self.imaging() uses self.peer_result directly.
+                        draft = None
+                    else:
+                        if not preset:
+                            raise
+                        manifest = json.loads(service.router.replay_store.manifest.read_bytes())
+                        if not any(c.get("path") == f"cassettes/{ctx.cassette_name}.json" and c.get("status") == "pending"
+                                   and c.get("sha256") is None for c in manifest["cassettes"]):
+                            raise
+                        # Pending preset exchanges use verified chart reads or the actual signed peer exchange.
+                        draft = None
                 except (EgressDeniedError, LLMProviderError):
                     if self.kind == "imaging" or self.peer_result is not None:
                         return await self.imaging()
