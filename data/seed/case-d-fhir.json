@@ -222,6 +222,39 @@
       }
     },
     {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/PractitionerRole/syn-pr-role-d-onc",
+      "resource": {
+        "resourceType": "PractitionerRole",
+        "id": "syn-pr-role-d-onc",
+        "active": true,
+        "practitioner": {
+          "reference": "Practitioner/syn-prac-rostova"
+        },
+        "code": [
+          {
+            "text": "Ordering provider",
+            "coding": [
+              {
+                "system": "urn:openpacs:synthetic:role",
+                "code": "ordering_provider"
+              }
+            ]
+          }
+        ],
+        "telecom": [
+          {
+            "system": "phone",
+            "value": "555-0198",
+            "use": "work"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "PractitionerRole/syn-pr-role-d-onc"
+      }
+    },
+    {
       "fullUrl": "https://openpacs.org/fhir/synthetic/Patient/syn-patient-cased",
       "resource": {
         "resourceType": "Patient",
@@ -2378,7 +2411,7 @@
               }
             ],
             "member": {
-              "reference": "PractitionerRole/syn-pracrole-rostova"
+              "reference": "PractitionerRole/syn-pr-role-d-onc"
             }
           },
           {

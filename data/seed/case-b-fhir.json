@@ -47,6 +47,22 @@
       }
     },
     {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Location/syn-loc-b-ed-ct-bay-2",
+      "resource": {
+        "resourceType": "Location",
+        "id": "syn-loc-b-ed-ct-bay-2",
+        "status": "active",
+        "name": "ED CT Bay 2",
+        "partOf": {
+          "reference": "Location/syn-loc-er-lakeside"
+        }
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Location/syn-loc-b-ed-ct-bay-2"
+      }
+    },
+    {
       "fullUrl": "https://openpacs.org/fhir/synthetic/Practitioner/syn-prac-rostova",
       "resource": {
         "resourceType": "Practitioner",
@@ -324,8 +340,10 @@
         "location": [
           {
             "location": {
-              "reference": "Location/syn-loc-er-lakeside"
-            }
+              "reference": "Location/syn-loc-b-ed-ct-bay-2",
+              "display": "ED CT Bay 2"
+            },
+            "status": "active"
           }
         ],
         "period": {
@@ -1699,6 +1717,41 @@
       "request": {
         "method": "PUT",
         "url": "Observation/syn-obs-b-vitals-spo2"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-b-patient-location",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-b-patient-location",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-caseb"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-b-ed"
+        },
+        "effectiveDateTime": "2026-11-17T08:12:00-06:00",
+        "code": {
+          "text": "Current imaging department patient location",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "75325-1",
+              "display": "Patient location tracking"
+            }
+          ]
+        },
+        "valueString": "Patient currently in ED CT Bay 2, IV access in place, technologist supervision active",
+        "note": [
+          {
+            "text": "Patient remains physically in ED CT Bay 2 awaiting radiology clearance before transport back to ED bay."
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-b-patient-location"
       }
     },
     {

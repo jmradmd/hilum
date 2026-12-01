@@ -222,6 +222,33 @@
       }
     },
     {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/PractitionerRole/syn-pr-role-c-pcp",
+      "resource": {
+        "resourceType": "PractitionerRole",
+        "id": "syn-pr-role-c-pcp",
+        "active": true,
+        "practitioner": {
+          "reference": "Practitioner/syn-prac-rostova"
+        },
+        "code": [
+          {
+            "text": "Primary Care / Ordering Clinician"
+          }
+        ],
+        "telecom": [
+          {
+            "system": "phone",
+            "value": "555-0142",
+            "use": "work"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "PractitionerRole/syn-pr-role-c-pcp"
+      }
+    },
+    {
       "fullUrl": "https://openpacs.org/fhir/synthetic/Patient/syn-patient-casec",
       "resource": {
         "resourceType": "Patient",
@@ -519,6 +546,52 @@
       }
     },
     {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Condition/syn-cond-c-claustrophobia",
+      "resource": {
+        "resourceType": "Condition",
+        "id": "syn-cond-c-claustrophobia",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "clinicalStatus": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-clinical",
+              "code": "active"
+            }
+          ]
+        },
+        "verificationStatus": {
+          "coding": [
+            {
+              "system": "http://terminology.hl7.org/CodeSystem/condition-ver-status",
+              "code": "confirmed"
+            }
+          ]
+        },
+        "code": {
+          "text": "Mild claustrophobia",
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "19887002",
+              "display": "Claustrophobia"
+            }
+          ]
+        },
+        "recordedDate": "2024-08-01",
+        "note": [
+          {
+            "text": "Mild claustrophobia; tolerates MRI with open-bore magnet or mild oral anxiolytic preparation."
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Condition/syn-cond-c-claustrophobia"
+      }
+    },
+    {
       "fullUrl": "https://openpacs.org/fhir/synthetic/Procedure/syn-proc-c-appy",
       "resource": {
         "resourceType": "Procedure",
@@ -550,6 +623,37 @@
       "request": {
         "method": "PUT",
         "url": "Procedure/syn-proc-c-appy"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Procedure/syn-proc-c-prior-mri",
+      "resource": {
+        "resourceType": "Procedure",
+        "id": "syn-proc-c-prior-mri",
+        "status": "completed",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "code": {
+          "text": "MRI abdomen",
+          "coding": [
+            {
+              "system": "http://snomed.info/sct",
+              "code": "241615005",
+              "display": "Magnetic resonance imaging of abdomen"
+            }
+          ]
+        },
+        "performedDateTime": "2024-08-14T14:00:00-05:00",
+        "note": [
+          {
+            "text": "Abdominal MRI completed and tolerated in full using mild oral anxiolytic pre-procedure preparation."
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Procedure/syn-proc-c-prior-mri"
       }
     },
     {
@@ -2043,6 +2147,66 @@
       }
     },
     {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-family-hx",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-family-hx",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:30:00-06:00",
+        "code": {
+          "text": "Family history of endocrine and pancreatic neoplasia",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "54114-4",
+              "display": "Family history summary"
+            }
+          ]
+        },
+        "valueString": "Maternal history of endocrine adrenal adenoma and pancreatic cystic neoplasm documented"
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-family-hx"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/Observation/syn-obs-c-genetics",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "syn-obs-c-genetics",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-casec"
+        },
+        "encounter": {
+          "reference": "Encounter/syn-enc-c-outpt"
+        },
+        "effectiveDateTime": "2026-11-17T07:30:00-06:00",
+        "code": {
+          "text": "Hereditary endocrine genetic panel status",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "55233-1",
+              "display": "Genetic analysis master panel"
+            }
+          ]
+        },
+        "valueString": "Germline hereditary endocrine/pancreatic genetic panel testing: not previously performed"
+      },
+      "request": {
+        "method": "PUT",
+        "url": "Observation/syn-obs-c-genetics"
+      }
+    },
+    {
       "fullUrl": "https://openpacs.org/fhir/synthetic/AllergyIntolerance/syn-allergy-c-penicillin",
       "resource": {
         "resourceType": "AllergyIntolerance",
@@ -2354,7 +2518,7 @@
               }
             ],
             "member": {
-              "reference": "PractitionerRole/syn-pracrole-rostova"
+              "reference": "PractitionerRole/syn-pr-role-c-pcp"
             }
           },
           {

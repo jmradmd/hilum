@@ -205,6 +205,42 @@
       }
     },
     {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/RelatedPerson/syn-rel-a-spouse",
+      "resource": {
+        "resourceType": "RelatedPerson",
+        "id": "syn-rel-a-spouse",
+        "active": true,
+        "patient": {
+          "reference": "Patient/syn-patient-casea"
+        },
+        "relationship": [
+          {
+            "text": "Spouse (consented emergency proxy)"
+          }
+        ],
+        "name": [
+          {
+            "text": "Carlos Rivera",
+            "family": "Rivera",
+            "given": [
+              "Carlos"
+            ]
+          }
+        ],
+        "telecom": [
+          {
+            "system": "phone",
+            "value": "555-0119",
+            "use": "mobile"
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "RelatedPerson/syn-rel-a-spouse"
+      }
+    },
+    {
       "fullUrl": "https://openpacs.org/fhir/synthetic/Encounter/syn-enc-tka",
       "resource": {
         "resourceType": "Encounter",
@@ -254,12 +290,24 @@
           "reference": "Organization/syn-org-lakeside"
         },
         "period": {
-          "start": "2026-11-17",
-          "end": "2026-11-17"
+          "start": "2026-11-17T09:15:00-06:00",
+          "end": "2026-11-17T09:50:00-06:00"
         },
         "class": {
           "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode",
-          "code": "AMB"
+          "code": "AMB",
+          "display": "ambulatory"
+        },
+        "hospitalization": {
+          "dischargeDisposition": {
+            "text": "Home",
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/discharge-disposition",
+                "code": "home"
+              }
+            ]
+          }
         }
       },
       "request": {

@@ -1,0 +1,69 @@
+{
+  "resourceType": "Bundle",
+  "type": "transaction",
+  "entry": [
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/DiagnosticReport/syn-dr-d-outside-onc",
+      "resource": {
+        "resourceType": "DiagnosticReport",
+        "id": "syn-dr-d-outside-onc",
+        "status": "final",
+        "subject": {
+          "reference": "Patient/syn-patient-cased"
+        },
+        "effectiveDateTime": "2026-08-22T11:00:00-05:00",
+        "issued": "2026-08-22T15:30:00-05:00",
+        "code": {
+          "text": "Outside Oncology Restaging CT/MRI Report (Regional Cancer Center)",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "18748-4",
+              "display": "Diagnostic imaging study"
+            }
+          ]
+        },
+        "conclusion": "Known stage IV neuroendocrine malignancy on systemic therapy with stable baseline hypervascular hepatic metastases in segment VIII (1.8 cm) and segment V (1.1 cm); ongoing longitudinal oncology surveillance."
+      },
+      "request": {
+        "method": "PUT",
+        "url": "DiagnosticReport/syn-dr-d-outside-onc"
+      }
+    },
+    {
+      "fullUrl": "https://openpacs.org/fhir/synthetic/DocumentReference/syn-doc-d-outside-onc",
+      "resource": {
+        "resourceType": "DocumentReference",
+        "id": "syn-doc-d-outside-onc",
+        "status": "current",
+        "subject": {
+          "reference": "Patient/syn-patient-cased"
+        },
+        "date": "2026-09-05T10:00:00-05:00",
+        "type": {
+          "text": "Outside Medical Oncology Clinic Note",
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "11488-4",
+              "display": "Consult note"
+            }
+          ]
+        },
+        "description": "Regional Oncology Center note confirming established metastatic hepatic involvement already discussed with patient and under active systemic management",
+        "content": [
+          {
+            "attachment": {
+              "contentType": "text/plain",
+              "title": "Outside Oncology Summary (2026-09-05)"
+            }
+          }
+        ]
+      },
+      "request": {
+        "method": "PUT",
+        "url": "DocumentReference/syn-doc-d-outside-onc"
+      }
+    }
+  ]
+}
