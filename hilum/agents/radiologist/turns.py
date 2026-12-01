@@ -24,9 +24,8 @@ from hilum.llm import (
     ReplayMissError,
     ToolCall,
     ToolSpec,
-    UnsignedTurnDraft,
 )
-from hilum.llm.evidence import citation_lists, validator, verify_resource
+from hilum.llm.evidence import citation_lists, sanitize_agent_prose, validator, verify_resource
 from hilum.sdk.py import generate_nonce, subject_hash, verify_envelope_or_raise
 
 from .sources import GUIDELINES, ROOT, finding_image, guideline, identifiers, laterality, patient_of, ref_of
@@ -44,7 +43,8 @@ STRINGS = clinical_strings()
 
 def record_text(resource):
     templates = STRINGS["record_match_templates"]
-    display = (resource.get("medicationCodeableConcept") or resource.get("code") or {}).get("text", "")
+    code = resource.get("medicationCodeableConcept") or resource.get("code") or {}
+    display = " ".join(c.get("text", "") for c in code) if isinstance(code, list) else code.get("text", "")
     kind = resource["resourceType"]
     if kind == "MedicationRequest" and display:
         fields = dict(display=display, status=resource["status"], date=resource.get("authoredOn", "unknown"))
@@ -77,6 +77,8 @@ def record_text(resource):
             reaction=", ".join(reactions),
             date=resource.get("recordedDate", "unknown"),
         )
+    if kind in {"DocumentReference", "DiagnosticReport"}:
+        return " ".join(filter(None, (display, resource.get("conclusion"), resource.get("description"))))
     return display
 
 
@@ -181,6 +183,20 @@ def tools_for(sources, study=None, summary=None, signed_image=None):
     return registry
 
 
+class ConversationRouter:
+    """Keep served-model metadata per conversation, including a negotiated tier downgrade."""
+
+    def __init__(self, router):
+        self.router = router
+        self.served = {}
+
+    async def complete(self, request):
+        reply = await self.router.complete(replace(request, temperature=0.4))
+        self.served.update(provider=reply.provider, model=reply.model, service_tier=reply.usage.get("service_tier"),
+                           from_replay=reply.from_replay)
+        return reply
+
+
 class ChartSelector:
     """The model selects a resource ID. Its prose never becomes a clinical assertion."""
 
@@ -195,6 +211,8 @@ class ChartSelector:
                 raise LLMProviderError("Expected a record selection")
             return reply
         except (EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError):
+            if getattr(self.router, "mode", None) != "replay":
+                raise
             return LLMResponse(self.best, [], "deterministic", "record-match", 0, {})
 
 
@@ -220,14 +238,12 @@ class ClipLookup:
         fallback_text = f"Series {row['number']} ({row['description']})"
         if row["source"] == "synthetic_seed":
             fallback_text += " from the synthetic study metadata"
-        if self.router is not None and getattr(self.router, "mode", None) in {"live", "local"}:
-            try:
-                reply = await self.router.complete(replace(request, tools=[], max_tokens=160))
-                if reply.text and not reply.tool_calls and self._grounded_prose(reply.text, row):
-                    return reply
-            except (EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError):
-                pass  # DETERMINISTIC_FALLBACK: live LLM unavailable, use verified study metadata summary
-        return LLMResponse(fallback_text, [], "deterministic", "metadata-lookup", 0, {})
+        if getattr(self.router, "mode", None) == "replay":
+            return LLMResponse(fallback_text, [], "deterministic", "metadata-lookup", 0, {}, from_replay=True)
+        reply = await self.router.complete(replace(request, tools=[], max_tokens=160, temperature=0.4))
+        if not reply.text.strip() or reply.tool_calls or not self._grounded_prose(reply.text, row):
+            raise ValueError("Unverified clip narrative")
+        return reply
 
     @staticmethod
     def _grounded_prose(text: str, row: dict) -> bool:
@@ -254,6 +270,8 @@ class Evidence:
     imaging_hash: str | None = None
     guideline_id: str | None = None
     guideline_hash: str | None = None
+    scenario_variant: str | None = None
+    series_snapshot: list | None = None
 
 
 class Turns:
@@ -289,9 +307,12 @@ class Turns:
             fresh = guideline(evidence.guideline_id)
             if compute_tool_result_sha256(fresh) != evidence.guideline_hash:
                 raise ValueError("Guideline changed after lookup")
-        observed = await self.sources.resource(ref)
+        observed = await self.sources.resource(ref, scenario_variant=evidence.scenario_variant, strict=True)
         if observed != evidence.resources.get(ref):
             raise ValueError("Cited resource changed or is outside this turn")
+        if evidence.series_snapshot is not None and observed == evidence.study:
+            if await self.sources.series(observed, strict=True) != evidence.series_snapshot:
+                raise ValueError("Series changed during navigation")
         return observed
 
     async def verify_image(self, ref):
@@ -362,30 +383,27 @@ class Turns:
         trigger = str(uuid4())
         acc = accession or (identifiers(study)[1] if study else None)
         study_refs = [ref_of(study)] if study else []
+        ctx = self.context(tid, trigger, "Phrase the clinician's question for the ordering provider. Preserve "
+                           "clinical intent exactly; ask one concise question, do not answer, add facts, use "
+                           "FHIR slash phrases or assert anticoagulation absence.", question, "radiologist.chart-question")
+        q_draft = await AgentRunner(ConversationRouter(self.router), ToolRegistry(), self.traces).run_turn(ctx)
+        if q_draft.fallback or not q_draft.body["text"].strip():
+            raise ValueError("Unable to compose provider question")
+        question = sanitize_agent_prose(q_draft.body["text"].strip())
         q_receipt = await self.traces.record(
             thread_id=tid,
             in_reply_to=trigger,
             role="radiologist",
             runtime="native",
-            model="a2a-chart-qa",
+            model=q_draft.model,
             tool_name="a2a_chart_question",
             result={"patient_ref": patient, "accession": acc, "question": question},
             cited_refs=study_refs,
         )
-        q_draft = UnsignedTurnDraft(
-            message_type="question",
-            body={"text": question, "client_request_id": trigger},
-            visibility={"scope": "clinical_only"},
-            cited_fhir_refs=list(study_refs),
-            cited_imaging_refs=[],
-            cited_guideline_refs=[],
-            peer_answer_envelope=None,
-            trace_hashes=[q_receipt.tool_result_sha256],
-            trigger_id=trigger,
-            model="a2a-chart-qa",
-            provider="hilum",
-            runtime="native",
-        )
+        q_draft.message_type = "question"
+        q_draft.body = {"text": question, "client_request_id": trigger}
+        q_draft.cited_fhir_refs = study_refs
+        q_draft.trace_hashes.append(q_receipt.tool_result_sha256)
         q_gate = await self.sign(q_draft, tid, 1, Evidence({ref_of(study): study} if study else {}))
         if not q_gate.unlocked or not q_gate.signed_envelope:
             raise ValueError("Unable to sign radiologist A2A chart question")
@@ -523,6 +541,8 @@ class Turns:
         offline = (
             offline or draft.fallback_reason == "LLM_CHAOS_OFFLINE" or await self.traces.is_chaos_offline()
         )
+        if draft.fallback and not offline and getattr(self.router, "mode", None) != "replay":
+            raise LLMProviderError("Chart selection unavailable")
         overview = offline and is_history_overview(question)
         if overview:
             # Prefer history and procedures to incidental lexical hits in lab or study descriptions.
@@ -536,7 +556,8 @@ class Turns:
             thread_id=tid,
             trigger_id=trigger,
             chaos_offline=offline,
-            badge=DETERMINISTIC_FALLBACK if offline or draft.fallback else None,
+            badge=DETERMINISTIC_FALLBACK if offline or draft.fallback else (
+                STRINGS["replay_badge"] if getattr(self.router, "mode", None) == "replay" else None),
             answer="No matching record found.",
             fhir_refs=[],
             cited_refs=[],

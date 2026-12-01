@@ -25,7 +25,9 @@ class LiveSummaryRouter:
 
     async def complete(self, req):
         content = req.messages[-1].content
-        if "68F" in content:
+        if req.cassette_name == "radiologist.chart-question":
+            text = "What is the patient's clinical history?"
+        elif "68F" in content:
             text = (
                 "68F POD5 right total knee arthroplasty complicated by POD2 surgical-site hematoma "
                 "(Hgb 12.4 to 9.1 g/dL), with prophylactic enoxaparin stopped on POD2. "
@@ -187,6 +189,7 @@ def _build_coupled_harness(tmp_path, monkeypatch, *, tamper_provider_sig=False, 
     rad_app = create_rad_app(
         profile="test",
         listen=False,
+        router=LiveSummaryRouter(),
         traces=rad_traces,
         keypair=rad_pair,
         fhir_base="http://ehr.test/fhir",

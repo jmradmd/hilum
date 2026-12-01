@@ -12,6 +12,7 @@ import httpx
 import yaml
 
 from hilum.llm.evidence import FHIR_REF, verify_resource
+from .wado_render import ordered_instances
 
 ROOT = Path(__file__).resolve().parents[3]
 GUIDELINES = ("acr-actionable-findings-2014", "acr-incidental-adrenal-2017", "fleischner-2017")
@@ -24,7 +25,16 @@ RECORD_TYPES = (
     "AllergyIntolerance",
     "Condition",
     "ServiceRequest",
+    "DiagnosticReport",
+    "DocumentReference",
+    "Encounter",
+    "RelatedPerson",
+    "CareTeam",
+    "PractitionerRole",
 )
+OUTSIDE_REFS = {"DiagnosticReport/syn-dr-d-outside-onc", "DocumentReference/syn-doc-d-outside-onc"}
+# Temporal dimensions of the four synthetic duplex clips; never used for live QIDO.
+SEED_DUPLEX_FRAMES = {1: 96, 2: 100, 3: 100, 4: 104}
 
 
 def guideline(identifier):
@@ -71,29 +81,44 @@ class Sources:
                 resource = entry["resource"]
                 self.seed[ref_of(resource)] = resource
 
-    async def _get(self, url, **kwargs):
+    async def _get(self, url, *, strict=False, **kwargs):
         try:
             response = await self.http.get(url, **kwargs)
         except httpx.TransportError:
-            if self.seed_allowed:
+            if self.seed_allowed and not strict:
                 return None
             raise
-        if response.status_code in (502, 503, 504) and self.seed_allowed:
+        if response.status_code in (502, 503, 504) and self.seed_allowed and not strict:
             return None
         response.raise_for_status()
-        return response.json()
+        data = response.json()
+        if strict and data is None:
+            raise ValueError("Evidence source returned null")
+        return data
 
-    async def resource(self, ref):
+    def variant_records(self, scenario_variant):
+        if scenario_variant != "3A" or not self.seed_allowed:
+            return {}
+        path = ROOT / "data/seed/variants/d-outside-report.fhir.json"
+        return {ref_of(r): r for e in json.loads(path.read_bytes())["entry"] if (r := e["resource"])}
+
+    async def resource(self, ref, *, scenario_variant=None, strict=False):
         if not FHIR_REF.fullmatch(ref):
             raise ValueError("Invalid resource reference")
-        result = await self._get(f"{self.fhir}/{ref}") if self.fhir else None
+        if self.seed_allowed and ref in OUTSIDE_REFS:
+            variant = self.variant_records(scenario_variant)
+            if ref not in variant:
+                raise ValueError("Outside report is not in the active chart")
+            verify_resource(ref, variant[ref])
+            return variant[ref]
+        result = await self._get(f"{self.fhir}/{ref}", strict=strict) if self.fhir else None
         if result is None:
             result = self.seed.get(ref) if self.seed_allowed else None
         verify_resource(ref, result)
         return result
 
-    async def search(self, kind, **params):
-        result = await self._get(f"{self.fhir}/{kind}", params=params) if self.fhir else None
+    async def search(self, kind, *, strict=False, **params):
+        result = await self._get(f"{self.fhir}/{kind}", params=params, strict=strict) if self.fhir else None
         if result is None:
             records = (
                 [r for r in self.seed.values() if r["resourceType"] == kind] if self.seed_allowed else []
@@ -150,7 +175,7 @@ class Sources:
                 if current in seen:
                     raise ValueError("Invalid FHIR pagination link")
                 seen.add(current)
-                result = await self._get(current)
+                result = await self._get(current, strict=strict)
         return [
             r
             for r in records
@@ -160,7 +185,7 @@ class Sources:
         ]
 
     async def study(
-        self, *, study_instance_uid=None, accession=None, patient_ref=None, series_instance_uid=None
+        self, *, study_instance_uid=None, accession=None, patient_ref=None, series_instance_uid=None, strict=False
     ):
         if not (study_instance_uid or accession or patient_ref or series_instance_uid):
             raise ValueError("Study context required")
@@ -169,7 +194,7 @@ class Sources:
             params["identifier"] = accession or f"urn:dicom:uid|urn:oid:{study_instance_uid}"
         if series_instance_uid:
             params["series"] = series_instance_uid
-        studies = await self.search("ImagingStudy", **params)
+        studies = await self.search("ImagingStudy", strict=strict, **params)
         matches = []
         for study in studies:
             uid, acc = identifiers(study)
@@ -187,13 +212,45 @@ class Sources:
             raise ValueError("A unique matching study is required")
         return matches[0]
 
-    async def chart(self, patient):
+    async def chart(self, patient, *, scenario_variant=None, strict=False):
         if not re.fullmatch(r"Patient/[A-Za-z0-9.-]{1,64}", patient):
             raise ValueError("Invalid patient reference")
-        rows = await asyncio.gather(*(self.search(kind, patient=patient, _count="200") for kind in RECORD_TYPES))
-        return [r for group in rows for r in group]
+        rows = await asyncio.gather(*(self.search(kind, patient=patient, _count="200", strict=strict) for kind in RECORD_TYPES
+                                      if kind != "PractitionerRole"))
+        records = {ref_of(r): r for group in rows for r in group if not self.seed_allowed or ref_of(r) not in OUTSIDE_REFS}
+        # PractitionerRole is not in the patient compartment. Follow only this
+        # patient's CareTeam references, never search the global role directory.
+        roles = sorted({ref for team in records.values() if team["resourceType"] == "CareTeam"
+                        for p in team.get("participant", [])
+                        if (ref := p.get("member", {}).get("reference", "")).startswith("PractitionerRole/")})
+        records.update(zip(roles, await asyncio.gather(*(self.resource(ref, strict=strict) for ref in roles)), strict=True))
+        records.update((ref, r) for ref, r in self.variant_records(scenario_variant).items()
+                       if patient_of(r) == patient)
+        return list(records.values())
 
-    async def qido(self, path, **params):
+    async def verified_chart(self, study, scenario_variant=None):
+        patient = patient_of(study)
+        records = {ref_of(r): r for r in await self.chart(patient, scenario_variant=scenario_variant, strict=True)}
+        if records.get(ref_of(study)) != study:
+            raise ValueError("Chart does not match the selected study")
+        for ref, observed in zip(records, await asyncio.gather(*(
+            self.resource(ref, scenario_variant=scenario_variant, strict=True) for ref in records
+        )), strict=True):
+            if observed != records[ref]:
+                raise ValueError("Chart changed after lookup")
+        return records
+
+
+    @staticmethod
+    def chart_fields(records):
+        # Do not place attachment data, narrative HTML, or full DICOM catalogs in prompts.
+        fields = ("description", "conclusion", "code", "medicationCodeableConcept", "valueQuantity",
+                  "valueString", "valueCodeableConcept", "note", "status", "effectiveDateTime",
+                  "performedDateTime", "performedPeriod", "started", "reaction", "telecom",
+                  "period", "reasonCode", "clinicalStatus", "type", "requester", "participant")
+        return {ref: {k: r[k] for k in fields if k in r} for ref, r in records.items()}
+
+    async def qido(self, path, *, strict=False, **params):
         password = os.getenv("ORTHANC_PASSWORD") or os.getenv("ORTHANC_ADMIN_PASSWORD")
         auth = (os.getenv("ORTHANC_USERNAME", "admin"), password) if password else None
         try:
@@ -202,18 +259,19 @@ class Sources:
                 headers={"Accept": "application/dicom+json"},
                 auth=auth,
                 params=params,
+                strict=strict,
             )
         except httpx.HTTPStatusError as exc:
-            if exc.response.status_code in (401, 403) and self.seed_allowed:
+            if exc.response.status_code in (401, 403) and self.seed_allowed and not strict:
                 return None
             raise
 
-    async def series(self, study):
+    async def series(self, study, *, strict=False):
         uid, _ = identifiers(study)
         if not uid or len(uid) > 64 or not UID.fullmatch(uid):
             raise ValueError("Invalid study UID")
         root = f"studies/{uid}/series"
-        rows = await self.qido(root, includefield="0008103E") if self.orthanc else None
+        rows = await self.qido(root, strict=strict, includefield="0008103E") if self.orthanc else None
         if rows is None:
             seed = self.seed.get(ref_of(study)) if self.seed_allowed else None
             if not seed or identifiers(seed) != identifiers(study) or patient_of(seed) != patient_of(study):
@@ -223,29 +281,35 @@ class Sources:
                     uid=s["uid"],
                     number=s["number"],
                     description=s["description"],
+                    modality=s["modality"]["code"],
                     instance_count=s["numberOfInstances"],
                     instances=[
-                        {"sop_instance_uid": f"2.25.{uuid5(NAMESPACE_OID, s['uid'] + '/1').int}", "frames": 1}
+                        {"sop_instance_uid": f"2.25.{uuid5(NAMESPACE_OID, s['uid'] + '/' + str(i)).int}",
+                         "frames": SEED_DUPLEX_FRAMES[s["number"]] if strict and seed["id"] == "syn-img-a001" else 1}
+                        for i in range(1, (s["numberOfInstances"] if strict else 1) + 1)
                     ],
                     source="synthetic_seed",
                 )
                 for s in seed["series"]
             ]
         result = []
+        study_modalities = {m["code"] for m in study.get("modality", []) if m.get("code")}
+        study_modality = next(iter(study_modalities)) if len(study_modalities) == 1 else None
         for row in rows:
             series_uid = tag(row, "0020000E")
             if not isinstance(series_uid, str) or len(series_uid) > 64 or not UID.fullmatch(series_uid):
                 raise ValueError("Invalid series UID")
             if tag(row, "0020000D", uid) != uid:
                 raise ValueError("Series belongs to another study")
-            instances = await self.qido(f"{root}/{series_uid}/instances", includefield="00280008")
+            modality = tag(row, "00080060", next((s["modality"]["code"] for s in study.get("series", [])
+                                                   if s["uid"] == series_uid and s.get("modality", {}).get("code")),
+                                                  study_modality))
+            instances = await self.qido(f"{root}/{series_uid}/instances", strict=strict,
+                                        includefield=["00280008", "00200032", "00200037", "00200013"])
             if instances is None:
                 raise ValueError("Incomplete live instance metadata")
             # QIDO response order is not necessarily acquisition order.
-            if all(tag(item, "00200013") is not None for item in instances):
-                instances = sorted(
-                    instances, key=lambda item: (int(tag(item, "00200013")), str(tag(item, "00080018")))
-                )
+            instances = ordered_instances(instances, modality)
             clips = []
             for item in instances:
                 sop = tag(item, "00080018")
@@ -263,6 +327,7 @@ class Sources:
                     uid=series_uid,
                     number=int(tag(row, "00200011")),
                     description=tag(row, "0008103E", ""),
+                    modality=modality,
                     instances=clips,
                     source="dicomweb",
                 )

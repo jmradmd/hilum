@@ -89,16 +89,20 @@ class Delivery:
             else:
                 yield
 
-    async def prepare(self, question, finding, sequence, authn, patient):
+    async def prepare(self, question, finding, sequence, authn, patient, *, compose=None, **context):
         tid = question["thread_id"]
+        async def make(turns):
+            args = (question, finding, sequence, authn, patient)
+            return await compose(turns, *args, **context) if compose else await turns.clinical_answer(*args)
+
         if self.store:
             async with self.store.signing_transaction(tid, question["message_id"], "radiologist") as tx:
                 bound = self.turns.with_traces(tx)
-                answer = await bound.clinical_answer(question, finding, sequence, authn, patient)
+                answer = await make(bound)
                 if answer:
                     await tx.enqueue(answer)
         else:
-            answer = await self.turns.clinical_answer(question, finding, sequence, authn, patient)
+            answer = await make(self.turns)
             if answer:
                 self.memory[tid] = answer
         return answer
