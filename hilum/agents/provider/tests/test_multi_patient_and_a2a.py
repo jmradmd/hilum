@@ -268,7 +268,7 @@ async def test_multi_patient_claims_work(world):
                 return LLMResponse("", [ToolCall("c1", "read_chart", {})], "openai", "gpt-6.2-astra", 25, {})
             tool_text = req.messages[-1].content
             return LLMResponse(
-                "Summary from chart — " + tool_text[:140],
+                "Summary from chart \u2014 " + tool_text[:140],
                 [],
                 "openai",
                 "gpt-6.2-astra",
@@ -297,7 +297,7 @@ async def test_multi_patient_claims_work(world):
         assert ask_res.status_code == 200, ask_res.text
         body = ask_res.json()
         assert expected_ref in body["cited_refs"]
-        assert "—" not in body["answer"]
+        assert "\u2014" not in body["answer"]
 
     # Medication stop/hold question on Case B without Case A's hardcoded a-hgb-pre requirement:
     world.thread.update(patient_ref="Patient/syn-patient-caseb", accession="SYN-ACC-B001")
@@ -320,7 +320,7 @@ async def test_a2a_chart_qa_verifies_radiologist_jws_and_signs_provider_summary_
             if "68F" in prompt:
                 text = (
                     "68F POD5 right total knee arthroplasty complicated by POD2 surgical-site hematoma "
-                    "(Hgb 12.4 to 9.1 g/dL) — prophylactic enoxaparin stopped on POD2. "
+                    "(Hgb 12.4 to 9.1 g/dL) \u2014 prophylactic enoxaparin stopped on POD2. "
                     "Confirmed moderate iodinated contrast allergy (diffuse urticaria); D-dimer 2,840 ng/mL FEU and eGFR 54 mL/min/1.73m2."
                 )
             elif "61M" in prompt:
@@ -366,7 +366,7 @@ async def test_a2a_chart_qa_verifies_radiologist_jws_and_signs_provider_summary_
         assert data["provider_kid"] == world.service.gate.kid
         assert data["provider_kid"] != world.rad.kid
         assert age_sex in data["answer"]
-        assert "—" not in data["answer"]
+        assert "\u2014" not in data["answer"]
         assert "{" not in data["answer"]
         assert patient_ref in data["cited_refs"]
         assert data["fhir_refs"] == data["cited_refs"]
