@@ -247,7 +247,8 @@ export function resolveViewerIntent(text: string, ctx: ViewerContext): Resolutio
 export function shortcutChips(ctx: ViewerContext): string[] {
   const modality = ctx.modality.toUpperCase();
   let chips: string[];
-  if (modality === 'US') chips = ['Open R GSV images', 'Show R popliteal vein', 'Layout 1x2', 'Liver window'];
+  if (modality === 'US')
+    chips = ['Open R GSV images', 'Show R popliteal vein', 'Layout 1x2', "What's the clinical history?"];
   else if (modality === 'MR')
     chips = ['Liver MRI + prior linked', 'Show arterial phase', 'Layout 2x2', 'Reset window'];
   else if (modality === 'CT' && /\b(?:abdomen|abdominal|abd|pelvis)\b/i.test(ctx.studyDescription))

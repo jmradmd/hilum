@@ -34,7 +34,6 @@ export const cases: Record<string, CaseConfig> = {
     category: 1,
     summary: 'Bilateral central pulmonary embolism with right ventricular strain',
     letter: 'b',
-    dob: '1965-03-24',
   },
   'SYN-ACC-C001': {
     patient: 'SYN-MRN-000003',
@@ -103,6 +102,9 @@ export function Finding({
       const members = [
         ['radiologist', 'human', window.config?.openpacs?.participantId ?? demoRadiologist],
         ['ordering_provider', 'human', 'demo-provider'],
+        ['covering_provider', 'human', 'demo-covering-do'],
+        ['covering_provider', 'human', 'demo-covering-pa'],
+        ['covering_provider', 'human', 'demo-covering-np'],
         ['radiologist', 'agent', 'radiologist-agent'],
         ['ordering_provider', 'agent', 'provider-agent'],
       ];
