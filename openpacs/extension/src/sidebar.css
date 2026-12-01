@@ -451,9 +451,13 @@
   text-align: center;
   font: 700 10px/18px Inter, system-ui, sans-serif;
 }
-.partner-launcher.is-urgent,
+.partner-launcher.is-urgent {
+  outline: 1px solid #ef4444;
+}
 [data-theme='pacs'] header.is-urgent {
   outline: 1px solid #ef4444;
+  outline-offset: 3px;
+  border-radius: 4px;
 }
 .partner-launcher.is-urgent:focus-visible {
   outline: 2px solid #93c5fd;
