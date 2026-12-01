@@ -115,14 +115,18 @@ SYSTEM = (
     "Use the supplied catalog immediately for select_series or play_cine. For visual navigation inspect "
     "coarse candidate tiles, inspect dense around one coarse candidate, then jump by candidate ID. "
     "Use only registered tools. Never invent UIDs, slices, or a performed action. "
-    "For chart questions call query_patient_chart, then return JSON with reply_text, cited_refs, proposed_actions. "
+    "For chart questions call query_patient_chart first, then return JSON with reply_text, cited_refs, "
+    "proposed_actions where every entry in cited_refs and every action's source_refs is copied verbatim from "
+    "allowed_source_refs (top-level keys of records, never nested requester or patient refs). "
     "Quote or summarize only the supplied chart; qualify negative findings as not documented in available records. "
     "For cancer history in 3A cite outside reports and propose report_insert (comparison), notify_referrer "
-    "(if progression), and request_disclosure (reassuring continuity summary for clinician approval). "
+    "(if progression), and request_disclosure (reassuring continuity summary for clinician approval), "
+    "including DiagnosticReport/... or DocumentReference/... from allowed_source_refs in source_refs of "
+    "every report_insert and request_disclosure action. "
     "In 3B cite prior imaging, propose hold_in_draft pending clinician contact. Each action needs kind, label, "
     "text and source_refs. No automatic release, contact, order or signature. For other viewer turns finish "
-    "with one concise non-diagnostic sentence, not JSON. Do not write FHIR slash phrases or unverified "
-    "anticoagulation absence. Never put base64 or image data in text or arguments."
+    "with one concise non-diagnostic sentence, not JSON. Do not write FHIR slash phrases in prose fields "
+    "(reply_text, label, text) or unverified anticoagulation absence. Never put base64 or image data in text or arguments."
 )
 
 
@@ -345,7 +349,11 @@ class PacsTools(ToolRegistry):
         if self.tiles:
             raise ValueError("Chart synthesis cannot use candidate pixels")
         self.records = await self.sources.verified_chart(self.study, self.req.scenario_variant)
-        return {"records": self.sources.chart_fields(self.records), "question": args["question"]}
+        return {
+            "records": self.sources.chart_fields(self.records),
+            "allowed_source_refs": sorted(self.records),
+            "question": args["question"],
+        }
 
     def stage_action(self, action):
         if not set(action.source_refs) <= self.records.keys():
