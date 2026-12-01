@@ -484,7 +484,7 @@ test('Report.tsx: POST /communication-summary fallback (F10-2) sends POST {} on 
 
   const realTimeout = globalThis.setTimeout;
   t.mock.method(globalThis, 'setTimeout', (cb, ms, ...args) => {
-    if (ms === 2500 || ms === 10000) return 0;
+    if (ms === 2500 || ms === 3000 || ms === 10000) return 0;
     return realTimeout(cb, ms, ...args);
   });
 
@@ -564,7 +564,7 @@ test('Report.tsx: missing thread disables Sign report, and Hold in draft blocks 
 
   const realTimeout = globalThis.setTimeout;
   t.mock.method(globalThis, 'setTimeout', (cb, ms, ...args) => {
-    if (ms === 2500 || ms === 10000) return 0;
+    if (ms === 2500 || ms === 3000 || ms === 10000) return 0;
     return realTimeout(cb, ms, ...args);
   });
 
@@ -647,7 +647,7 @@ test('Report.tsx (F18): post-sign receipt stays out of signed Communication and 
 
   const realTimeout = globalThis.setTimeout;
   t.mock.method(globalThis, 'setTimeout', (cb, ms, ...args) => {
-    if (ms === 2500 || ms === 10000) return 0;
+    if (ms === 2500 || ms === 3000 || ms === 10000) return 0;
     return realTimeout(cb, ms, ...args);
   });
 
@@ -712,7 +712,7 @@ test('Report.tsx: Export DICOM SR validates DICM bytes and delivers 1 .dcm Blob 
 
   const realTimeout = globalThis.setTimeout;
   t.mock.method(globalThis, 'setTimeout', (cb, ms, ...args) => {
-    if (ms === 2500 || ms === 10000) return 0;
+    if (ms === 2500 || ms === 3000 || ms === 10000) return 0;
     return realTimeout(cb, ms, ...args);
   });
 

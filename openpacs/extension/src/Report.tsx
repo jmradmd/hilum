@@ -260,7 +260,7 @@ export function useCommunicationSummary(thread: string, active: boolean) {
         // No summary service for this deployment; stop asking.
         if (e instanceof HttpError && [404, 405].includes(e.status)) return;
       }
-      timer = setTimeout(read, 10000);
+      timer = setTimeout(read, 3000);
     };
     void read();
     return () => {
