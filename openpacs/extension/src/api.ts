@@ -283,6 +283,18 @@ export async function resolvePatientBaseUrl(origin = location.origin): Promise<s
   return base.origin;
 }
 
+/**
+ * DICOM UID as accepted by the radiologist service: dot-separated numeric components without
+ * leading zeros, at most 64 characters.
+ */
+export function isDicomUid(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= 64 &&
+    /^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))+$/.test(value)
+  );
+}
+
 export function serializeMeasurements(items: any[]) {
   return items.flatMap((m) => {
     const isLengthTool = typeof m.tool === 'string' && /^length$/i.test(m.tool.trim());
@@ -312,13 +324,16 @@ export function serializeMeasurements(items: any[]) {
     };
     if (typeof m.unit_code === 'string' && m.unit_code.trim()) out.unit_code = m.unit_code.trim().slice(0, 16);
     if (typeof m.tracking_id === 'string' && m.tracking_id.trim()) out.tracking_id = m.tracking_id.trim().slice(0, 64);
-    if (typeof m.tracking_uid === 'string' && m.tracking_uid.trim()) out.tracking_uid = m.tracking_uid.trim();
-    if (typeof m.referenced_sop_instance_uid === 'string' && m.referenced_sop_instance_uid.trim()) {
-      out.referenced_sop_instance_uid = m.referenced_sop_instance_uid.trim();
-      if (typeof m.referenced_sop_class_uid === 'string' && m.referenced_sop_class_uid.trim()) {
-        out.referenced_sop_class_uid = m.referenced_sop_class_uid.trim();
+    const uid = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+    if (isDicomUid(uid(m.tracking_uid))) out.tracking_uid = uid(m.tracking_uid);
+    // A SOP Class UID or frame is only meaningful with a valid SOP Instance UID; an invalid
+    // instance drops the whole image reference instead of sending a partial one.
+    if (isDicomUid(uid(m.referenced_sop_instance_uid))) {
+      out.referenced_sop_instance_uid = uid(m.referenced_sop_instance_uid);
+      if (isDicomUid(uid(m.referenced_sop_class_uid))) {
+        out.referenced_sop_class_uid = uid(m.referenced_sop_class_uid);
       }
-      if (Number.isInteger(m.frame_number) && m.frame_number >= 1) {
+      if (Number.isInteger(m.frame_number) && m.frame_number >= 1 && m.frame_number <= 2147483647) {
         out.frame_number = m.frame_number;
       }
     }

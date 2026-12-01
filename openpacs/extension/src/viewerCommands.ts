@@ -4,12 +4,14 @@ import {
   CommandError,
   requireValue,
   field,
+  instances,
   ctWindowBlocked,
   presets,
   type Pane,
   type Snapshot,
 } from './imaging';
 import { capture, comparison, compile, currentStudy } from './hanging';
+import { isDicomUid } from './api';
 import {
   COMMUNICATION_TIMELINE_TEMPLATE,
   communication,
@@ -73,10 +75,23 @@ export type CineStatus = { playing: boolean; current: number; total: number };
 const cineAction = 'Scrolled cine';
 /** Commands that only read state and may run alongside cine playback. */
 const readOnly = new Set(['getViewportState', 'getMeasurements']);
-const nextFrame = (callback: () => void) =>
-  typeof requestAnimationFrame === 'function'
-    ? requestAnimationFrame(() => callback())
-    : setTimeout(callback, 16);
+/**
+ * Schedules one cine tick and returns its cancel function. A hidden frame pauses
+ * requestAnimationFrame, so it falls back to a timer that keeps playback and Stop responsive.
+ */
+const nextFrame = (callback: () => void): (() => void) => {
+  const hidden = typeof document !== 'undefined' && document.hidden === true;
+  if (!hidden && typeof requestAnimationFrame === 'function') {
+    const handle = requestAnimationFrame(() => callback());
+    return () => {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(handle);
+    };
+  }
+  const handle = setTimeout(callback, 16);
+  return () => clearTimeout(handle);
+};
+/** Bridge session ids accepted by viewer-bridge registration. */
+const bridgeSessionId = /^[A-Za-z0-9._~-]{1,128}$/;
 function cineRate(modality: string | null, ds: any) {
   if (modality === 'US') {
     const frameTime = Number(field(ds, 'FrameTime'));
@@ -90,6 +105,11 @@ function cineRate(modality: string | null, ds: any) {
   return 12;
 }
 export type Approval = { command: string; params: any; resolve: (allow: boolean) => void };
+type MeasurementSource = {
+  referenced_sop_instance_uid: string;
+  referenced_sop_class_uid?: string;
+  frame_number: number;
+};
 const handoffKey = 'openpacs.navigation.v1';
 const actions = {
   setLayout: 'Changed layout',
@@ -107,6 +127,10 @@ export class Viewer extends EventTarget {
   private pendingRestore?: Saved;
   private acceptedIds = new Set<string>();
   private drafts: { id: string; study: string | null; origin: string; [k: string]: any }[] = [];
+  /** Verified source image of each single-image measurement, captured at creation. */
+  private sources = new Map<string, MeasurementSource>();
+  /** Open agent turn: every change it makes shares one Undo entry under this id. */
+  private turn: string | null = null;
   report: ReportState = reportState();
   cineStatus: CineStatus | null = null;
   private cineGeneration = 0;
@@ -158,6 +182,17 @@ export class Viewer extends EventTarget {
   getUndoStackDepth() {
     return this.history.size;
   }
+  /**
+   * Opens an agent turn. Until `endTurn`, every change keeps the view from before the turn as
+   * one Undo entry under the returned id, so a single Undo reverts the whole turn.
+   */
+  beginTurn(): string {
+    this.turn = crypto.randomUUID();
+    return this.turn;
+  }
+  endTurn(id: string) {
+    if (this.turn === id) this.turn = null;
+  }
   notify() {
     this.dispatchEvent(new Event('change'));
   }
@@ -167,7 +202,14 @@ export class Viewer extends EventTarget {
     this.imaging.closed = true;
     this.approval?.resolve(false);
   }
+  /**
+   * Measurements on the current study. Each includes its verified source image when one was
+   * captured at creation; `getMeasurements` keeps the original command shape.
+   */
   measurements() {
+    return this.drafted().map((d) => ({ ...d, ...this.sources.get(d.id) }));
+  }
+  private drafted() {
     return this.drafts
       .filter((d) => d.study === currentStudy(this.imaging))
       .map((d) => structuredClone(d));
@@ -282,10 +324,20 @@ export class Viewer extends EventTarget {
     );
     return run;
   }
-  private remember(id: string, saved: Saved) {
-    this.history.set(id, saved);
-    if (this.history.size > 20) this.history.delete(this.history.keys().next().value!);
+  /**
+   * Records an Undo entry and returns the id it is stored under. Inside a turn the first entry
+   * is stored under the turn id and later changes only relabel it, so the pre-turn view wins.
+   */
+  private remember(id: string, saved: Saved, turn: string | null = this.turn): string {
+    const anchor = turn ? this.history.get(turn) : undefined;
+    id = turn ?? id;
+    if (anchor) anchor.action = saved.action;
+    else {
+      this.history.set(id, saved);
+      if (this.history.size > 20) this.history.delete(this.history.keys().next().value!);
+    }
     this.receipt = { id, action: saved.action };
+    return id;
   }
   /**
    * Returns insert text only when it exactly matches a statement rebuilt from signed thread
@@ -329,22 +381,30 @@ export class Viewer extends EventTarget {
   /**
    * Plays a cine plan on one viewport. The view before playback (series, frame and window) is
    * captured first and committed as a single Undo entry when playback completes or stops.
+   * With `turnId`, playback is the last step of that agent turn: its entry joins the turn's
+   * entry and the turn closes when playback ends, before any interrupting command runs.
    */
-  async executeAnimated(plan: CinePlan): Promise<Result> {
+  async executeAnimated(plan: CinePlan, turnId?: string): Promise<Result> {
     const command = 'executeAnimated';
     const started = performance.now();
-    const fail = (error: unknown): Result => ({
+    const fail = (error: unknown, restoreFailed = false): Result => ({
       ok: false,
       command,
       error: {
         code: error instanceof CommandError ? error.code : 'VIEWER_ERROR',
-        message: error instanceof Error ? error.message : 'Cine playback failed.',
+        message:
+          (error instanceof Error ? error.message : 'Cine playback failed.') +
+          (restoreFailed ? ' Previous layout could not be fully restored.' : ''),
         retryable: error instanceof CommandError && error.retryable,
       },
     });
     this.stopCine('replaced');
     const generation = ++this.cineGeneration;
     const im = this.imaging;
+    const turn = turnId ?? this.turn;
+    const closeTurn = () => {
+      if (turnId) this.endTurn(turnId);
+    };
     // Playback state. `stop` may fire at any time (Stop, Escape, wheel, a new command, a
     // series or study change, destroy) and commits the single Undo entry synchronously, so
     // the entry always lands before any command that interrupted playback.
@@ -356,6 +416,8 @@ export class Viewer extends EventTarget {
     let played = 0;
     let commandId: string | null = null;
     let before: Saved | undefined;
+    // Resolves a pending frame wait at once, so Stop never waits for the next frame.
+    let wake: (() => void) | undefined;
     const listeners = new AbortController();
     const finish = () => {
       if (finished) return;
@@ -364,15 +426,15 @@ export class Viewer extends EventTarget {
       if (this.cine?.generation === generation) this.cine = undefined;
       if (this.cineGeneration === generation) this.cineStatus = null;
       if (!this.active) return;
-      if (before && (changed || seeking || played > 0)) {
-        commandId = crypto.randomUUID();
-        this.remember(commandId, before);
-      }
+      if (before && (changed || seeking || played > 0))
+        commandId = this.remember(crypto.randomUUID(), before, turn);
+      closeTurn();
       this.notify();
     };
     const stop = (reason: string) => {
       if (!stopReason) stopReason = reason;
       if (ready) finish();
+      wake?.();
     };
     this.cine = { generation, stop };
     let input: CinePlan;
@@ -404,10 +466,12 @@ export class Viewer extends EventTarget {
     } catch (error) {
       finished = true;
       if (this.cine?.generation === generation) this.cine = undefined;
+      closeTurn();
       return fail(error);
     }
     type Setup = { pane: Pane; targets: number[]; fps: number };
     let setup: Setup;
+    let restoreFailed = false;
     try {
       setup = await this.serial(async (): Promise<Setup> => {
         requireValue(this.active, 'VIEWER_CLOSED', 'Viewer closed.');
@@ -487,7 +551,13 @@ export class Viewer extends EventTarget {
           const fps = Math.min(60, Math.max(1, input.fps ?? cineRate(pane.modality, ds)));
           return { pane, targets, fps };
         } catch (error) {
-          if (changed && this.active) await im.restore(preCineSnapshot).catch(() => undefined);
+          if (changed && this.active) {
+            try {
+              await im.restore(preCineSnapshot);
+            } catch {
+              restoreFailed = true;
+            }
+          }
           changed = false;
           throw error;
         }
@@ -495,7 +565,13 @@ export class Viewer extends EventTarget {
     } catch (error) {
       finished = true;
       if (this.cine?.generation === generation) this.cine = undefined;
-      return fail(error);
+      // The view stayed partly changed, so the pre-cine view must remain one Undo away.
+      if (restoreFailed && before && this.active) {
+        commandId = this.remember(crypto.randomUUID(), before, turn);
+        this.notify();
+      }
+      closeTurn();
+      return fail(error, restoreFailed);
     }
     const { pane, targets, fps } = setup;
     const binding = {
@@ -558,7 +634,18 @@ export class Viewer extends EventTarget {
     }
     const until = (due: number) =>
       new Promise<void>((resolve) => {
-        const tick = () => (!bound() || performance.now() >= due ? resolve() : nextFrame(tick));
+        let cancel: (() => void) | undefined;
+        const done = () => {
+          cancel?.();
+          cancel = wake = undefined;
+          resolve();
+        };
+        const tick = () => {
+          cancel = undefined;
+          if (!bound() || performance.now() >= due) done();
+          else cancel = nextFrame(tick);
+        };
+        wake = done;
         tick();
       });
     const interval = 1000 / fps;
@@ -606,6 +693,48 @@ export class Viewer extends EventTarget {
         command_id: commandId,
       },
       elapsed_ms: performance.now() - started,
+    };
+  }
+  /**
+   * Source image of a measurement drawn on the displayed frame, read from the live frame map
+   * when the measurement is created (not from the viewport at export time). Returns nothing
+   * when the frame has no valid SOP Instance UID in the series metadata, or when image
+   * geometry shows the points span more than the displayed image.
+   */
+  private measurementSource(v: Pane, ds: any, points: number[][]): MeasurementSource | undefined {
+    const ref = this.imaging.frameMap(v)[v.sliceIndex];
+    const sop = ref?.sopUID;
+    if (
+      !isDicomUid(sop) ||
+      sop !== v.sopInstanceUID ||
+      ref.seriesUID !== v.seriesInstanceUID ||
+      !Number.isInteger(ref.frame1) ||
+      ref.frame1 < 1
+    )
+      return undefined;
+    const image = instances(ds).find((i: any) => i?.SOPInstanceUID === sop);
+    if (!image) return undefined;
+    const orient = image.ImageOrientationPatient?.map(Number);
+    const pos = image.ImagePositionPatient?.map(Number);
+    if (
+      Number(image.NumberOfFrames ?? 1) <= 1 &&
+      orient?.length === 6 &&
+      pos?.length === 3 &&
+      [...orient, ...pos].every(Number.isFinite)
+    ) {
+      const [a, b, c, d, e, f] = orient;
+      const normal = [b * f - c * e, c * d - a * f, a * e - b * d];
+      const length = Math.hypot(...normal);
+      const tolerance = Math.max(0.5, (Number(image.SliceThickness) || 0) / 2);
+      const offPlane = (point: number[]) =>
+        Math.abs(normal.reduce((n, k, j) => n + k * (point[j] - pos[j]), 0)) / length > tolerance;
+      if (!(length > 0) || points.some(offPlane)) return undefined;
+    }
+    const sopClass = image.SOPClassUID;
+    return {
+      referenced_sop_instance_uid: sop,
+      ...(isDicomUid(sopClass) ? { referenced_sop_class_uid: sopClass } : {}),
+      frame_number: ref.frame1,
     };
   }
   private async dispatch(req: any): Promise<Result> {
@@ -765,6 +894,12 @@ export class Viewer extends EventTarget {
             rollback = snapshot;
             await im.restore(saved.state);
           }
+          // Restoring an earlier view also reverts every change recorded after it.
+          let later = false;
+          for (const key of [...this.history.keys()]) {
+            if (later) this.history.delete(key);
+            else later = key === p.command_id;
+          }
           this.history.delete(p.command_id);
           this.receipt = null;
           this.notify();
@@ -819,10 +954,14 @@ export class Viewer extends EventTarget {
           );
           result = { ...p, id: req.id, study, origin: 'agent_proposed' };
           this.drafts.push(result);
+          {
+            const source = this.measurementSource(v, ds, p.world_points);
+            if (source) this.sources.set(req.id, source);
+          }
           this.notify();
           break;
         case 'getMeasurements':
-          result = { measurements: this.measurements() };
+          result = { measurements: this.drafted() };
           break;
         case 'openpacs.reportInsert': {
           const thread = this.threadId;
@@ -873,8 +1012,7 @@ export class Viewer extends EventTarget {
       }
       requireValue(this.active, 'VIEWER_CLOSED', 'Viewer closed.');
       if (action) {
-        this.remember(req.id, { state: snapshot, url, study, action });
-        result.command_id = req.id;
+        result.command_id = this.remember(req.id, { state: snapshot, url, study, action });
         this.notify();
       }
       if (
@@ -918,7 +1056,16 @@ export class Viewer extends EventTarget {
     }
   }
 }
+/**
+ * Connects to viewer-bridge as the `viewer` peer of one session. Only opt-in viewers connect:
+ * `?bridge_session=<id>` names the session, or `window.config.openpacs.bridgeEnabled === true`
+ * joins the `default` session. Bridge responses and error frames are never run as commands.
+ */
 export function connectBridge(viewer: Viewer) {
+  const requested = new URLSearchParams(location.search).get('bridge_session');
+  const session =
+    requested ?? (window.config?.openpacs?.bridgeEnabled === true ? 'default' : null);
+  if (!session || !bridgeSessionId.test(session)) return () => undefined;
   let closed = false,
     delay = 2000,
     socket: WebSocket | undefined,
@@ -927,12 +1074,15 @@ export function connectBridge(viewer: Viewer) {
     if (closed) return;
     const url = new URL('/bridge', location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.search = new URLSearchParams({ role: 'viewer', session }).toString();
     socket = new WebSocket(url);
     const ws = socket;
     ws.onmessage = async ({ data }) => {
       try {
-        const request = JSON.parse(data),
-          reply = await viewer.execute(request);
+        const request = JSON.parse(data);
+        // Response and failure frames from the bridge carry `ok`; only commands are executed.
+        if (!request || typeof request !== 'object' || typeof request.ok === 'boolean') return;
+        const reply = await viewer.execute(request);
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(reply));
         delay = 2000;
       } catch {

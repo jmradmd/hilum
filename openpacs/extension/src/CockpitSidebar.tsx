@@ -10,6 +10,7 @@ import { computeSubjectHash } from '../../../apps/shared/jcs';
 import {
   api,
   HttpError,
+  isDicomUid,
   refreshAfterChange,
   streamPost,
   subscribeStatus,
@@ -577,10 +578,14 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         state.viewports[0];
       if (!pane) return null;
       const out: Record<string, unknown> = { layout: state.layout };
-      if (pane.series_instance_uid) out.active_series_uid = pane.series_instance_uid;
-      if (pane.sop_instance_uid) out.sop_instance_uid = pane.sop_instance_uid;
-      if (Number.isInteger(pane.frame1)) out.frame1 = pane.frame1;
-      if (pane.voi)
+      if (isDicomUid(pane.series_instance_uid)) out.active_series_uid = pane.series_instance_uid;
+      if (isDicomUid(pane.sop_instance_uid)) out.sop_instance_uid = pane.sop_instance_uid;
+      if (Number.isInteger(pane.frame1) && pane.frame1 >= 1) out.frame1 = pane.frame1;
+      if (
+        pane.voi &&
+        Number.isFinite(pane.voi.windowWidth) &&
+        Number.isFinite(pane.voi.windowCenter)
+      )
         out.window = {
           width: Math.round(pane.voi.windowWidth),
           center: Math.round(pane.voi.windowCenter),
@@ -605,19 +610,23 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         : s;
     });
   }
-  function startCine(plan: object) {
+  function startCine(plan: object, turnId?: string) {
     const animate = (viewer as any).executeAnimated;
     if (typeof animate !== 'function') {
       setHint('Cine playback is unavailable in this viewer.');
+      if (turnId) viewer.endTurn(turnId);
       return;
     }
     setCineOn(true);
     Promise.resolve()
-      .then(() => animate.call(viewer, plan))
+      .then(() => animate.call(viewer, plan, turnId))
       .then((r) => {
         if (r?.ok === false && r.error) setError(r.error.code + ' · ' + r.error.message);
       }, onError)
-      .finally(() => setCineOn(false));
+      .finally(() => {
+        if (turnId) viewer.endTurn(turnId);
+        setCineOn(false);
+      });
   }
   function stopCine() {
     (viewer as any).stopCine?.();
@@ -707,12 +716,23 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
       thumbs: thumbnails(result.candidate_thumbnails),
       actions: proposedActions(result.proposed_actions),
     });
-    for (const cmd of list(result.commands)) {
-      const request = cmd?.protocol ? cmd : envelope(cmd?.command, cmd?.params ?? {});
-      if ((await runCommand(request, request.command === 'openpacs.loadComparison')) === false)
-        return false;
+    // One agent turn is one Undo: its commands and cine share the pre-turn view.
+    const turnId = viewer.beginTurn();
+    let cineOwnsTurn = false;
+    try {
+      for (const cmd of list(result.commands)) {
+        const request = cmd?.protocol ? cmd : envelope(cmd?.command, cmd?.params ?? {});
+        if ((await runCommand(request, request.command === 'openpacs.loadComparison')) === false)
+          return false;
+      }
+      if (result.cine_plan && typeof result.cine_plan === 'object') {
+        cineOwnsTurn = true;
+        startCine(result.cine_plan, turnId);
+      }
+    } finally {
+      // Cine closes the turn when playback ends; otherwise it closes here.
+      if (!cineOwnsTurn) viewer.endTurn(turnId);
     }
-    if (result.cine_plan && typeof result.cine_plan === 'object') startCine(result.cine_plan);
     return true;
   }
   async function submit(raw: string, origin: Origin = 'typed') {
