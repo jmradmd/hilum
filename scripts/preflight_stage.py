@@ -232,18 +232,41 @@ def _parse_iso(ts: object) -> datetime | None:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+def _health_ok(payload: object) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    ok_val = payload.get("ok")
+    status_val = payload.get("status")
+    if ok_val is True:
+        return status_val in (None, "ok")
+    if status_val == "ok":
+        return ok_val in (None, True)
+    return False
+
+
 def check_service_health(tx: Transport, services: dict[str, str], expect_mode: str) -> list[str]:
     errors = []
     runtime = "replay" if expect_mode == "replay" else "native"
     for service, base in services.items():
         url = base.rstrip("/") + "/healthz"
-        expected = {"status": "ok", "demo_mode": expect_mode}
+        expected = {"demo_mode": expect_mode}
         if service != "patient-gateway":
             expected["agent_runtime"] = runtime
         status, payload = tx("GET", url, None, None)
+        healthy = _health_ok(payload)
         actual = {key: payload.get(key) if isinstance(payload, dict) else None for key in expected}
-        if status != 200 or actual != expected:
-            errors.append(f"{service} {url} expected {expected}, got {actual} (HTTP {status})")
+        if status != 200 or not healthy or actual != expected:
+            health_fields = {}
+            if isinstance(payload, dict):
+                if "ok" in payload:
+                    health_fields["ok"] = payload["ok"]
+                if "status" in payload:
+                    health_fields["status"] = payload["status"]
+            reported = {**health_fields, **actual}
+            errors.append(
+                f"{service} {url} expected healthy (ok=True or status='ok') and {expected}, "
+                f"got {reported} (HTTP {status})"
+            )
     return errors
 
 

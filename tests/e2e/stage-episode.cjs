@@ -15,14 +15,38 @@ function writePath(request) {
 async function unstartedFrame(page, selector, value) {
   const element = page.locator(selector + '[src*="unstarted=' + value + '"]');
   await element.waitFor();
-  const href = new URL(await element.getAttribute('src'), page.url());
-  assert.equal(href.searchParams.get('unstarted'), value);
-  assert.equal(href.searchParams.has('thread_id'), false);
-  // An iframe's src attribute can update before its previous document is replaced.
-  if (!page.frame({ url: href.href })) {
-    await page.waitForEvent('framenavigated', frame => frame.url() === href.href);
+  const handle = await element.elementHandle();
+  if (!handle) throw new Error('Missing iframe for ' + selector);
+  try {
+    const deadline = Date.now() + 20_000;
+    let frame = null;
+    while (Date.now() < deadline) {
+      const src = await element.getAttribute('src');
+      const expected = src ? new URL(src, page.url()) : null;
+      const content = await handle.contentFrame();
+      const current = content?.url() ?? '';
+      if (
+        expected &&
+        expected.searchParams.get('unstarted') === value &&
+        !expected.searchParams.has('thread_id') &&
+        current === expected.href
+      ) {
+        frame = content;
+        break;
+      }
+      await page.waitForTimeout(50);
+    }
+    if (!frame) {
+      const src = await element.getAttribute('src');
+      throw new Error(`Iframe ${selector} did not navigate to unstarted=${value} (src=${src})`);
+    }
+    const href = new URL(frame.url());
+    assert.equal(href.searchParams.get('unstarted'), value);
+    assert.equal(href.searchParams.has('thread_id'), false);
+    return element.contentFrame();
+  } finally {
+    await handle.dispose();
   }
-  return element.contentFrame();
 }
 
 // Start listening before navigation. Keep observing across iframe hydration, case changes,
@@ -175,9 +199,12 @@ async function startEpisode(page, id, view, click = target => target.click()) {
     if (view.variant) {
       for (const prefix of ['r', 'pr']) {
         const endpoint = '/' + prefix + '/v1/demo/scenario-variant';
-        if (!variants.has(endpoint)) await page.waitForResponse(r => r.frame() === page.mainFrame() &&
-          new URL(r.url()).pathname === endpoint && r.status() === 200);
-        const body = variants.get(endpoint);
+        let body = variants.get(endpoint);
+        if (!body) {
+          const res = await page.waitForResponse(r => r.frame() === page.mainFrame() &&
+            new URL(r.url()).pathname === endpoint && r.status() === 200);
+          body = variants.get(endpoint) ?? res.request().postDataJSON();
+        }
         assert.equal(body.thread_id, tid);
         assert.equal(body.scenario_variant ?? body.variant, view.variant);
       }

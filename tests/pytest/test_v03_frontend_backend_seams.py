@@ -246,7 +246,11 @@ def test_typed_pacs_turn():
             {"thread_id": THREAD, "accession": "SYN-ACC-D002", "variant": "3A", "policy_preset": "ACR"},
             {"thread_id": THREAD, "variant": "3A"},
         ),
-        (ProviderVariant, {"thread_id": THREAD, "scenario_variant": "3B"}, {"thread_id": THREAD, "variant": "3B"}),
+        (
+            ProviderVariant,
+            {"thread_id": THREAD, "scenario_variant": "3B"},
+            {"thread_id": THREAD, "scenario_variant": "3B", "policy": "ACR"},
+        ),
         # The current UI posts the human answer only. Explicit consult clients use topic, not a request ID.
         (ConsultRequest, {"topic": "adrenal"}, {"client_request_id": THREAD}),
         (SchedulingRequest, {"policy_preset": "NY"}, {"policy": "NY"}),

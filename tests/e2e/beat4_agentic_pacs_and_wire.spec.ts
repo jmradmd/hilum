@@ -113,6 +113,7 @@ async function checkDispatchRecipients(page: Page, sidebar: Locator) {
     const card = sidebar.getByTestId('finding-dispatch-confirm');
     await expect(card).toHaveCount(1);
     await expect(card).toContainText(patient ? 'Ordering Provider + Patient Check-In' : 'Ordering Provider');
+    if (!patient) await expect(card).not.toContainText('Ordering Provider + Patient Check-In');
     await card.getByTestId('cancel-finding-dispatch').click();
     await expect(card).toBeHidden();
   }
