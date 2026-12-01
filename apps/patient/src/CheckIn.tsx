@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { CLINICAL_STRINGS, COMPANION_BANNERS, EMS_SUMMARY_CARD, PE_SYMPTOM_CHECK, SN_EMERGENCY_NOW } from "../../shared/clinical-strings";
+import { CompanionLauncher } from "./CompanionLauncher";
 import { ContactText, SafeTelLink } from "./SafeTelLink";
 import type { Config } from "./config";
 import { buildEmsSummaryLines, namedSymptom, record } from "./emsCard";
@@ -287,5 +288,6 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
       <button className="secondary" disabled={!question.trim() || asking}>{asking ? "Getting answer..." : "Ask a question"}</button>
       {questionError && <p role="alert">{questionError}</p>}
     </form>}
+    {canAsk && <CompanionLauncher input={questionInput} replies={companionHistory.length} />}
   </>;
 }

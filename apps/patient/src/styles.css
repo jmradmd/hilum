@@ -94,6 +94,7 @@ main.embedded-shell .phone-scroll {
     width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
   }
   main.phone-shell {
+    contain: layout; /* Anchor fixed controls inside the standalone phone bezel. */
     width: 410px; max-width: calc(100vw - 24px);
     height: min(844px, calc(100vh - 24px)); height: min(844px, calc(100dvh - 24px)); min-height: 0;
     margin: 0 auto; padding: 0; border-radius: 34px; border: 8px solid #1E293B; background: #F4F6F9;
@@ -392,4 +393,19 @@ main.embedded-shell #question { min-height: 44px; height: 44px; padding: 6px 8px
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; }
+}
+
+.companion-launcher {
+  position: fixed; right: 14px; bottom: 14px; z-index: 40;
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 34px; min-height: 34px; padding: 0 12px; border-radius: 100px;
+  color: #FFFFFF; background: #1B4D5C; border: 1px solid #2A6B7C;
+  font-size: 12px; font-weight: 600; line-height: 1;
+  opacity: 0.55; transition: opacity 150ms ease-out, transform 150ms ease-out;
+}
+.companion-launcher:hover, .companion-launcher:focus-visible, .companion-launcher.has-unread { opacity: 1; }
+.companion-launcher:focus-visible { outline: 2px solid #1E3A5F; outline-offset: 2px; }
+.companion-launcher-badge {
+  min-width: 18px; height: 18px; border-radius: 100px; background: #2563EB;
+  color: #FFFFFF; font-size: 10px; font-weight: 700; line-height: 18px; text-align: center;
 }

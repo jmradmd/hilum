@@ -170,3 +170,34 @@ test("PortalHome and embedded CheckIn keep Care Companion inputs above the fold 
     await page.close();
   }
 });
+
+test("Care Companion stays inside the phone and returns focus after a real scroll", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const [width, height, route] of [[270, 380, "/?embed=1"], [390, 480, "/"], [900, 560, "/"]]) {
+    const page = await browser.newPage({ viewport: { width, height } });
+    await page.route("**/*", req => serveShell(req, new URL(req.request().url())));
+    await page.goto(origin + route);
+    const field = page.locator("#home-companion-question");
+    const launcher = page.getByTestId("patient-companion-launcher");
+    await field.waitFor();
+    assert.equal(await launcher.count(), 0);
+    await page.locator(".phone-scroll").evaluate(el => {
+      el.scrollTop = el.scrollHeight;
+      window.scrollTo(0, document.body.scrollHeight);
+    });
+    await launcher.waitFor();
+    const box = await launcher.boundingBox();
+    const shell = await page.locator("main").boundingBox();
+    assert.equal(box.height, 34);
+    assert.ok(box.x + box.width <= shell.x + shell.width - 14);
+    assert.ok(box.y + box.height <= height - 14);
+    assert.equal(await launcher.evaluate(el => getComputedStyle(el).opacity), "0.55");
+    await launcher.click();
+    await page.waitForFunction(() => {
+      const rect = document.activeElement.getBoundingClientRect();
+      return document.activeElement.id === "home-companion-question" && rect.top >= 0 && rect.bottom <= innerHeight;
+    });
+    await page.close();
+  }
+});
