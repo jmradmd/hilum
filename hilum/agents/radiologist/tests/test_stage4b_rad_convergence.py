@@ -248,3 +248,31 @@ async def test_g4_2_clock_skew_dead_letters_pending_outbox_while_chaos_offline_r
         rows = await turns.traces.list_for_thread(relay.tid)
         skew_rows = [r for r in rows if r.tool_name == "relay_delivery" and r.status == "ERROR"]
         assert skew_rows and skew_rows[-1].in_reply_to == pending_env["in_reply_to"]
+
+
+async def test_sources_chart_excludes_unsigned_proposal_draft_service_requests(service, monkeypatch):
+    with service(profile="demo") as client:
+        sources = client.app.state.sources
+        orig_search = sources.search
+
+        async def search_with_staged_draft(kind, **params):
+            rows = await orig_search(kind, **params)
+            if kind == "ServiceRequest" and params.get("patient") == "Patient/syn-patient-casec":
+                rows = [
+                    *rows,
+                    {
+                        "resourceType": "ServiceRequest",
+                        "id": "1427",
+                        "status": "draft",
+                        "intent": "proposal",
+                        "subject": {"reference": "Patient/syn-patient-casec"},
+                        "code": {"text": "MR abdomen without IV contrast, chemical-shift adrenal protocol"},
+                    },
+                ]
+            return rows
+
+        monkeypatch.setattr(sources, "search", search_with_staged_draft)
+        chart_rows = await sources.chart("Patient/syn-patient-casec")
+        sr_ids = [r["id"] for r in chart_rows if r["resourceType"] == "ServiceRequest"]
+        assert "syn-sr-c001" in sr_ids
+        assert "1427" not in sr_ids

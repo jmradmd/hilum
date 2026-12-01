@@ -223,7 +223,17 @@ class Sources:
             raise ValueError("Invalid patient reference")
         rows = await asyncio.gather(*(self.search(kind, patient=patient, _count="200", strict=strict) for kind in RECORD_TYPES
                                       if kind != "PractitionerRole"))
-        records = {ref_of(r): r for group in rows for r in group if ref_of(r) not in OUTSIDE_REFS}
+        records = {
+            ref_of(r): r
+            for group in rows
+            for r in group
+            if ref_of(r) not in OUTSIDE_REFS
+            and not (
+                r.get("resourceType") == "ServiceRequest"
+                and r.get("status") == "draft"
+                and r.get("intent") == "proposal"
+            )
+        }
         # PractitionerRole is not in the patient compartment. Follow only this
         # patient's CareTeam references, never search the global role directory.
         roles = sorted({ref for team in records.values() if team["resourceType"] == "CareTeam"
