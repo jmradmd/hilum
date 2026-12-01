@@ -4,7 +4,7 @@ Copy-paste source for the hackathon.rsna.org project portal.
 
 **How to use:** copy only the text inside each fenced block. Budgets are team targets sized for typical portal fields; the measured count sits next to each budget. If the portal enforces a smaller limit, use the shorter variant where one is given.
 
-**Source of truth:** the current `staging` build on top of the `v0.2.0` tagged baseline, https://github.com/jmradmd/hilum. `main` is held at `v0.2.0` until the final tag; no newer tag exists yet. No figure below is estimated; Section 9 reports both the `v0.2.0` tagged baseline and the verified `staging` additions.
+**Source of truth:** the accepted `staging` build at `9021a54`, based on the `v0.2.0` tag, https://github.com/jmradmd/hilum. `main` is held at `v0.2.0` until the final tag; no newer tag exists yet. No figure below is estimated; Section 9 reports both the `v0.2.0` tagged baseline and the verified `staging` additions.
 
 ---
 
@@ -99,7 +99,7 @@ Built for community, rural and low-resource global health systems (LMICs): Hilum
 
 ## 6. Technical Architecture & Interoperability
 
-Budget: 400 words or fewer (measured: 384 words).
+Budget: 400 words or fewer (measured: 375 words).
 
 ```markdown
 Services (OpenPACS and Hilum host ports bind to 127.0.0.1 by default):
@@ -167,14 +167,14 @@ Budget: 200 words or fewer (measured: 147 words).
 - Imaging is synthetic or public de-identified datasets only (ThrombUS+, FUMPE, Adrenal-ACC-Ki67-Seg, TCGA-LIHC via TCIA). Orthanc holds 1,046 DICOM instances across 8 studies. All 1,155 prepared instances were audited for burned-in pixel PHI, with 0 found.
 - SIIM compliance: the SIIM hackathon FHIR and DICOMweb endpoints are accessed at 10 requests per second or less. We never scan, crawl, fuzz or load-test SIIM.
 - Secrets: generated .env files and signing keys stay local and git-ignored. gitleaks reports 0 findings.
-- No PHI leaves the host by default: model egress is limited to on-premises Ollama, vLLM and MLX unless explicitly opted in. The public demo uses synthetic data only.
+- No PHI leaves the host by default: model egress is limited to on-premises Ollama, vLLM and MLX unless explicitly opted in. The stage demo uses synthetic data only.
 ```
 
 ---
 
 ## 9. Verification & Reproducibility
 
-Budget: 300 words or fewer (measured: 214 words).
+Budget: 300 words or fewer (measured: 210 words).
 
 ````markdown
 Three-command quickstart (local Docker Compose v2 host):
@@ -189,16 +189,16 @@ Explicit Compose equivalent: docker compose -f docker-compose.yml -f docker-comp
 
 Model modes: DEMO_MODE=live (configured provider), replay (or AGENT_RUNTIME=replay primary offline fallback, zero inference), or local (optional on-premises Ollama/vLLM/MLX); switchable in under 15 s. LLM_CHAOS_OFFLINE=1 turns every model call off to prove the deterministic safety path.
 
-Verification (v0.2.0 tagged baseline, plus current staging additions):
+Verification (v0.2.0 tagged baseline and accepted staging commit 9021a54):
 
 | Check | Result |
 | :--- | :--- |
-| Containers healthy | 13/13 (Wave 2 profile) |
+| Containers healthy | 13/13 services healthy (Wave 2 profile) |
 | Orthanc DICOM | 1,046 instances / 8 studies |
 | Pixel-PHI audit | 1,155 prepared instances, 0 burned-in PHI |
 | Live WintEHR & SIIM | HAPI R4 readback + SIIM R4/R5/DICOMweb OK |
-| Playwright E2E | 14/14 at v0.2.0; 22/22 on staging |
-| Python & JS suites | 865+ at v0.2.0; 1,040+ Python + 96+ JS on staging |
+| Playwright E2E | 14/14 at v0.2.0; 22/22 on staging (live and offline replay) |
+| Python & JS suites | 865+ at v0.2.0; 1,418 Python (1,382 unit + 36 live, 0 skipped) + 157 JS/TS on staging |
 | Anti-stub AST / UI lint / gitleaks | 0 violations / 0 leaks |
 | Source size | ~39.7k source lines at v0.2.0 (100% live-wired) |
 
@@ -209,10 +209,11 @@ Other checks: make test-unit, make ui-lint, make scan-secrets, and python config
 
 ## 10. Repository, License & RSNA Chicago Build Diff
 
-Budget: 120 words or fewer (measured: 60 words).
+Budget: 120 words or fewer (measured: 69 words).
 
 ```markdown
 Repository: https://github.com/jmradmd/hilum
+Repository access remains private until the maintainer releases it.
 RSNA Chicago build diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0
 Baseline: v0.1.0 (commit 0d2ee56), a minimal Postgres 16 + Orthanc + OHIF v3 PACS with a synthetic phantom.
 License: Apache-2.0 for all OpenPACS and Hilum source. Orthanc runs as the unmodified official container (GPLv3) in its own container boundary. OHIF v3 runs from the official prebuilt image (MIT).
