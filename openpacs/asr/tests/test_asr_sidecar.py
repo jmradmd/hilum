@@ -346,3 +346,71 @@ def test_fetch_assets_cache_layout_detected(tmp_path, monkeypatch):
     assert Path(captured["model_path"]) == target.resolve()
     assert captured["local_files_only"] is True
 
+
+def _ogg_opus_bytes():
+    out = io.BytesIO()
+    with av.open(out, mode="w", format="ogg") as encoder:
+        stream = encoder.add_stream("libopus", rate=RATE)
+        stream.layout = "stereo"
+        phase = 2 * np.pi * 500 * np.arange(RATE // 4) / RATE
+        mono = (12000 * np.sin(phase)).astype(np.int16)
+        frame = av.AudioFrame.from_ndarray(np.repeat(mono, 2)[None, :], format="s16", layout="stereo")
+        frame.sample_rate = RATE
+        for packet in stream.encode(frame):
+            encoder.mux(packet)
+        for packet in stream.encode(None):
+            encoder.mux(packet)
+    return out.getvalue()
+
+
+def test_a1_initial_prompt_includes_v03_radiology_terms():
+    prompt = transcriber.RADIOLOGY_INITIAL_PROMPT.lower()
+    for term in ("great saphenous", "popliteal", "common femoral", "focal liver", "arterial", "portal venous", "ctpa"):
+        assert term in prompt
+
+
+def test_a1_opt_in_whisper_preload_warms_model_on_startup(tmp_path, monkeypatch):
+    (tmp_path / "model.bin").write_bytes(b"ct2")
+    (tmp_path / "tokenizer.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("WHISPER_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("WHISPER_PRELOAD", "1")
+    loads = []
+
+    class FakeModel:
+        def __init__(self, model_path, **kwargs):
+            loads.append(model_path)
+
+        def transcribe(self, samples, **kwargs):
+            return [SimpleNamespace(start=0.0, end=0.2, text=" open right great saphenous vein")], None
+
+    monkeypatch.setattr(transcriber, "WhisperModel", FakeModel)
+    with TestClient(create_app()) as client:
+        assert len(loads) == 1
+        res = client.post("/v1/transcribe", content=wav_bytes(), headers={"Content-Type": "audio/wav"})
+        assert res.status_code == 200
+        assert res.json()["text"] == "open right great saphenous vein"
+    assert len(loads) == 1
+
+
+@pytest.mark.parametrize(("media_type", "payload_fn"), [
+    ("audio/ogg", _ogg_opus_bytes),
+    ("audio/ogg;codecs=opus", _ogg_opus_bytes),
+    ("application/octet-stream", _ogg_opus_bytes),
+    ("audio/vnd.wave", wav_bytes),
+])
+def test_a2_ogg_and_vnd_wave_audio_formats(client_and_backend, media_type, payload_fn):
+    client, backend = client_and_backend
+    raw = payload_fn()
+    res = client.post("/v1/transcribe", content=raw, headers={"Content-Type": media_type})
+    assert res.status_code == 200, res.text
+    assert len(backend.samples) == 1
+    assert len(backend.samples[0]) / TARGET_SAMPLE_RATE == pytest.approx(0.25, abs=0.04)
+
+
+def test_f06_asr_dockerfile_no_buildkit_mount_and_bounded_pip():
+    dockerfile = (Path(audio.__file__).parent / "Dockerfile").read_text(encoding="utf-8")
+    assert "--mount=" not in dockerfile
+    for pkg in ("faster-whisper>=", "av>=", "numpy>=", "fastapi>=", "uvicorn[standard]>=", "python-multipart>="):
+        assert pkg in dockerfile
+
+

@@ -435,3 +435,95 @@ def test_store_confirmation_duplicate_and_validation(tmp_path, use_file):
             assert reopened.load_protocol("My CTA") == {**replacement, "name": "My CTA"}
         finally:
             reopened.close()
+
+
+@pytest.mark.parametrize("phrase", [
+    "save report",
+    "save the key image",
+    "save finding",
+    "save protocol",
+    "save as",
+])
+def test_h1_save_regex_rejects_non_protocol_phrases(phrase):
+    assert interpret_utterance(phrase, "CT") is None
+
+
+@pytest.mark.parametrize(("phrase", "expected_name"), [
+    ("save protocol as my layout", "my layout"),
+    ("Save as My Liver Layout", "My Liver Layout"),
+    ("save this layout named Quick PE", "Quick PE"),
+    ('Save hanging protocol as "My Layout"', "My Layout"),
+])
+def test_h1_save_protocol_extracts_clean_name(phrase, expected_name):
+    cmd = interpret_utterance(phrase, "CT")
+    assert cmd is not None and cmd["command"] == "saveHangingProtocol"
+    assert cmd["params"] == {"name": expected_name, "scope": "user", "overwrite": False}
+
+
+@pytest.mark.parametrize(("phrase", "modality", "command_name", "params"), [
+    ("switch to mediastinal window", "CT", "setWindowPreset", {"preset": "mediastinum"}),
+    ("please reset window", "MR", "setWindowPreset", {"preset": "default"}),
+    ("please reset layout", "CT", "setLayout", {"rows": 1, "columns": 1}),
+    ("hang side by side", "CT", "setLayout", {"rows": 1, "columns": 2}),
+])
+def test_h1_prefixed_window_and_layout_aliases(phrase, modality, command_name, params):
+    cmd = interpret_utterance(phrase, modality)
+    assert cmd is not None
+    validate_viewer_command(cmd, modality=modality)
+    assert cmd["command"] == command_name
+    assert cmd["params"] == params
+
+
+def test_h1_switch_to_and_display_series_verbs(a001):
+    assert interpret_utterance("switch to right popliteal vein", "US", series_catalog=a001)["params"] == {
+        "series_instance_uid": "2.25.4"
+    }
+    mr_catalog = [
+        series(7, "T1 FLASH arterial", modality="MR"),
+        series(8, "T1 FLASH portal", modality="MR"),
+    ]
+    assert interpret_utterance("switch to portal venous phase", "MR", series_catalog=mr_catalog)["params"] == {
+        "series_instance_uid": "2.25.8"
+    }
+    assert interpret_utterance("display arterial phase", "MR", series_catalog=mr_catalog)["params"] == {
+        "series_instance_uid": "2.25.7"
+    }
+
+
+@pytest.mark.parametrize(("command_name", "modality"), [
+    ("openpacs.applyHangingProtocol", "US"),
+    ("previewHangingProtocol", "US"),
+    ("openpacs.applyHangingProtocol", "MR"),
+])
+def test_h2_apply_protocol_rejects_ct_hu_windows_on_us_and_mr(command_name, modality):
+    with pytest.raises(ViewerCommandError) as caught:
+        make_viewer_command(command_name, {"protocol": get_canonical_preset("cta-pe")}, modality=modality)
+    assert caught.value.code == "INVALID_PARAMS"
+
+
+@pytest.mark.parametrize("uid_value", [
+    "Study 1.3.6.1.4.1.14519.5.2.1.6279.6001",
+    "DCMTK 1.2.276.0.7230010.3.1.2.12345",
+])
+def test_h2_validate_hanging_protocol_rejects_non_225_dicom_oids(uid_value):
+    protocol = get_canonical_preset("cta-pe")
+    protocol["name"] = uid_value
+    with pytest.raises(ValidationError):
+        validate_hanging_protocol(protocol)
+
+
+def test_h2_select_prior_study_parses_fhir_iso_datetimes():
+    current = study(
+        2, series(21, "T1 FLASH arterial", plane="axial"),
+        modality="MR", description="Multiphasic liver MRI", study_date="2026-11-17T06:40:00-06:00",
+    )
+    prior = study(
+        1, series(11, "T1 FLASH arterial", plane="axial"),
+        modality="MR", description="Multiphasic liver MRI (prior)", study_date="2026-04-13T10:15:00-05:00",
+    )
+    matched = select_prior_study(
+        current, (prior,), "most_recent_matching", {"modality": "MR", "description_any_of": ["liver"]},
+    )
+    assert matched is not None
+    assert matched["study_instance_uid"] == prior["study_instance_uid"]
+

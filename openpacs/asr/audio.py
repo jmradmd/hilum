@@ -14,7 +14,9 @@ _AUDIO_FORMATS = {
     "audio/wav": "wav",
     "audio/x-wav": "wav",
     "audio/wave": "wav",
+    "audio/vnd.wave": "wav",
     "audio/webm": "matroska",
+    "audio/ogg": "ogg",
     "audio/mp4": "mov",
     "audio/x-m4a": "mov",
     "audio/aac": "aac",
@@ -60,6 +62,8 @@ def _audio_format(raw_bytes: bytes, content_type: str | None) -> str:
         return "wav"
     if raw_bytes.startswith(b"\x1a\x45\xdf\xa3"):
         return "matroska"
+    if raw_bytes[:4] == b"OggS":
+        return "ogg"
     if raw_bytes[4:8] == b"ftyp":
         return "mov"
     raise UnsupportedContentTypeError("Unrecognized audio container")

@@ -1,5 +1,8 @@
 """FastAPI transport for the OpenPACS ASR sidecar."""
 
+from contextlib import asynccontextmanager
+import logging
+import os
 from time import perf_counter
 
 import anyio
@@ -146,8 +149,18 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
 
 
 def create_app(transcriber: TranscriberBackend | None = None) -> FastAPI:
-    app = FastAPI(title="OpenPACS ASR")
     backend = transcriber if transcriber is not None else WhisperTranscriber()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if os.getenv("WHISPER_PRELOAD") == "1" and isinstance(backend, WhisperTranscriber) and backend.cached:
+            try:
+                await anyio.to_thread.run_sync(backend.preload)
+            except ModelUnavailableError as exc:
+                logging.getLogger(__name__).warning("Skipping ASR preload: %s", exc)
+        yield
+
+    app = FastAPI(title="OpenPACS ASR", lifespan=lifespan)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str | bool]:

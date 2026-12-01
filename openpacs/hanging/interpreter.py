@@ -9,11 +9,18 @@ from .engine import ViewerCommandError, make_command_failure, make_viewer_comman
 from .presets import CANONICAL_HANGING_PRESETS, CT_WINDOW_PRESETS, get_canonical_preset
 
 _GRID_NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4}
-_LAYOUT_ALIASES = {"side by side": "1x2", "single view": "1x1", "reset layout": "1x1"}
-_WINDOW_ALIASES = {
-    "mediastinal window": "mediastinum window", "soft tissue": "soft tissue window",
-    "reset window": "default window",
-}
+_LAYOUT_ALIASES = (
+    (re.compile(r"\bside by side\b"), "1x2"),
+    (re.compile(r"\b(?:single view|reset layout)\b"), "1x1"),
+)
+_WINDOW_ALIASES = (
+    (re.compile(r"\bmediastinal\b"), "mediastinum"),
+    (re.compile(r"\breset windows?\b"), "default window"),
+)
+_SAVE_PROTOCOL = re.compile(
+    r'\s*save\s+(?:(?:(?:this|the|hanging)\s+)?(?:protocol|layout)(?:\s+(?:as|named))?|(?:as|named))\s+(.+?)\s*',
+    flags=re.IGNORECASE,
+)
 _CHART_TERMS = re.compile(
     r"\b(?:clinical history|anticoagulation|allerg(?:y|ies)|creatinine|egfr|dimer|what is|why was)\b"
 )
@@ -43,7 +50,11 @@ def _select_series(text: str, catalog: list[dict[str, Any]], modality: str) -> d
     number = re.search(r"\bseries\s+#?([+-]?\d+)\b", text, flags=re.IGNORECASE)
     if number:
         text = text[:number.start()] + text[number.end():]
-    selector = re.sub(r"^(?:open|show(?: me)?|pull up)\b\s*", "", _normalize(text))
+    selector = re.sub(
+        r"^(?:(?:please|can you|could you)\s+)?(?:open|show(?: me)?|pull up|switch to|go to|display|select)\b\s*",
+        "",
+        _normalize(text),
+    )
     selector = re.sub(r"\b(?:the|images?|series)\b", "", selector)
     terms = _series_terms(selector)
     if not terms and not number:
@@ -84,13 +95,12 @@ def interpret_utterance(
     """Return a request, a viewer failure, or None for an unrecognized phrase."""
     if "?" in text:
         return None
-    save = re.fullmatch(
-        r'\s*save(?: (?:this|the|hanging) protocol)?(?: as| named)?\s+(.+?)\s*',
-        text, flags=re.IGNORECASE,
-    )
+    save = _SAVE_PROTOCOL.fullmatch(text)
     if save:
         name = save[1].strip().strip('"').strip()
-        if name and name.casefold() not in {"as", "named", "this protocol", "the protocol", "hanging protocol"}:
+        if name and name.casefold() not in {
+            "as", "named", "protocol", "layout", "this protocol", "the protocol", "hanging protocol",
+        }:
             return make_viewer_command(
                 "saveHangingProtocol", {"name": name, "scope": "user", "overwrite": False}
             )
@@ -134,7 +144,9 @@ def interpret_utterance(
             "openpacs.applyHangingProtocol", {"protocol": get_canonical_preset(preset_id, linked)}
         )
 
-    window = _WINDOW_ALIASES.get(phrase, phrase)
+    window = "soft tissue window" if phrase == "soft tissue" else phrase
+    for pattern, replacement in _WINDOW_ALIASES:
+        window = pattern.sub(replacement, window)
     for preset in (*CT_WINDOW_PRESETS, "default", "series_default"):
         label = preset.replace("_", " ")
         if window == f"switch to {label}" or re.search(rf"\b(?:{label} windows?|windows? {label})\b", window):
@@ -149,7 +161,9 @@ def interpret_utterance(
                     "setWindowPreset", code=exc.code, message=exc.message, retryable=exc.retryable
                 )
 
-    layout = _LAYOUT_ALIASES.get(phrase, phrase)
+    layout = phrase
+    for pattern, replacement in _LAYOUT_ALIASES:
+        layout = pattern.sub(replacement, layout)
     grid = re.search(r"\b([1-4]|one|two|three|four)\s*(?:by|x|×)\s*([1-4]|one|two|three|four)\b", layout)
     if grid:
         rows, columns = (int(word) if word.isdigit() else _GRID_NUMBERS[word] for word in grid.groups())

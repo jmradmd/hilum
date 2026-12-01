@@ -16,7 +16,7 @@ from .presets import CANONICAL_HANGING_PRESETS, CT_WINDOW_PRESETS, SERIES_DEFAUL
 
 _SCHEMA_DIR = Path(__file__).resolve().parents[2] / "hilum" / "protocol" / "v1"
 _WINDOW_ERROR = "CT Hounsfield window presets are not valid on US studies"
-_UID_PATTERN = re.compile(r"(?:2\.25|1\.2\.840)(?:\.\d+)+")
+_UID_PATTERN = re.compile(r"(?<![.\w])(?:(?:2\.25|1\.2\.840)(?:\.\d+)+|[12](?:\.\d+){3,})(?!\w)")
 _WORD = re.compile(r"[^\W_]+")
 type Metadata = Mapping[str, Any]
 type Window = tuple[float | None, float | None]
@@ -97,6 +97,9 @@ def validate_viewer_command(envelope: dict, *, modality: str | None = None) -> N
     match envelope["command"]:
         case "openpacs.applyHangingProtocol" | "previewHangingProtocol":
             validate_hanging_protocol(params["protocol"])
+            if modality:
+                for viewport in params["protocol"]["viewports"]:
+                    resolve_window_preset(viewport["voi"], modality=modality)
         case "setWindowPreset":
             resolve_window_preset(params.get("preset", params), modality=modality)
 
@@ -181,10 +184,16 @@ def _study_date(value: Any) -> date | None:
     if isinstance(value, date):
         return value
     if isinstance(value, str):
-        try:
-            return date.fromisoformat(value)
-        except ValueError:
+        raw = value.strip()
+        if not raw:
             return None
+        try:
+            return date.fromisoformat(raw)
+        except ValueError:
+            try:
+                return datetime.fromisoformat(raw.replace("Z", "+00:00")).date()
+            except ValueError:
+                return None
     return None
 
 
