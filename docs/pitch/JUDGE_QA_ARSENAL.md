@@ -2,7 +2,7 @@
 
 RSNA Chicago, Theater 1. Two-minute Q&A. Speaker: Jake Mandel, MD.
 
-**How to use:** speak the **20-second answer** verbatim (about 50 to 65 words). Use the **proof** bullets only if a judge follows up or asks for specifics. Every endpoint, file and number below is from `v0.2.0` or a cited source.
+**How to use:** speak the **20-second answer** verbatim (about 50 to 65 words). Use the **proof** bullets only if a judge follows up or asks for specifics. Every endpoint, file and number below is from the `v0.2.0` baseline, the verified `staging` build, or a cited source.
 
 > Not FDA-cleared — research and evaluation use. All demo data is SYNTHETIC DATA.
 
@@ -67,8 +67,8 @@ RSNA Chicago, Theater 1. Two-minute Q&A. Speaker: Jake Mandel, MD.
 - `AgentRuntime.run_turn()` returns `UnsignedTurnDraft` and holds no Ed25519 private key (`hilum/agents/runner.py`).
 - `ClinicalGroundingGate.verify_and_sign()` alone holds the clinical signing handle; logs `grounding_gate: UNLOCKED` or refuses (`REFUSED`); a refused gate rolls back.
 - Value set: `urn:openpacs:valueset:anticoagulants|0.2.0` (`hilum/protocol/v1/rxnorm-anticoagulants.json`), fail-closed.
-- Binding: `idempotency_key = tr:<sha256(JCS(trace_hashes))[:32]>:<trigger_id[:16]>`, re-checked in `hilum/relay/audit.py` and by `GET /v1/audit/verify`.
-- Bounded runtime: `max_turns=3`, `max_peer_hops=1`, 8 s per call, 14 s end to end.
+- Binding: `idempotency_key = tr:<sha256(JCS(trace_hashes))[:32]>:<trigger_id[:16]>`, re-checked in `hilum/relay/audit.py` and by `GET /v1/audit/verify`. The signature proves who signed and which receipts were bound; the model name is an operational receipt, not a cryptographic attestation.
+- Bounded runtime: `max_turns=3`, `max_peer_hops=1`, 8 s per call, 14 s end to end (and up to 25 s end to end for multimodal WADO-RS navigation in OpenPACS, which labels candidate tiles strictly `"Candidate region at slice N, for radiologist review"`).
 
 ---
 
@@ -102,9 +102,9 @@ The four-bucket mapping is our design framing. We cite only the paper's aggregat
 
 **Proof**
 
-- `OPENPACS_PHI_EGRESS_ALLOW` defaults to `ollama,vllm,mlx` (`hilum/llm/egress.py`, `.env.example`, `docker-compose.v2.yml`; `scripts/gen_env.py` enables cloud providers only for local `APP_PROFILE=demo` synthetic evaluation); any disallowed provider raises `EgressDeniedError`.
+- `OPENPACS_PHI_EGRESS_ALLOW` defaults to `ollama,vllm,mlx` (`hilum/llm/egress.py`, `.env.example`, `docker-compose.v2.yml`, with local-host checks on local providers; base URLs are operator configuration, and `scripts/gen_env.py` enables cloud providers only for local `APP_PROFILE=demo` synthetic evaluation); any disallowed provider raises `EgressDeniedError`. OpenAI `/v1/responses` calls set `"store": false` with stateless inputs.
 - Adapters: `openai`, `anthropic`, `gemini`, `ollama`, `vllm`, `mlx` (`hilum/llm/client.py`).
-- `DEMO_MODE=live|local|replay`, with primary offline fallback (`replay`) switching in under 15 s (zero GPU/Ollama warm requirement on stage; `local` supports Ollama/vLLM/MLX on-premises).
+- `DEMO_MODE=live|local|replay` plus `AGENT_RUNTIME=replay` override (`AGENT_RUNTIME=replay` wins over `DEMO_MODE`), with primary offline fallback (`replay`) switching in under 15 s and surfacing the `REPLAY` badge (zero GPU/Ollama warm requirement on stage; `local` supports Ollama/vLLM/MLX on-premises). When `gpt-6.2-sol` is primary, a failed or stalled call falls back within the same call budget to `gpt-6.1-terra`, then `claude-sonnet-4-6`.
 - Zero-LLM boundary: `hilum/relay/` (`:8100`) and `hilum/agents/patient/gateway.py` (`:8140`) import no LLM or outbound HTTP client, AST-enforced (`tests/pytest/test_no_llm_boundary.py`).
 
 ---
@@ -137,9 +137,9 @@ The four-bucket mapping is our design framing. We cite only the paper's aggregat
 **Proof**
 
 - Regulatory notice on every surface: "Not FDA-cleared — research and evaluation use."
-- Order signature and instruction approval are separate human actions bound to the exact versioned subject (`fhir_version_ref` + `subject_hash` in the approval envelope).
+- Order signature, patient-instruction approval, and Scenario 3A patient-summary `disclosure` approval are separate human actions bound to the exact versioned subject (`fhir_version_ref` / `subject_hash` in the approval envelope; tampered text fails closed with `409 SUBJECT_CHANGED`).
 - Agent answers are labelled `answered_by: agent_proposed`; treatment questions return "That's a clinician decision; here are the relevant facts."
-- Unsigned DICOM SR TID-1500 output carries `CompletionFlag PARTIAL`, `VerificationFlag UNVERIFIED`.
+- Unsigned preliminary DICOM SR output carries `CompletionFlag PARTIAL`, `VerificationFlag UNVERIFIED`, and `PreliminaryFlag PRELIMINARY`; accepted numeric measurements can be decoded, while narrative-only exports omit measurement template claims.
 
 ---
 
@@ -154,8 +154,8 @@ The four-bucket mapping is our design framing. We cite only the paper's aggregat
 - `LLM_CHAOS_OFFLINE=1` raises `ChaosOfflineError` in every worker; UI badge "AI offline — deterministic"; companion banner "Assistant offline".
 - Client-side 911: "Call 911 now" with `DEMO_SAFE_DIAL=1` intercepting `tel:` on stage only (fails closed at startup outside `APP_PROFILE=demo`).
 - 34-term normalized free-text red-flag screen before any model call, `suppress_negation: false`; a match opens the companion circuit breaker.
-- Atomic Postgres transaction (shared `xmin`) escalates Cat 2 to Cat 1 and cancels the Cat 2 timer.
-- Model fallback: primary offline stage fallback `DEMO_MODE=replay` in under 15 s (zero GPU/Ollama warm requirement); optional `DEMO_MODE=local` for on-prem Ollama/vLLM/MLX.
+- Atomic Postgres transaction (shared `xmin`) escalates Cat 2 to Cat 1 and cancels the Cat 2 timer. Real Category 1-3 escalation clocks run in PostgreSQL (`escalation_timers` + `Engine.process_due_timers()`, tested deterministically via `/v1/test/advance-clock` in `APP_PROFILE=test`); the stage `TimeWarpBar` (`/v1/demo/time-warp`, `APP_PROFILE=demo` only) is an honest simulated milestone journal (`status.reminder`), never a claim that real wall-clock timers were skipped.
+- Model fallback: when `gpt-6.2-sol` is primary, errors or stalls fall back within the call budget to `gpt-6.1-terra`, then `claude-sonnet-4-6`; primary offline stage fallback `DEMO_MODE=replay` or `AGENT_RUNTIME=replay` switches in under 15 s (zero GPU/Ollama warm requirement); optional `DEMO_MODE=local` for on-prem Ollama/vLLM/MLX.
 
 ---
 
@@ -203,11 +203,11 @@ The four-bucket mapping is our design framing. We cite only the paper's aggregat
 
 **20-second answer**
 
-> "Everything built in Chicago is one public diff, v0.1.0 to v0.2.0. The baseline was a minimal Orthanc, OHIF and Postgres PACS. The diff adds Hilum, the role agents, the Clinician Inbox and Patient Care Portal, and the safety spine — lean, live-wired code with zero dead stubs, verified by over 865 automated unit, live integration and end-to-end checks. Scan the QR and try it."
+> "Everything built in Chicago is one tagged build diff from v0.1.0. The baseline was a minimal Orthanc, OHIF and Postgres PACS. Our build adds Hilum, the role agents, the Clinician Inbox, AgentWire and Patient Care Portal, and the safety spine: lean, live-wired code with zero dead stubs, verified by automated unit, live integration and end-to-end checks."
 
 **Proof**
 
-- Diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0 (baseline `v0.1.0` = `0d2ee56`: Postgres 16 + Orthanc + OHIF v3 + synthetic phantom).
-- Codebase footprint: ~39.7k source lines at `v0.2.0` (`<=40k LOC` cap; Python, TS/JS, SQL, CSS, HTML, shell, excluding the prebuilt viewer bundle) — 100% live-wired with 0 anti-stub violations.
-- `v0.2.0` verification: 13/13 containers healthy (with Wave 2 profile); 1,046 Orthanc instances / 8 studies (1,155 prepared instances audited, 0 burned-in PHI); live WintEHR HAPI R4 and SIIM R4/R5/DICOMweb (`SIIM: OK`); 865+ automated checks (736+ offline/Postgres unit & Spec-TDD pytest, 129 `tests/pytest` cross-service & safety checks, 75 Node JS/TS SDK + UI tests, 14/14 Playwright E2E checks); 0 anti-stub AST violations; `ui-lint.mjs` 0; gitleaks 0.
-- Live-testable in Q&A: Case D Whisper ASR (`:8150`) 2x2 multiphasic liver MRI hanging (`SYN-ACC-D002`/`SYN-ACC-D001`) + 1-click Undo; Care Navigator (`:8160`); WintEHR CDS Hooks + SMART; live SIIM R4/R5/DICOMweb (10 req/s or less, zero scanning); unsigned DICOM SR TID-1500.
+- Diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0 (baseline `v0.1.0` = `0d2ee56`: Postgres 16 + Orthanc + OHIF v3 + synthetic phantom; `main` is held at `v0.2.0` while V0.3 runs on `staging`).
+- Codebase footprint: ~39.7k source lines at `v0.2.0` (`<=40k LOC` cap; Python, TS/JS, SQL, CSS, HTML, shell, excluding the prebuilt viewer bundle), 100% live-wired with 0 anti-stub violations.
+- Verification: `v0.2.0` baseline passed 865+ automated checks (14/14 Playwright E2E, 129 cross-service pytest, 736+ unit/Spec-TDD pytest, 75 Node JS/TS checks); `staging` adds `/stage` `AgentWire` (`Rad <-> Tech`, `Rad <-> Provider`, `Provider <-> Scheduler`), multimodal WADO-RS navigation + Cornerstone `CinePlayer` 1-click `Undo`, Scenarios 1, 2 and 3A/3B, `18/18` Playwright E2E specs, `1,040+` Python checks and `96+` JS checks (`ui-lint.mjs` 0; gitleaks 0; 1,155 prepared DICOM instances audited with 0 burned-in PHI).
+- Live-testable in Q&A: `/stage` multi-agent coordination across Cases A to D; Case D Whisper ASR (`:8150`) 2x2 multiphasic liver MRI hanging (`SYN-ACC-D002`/`SYN-ACC-D001`) + 1-click Undo; Care Navigator & Technologist (`:8160`); WintEHR CDS Hooks + SMART; live SIIM R4/R5/DICOMweb (10 req/s or less, zero scanning); unsigned preliminary DICOM SR export (accepted numeric measurements can be decoded).

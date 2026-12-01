@@ -67,7 +67,7 @@
 
 | Element | Content |
 | :--- | :--- |
-| Visual | Full-bleed screenshot `docs/pitch/deck/stage-live-3pane.png` (replace with a fresh V3 `/stage` capture showing the AgentWire column once Wave D is green). Small `LIVE` pill top-right in `#1D4ED8`. |
+| Visual | Full-bleed screenshot `docs/pitch/deck/stage-live-3pane.png` (replace with a fresh V3 `/stage` capture showing the AgentWire column). Small `LIVE` pill top-right in `#1D4ED8`. |
 | On-screen line | **Live: radiology workstation + care team** |
 | SAY | "Enough slides. Here it is, live." |
 | DO | On the last word, `Cmd+Tab` (or click the pre-opened tab) to `:3100/stage`. No slide exit animation. |

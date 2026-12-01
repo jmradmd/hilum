@@ -4,7 +4,7 @@ Synthetic, research and evaluation use only.
 
 Companion to [`JUDGE_QA_ARSENAL.md`](JUDGE_QA_ARSENAL.md). That file covers the product and the build. This file covers the questions a radiology chair, a CMIO or a risk officer asks in the 2-minute Q&A.
 
-How to use it: say the **20-second answer** out loud. Reach for the **backup** bullets only if the judge pushes. Every patient and clinician named here is synthetic: Maribel Rivera (patient, 68, five days after a right knee replacement), Dr. Marcus Chen (radiologist), Dr. Elena Rostova, MD (ordering clinician).
+How to use it: say the **20-second answer** out loud. Reach for the **backup** bullets only if the judge pushes. Every patient and clinician named here is synthetic: Maribel Rivera (Case A, 68F, outpatient leg DVT five days after right knee replacement), Desmond (Case B, 61M, ED CTPA Category 1 pulmonary embolism), Corinne (Case C, 54F, Category 3 adrenal incidentaloma), Leonard (Case D, 63M, Category 2 multiphasic liver MRI with 3A outside-oncology continuity and 3B first-diagnosis workflows), Dr. Marcus Chen (radiologist), Dr. Elena Rostova, MD (ordering clinician).
 
 Citation rule: every source below was checked to exist and say what we say. Repo facts point to files in this repo. Nothing here is legal advice.
 
@@ -152,7 +152,7 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 **Backup**
 
-- `LLM_CHAOS_OFFLINE=1` forces every worker offline; the UI shows an "AI offline, deterministic" badge.
+- `LLM_CHAOS_OFFLINE=1` forces every worker offline; the UI shows an `"AI offline — deterministic"` badge.
 - Offline outbox with idempotent retry; acknowledgment timers keep running server-side.
 - Category 2 to Category 1 escalation is a single atomic transaction.
 
@@ -208,7 +208,7 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 **Backup**
 
-- Three shipped scenarios: `hero.dvt-pe`, `critical.two-party`, `followup.incidental` (`config/scenarios/`).
+- Three shipped scenarios (`hero.dvt-pe`, `critical.two-party`, `followup.incidental` in `config/scenarios/`) exercised live across four cases on `/stage`: Case A acute outpatient DVT-to-PE escalation, Case B `Rad <-> Tech` ED bay check (`ED CT Bay 2`) + 10-minute escalation options, Case C `Rad <-> Provider` adrenal MRI protocoling (`iohexol` allergy, `eGFR 54`, claustrophobia) + `Provider <-> Scheduler` open-bore slot/prior-auth readiness, and Case D `3A` outside-oncology comparison + version-bound `disclosure` approval vs `3B` `Hold in draft` + callback reminder + post-sign verbal-consult `Addendum`.
 - Seven families with 20 sub-harnesses: Radiologist (6 subspecialties), MD/DO and NP/PA (5 specialties each), Technologist (4 modalities), Scheduler, Navigator, Patient (`config/roles/arsenal/index.yaml`).
 - Guidelines are config: Fleischner 2017, ACR incidental adrenal 2017, ACR actionable findings 2014.
 
