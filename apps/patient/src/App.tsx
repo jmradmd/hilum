@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { CLINICAL_STRINGS, REGULATORY_NOTICE, REPLAY_BADGE, SN_EMERGENCY_NOW, SYNTHETIC_BADGE } from "../../shared/clinical-strings";
+import { CompanionLauncher } from "./CompanionLauncher";
+import { HilumMark } from "./HilumMark";
 import { CheckIn } from "./CheckIn";
 import { ContactText, SafeTelLink } from "./SafeTelLink";
 import { readConfig, type Config } from "./config";
@@ -86,16 +88,8 @@ const TILES: readonly Tile[] = [
   { id: "companion", label: "Care Companion", icon: "M12 4a8 8 0 0 1 7 11.8L20 20l-4.2-1A8 8 0 1 1 12 4z", target: "checkin" },
 ];
 
-const HILUM_F1_PATH = "M14.4,43.6 C14.1,40.8 14,38.0 14,35 C14,22 24,12 41,12 C67,12 84,27 84,48 C84,69 67,84 41,84 C24,84 14,74 14,61 C14,58.0 14.1,55.2 14.4,52.4 L32,51.6 C41.5,51.3 48.2,57.6 55.8,68.2 C57.5,70.6 60.8,70.5 62.1,68.0 C63.0,66.3 62.6,64.2 61.2,62.6 C56.2,56.9 52.8,53.7 50.6,52.2 C49.0,51.1 49.4,50.7 51.4,50.7 L65.8,50.7 C68.1,50.7 69.6,49.5 69.6,48.0 C69.6,46.5 68.1,45.3 65.8,45.3 L51.4,45.3 C49.4,45.3 49.0,44.9 50.6,43.8 C52.8,42.3 56.2,39.1 61.2,33.4 C62.6,31.8 63.0,29.7 62.1,28.0 C60.8,25.5 57.5,25.4 55.8,27.8 C48.2,38.4 41.5,44.7 32,44.4 Z";
-
 const STAGE_KEYS = ["1", "2", "3", "0"];
 const STAGE_CODES: Record<string, string> = { Digit1: "1", Digit2: "2", Digit3: "3", Digit0: "0" };
-
-function HeaderMark() {
-  return <svg className="brand-mark" aria-hidden="true" focusable="false" viewBox="0 0 96 96" width="20" height="20">
-    <path fill="#FFFFFF" d={HILUM_F1_PATH} />
-  </svg>;
-}
 
 function StatusBar() {
   return <div className="status-bar" aria-hidden="true">
@@ -134,6 +128,7 @@ function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey:
   const companionIntent = useRef(false);
   const pendingQuestion = useRef("");
   const mounted = useRef(true);
+  const questionInput = useRef<HTMLTextAreaElement>(null);
   const codeInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -230,7 +225,7 @@ function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey:
           disabled={opening} onClick={() => submitHomeQuestion(prompt)}>{prompt}</button>)}
       </div>
       <form className="companion-home-form" onSubmit={handleHomeCompanionSubmit}>
-        <textarea id="home-companion-question" aria-label="Ask Care Companion"
+        <textarea ref={questionInput} id="home-companion-question" aria-label="Ask Care Companion"
           placeholder="Ask a question about your visit or next steps..."
           rows={2} value={homeQuestion} enterKeyHint="send"
           onKeyDown={submitHomeOnEnter} onChange={e => setHomeQuestion(e.target.value)} />
@@ -284,6 +279,8 @@ function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey:
         <button className="secondary">Continue</button>
       </form>}
     </section>
+    <CompanionLauncher input={questionInput} home
+      onOpenNotice={notice ? () => void openActiveCheckIn(true) : undefined} />
   </div>;
 }
 
@@ -503,7 +500,7 @@ export default function App() {
               </svg>
               <span className="bar-back-label">Back</span>
             </button>
-          : <HeaderMark />}
+          : <HilumMark />}
         <span className="bar-title">{token ? "Care Check-In" : "Patient Care Portal"}</span>
       </div>
       <div className="bar-actions">

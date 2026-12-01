@@ -491,3 +491,54 @@ test("PortalHome Care Companion screens red-flag text before any /companion call
   assert.equal(fallback.calls.filter(c => c.path.endsWith("/companion")).length, 0);
   assert.equal(fallback.$('[href^="tel:"]'), null);
 });
+
+test("scrolling reveals the companion shortcut and clicking focuses the current question", async t => {
+  for (const [route, field] of [["/?embed=1", "#home-companion-question"], ["/l/synthetic", "#question"]]) {
+    const phone = handset(t, { route, initial: { verified: true } });
+    const launcher = () => phone.$('[data-testid="patient-companion-launcher"]');
+    await until(() => phone.$(field));
+    assert.equal(launcher(), null);
+    const pane = phone.$(".phone-scroll");
+    pane.scrollTop = 180;
+    pane.dispatchEvent(new phone.window.Event("scroll"));
+    await until(launcher);
+    assert.equal(launcher().getAttribute("aria-label"), "Care Companion");
+    launcher().click();
+    assert.equal(phone.doc.activeElement, phone.$(field));
+    pane.scrollTop = 0;
+    pane.dispatchEvent(new phone.window.Event("scroll"));
+    await until(() => !launcher());
+  }
+});
+
+test("opening the companion from a portal notice focuses the active check-in", async t => {
+  const phone = handset(t, { route: "/", initial: { token: "checkin", verified: true } });
+  await until(() => phone.button("Appointments"));
+  phone.button("Appointments").click();
+  const launcher = () => phone.$('[data-testid="patient-companion-launcher"]');
+  await until(launcher);
+  launcher().click();
+  await until(() => phone.$("#question") && phone.doc.activeElement === phone.$("#question"));
+});
+
+test("a new reply received while away lights the launcher until the patient returns", async t => {
+  let deliver;
+  const phone = handset(t, { initial: { verified: true }, handler: path => {
+    if (path.endsWith("/companion")) return new Promise(resolve => { deliver = resolve; });
+  } });
+  await until(() => deliver || phone.$("#question"));
+  await phone.input("#question", "Where do I park?");
+  phone.button("Ask a question").click();
+  await until(() => deliver);
+  const pane = phone.$(".phone-scroll");
+  pane.scrollTop = 180;
+  pane.dispatchEvent(new phone.window.Event("scroll"));
+  await until(() => phone.$(".companion-launcher"));
+  assert.equal(phone.$(".companion-launcher-badge"), null);
+  deliver({ json: { answer: "Use the main entrance.", discloses_result: false } });
+  await until(() => phone.$(".companion-launcher.has-unread"));
+  assert.equal(phone.$(".companion-launcher-badge").textContent, "1");
+  phone.$(".companion-launcher").click();
+  await until(() => !phone.$(".companion-launcher-badge"));
+  assert.equal(phone.doc.activeElement, phone.$("#question"));
+});
