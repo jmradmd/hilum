@@ -27,7 +27,8 @@ from hilum.relay.errors import RelayError
 from hilum.sdk.py import Ed25519KeyPair, HilumClient, generate_nonce, subject_hash, verify_envelope_or_raise
 from .advocate import analyze, flagged, patient_input
 from .coordination import (
-    PRESETS, STEPS, ConversationRouter, clinical_draft, committed_patient_reply, operation, step_count,
+    PRESETS, STEPS, ConversationRouter, approved_order, clinical_draft, committed_patient_reply, operation,
+    step_count,
 )
 from .sources import Chart
 
@@ -104,10 +105,12 @@ async def verify_source(client, source):
 
 
 def preset_for(source):
-    labels = [i["label"][7:] for i in source["body"].get("context_items", [])
-              if i.get("label", "").startswith("policy:")]
-    require(len(labels) <= 1, "Ambiguous scheduling policy")
-    return labels[0] if labels else PRESETS["default_preset"]
+    body = source.get("body", {})
+    found = [i["label"][7:] for i in body.get("context_items", []) if i.get("label", "").startswith("policy:")]
+    if body.get("proposal_type") == "request_scheduling" and (detail := body.get("details", {}).get("policy_preset")):
+        found.append(detail)
+    require(len(set(found)) <= 1, "Ambiguous scheduling policy")
+    return found[0] if found else PRESETS["default_preset"]
 
 
 class Service:
@@ -187,14 +190,18 @@ class Service:
 
     async def paused(self, client, tid):
         if self.db_url:
-            async with await psycopg.AsyncConnection.connect(self.db_url) as conn:
+            # One connection reads the thread breaker and the shared chaos switch together.
+            async with self.traces._connect() as conn:
                 cur = await conn.execute(
-                    "SELECT circuit_breaker_open FROM threads WHERE thread_id=%s", (tid,)
+                    "SELECT t.circuit_breaker_open AS breaker, m.key IS NOT NULL AS has_chaos, m.value_json AS chaos "
+                    "FROM threads t LEFT JOIN relay_meta m ON m.key='llm_chaos_offline' WHERE t.thread_id=%s",
+                    (tid,),
                 )
                 row = await cur.fetchone()
-                if row is None:
-                    raise ValueError("Thread safety state unavailable")
-                return row[0] is not False or await self.traces.is_chaos_offline()
+            if row is None:
+                raise ValueError("Thread safety state unavailable")
+            return (row["breaker"] is not False or os.getenv("LLM_CHAOS_OFFLINE") == "1"
+                    or (row["has_chaos"] and row["chaos"] not in (False, 0, "0", "false")))
         # A local test relay may expose the state; the v1 wire projection does not.
         thread = await client.get_thread(tid)
         return thread.get("circuit_breaker_open") is not False or await self.traces.is_chaos_offline()
@@ -316,16 +323,31 @@ class Service:
                 require(decision.unlocked, "Grounding gate refused coordination reply")
                 return decision.signed_envelope
 
-        if self.delivery.store:
+        if not enqueue:
+            # An uncommitted read-only card never reaches the relay, so its receipts stay out of agent_traces.
+            envelope = await sign(AgentTraceRecorder(None))
+        elif self.delivery.store:
             async with self.traces.signing_transaction(tid, trigger, role) as tx:
                 envelope = await sign(tx)
-                if enqueue:
-                    await tx.enqueue(envelope)
+                await tx.enqueue(envelope)
         else:
             envelope = await sign(self.traces)
-            if enqueue:
-                self.delivery.memory[tid] = envelope
+            self.delivery.memory[tid] = envelope
         return envelope
+
+    def committed_readiness(self, backlog, source, preset):
+        """Return the latest committed readiness card if it already covers this approved order and policy."""
+        cards = [m for m in backlog if m["sender"] == self.sender and m["type"] == "proposal"
+                 and m["body"].get("proposal_type") == "scheduling_readiness"]
+        if not cards or cards[-1]["body"].get("details", {}).get("policy_preset") != preset:
+            return None
+        order = approved_order(source or {}, backlog)
+        cited = {r for item in cards[-1]["body"].get("context_items", []) for r in item.get("fhir_refs", [])
+                 if r.startswith("ServiceRequest/") and "/_history/" in r}
+        if cited != ({order} if order else set()):
+            return None
+        verify_envelope_or_raise(cards[-1], self.public)
+        return cards[-1]
 
     async def human_trigger(self, client, human, tid, action, preset, index):
         if action == "unreachable-step":
@@ -395,6 +417,8 @@ class Service:
                     source = None
                 if closed and pending and human is not None:
                     source = None
+            if action == "schedule-readiness" and (card := self.committed_readiness(backlog, source, preset)):
+                return card
             index = step_count(backlog, self.sender) if action == "unreachable-step" else 0
             if index == len(STEPS):
                 return {"status": "complete"}

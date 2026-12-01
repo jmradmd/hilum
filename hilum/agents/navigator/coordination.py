@@ -36,7 +36,8 @@ LOCATION_REFS = {
 }
 INSTRUCTIONS = {
     "tech-location-check": "Report only the recorded encounter disposition or current bay, IV access and supervision. "
-                          "Use the chart's exact terminology and bay name; omit timestamps and introductory remarks.",
+                          "Use the chart's exact terminology and bay name; omit timestamps and introductory remarks. "
+                          "Do not name the exam modality.",
     "schedule-readiness": "Summarize the pre-offer and prior authorization preparation for staff review. "
                           "Never imply a booking, approval, or protocol choice.",
     "unreachable-step": "Propose only this outreach step to clinical staff. Do not claim contact was made. "
@@ -51,12 +52,12 @@ class ConversationRouter(LLMRouter):
             # Compose supplies OpenAI defaults even on installations provisioned only for Anthropic.
             if (provider == "openai" and not os.getenv("OPENAI_API_KEY", "").strip()
                     and os.getenv("ANTHROPIC_API_KEY", "").strip()):
-                provider = "anthropic"
-            if provider == "openai":
-                request = replace(request, provider=provider, model="gpt-6.2-sol",
-                                  reasoning_effort="low", service_tier="priority")
+                request = replace(request, provider="anthropic", model="claude-sonnet-4-6")
+            elif provider == "openai":
+                request = replace(request, provider=provider, model=self.model or "gpt-6.2-sol",
+                                  reasoning_effort=self.reasoning_effort, service_tier=self.service_tier)
             elif provider == "anthropic":
-                request = replace(request, provider=provider, model="claude-sonnet-4-6")
+                request = replace(request, provider=provider, model=self.model or "claude-sonnet-4-6")
         return await super().complete(replace(request, temperature=0.5))
 
 
@@ -79,6 +80,12 @@ def operation(message, role):
         if items and items[0].get("label") == "to:" + role:
             return "tech-location-check" if role == "technologist" else "schedule-readiness"
     if role == "care_navigator":
+        if (kind == "proposal" and body.get("proposal_type") == "request_scheduling"
+                and message.get("visibility") == {"scope": "clinical_only"}
+                and message["sender"]["actor_type"] == "agent"
+                and message["sender"]["role"] in {"ordering_provider", "covering_provider"}
+                and (body.get("context_items") or [{}])[0].get("label") == "to:care_navigator"):
+            return "schedule-readiness"
         if (kind == "approval" and body.get("gate_type") == "order_draft" and body.get("decision") == "approved"
                 and message["sender"]["actor_type"] == "human"
                 and message["sender"]["role"] in {"ordering_provider", "covering_provider"}):
@@ -251,17 +258,27 @@ async def clinical_draft(service, traces, chart, thread, source, backlog, action
 
 def check_location_reply(text, facts):
     """Keep model wording flexible, but limit its clinical vocabulary to the observed disposition."""
-    words = set(re.findall(r"[a-z0-9]+", text.lower()))
+    tokens = re.findall(r"[a-z0-9]+", text.lower())
+    words = set(tokens)
     vocabulary = set(re.findall(r"[a-z0-9]+", json.dumps(facts).lower()))
+    # Non-clinical logistics connectors only; modality, function, diagnosis and order terms stay out of scope.
     vocabulary.update("""
         a an and as at be been by for from had has have he her him his i in is it its of on our s she that the
         their them there they this to was were with per we according confirms confirmed documented records
         record recorded shows last latest tracking updated check checked patient encounter exam examination
-        imaging department visit time at currently location as of
+        imaging department visit time at currently location as of now presently already here chart charted
+        emergency located direct verified verify no not yes are does remaining staying maintained maintains
+        continuous room area scanner table peripheral awaiting clearance transport
     """.split())
-    if facts["status"] == "finished":
+    finished = facts["status"] == "finished"
+    # A negation may answer the question ("No, ...") or deny presence after departure, never negate a verified fact.
+    negation_targets = {"longer", "in", "at", "here", "present", "still", "remaining"} if finished else set()
+    require(all(i == 0 or (tokens[i + 1:i + 2] or [""])[0] in negation_targets
+                for i, word in enumerate(tokens) if word in {"no", "not"}),
+            "Reply negates verified location facts")
+    if finished:
         vocabulary.update("completed complete ended closed departed left discharged disposition discharge outpatient "
-                          "outpatients ambulatory returned went longer no in suite".split())
+                          "outpatients ambulatory returned went longer in suite".split())
         require(words & {"completed", "finished", "departed", "left", "discharged", "ended", "returned", "went"},
                 "Missing encounter disposition")
     else:
