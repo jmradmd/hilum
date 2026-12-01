@@ -259,8 +259,15 @@ async def test_scheduling_policy_preoffers_and_closed_thread(world, preset, clos
     assert envelope["body"]["proposal_type"] == "scheduling_readiness" and envelope["visibility"] == CLINICAL
     details = envelope["body"]["details"]
     assert details["prompt_kind"] == "scheduler_slot_preauth" and details["policy_preset"] == preset
+    assert details["policy_label"] == {
+        "ACR": "ACR Default (Referrer Receipt)",
+        "NY": "Dual-Notice Safety-Net (Illustrative)",
+        "TX": "Referrer-Led Follow-Up (Illustrative)",
+    }[preset]
+    assert details["policy_framing"] == "Illustrative institutional policy preset"
     assert details["radiology_responsibility_rule"] == (
         "referrer_and_patient_letter_queued" if preset == "NY" else "verified_referrer_receipt")
+    assert details["radiology_tracks_scheduling"] == ("yes" if preset == "NY" else "no")
     assert "Open-Bore MRI" in details["option_a"] and details["option_a"] != details["option_b"]
     for term in ("staff sign-off", "iohexol", "egfr 54", "2024", "tolerated"):
         assert term in details["prior_auth_status"].lower()
@@ -527,6 +534,7 @@ async def test_provider_request_scheduling_dedupes_acr_switches_to_ny_and_refuse
         card_acr = await w.nav.handle(client, {"thread_id": w.tid, "envelope": approval}, authn)
         assert card_acr["body"]["details"]["policy_preset"] == "ACR"
         assert card_acr["body"]["details"]["radiology_responsibility_rule"] == "verified_referrer_receipt"
+        assert card_acr["body"]["details"]["radiology_tracks_scheduling"] == "no"
         assert len(w.sent) == 1 and len(w.requests) == 2
 
         # 2. Provider's ACR request_scheduling proposal reuses the committed card with ZERO extra LLM calls.
@@ -544,6 +552,7 @@ async def test_provider_request_scheduling_dedupes_acr_switches_to_ny_and_refuse
         assert card_ny["in_reply_to"] == prop_ny["message_id"]
         assert card_ny["body"]["details"]["policy_preset"] == "NY"
         assert card_ny["body"]["details"]["radiology_responsibility_rule"] == "referrer_and_patient_letter_queued"
+        assert card_ny["body"]["details"]["radiology_tracks_scheduling"] == "yes"
         assert len(w.sent) == 2 and len(w.requests) == 4
 
         # 4. Unsigned and foreign-kid proposals are refused with zero LLM calls and zero sent messages.

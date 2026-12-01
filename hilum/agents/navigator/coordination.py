@@ -150,7 +150,11 @@ async def readiness(chart, accession, preset, order_ref):
         "prior_auth_status": (f"Drafted for staff sign-off ({allergy['code']['text']} allergy; "
                               f"eGFR {egfr['valueQuantity']['value']}; {prior['performedDateTime'][:4]} "
                               f"{prior['note'][0]['text']})"),
-        "policy_preset": preset, "radiology_responsibility_rule": policy["radiology_responsibility_ends_at"],
+        "policy_preset": preset,
+        "policy_label": policy["label"],
+        "policy_framing": "Illustrative institutional policy preset",
+        "radiology_responsibility_rule": policy["radiology_responsibility_ends_at"],
+        "radiology_tracks_scheduling": "yes" if policy.get("track_scheduling_readiness") else "no",
         "fov_roadmap_note": FOV,
     }
     return facts, details
