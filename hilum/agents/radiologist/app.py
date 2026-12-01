@@ -24,7 +24,7 @@ from hilum.llm import EgressDeniedError, LLMProviderError, LLMRouter, LLMTimeout
 from hilum.llm.evidence import validator
 
 from . import consult
-from .delivery import DeliveryTraces
+from .delivery import DeliveryTraces, VariantStore
 from .hanging import Hanging
 from .pacs_agent import PacsRequest, VariantRequest, pacs_events, run_pacs
 from .report import communication_summary
@@ -54,6 +54,7 @@ class ChartQuestion(StudyContext):
     question: Text
     thread_id: UUID | None = None
     client_request_id: str | None = None
+    scenario_variant: Literal["3A", "3B"] | None = None
 
 
 class HangingRequest(Input):
@@ -131,6 +132,7 @@ def create_app(
     fhir_base=None,
     orthanc_url=None,
     thread_authorizer=None,
+    variant_store=None,
 ):
     profile = profile or os.getenv("APP_PROFILE", "prod")
     demo = profile in {"demo", "test"}
@@ -174,7 +176,8 @@ def create_app(
             state = app.state
             state.models, state.sources, state.turns, state.relay = models, sources, turns, relay
             state.skills, state.hanging = skills, Hanging(skills, models, recorder, sources=sources)
-            state.variants = {}
+            variant_db_url = os.getenv("HILUM_DB_URL") if traces is None else getattr(traces, "db_url", None)
+            state.variants = variant_store or VariantStore(variant_db_url)
             state.worker = RoleWorker(turns, state.variants)
             listener = asyncio.create_task(relay.listen(state.worker)) if listen else None
             try:
@@ -224,9 +227,23 @@ def create_app(
             "kid": state.turns.public["kid"],
         }
 
+    async def resolve_variant(tid, accession, requested):
+        if requested and not demo:
+            raise HTTPException(403, "Demo scenario unavailable")
+        if not demo:
+            return None
+        stored_entry = await state.variants.get(tid, accession) if (tid or accession) else None
+        stored = stored_entry[0] if stored_entry else None
+        if requested is None:
+            return stored
+        if tid and stored == "3B" and requested == "3A":
+            raise HTTPException(409, "Scenario variant conflicts with thread state")
+        return requested
+
     @app.post("/r/v1/chart-qa")
     async def chart(req: ChartQuestion, bearer: Bearer = None):
         tid = str(req.thread_id or uuid4())
+        req_tid = str(req.thread_id) if req.thread_id else None
         patient, accession = req.patient_ref, req.accession
         if req.thread_id:
             thread = await state.relay.thread(tid, bearer)
@@ -238,16 +255,20 @@ def create_app(
         elif not demo:
             await state.relay.human(bearer)
         if not (patient or accession or req.study_instance_uid):
-            accession = "SYN-ACC-A001"
+            raise ValueError("Patient context required")
         study = None
         if accession or req.study_instance_uid:
             study = await state.sources.study(
                 accession=accession, patient_ref=patient, study_instance_uid=req.study_instance_uid
             )
             patient = patient_of(study)
+            accession = accession or identifiers(study)[1]
         if not patient:
             raise ValueError("Patient context required")
-        result = await state.turns.chart(tid, patient, req.question, study, accession=accession)
+        variant = await resolve_variant(req_tid, accession, req.scenario_variant)
+        result = await state.turns.chart(
+            tid, patient, req.question, study, accession=accession, scenario_variant=variant
+        )
         return {**result, "client_request_id": req.client_request_id}
 
     @app.post("/r/v1/hanging/interpret")
@@ -269,7 +290,7 @@ def create_app(
             await state.relay.human(bearer)
         if req.variant and req.accession != "SYN-ACC-D002":
             raise ValueError("Variant requires the current Case D study")
-        state.variants[tid, req.accession] = req.variant, req.policy_preset
+        await state.variants.set(tid, req.accession, req.variant, req.policy_preset)
         return req
 
     @app.post("/r/v1/pacs-agent/turn")
@@ -284,13 +305,17 @@ def create_app(
             patient = thread["patient_ref"]
         elif not demo:
             await state.relay.human(bearer)
-        if req.scenario_variant and not demo:
-            raise HTTPException(403, "Demo scenario unavailable")
-        if not req.scenario_variant:
-            if state.variants and req.study_instance_uid and not req.accession:
-                req.accession = identifiers(await state.sources.study(study_instance_uid=req.study_instance_uid, strict=True))[1]
-            req.scenario_variant = state.variants.get((tid, req.accession),
-                state.variants.get((None, req.accession), (None, None)))[0]
+        if (
+            not tid
+            and not req.scenario_variant
+            and state.variants.has_threadless()
+            and req.study_instance_uid
+            and not req.accession
+        ):
+            req.accession = identifiers(
+                await state.sources.study(study_instance_uid=req.study_instance_uid, strict=True)
+            )[1]
+        req.scenario_variant = await resolve_variant(tid, req.accession, req.scenario_variant)
         if stream:
             return StreamingResponse(pacs_events(state.turns, req, patient), media_type="text/event-stream",
                                      headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
@@ -340,7 +365,7 @@ def create_app(
                         (kind != "status" or m["body"]["code"] == "report_signed") and
                         m["sender"]["role"] == "radiologist" and m["sender"]["actor_type"] == "human"), None)
             if kind == "status":
-                variant, policy = state.worker.scenario(tid, thread["accession"], rows)
+                variant, policy = await state.worker.scenario(tid, thread["accession"], rows)
                 if not consult.needs_documentation(finding, variant, rows) or (
                         msg and msg["body"].get("note") == "communication_documented"):
                     return {"needed": False}

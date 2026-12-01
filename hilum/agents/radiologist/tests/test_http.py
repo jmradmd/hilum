@@ -67,15 +67,19 @@ def test_chaos_toggle_and_fallback(service, relay, monkeypatch):
             response = client.post(path, json={alias: value}, headers=auth)
             assert response.status_code == 200
             assert response.json() == {"offline": value, "llm_chaos_offline": value}
-            qa = client.post(API + "/chart-qa", json={"question": "What was the creatinine?"}).json()
+            qa = client.post(
+                API + "/chart-qa", json={"accession": ACCESSION, "question": "What was the creatinine?"}
+            ).json()
             assert qa["chaos_offline"] == value and qa["fhir_refs"] == ["Observation/syn-obs-creatinine"]
             if value:
-                assert qa["label"] == "Record match" and qa["badge"] == "AI offline — deterministic"
+                assert qa["label"] == "Record match" and qa["badge"] == "AI offline \u2014 deterministic"
                 assert qa["grounding_gate"] == "REFUSED"
         for invalid in [1, "false", None]:
             assert client.post(path, json={"offline": invalid}, headers=auth).status_code == 422
         monkeypatch.setenv("LLM_CHAOS_OFFLINE", "1")
-        assert client.post(API + "/chart-qa", json={"question": "Why was enoxaparin stopped?"}).json()[
+        assert client.post(
+            API + "/chart-qa", json={"accession": ACCESSION, "question": "Why was enoxaparin stopped?"}
+        ).json()[
             "chaos_offline"
         ]
     with service(profile="prod") as client:

@@ -18,14 +18,14 @@ import yaml
 from websockets.exceptions import WebSocketException
 
 from hilum.agents.runner import MAX_AUTONOMOUS_A2A_HOPS, count_autonomous_hops
-from hilum.llm import EgressDeniedError, LLMProviderError, ReplayMissError
+from hilum.llm import EgressDeniedError, LLMProviderError, LLMTimeoutError, ReplayMissError
 from hilum.llm.evidence import validator
 from hilum.llm.signatures import verify_envelope
 from hilum.relay.crypto import session_claims
 from hilum.relay.errors import RelayError
 from hilum.sdk.py import Ed25519KeyPair, HilumClient, subject_hash, verify_envelope_or_raise
 
-from .delivery import Delivery
+from .delivery import Delivery, VariantStore
 from . import consult
 from .sources import ROOT, identifiers
 
@@ -204,9 +204,15 @@ class Relay:
                                 try:
                                     await worker.handle(client, envelope, authn)
                                 except httpx.HTTPStatusError as exc:
-                                    if exc.response.status_code != 403:
-                                        raise
-                                    LOG.info("Role event is outside this agent's accessible threads")
+                                    if exc.response.status_code == 403:
+                                        LOG.info("Role event is outside this agent's accessible threads")
+                                    else:
+                                        LOG.warning(
+                                            "Role event rejected (%d); keeping subscription alive",
+                                            exc.response.status_code,
+                                        )
+                                except (EgressDeniedError, ReplayMissError, LLMProviderError, LLMTimeoutError) as exc:
+                                    LOG.warning("Role event model error (%s); keeping subscription alive", type(exc).__name__)
             except (
                 httpx.HTTPError,
                 OSError,
@@ -232,7 +238,7 @@ class RoleWorker:
     def __init__(self, turns, variants=None):
         self.turns = turns
         self.delivery = Delivery(turns)
-        self.variants = variants if variants is not None else {}
+        self.variants = variants if variants is not None else VariantStore()
 
     @staticmethod
     def question(obj):
@@ -319,8 +325,9 @@ class RoleWorker:
     def own_answer(self, msg):
         return msg["sender"] == self.turns.sender
 
-    def scenario(self, tid, accession, rows):
-        variant, policy = self.variants.get((tid, accession), self.variants.get((None, accession), (None, "ACR")))
+    async def scenario(self, tid, accession, rows):
+        stored = await self.variants.get(tid, accession) if isinstance(self.variants, VariantStore) else self.variants.get((tid, accession))
+        variant, policy = stored if stored is not None else (None, "ACR")
         if accession == "SYN-ACC-D002" and not variant:
             variant = next((i["label"][8:] for m in reversed(rows) for i in m["body"].get("context_items", [])
                             if i.get("label") in {"variant:3A", "variant:3B"}), None)
@@ -378,7 +385,7 @@ class RoleWorker:
                     if question["type"] == "finding" and not any(p["role"] == "technologist" for p in thread["participants"]):
                         return
                     await self.verify_history(client, rows)
-                    variant, policy = self.scenario(tid, thread["accession"], [*prior, question])
+                    variant, policy = await self.scenario(tid, thread["accession"], [*prior, question])
                     task = consult.route(question, finding, thread, rows[rows.index(finding):], self.turns.sender, variant)
                     if not task:
                         return

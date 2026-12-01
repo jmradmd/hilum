@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import time
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, replace
@@ -141,7 +142,17 @@ async def image_metadata(sources, selected, summary, signed_image):
         "accession": acc,
         "fhir_refs": [ref_of(selected)],
         "imaging_refs": refs,
-        "series": [{k: v for k, v in row.items() if k != "instances"} for row in rows],
+        "series": [
+            {
+                **{k: v for k, v in row.items() if k != "instances"},
+                "instance_count": row.get("instance_count", len(row.get("instances", []))),
+                "max_frames": max(
+                    row.get("instance_count", len(row.get("instances", []))),
+                    max((int(inst.get("frames", 1)) for inst in row.get("instances", [])), default=1),
+                ),
+            }
+            for row in rows
+        ],
     }
 
 
@@ -192,8 +203,13 @@ class ConversationRouter:
 
     async def complete(self, request):
         reply = await self.router.complete(replace(request, temperature=0.4))
-        self.served.update(provider=reply.provider, model=reply.model, service_tier=reply.usage.get("service_tier"),
-                           from_replay=reply.from_replay)
+        self.served.update(
+            provider=reply.provider,
+            model=reply.model,
+            service_tier=reply.usage.get("service_tier"),
+            from_replay=reply.from_replay,
+            latency_ms=reply.latency_ms,
+        )
         return reply
 
 
@@ -242,7 +258,7 @@ class ClipLookup:
             return LLMResponse(fallback_text, [], "deterministic", "metadata-lookup", 0, {}, from_replay=True)
         reply = await self.router.complete(replace(request, tools=[], max_tokens=160, temperature=0.4))
         if not reply.text.strip() or reply.tool_calls or not self._grounded_prose(reply.text, row):
-            raise ValueError("Unverified clip narrative")
+            return LLMResponse(fallback_text, [], "deterministic", "metadata-lookup", reply.latency_ms, {})
         return reply
 
     @staticmethod
@@ -252,7 +268,14 @@ class ClipLookup:
         for m in re.finditer(r"\bseries\s*#?\s*(\d+)\b", text, re.IGNORECASE):
             if m.group(1) not in allowed_series:
                 return False
-        max_frames = max((int(inst.get("frames", 1)) for inst in row.get("instances", [])), default=1)
+        instances = row.get("instances", [])
+        inst_max = max((int(inst.get("frames", 1)) for inst in instances), default=1)
+        max_frames = max(
+            int(row.get("max_frames", 1) or 1),
+            int(row.get("instance_count", 0) or 0),
+            len(instances),
+            inst_max,
+        )
         for m in re.finditer(r"\b(?:frame|clip|slice)\s*#?\s*(\d+)\b", text, re.IGNORECASE):
             if not (1 <= int(m.group(1)) <= max_frames):
                 return False
@@ -299,6 +322,8 @@ class Turns:
         turn.traces = traces
         turn.gate = copy(self.gate)
         turn.gate.traces = traces
+        if not isinstance(getattr(type(turn.gate), "chaos_check", None), property):
+            turn.gate.chaos_check = traces.is_chaos_offline
         return turn
 
     async def verify_fhir(self, ref):
@@ -378,7 +403,9 @@ class Turns:
                 await registry.register_agent({**binding, "agent_card": card, "public_jwk": self.public})
             self._a2a_registered = True
 
-    async def _chart_via_provider_a2a(self, provider_url, tid, patient, question, study=None, accession=None):
+    async def _chart_via_provider_a2a(
+        self, provider_url, tid, patient, question, study=None, accession=None, *, scenario_variant=None
+    ):
         await self._ensure_registered()
         trigger = str(uuid4())
         acc = accession or (identifiers(study)[1] if study else None)
@@ -386,29 +413,44 @@ class Turns:
         ctx = self.context(tid, trigger, "Phrase the clinician's question for the ordering provider. Preserve "
                            "clinical intent exactly; ask one concise question, do not answer, add facts, use "
                            "FHIR slash phrases or assert anticoagulation absence.", question, "radiologist.chart-question")
-        q_draft = await AgentRunner(ConversationRouter(self.router), ToolRegistry(), self.traces).run_turn(ctx)
+        q_router = ConversationRouter(self.router)
+        q_start = time.monotonic()
+        q_draft = await AgentRunner(q_router, ToolRegistry(), self.traces).run_turn(ctx)
         if q_draft.fallback or not q_draft.body["text"].strip():
             raise ValueError("Unable to compose provider question")
+        q_is_replay = bool(q_router.served.get("from_replay")) or getattr(self.router, "mode", None) == "replay"
+        q_runtime = "replay" if q_is_replay else q_draft.runtime
+        q_draft.runtime = q_runtime
+        q_duration_ms = max(
+            int(q_router.served.get("latency_ms") or 0),
+            round((time.monotonic() - q_start) * 1000),
+        )
         question = sanitize_agent_prose(q_draft.body["text"].strip())
         q_receipt = await self.traces.record(
             thread_id=tid,
             in_reply_to=trigger,
             role="radiologist",
-            runtime="native",
+            runtime=q_runtime,
             model=q_draft.model,
             tool_name="a2a_chart_question",
             result={"patient_ref": patient, "accession": acc, "question": question},
             cited_refs=study_refs,
+            duration_ms=q_duration_ms,
         )
         q_draft.message_type = "question"
         q_draft.body = {"text": question, "client_request_id": trigger}
+        if scenario_variant:
+            q_draft.body["context_items"] = [{"label": f"variant:{scenario_variant}", "fhir_refs": study_refs}]
         q_draft.cited_fhir_refs = study_refs
         q_draft.trace_hashes.append(q_receipt.tool_result_sha256)
-        q_gate = await self.sign(q_draft, tid, 1, Evidence({ref_of(study): study} if study else {}))
+        q_gate = await self.sign(
+            q_draft, tid, 1, Evidence({ref_of(study): study} if study else {}, scenario_variant=scenario_variant)
+        )
         if not q_gate.unlocked or not q_gate.signed_envelope:
             raise ValueError("Unable to sign radiologist A2A chart question")
         question_envelope = q_gate.signed_envelope
 
+        a2a_start = time.monotonic()
         reply = await self.sources.http.post(
             provider_url.rstrip("/") + "/pr/v1/a2a/chart-qa",
             json={
@@ -465,12 +507,12 @@ class Turns:
             raise ValueError("Provider agent JWK missing from relay JWKS")
         prov_jwk = matches[0]
         agents = (await self.relay.read("/v1/directory/agents")).get("agents", [])
-        dir_matches = [a for a in agents if a.get("kid") == prov_kid]
-        if dir_matches and not any(
-            a.get("role") == "ordering_provider"
+        if not any(
+            a.get("kid") == prov_kid
+            and a.get("role") == "ordering_provider"
             and a.get("actor_type") == "agent"
             and a.get("public_jwk") == prov_jwk
-            for a in dir_matches
+            for a in agents
         ):
             raise ValueError("Provider directory entry mismatch")
         try:
@@ -478,27 +520,35 @@ class Turns:
         except Exception as exc:
             raise ValueError("Invalid provider A2A signature") from exc
 
+        idem = str(answer_envelope.get("idempotency_key") or "")
+        tr_match = re.fullmatch(r"tr:([0-9a-f]{32}):(.{16})", idem)
+        if not tr_match or tr_match[2] != question_envelope["message_id"][:16]:
+            raise ValueError("Provider A2A answer lacks valid trace binding")
+
         answer_text = str((answer_envelope.get("body") or {}).get("text") or "").strip()
         cited_refs = citation_lists(answer_envelope["body"])["fhir_refs"]
         if not answer_text or not cited_refs:
             raise ValueError("Provider A2A answer lacks grounded citations")
 
+        a2a_duration_ms = max(1, round((time.monotonic() - a2a_start) * 1000))
         await self.traces.record(
             thread_id=tid,
             in_reply_to=trigger,
             role="radiologist",
-            runtime="native",
-            model="a2a-chart-qa",
+            runtime=q_runtime,
+            model=q_draft.model,
             tool_name="verify_provider_a2a_answer",
             result={"answer_message_id": answer_envelope["message_id"], "provider_kid": prov_kid},
             cited_refs=cited_refs,
+            duration_ms=a2a_duration_ms,
             kid=rad_kid,
         )
+        is_replay = q_is_replay or payload.get("badge") == STRINGS["replay_badge"]
         return dict(
             thread_id=tid,
             trigger_id=trigger,
             chaos_offline=False,
-            badge=None,
+            badge=STRINGS["replay_badge"] if is_replay else None,
             answer=answer_text,
             fhir_refs=cited_refs,
             cited_refs=cited_refs,
@@ -509,14 +559,20 @@ class Turns:
             provider_kid=prov_kid,
         )
 
-    async def chart(self, tid, patient, question, study=None, *, accession=None):
+    async def chart(self, tid, patient, question, study=None, *, accession=None, scenario_variant=None):
         provider_url = os.getenv("PROVIDER_AGENT_URL", "").strip()
         offline = await self.traces.is_chaos_offline()
         if provider_url and not offline:
             return await self._chart_via_provider_a2a(
-                provider_url, tid, patient, question, study=study, accession=accession
+                provider_url,
+                tid,
+                patient,
+                question,
+                study=study,
+                accession=accession,
+                scenario_variant=scenario_variant,
             )
-        ranked = ranked_records(question, await self.sources.chart(patient))
+        ranked = ranked_records(question, await self.sources.chart(patient, scenario_variant=scenario_variant))
         if study:
             ranked = [
                 item
@@ -593,7 +649,7 @@ class Turns:
             return response
         evidence = {}
         for ref in selected:
-            observed = await self.sources.resource(ref)
+            observed = await self.sources.resource(ref, scenario_variant=scenario_variant)
             if observed != refs[ref][1] or patient_of(observed) != patient:
                 raise ValueError("Chart evidence changed")
             verify_resource(ref, observed)
@@ -619,12 +675,12 @@ class Turns:
             "answered_by": "agent_proposed",
             "context_items": [{"fhir_refs": selected}],
         }
-        result = await self.sign(draft, tid, 1, Evidence(evidence))
+        result = await self.sign(draft, tid, 1, Evidence(evidence, scenario_variant=scenario_variant))
         response["grounding_gate"] = "UNLOCKED" if result.unlocked else "REFUSED"
         offline = offline or await self.traces.is_chaos_offline()
         if not result.unlocked and (draft.fallback or offline):
             for ref in selected:
-                if await self.sources.resource(ref) != evidence[ref]:
+                if await self.sources.resource(ref, scenario_variant=scenario_variant) != evidence[ref]:
                     raise ValueError("Chart evidence changed")
         if result.unlocked or draft.fallback or offline:
             response.update(answer=text, fhir_refs=selected, cited_refs=selected, label="Record match")

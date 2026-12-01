@@ -6,15 +6,20 @@ import time
 from dataclasses import dataclass, field
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from hilum.agents.runner import AgentRunner, ToolRegistry
 from hilum.agents.traces import compute_tool_result_sha256
-from hilum.llm import UnsignedTurnDraft
+from hilum.llm import LLMRequest, Message, UnsignedTurnDraft
 from hilum.llm.evidence import citation_lists, sanitize_agent_prose
 
+from .pacs_agent import strip_json_fence
 from .sources import ROOT, guideline, patient_of, ref_of
 from .turns import ConversationRouter, Evidence, STRINGS
+
+CALLBACK_WINDOW_EXTENSION = "urn:openpacs:synthetic:callback-window"
+DEFAULT_CALLBACK_WINDOW = "1:00-3:00 PM CT"
+REPAIR_BUDGET_ELAPSED_S = 10.0
 
 POLICY = yaml.safe_load((ROOT / "config/institution.yaml").read_text())
 ORDERS = {
@@ -225,6 +230,38 @@ class Composition(BaseModel):
     primary_order_key: str | None = None
 
 
+def callback_window_from_role(role):
+    for telecom in role.get("telecom", []):
+        for ext in telecom.get("extension", []):
+            if ext.get("url") == CALLBACK_WINDOW_EXTENSION and isinstance(ext.get("valueString"), str):
+                value = ext["valueString"].strip()
+                if value:
+                    return value
+    for ext in role.get("extension", []):
+        if ext.get("url") == CALLBACK_WINDOW_EXTENSION and isinstance(ext.get("valueString"), str):
+            value = ext["valueString"].strip()
+            if value:
+                return value
+    exceptions = role.get("availabilityExceptions")
+    if isinstance(exceptions, str) and exceptions.strip():
+        return exceptions.strip()
+    return DEFAULT_CALLBACK_WINDOW
+
+
+def parse_composition(raw_text, task_kind):
+    reply = Composition.model_validate_json(strip_json_fence(raw_text))
+    reply.text = sanitize_agent_prose(reply.text.strip())
+    expected_lines = (
+        3 if task_kind == "incidental_rad_protocol" else 2 if task_kind == "cancer_3b_callback" else None
+    )
+    if not reply.text or (
+        expected_lines is not None
+        and len([line for line in reply.text.splitlines() if line.strip()]) != expected_lines
+    ):
+        raise ValueError("Incomplete clinical card summary")
+    return reply
+
+
 async def contact_details(turns, study, records, *, callback):
     orders = {r["reference"] for r in study.get("basedOn", [])}
     requesters = {
@@ -253,7 +290,7 @@ async def contact_details(turns, study, records, *, callback):
             ordering_md=" ".join([*name["given"], name["family"], *name.get("suffix", [])]),
             patient_name=patient["name"][0]["given"][0],
             patient_mrn=mrn,
-            callback_window="1:00-3:00 PM CT",
+            callback_window=callback_window_from_role(role),
             option_a="Review callback reminder",
         )
     return details, refs
@@ -329,14 +366,39 @@ async def compose(
     draft = await AgentRunner(router, ToolRegistry(), turns.traces).run_turn(ctx)
     if draft.fallback:
         raise ValueError(f"Consultation unavailable: {draft.fallback_reason}")
-    reply = Composition.model_validate_json(draft.body["text"])
-    reply.text = sanitize_agent_prose(reply.text.strip())
-    if not reply.text or (
-        task.kind in {"incidental_rad_protocol", "cancer_3b_callback"}
-        and len([line for line in reply.text.splitlines() if line.strip()])
-        != (3 if task.kind == "incidental_rad_protocol" else 2)
-    ):
-        raise ValueError("Incomplete clinical card summary")
+    try:
+        reply = parse_composition(draft.body["text"], task.kind)
+    except (ValidationError, ValueError):
+        if getattr(turns.router, "mode", None) == "replay" or (time.monotonic() - start) >= REPAIR_BUDGET_ELAPSED_S:
+            raise
+        line_hint = (
+            " Include exactly 3 non-empty newline-separated bullet lines in text."
+            if task.kind == "incidental_rad_protocol"
+            else " Include exactly 2 non-empty newline-separated lines in text."
+            if task.kind == "cancer_3b_callback"
+            else ""
+        )
+        repair = await router.complete(
+            LLMRequest(
+                [
+                    Message("system", ctx.system_prompt),
+                    Message("user", ctx.user_prompt),
+                    Message("assistant", draft.body["text"]),
+                    Message(
+                        "user",
+                        "Reformat your previous reply as strict raw JSON only (no markdown fences) matching "
+                        "{text, cited_refs, options?, primary_order_key?} using only the supplied chart keys."
+                        + line_hint,
+                    ),
+                ],
+                tools=[],
+                max_tokens=512,
+                cassette_name="radiologist." + task.kind + ".repair",
+            )
+        )
+        if repair.tool_calls or not (repair.text or "").strip():
+            raise ValueError("Incomplete clinical card summary")
+        reply = parse_composition(repair.text, task.kind)
     refs.update(reply.cited_refs)
     if not refs <= records.keys():
         raise ValueError("Unverified consultation evidence")
@@ -418,7 +480,7 @@ async def degraded(turns, msg, finding, sequence, authn, patient, *, hops):
         in_reply_to=trigger,
         role="radiologist",
         runtime="native",
-        model="policy",
+        model="deterministic",
         tool_name="hop_limit",
         result={"hops": hops},
     )
@@ -432,8 +494,8 @@ async def degraded(turns, msg, finding, sequence, authn, patient, *, hops):
         None,
         [receipt.tool_result_sha256],
         trigger,
-        "policy",
-        "policy",
+        "deterministic",
+        "deterministic",
         "native",
     )
     gate = await turns.sign(draft, tid, sequence, Evidence({}), authn)

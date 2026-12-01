@@ -80,6 +80,12 @@ class Sources:
             for entry in json.loads(path.read_bytes())["entry"]:
                 resource = entry["resource"]
                 self.seed[ref_of(resource)] = resource
+        outside_path = ROOT / "data/seed/variants/d-outside-report.fhir.json"
+        self._variant_3a = (
+            {ref_of(r): r for e in json.loads(outside_path.read_bytes())["entry"] if (r := e["resource"])}
+            if outside_path.exists()
+            else {}
+        )
 
     async def _get(self, url, *, strict=False, **kwargs):
         try:
@@ -99,18 +105,18 @@ class Sources:
     def variant_records(self, scenario_variant):
         if scenario_variant != "3A" or not self.seed_allowed:
             return {}
-        path = ROOT / "data/seed/variants/d-outside-report.fhir.json"
-        return {ref_of(r): r for e in json.loads(path.read_bytes())["entry"] if (r := e["resource"])}
+        return dict(self._variant_3a)
 
     async def resource(self, ref, *, scenario_variant=None, strict=False):
         if not FHIR_REF.fullmatch(ref):
             raise ValueError("Invalid resource reference")
-        if self.seed_allowed and ref in OUTSIDE_REFS:
+        base_ref = ref.partition("/_history/")[0]
+        if base_ref in OUTSIDE_REFS:
             variant = self.variant_records(scenario_variant)
-            if ref not in variant:
+            if base_ref not in variant:
                 raise ValueError("Outside report is not in the active chart")
-            verify_resource(ref, variant[ref])
-            return variant[ref]
+            verify_resource(ref, variant[base_ref])
+            return variant[base_ref]
         result = await self._get(f"{self.fhir}/{ref}", strict=strict) if self.fhir else None
         if result is None:
             result = self.seed.get(ref) if self.seed_allowed else None
@@ -217,7 +223,7 @@ class Sources:
             raise ValueError("Invalid patient reference")
         rows = await asyncio.gather(*(self.search(kind, patient=patient, _count="200", strict=strict) for kind in RECORD_TYPES
                                       if kind != "PractitionerRole"))
-        records = {ref_of(r): r for group in rows for r in group if not self.seed_allowed or ref_of(r) not in OUTSIDE_REFS}
+        records = {ref_of(r): r for group in rows for r in group if ref_of(r) not in OUTSIDE_REFS}
         # PractitionerRole is not in the patient compartment. Follow only this
         # patient's CareTeam references, never search the global role directory.
         roles = sorted({ref for team in records.values() if team["resourceType"] == "CareTeam"
@@ -292,20 +298,38 @@ class Sources:
                 )
                 for s in seed["series"]
             ]
-        result = []
         study_modalities = {m["code"] for m in study.get("modality", []) if m.get("code")}
         study_modality = next(iter(study_modalities)) if len(study_modalities) == 1 else None
+        validated = []
         for row in rows:
             series_uid = tag(row, "0020000E")
             if not isinstance(series_uid, str) or len(series_uid) > 64 or not UID.fullmatch(series_uid):
                 raise ValueError("Invalid series UID")
             if tag(row, "0020000D", uid) != uid:
                 raise ValueError("Series belongs to another study")
-            modality = tag(row, "00080060", next((s["modality"]["code"] for s in study.get("series", [])
-                                                   if s["uid"] == series_uid and s.get("modality", {}).get("code")),
-                                                  study_modality))
-            instances = await self.qido(f"{root}/{series_uid}/instances", strict=strict,
-                                        includefield=["00280008", "00200032", "00200037", "00200013"])
+            modality = tag(
+                row,
+                "00080060",
+                next(
+                    (
+                        s["modality"]["code"]
+                        for s in study.get("series", [])
+                        if s["uid"] == series_uid and s.get("modality", {}).get("code")
+                    ),
+                    study_modality,
+                ),
+            )
+            validated.append((row, series_uid, modality))
+
+        sem = asyncio.Semaphore(8)
+
+        async def fetch_series(row, series_uid, modality):
+            async with sem:
+                instances = await self.qido(
+                    f"{root}/{series_uid}/instances",
+                    strict=strict,
+                    includefield=["00280008", "00200032", "00200037", "00200013"],
+                )
             if instances is None:
                 raise ValueError("Incomplete live instance metadata")
             # QIDO response order is not necessarily acquisition order.
@@ -322,17 +346,17 @@ class Sources:
                 ):
                     raise ValueError("Invalid instance metadata")
                 clips.append({"sop_instance_uid": sop, "frames": int(tag(item, "00280008", 1))})
-            result.append(
-                dict(
-                    uid=series_uid,
-                    number=int(tag(row, "00200011")),
-                    description=tag(row, "0008103E", ""),
-                    modality=modality,
-                    instances=clips,
-                    source="dicomweb",
-                )
+            return dict(
+                uid=series_uid,
+                number=int(tag(row, "00200011")),
+                description=tag(row, "0008103E", ""),
+                modality=modality,
+                instance_count=len(clips),
+                instances=clips,
+                source="dicomweb",
             )
-        return result
+
+        return list(await asyncio.gather(*(fetch_series(r, suid, mod) for r, suid, mod in validated)))
 
 
 def tag(row, key, default=None):

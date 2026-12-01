@@ -363,3 +363,285 @@ def test_invented_source_ref_cannot_authorize_report_insert(service):
             PATH, json={"accession": "SYN-ACC-D002", "scenario_variant": "3B", "text": "Insert prior comparison."}
         ).json()
         assert not result["ok"] and not result["commands"] and not result["proposed_actions"]
+
+
+async def test_wado_render_accepts_orthanc_password_and_sets_timeout(monkeypatch):
+    seen = []
+
+    def upstream(request):
+        seen.append(request)
+        assert request.headers["authorization"] == "Basic " + base64.b64encode(b"viewer:altpass").decode()
+        timeout = request.extensions.get("timeout", {})
+        assert timeout.get("read") == 6.0
+        return httpx.Response(200, content=SEED_PNG, headers={"content-type": "image/png"})
+
+    monkeypatch.delenv("ORTHANC_ADMIN_PASSWORD", raising=False)
+    monkeypatch.setenv("ORTHANC_USERNAME", "viewer")
+    monkeypatch.setenv("ORTHANC_PASSWORD", "altpass")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+        reader = WadoRender(client, "http://orthanc", seed_allowed=True)
+        assert await reader.frame("2.25.1", "2.25.2", "2.25.3", 1, 1, "MR") == SEED_PNG
+    assert len(seen) == 1
+
+
+async def test_parallel_wado_preserves_order_and_atomic_tiles_on_failure():
+    import asyncio
+    from hilum.agents.radiologist.pacs_agent import PacsRequest, PacsTools, run_pacs
+    from hilum.agents.radiologist.sources import Sources
+    from hilum.agents.radiologist.turns import Turns
+    from hilum.sdk.py import Ed25519KeyPair
+
+    in_flight = 0
+    max_in_flight = 0
+
+    async def delayed_wado(req):
+        nonlocal in_flight, max_in_flight
+        if req.url.path.endswith("/rendered"):
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            await asyncio.sleep(0.015)
+            in_flight -= 1
+            return httpx.Response(200, content=SEED_PNG, headers={"content-type": "image/png"})
+        if req.url.path.endswith("/series"):
+            return httpx.Response(200, json=[{
+                "0020000E": {"Value": ["2.25.100"]}, "00080060": {"Value": ["MR"]},
+                "00200011": {"Value": [7]}, "0008103E": {"Value": ["T1 FLASH arterial"]},
+            }])
+        return httpx.Response(200, json=[
+            {"00080018": {"Value": [f"2.25.100.{i}"]}, "00280008": {"Value": [1]}, "00200013": {"Value": [i]}}
+            for i in range(1, 21)
+        ])
+
+    class Vision:
+        mode = "live"
+
+        def __init__(self):
+            self.steps = 0
+
+        async def complete(self, req):
+            self.steps += 1
+            if self.steps == 1:
+                return llm("", ("inspect_series_frames", {"series_uid": "2.25.100", "mode": "coarse"}))
+            if self.steps == 2:
+                return llm("", ("inspect_series_frames", {"series_uid": "2.25.100", "mode": "dense", "center_candidate_id": "C04"}))
+            if self.steps == 3:
+                return llm("", ("jump_to_candidate", {"candidate_id": "D05"}))
+            return llm("Ready.")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(delayed_wado)) as hc:
+        src = Sources(hc, fhir="", orthanc="http://orthanc", seed_allowed=True)
+        turns = Turns(src, AgentTraceRecorder(None), Vision(), Ed25519KeyPair.generate("rad-par"), "radiologist-agent", "test")
+        res = await run_pacs(turns, PacsRequest(text="scroll to liver", accession="SYN-ACC-D002"), lambda _s: None)
+    assert res["ok"]
+    assert 2 <= max_in_flight <= 6
+    assert [t["candidate_id"] for t in res["candidate_thumbnails"][:8]] == [f"C{i:02}" for i in range(1, 9)]
+    assert [t["candidate_id"] for t in res["candidate_thumbnails"][8:]] == [f"D{i:02}" for i in range(1, 10)]
+
+    # Mid-batch WADO error must leave tools.tiles completely untouched (atomic batch).
+    count = 0
+
+    async def failing_mid_batch(req):
+        nonlocal count
+        if req.url.path.endswith("/rendered"):
+            count += 1
+            if count == 4:
+                return httpx.Response(503)
+            return httpx.Response(200, content=SEED_PNG, headers={"content-type": "image/png"})
+        return await delayed_wado(req)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(failing_mid_batch)) as hc:
+        src = Sources(hc, fhir="", orthanc="http://orthanc", seed_allowed=True)
+        study = await src.study(accession="SYN-ACC-D002")
+        rows = await src.series(study, strict=True)
+        req = PacsRequest(text="scroll to liver", accession="SYN-ACC-D002")
+        tools = PacsTools(src, study, rows, req, "MR", WadoRender(hc, "http://orthanc", seed_allowed=True), lambda _s: None)
+        out = await tools.call(ToolCall("c1", "inspect_series_frames", {"series_uid": "2.25.100", "mode": "coarse"}))
+        assert out == {"error": "SOURCE_UNAVAILABLE"}
+        assert tools.tiles == {}
+
+
+async def test_parallel_qido_series_preserves_order():
+    import asyncio
+    from hilum.agents.radiologist.sources import Sources
+
+    in_flight = 0
+    max_in_flight = 0
+
+    async def qido_10(req):
+        nonlocal in_flight, max_in_flight
+        if req.url.path.endswith("/series"):
+            return httpx.Response(200, json=[
+                {"0020000E": {"Value": [f"2.25.9.{n}"]}, "00080060": {"Value": ["MR"]},
+                 "00200011": {"Value": [n]}, "0008103E": {"Value": [f"Series {n}"]}}
+                for n in range(1, 11)
+            ])
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        await asyncio.sleep(0.015)
+        in_flight -= 1
+        suid = req.url.path.split("/")[-2]
+        return httpx.Response(200, json=[{"00080018": {"Value": [f"{suid}.1"]}, "00280008": {"Value": [1]}}])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(qido_10)) as hc:
+        src = Sources(hc, fhir="", orthanc="http://orthanc", seed_allowed=True)
+        study = await src.study(accession="SYN-ACC-D002")
+        rows = await src.series(study, strict=True)
+    assert 2 <= max_in_flight <= 8
+    assert [r["number"] for r in rows] == list(range(1, 11))
+    assert all(r["instance_count"] == 1 for r in rows)
+
+
+def test_disclosure_action_binds_deterministic_target_id(service):
+    from hilum.sdk.py import subject_hash
+
+    outside = "DiagnosticReport/syn-dr-d-outside-onc"
+
+    class Model:
+        async def complete(self, req):
+            if req.messages[-1].role != "tool":
+                return llm("", ("query_patient_chart", {"question": "Outside cancer history?"}))
+            return llm(json.dumps({
+                "reply_text": "Outside oncology report confirms known HCC.",
+                "cited_refs": [outside],
+                "proposed_actions": [
+                    {"kind": "request_disclosure", "label": "Request disclosure", "text": "Stable follow-up MRI.", "source_refs": [outside]},
+                ],
+            }))
+
+    with service(router=Model()) as client:
+        res = client.post(PATH, json={"accession": "SYN-ACC-D002", "scenario_variant": "3A", "text": "Outside history?"}).json()
+    assert res["ok"], res
+    (action,) = res["proposed_actions"]
+    assert action["gate_type"] == "disclosure"
+    assert action["target_id"] == f"disclosure:{action['subject']['study_instance_uid']}"
+    assert action["subject_hash"] == subject_hash(action["subject"])
+
+
+def test_chart_reply_strips_fences_repairs_once_and_classifies_model_error(service):
+    outside = "DiagnosticReport/syn-dr-d-outside-onc"
+    valid_json = json.dumps({
+        "reply_text": "Outside oncology report confirms known HCC.",
+        "cited_refs": [outside],
+        "proposed_actions": [],
+    })
+
+    # 1. Valid JSON wrapped in markdown code fence succeeds on first attempt.
+    class FencedModel:
+        mode = "live"
+        calls = 0
+
+        async def complete(self, req):
+            self.calls += 1
+            if req.messages[-1].role != "tool":
+                return llm("", ("query_patient_chart", {"question": "History?"}))
+            return llm(f"```json\n{valid_json}\n```")
+
+    fenced = FencedModel()
+    with service(router=fenced) as client:
+        res = client.post(PATH, json={"accession": "SYN-ACC-D002", "scenario_variant": "3A", "text": "History?"}).json()
+    assert res["ok"] and res["grounding_gate"] == "UNLOCKED" and fenced.calls == 2
+
+    # 2. Malformed prose repaired on 1 bounded non-tool retry unlocks cleanly.
+    class RepairModel:
+        mode = "live"
+        calls = 0
+
+        async def complete(self, req):
+            self.calls += 1
+            if self.calls == 1:
+                return llm("", ("query_patient_chart", {"question": "History?"}))
+            if self.calls == 2:
+                return llm("Not JSON at all.")
+            assert req.tools == []
+            return llm(valid_json)
+
+    repaired = RepairModel()
+    with service(router=repaired) as client:
+        res = client.post(PATH, json={"accession": "SYN-ACC-D002", "scenario_variant": "3A", "text": "History?"}).json()
+    assert res["ok"] and res["grounding_gate"] == "UNLOCKED" and repaired.calls == 3
+
+    # 3. Unrepairable malformed output returns MODEL_OUTPUT_INVALID (not INVALID_PARAMS).
+    class BrokenModel:
+        mode = "live"
+
+        async def complete(self, req):
+            if req.messages[-1].role != "tool":
+                return llm("", ("query_patient_chart", {"question": "History?"}))
+            return llm("Still not JSON.")
+
+    with service(router=BrokenModel()) as client:
+        res = client.post(PATH, json={"accession": "SYN-ACC-D002", "scenario_variant": "3A", "text": "History?"}).json()
+    assert not res["ok"] and res["error"]["code"] == "MODEL_OUTPUT_INVALID"
+    assert not res["commands"] and not res["proposed_actions"]
+
+
+def test_replay_miss_returns_honest_code_and_replay_badge_uses_strings(service):
+    from hilum.agents.radiologist.turns import STRINGS
+    from hilum.llm import ReplayMissError
+
+    class Miss:
+        mode = "replay"
+
+        async def complete(self, req):
+            raise ReplayMissError("missing cassette")
+
+    with service(router=Miss()) as client:
+        res = client.post(PATH, json={"accession": ACCESSION, "text": "Unrecorded command"}).json()
+    assert not res["ok"] and res["error"]["code"] == "REPLAY_MISS"
+    assert "Replay unavailable" in res["error"]["message"]
+
+    class ReplayHit:
+        mode = "replay"
+
+        async def complete(self, req):
+            if req.messages[-1].role == "tool":
+                return LLMResponse("Done.", [], "openai", "gpt-6.2-sol", 5, {}, from_replay=True)
+            uid = json.loads(req.messages[-1].content)["series_catalog"][0]["series_instance_uid"]
+            return LLMResponse("", [ToolCall("c1", "select_series", {"series_uid": uid})], "openai", "gpt-6.2-sol", 5, {}, from_replay=True)
+
+    with service(router=ReplayHit(), orthanc_url="http://orthanc", transport=httpx.MockTransport(qido)) as client:
+        res = client.post(PATH, json={"accession": ACCESSION, "text": "Open series"}).json()
+    assert res["ok"] and res["badge"] == STRINGS["replay_badge"]
+
+
+def test_mixed_modality_ct_and_sr_allows_matching_current_modality(service):
+    def mixed(req):
+        if req.url.path.endswith("/series"):
+            return httpx.Response(200, json=[
+                {"0020000E": {"Value": ["2.25.200"]}, "00080060": {"Value": ["CT"]}, "00200011": {"Value": [1]}, "0008103E": {"Value": ["CTPA"]}},
+                {"0020000E": {"Value": ["2.25.201"]}, "00080060": {"Value": ["SR"]}, "00200011": {"Value": [99]}, "0008103E": {"Value": ["Preliminary SR"]}},
+            ])
+        suid = req.url.path.split("/")[-2]
+        return httpx.Response(200, json=[{"00080018": {"Value": [f"{suid}.1"]}, "00280008": {"Value": [1]}}])
+
+    class SelectCT:
+        async def complete(self, req):
+            if req.messages[-1].role == "tool":
+                return llm("Selected.")
+            return llm("", ("select_series", {"series_uid": "2.25.200"}))
+
+    with service(router=SelectCT(), orthanc_url="http://orthanc", transport=httpx.MockTransport(mixed)) as client:
+        ok = client.post(PATH, json={"accession": "SYN-ACC-B001", "current_modality": "CT", "text": "Open CTPA"}).json()
+        bad = client.post(PATH, json={"accession": "SYN-ACC-B001", "current_modality": "US", "text": "Open CTPA"}).json()
+    assert ok["ok"] and ok["commands"][0]["params"] == {"series_instance_uid": "2.25.200"}
+    assert not bad["ok"] and bad["error"]["code"] == "INVALID_PARAMS"
+
+
+def test_pacs_turn_reserves_signing_budget_inside_outer_timeout(service):
+    import time
+
+    observed_remaining = []
+
+    class BudgetCheck:
+        async def complete(self, req):
+            observed_remaining.append(req.deadline_monotonic - time.monotonic())
+            if req.messages[-1].role == "tool":
+                return llm("Selected.")
+            uid = json.loads(req.messages[-1].content)["series_catalog"][0]["series_instance_uid"]
+            return llm("", ("select_series", {"series_uid": uid}))
+
+    with service(router=BudgetCheck(), orthanc_url="http://orthanc", transport=httpx.MockTransport(qido)) as client:
+        res = client.post(PATH, json={"accession": ACCESSION, "text": "Open series"}).json()
+    assert res["ok"]
+    assert observed_remaining and max(observed_remaining) <= 22.5
+
