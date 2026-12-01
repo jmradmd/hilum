@@ -6,7 +6,7 @@ orders:
   display: MR abdomen without and with IV contrast, adrenal protocol
   resource_type: ServiceRequest
   system: http://loinc.org
-  code: 24556-3
+  code: 24557-1
   status: draft
   intent: proposal
   interval: P12M

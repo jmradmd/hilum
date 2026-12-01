@@ -54,22 +54,23 @@ proxy_contact_policy:
   discloses_diagnosis: false
 incidental_followup_presets:
   default_preset: ACR
+  framing: illustrative_institutional_policy_presets
   presets:
     ACR:
-      label: ACR Actionable Findings Default
+      label: ACR Default (Referrer Receipt)
       awareness_target: PT48H
       radiology_responsibility_ends_at: verified_referrer_receipt
-      track_scheduling_readiness: true
+      track_scheduling_readiness: false
     NY:
-      label: New York Direct Notification Preset
+      label: Dual-Notice Safety-Net (Illustrative)
       awareness_target: PT48H
       radiology_responsibility_ends_at: referrer_and_patient_letter_queued
       track_scheduling_readiness: true
     TX:
-      label: Texas Referrer-Led Follow-Up Preset
+      label: Referrer-Led Follow-Up (Illustrative)
       awareness_target: PT48H
       radiology_responsibility_ends_at: verified_referrer_receipt
-      track_scheduling_readiness: true
+      track_scheduling_readiness: false
 viewer:
   ct_window_units: HU
   ct_window_fields: [width, center]
