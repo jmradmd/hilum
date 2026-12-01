@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import { CockpitSidebar } from './CockpitSidebar';
+import { CockpitSidebar, stageOrigin } from './CockpitSidebar';
 import { Viewer, connectBridge } from './viewerCommands';
 import css from './sidebar.css';
 export { subscribeStatus } from './api';
@@ -149,7 +149,7 @@ function installStageSync(context) {
     listen(
       'pointerdown',
       () => {
-        if (inFrame()) w.parent.postMessage({ type: 'hilum:pane-focus', pane: 'pacs' }, '*');
+        if (inFrame()) w.parent.postMessage({ type: 'hilum:pane-focus', pane: 'pacs' }, stageOrigin());
       },
       true
     );
@@ -159,7 +159,7 @@ function installStageSync(context) {
       if (!key) return;
       // Escape still closes OHIF menus and dialogs; it is only forwarded.
       if (key !== 'Escape') e.preventDefault();
-      w.parent.postMessage({ type: 'hilum:stage-key', key }, '*');
+      w.parent.postMessage({ type: 'hilum:stage-key', key }, stageOrigin());
     });
     stageCleanups.push(() => {
       if (w.__OPENPACS_STAGE_INPUT__ === 'extension') delete w.__OPENPACS_STAGE_INPUT__;

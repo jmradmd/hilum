@@ -6,7 +6,8 @@
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "build": "node build.mjs",
-    "typecheck": "node node_modules/typescript/bin/tsc --noEmit"
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
+    "check:dist": "d=$(mktemp -d) && trap 'rm -rf \"$d\"' EXIT && OUTDIR=\"$d\" node build.mjs && for f in extension.js mode.js prior-compare-hang.wav; do cmp \"$d/$f\" \"../viewer/dist/$f\" || exit 1; done"
   },
   "dependencies": {
     "qrcode": "1.5.4",

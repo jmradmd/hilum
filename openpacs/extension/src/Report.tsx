@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useReducer, useRef, useState } from 'react';
 import {
   communicationDetail,
   verifiedCommunicationTimeline,
@@ -6,6 +6,7 @@ import {
 } from './jcsVerify';
 import { api, HttpError, serializeMeasurements } from './api';
 import { envelope, type Viewer } from './viewerCommands';
+import { currentStudy } from './hanging';
 
 export type ReportState = {
   findings: string;
@@ -18,6 +19,8 @@ export type ReportState = {
   signKey?: string;
   study?: string;
   threadId?: string;
+  /** Export DICOM SR status for this study's draft only. */
+  exportStatus?: string;
 };
 export type InsertParams = {
   section: 'findings' | 'impression' | 'communication';
@@ -29,10 +32,14 @@ const SECTIONS = ['findings', 'impression', 'communication'];
 const SIGNED_NOTE = 'Radiology report signed by Dr. Chen, MD';
 const CHECK_UNAVAILABLE =
   'Documentation check unavailable. Confirm the communication section before signing.';
+const HOLD_BLOCKS_SIGN = 'Release the draft hold to sign.';
+const FINDING_CHANGED = 'Active finding changed.';
+const SR_UNAVAILABLE = 'DICOM SR export unavailable.';
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+/** `verifiedCommunicationTimeline` raises this only after every contributing signature verified. */
+const NOTHING_TO_DOCUMENT = 'No verified communication to document.';
 
-/** The viewer owns one report object; confirmed entries and sign state live on it across polls. */
-export function reportState(viewer: Viewer): ReportState {
-  const report = viewer.report as unknown as ReportState;
+function withMetadata(report: ReportState): ReportState {
   // Versioning metadata stays non-enumerable so serialised report payloads keep their shape.
   for (const [key, value] of Object.entries({
     communicationEntries: [] as string[],
@@ -42,11 +49,79 @@ export function reportState(viewer: Viewer): ReportState {
     signKey: undefined,
     study: undefined,
     threadId: undefined,
+    exportStatus: '',
   }))
     if (!(key in report))
       Object.defineProperty(report, key, { value, writable: true, configurable: true });
   return report;
 }
+/** The viewer's current report object; confirmed entries and sign state live on it across polls. */
+export function reportState(viewer: Viewer): ReportState {
+  return withMetadata(viewer.report as unknown as ReportState);
+}
+const drafts = new WeakMap<Viewer, Map<string, ReportState>>();
+/**
+ * Selects the report draft owned by `study`. Each study keeps its own draft, so switching
+ * A -> B starts B empty and returning to A restores A's prose, communication and sign state.
+ * An unclaimed draft (edited before any study resolved) is adopted by the first study.
+ */
+export function bindReport(viewer: Viewer, study: string): ReportState {
+  const current = reportState(viewer);
+  if (!study || current.study === study) return current;
+  let byStudy = drafts.get(viewer);
+  if (!byStudy) drafts.set(viewer, (byStudy = new Map()));
+  if (!current.study) {
+    current.study = study;
+    byStudy.set(study, current);
+    return current;
+  }
+  byStudy.set(current.study, current);
+  let next = byStudy.get(study);
+  if (!next) {
+    next = withMetadata({ findings: '', impression: '', communication: '', signed: false } as ReportState);
+    next.study = study;
+    byStudy.set(study, next);
+  }
+  (viewer as { report: unknown }).report = next;
+  return next;
+}
+/** Decodes an SR artifact and checks the DICOM Part 10 preamble marker. */
+function dicomBytes(artifact: any): Uint8Array<ArrayBuffer> {
+  const b64 = artifact?.base64;
+  if (
+    artifact?.media_type !== 'application/dicom' ||
+    typeof b64 !== 'string' ||
+    b64.length % 4 !== 0 ||
+    !BASE64.test(b64)
+  )
+    throw Error(SR_UNAVAILABLE);
+  let bytes: Uint8Array<ArrayBuffer>;
+  try {
+    bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  } catch {
+    throw Error(SR_UNAVAILABLE);
+  }
+  if (bytes.length <= 132 || String.fromCharCode(...bytes.subarray(128, 132)) !== 'DICM')
+    throw Error(SR_UNAVAILABLE);
+  return bytes;
+}
+/** Hands verified bytes to the browser as one `.dcm` download; the object URL is always released. */
+function downloadDicom(bytes: Uint8Array<ArrayBuffer>, filename: string) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/dicom' }));
+  const link = document.createElement('a');
+  try {
+    link.href = url;
+    link.download = filename;
+    link.rel = 'noopener';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+  } finally {
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+}
+const splitLines = (text: string | undefined) => String(text ?? '').split('\n').filter(Boolean);
 function resetCommunication(report: ReportState) {
   report.communication = '';
   report.communicationEntries = [];
@@ -123,6 +198,22 @@ export async function insertIntoReport(viewer: Viewer, insert: InsertParams) {
   return r.result;
 }
 
+/** Reads the service's `openpacs.reportInsert` command params, or its top-level statement. */
+function summaryInsert(r: any): InsertParams | null {
+  const command = r?.command;
+  const params =
+    command && typeof command === 'object'
+      ? command.command === 'openpacs.reportInsert' && command.params?.section === 'communication'
+        ? command.params
+        : null
+      : {
+          text: r?.communication_statement,
+          source_refs: r?.verification_refs,
+          human_ack_ref: r?.verification_ref,
+        };
+  return params ? toInsert({ ...params, section: 'communication' }, 'communication') : null;
+}
+
 /** Verified communication summary for the active thread; polls while the caller is visible. */
 export function useCommunicationSummary(thread: string, active: boolean) {
   const [summary, setSummary] = useState<InsertParams | null>(null);
@@ -133,7 +224,14 @@ export function useCommunicationSummary(thread: string, active: boolean) {
     let timer: ReturnType<typeof setTimeout>;
     const read = async () => {
       try {
-        const localVerified = await verifiedCommunicationTimeline(thread, c.signal);
+        let localVerified: Awaited<ReturnType<typeof verifiedCommunicationTimeline>> | null = null;
+        try {
+          localVerified = await verifiedCommunicationTimeline(thread, c.signal);
+        } catch (e) {
+          // Only a fully verified history with nothing to summarise may ask the service;
+          // a bad signature or unavailable proof never falls back.
+          if (!(e instanceof Error && e.message === NOTHING_TO_DOCUMENT)) throw e;
+        }
         if (c.signal.aborted) return;
         if (localVerified?.text) {
           const next: InsertParams = {
@@ -143,13 +241,14 @@ export function useCommunicationSummary(thread: string, active: boolean) {
           };
           setSummary((old) => (old?.text === next.text ? old : next));
         } else {
-          const r = await api(
+          // Valid history with no local summary: ask the service (POST-only route).
+          const r: any = await api(
             '/r/v1/threads/' + encodeURIComponent(thread) + '/communication-summary',
-            undefined,
+            {},
             c.signal
           );
           if (c.signal.aborted) return;
-          const next = toInsert(r);
+          const next = summaryInsert(r);
           setSummary((old) =>
             old?.text === next?.text && old?.human_ack_ref === next?.human_ack_ref ? old : next
           );
@@ -207,58 +306,62 @@ async function forgottenDocCheck(thread: string) {
   return { prompt, insert } as Forgotten;
 }
 
+type Poll = { thread: string; study: string; sentence: string; ackId: string; status: string };
+const NO_POLL: Poll = { thread: '', study: '', sentence: '', ackId: '', status: '' };
+
 export function Report({ viewer, thread, study, accession, run, busy, visible }) {
-  const report = reportState(viewer);
-  const [receipt, setReceipt] = useState(''),
-    [ackId, setAckId] = useState(''),
-    [status, setStatus] = useState(''),
-    [exported, setExported] = useState(''),
-    [forgotten, setForgotten] = useState<Forgotten | null>(null);
+  const report = bindReport(viewer, study);
+  const [, rerender] = useReducer((n: number) => n + 1, 0);
+  const [poll, setPoll] = useState<Poll>(NO_POLL),
+    [pending, setPending] = useState<{ report: ReportState; check: Forgotten } | null>(null);
+  // Latest props, so work resumed after an await can tell whether its study still owns the pane.
+  const live = useRef({ thread, study, report });
+  live.current = { thread, study, report };
   const summary = useCommunicationSummary(thread, visible);
   useEffect(() => {
-    // Confirmed entries belong to one study and finding; only a real switch clears them.
-    if (
-      (study && report.study && report.study !== study) ||
-      (thread && report.threadId && report.threadId !== thread)
-    )
-      resetCommunication(report);
-    if (study) report.study = study;
-    if (thread) report.threadId = thread;
-    setReceipt('');
-    setAckId('');
-    setStatus('');
-    setForgotten(null);
+    const target = report;
+    // Confirmed entries belong to one finding thread; only a real switch clears them.
+    if (thread && target.threadId && target.threadId !== thread) resetCommunication(target);
+    if (thread) target.threadId = thread;
+    setPoll(NO_POLL);
+    setPending(null);
     if (!visible || !thread) return;
     const c = new AbortController();
+    const owned = () => !c.signal.aborted && target.threadId === thread && viewer.report === target;
+    // Unsigned drafts mirror only the current verified receipt; a superseded one never lingers.
+    const mirror = (sentence: string) => {
+      if (!owned() || target.signed) return;
+      const merged = [...target.communicationEntries!];
+      if (sentence && !merged.includes(sentence)) merged.push(sentence);
+      target.communication = merged.join('\n');
+    };
     let timer: ReturnType<typeof setTimeout>;
     const read = async () => {
-      if (!report.signed) {
+      if (!target.signed) {
         // Sign state lives in the viewer; a remounted pane recovers it from the signed thread.
         const signedOnThread = await verifiedReportSigned(thread, c.signal).catch(() => false);
-        if (signedOnThread && !c.signal.aborted && report.threadId === thread && !report.signed) {
-          report.signed = true;
-          report.heldInDraft = false;
+        if (signedOnThread && owned() && !target.signed) {
+          target.signed = true;
+          target.heldInDraft = false;
           viewer.notify();
         }
       }
       try {
         const verified = await communicationDetail(thread, undefined, c.signal);
         if (!c.signal.aborted) {
-          if (verified.sentence && !report.signed) {
-            // Keep confirmed inserts; the verified receipt is merged in, never written over them.
-            const merged = [...report.communicationEntries!];
-            if (!merged.includes(verified.sentence)) merged.push(verified.sentence);
-            report.communication = merged.join('\n');
-          }
-          setReceipt(verified.sentence);
-          setAckId(verified.ackId);
-          setStatus('');
+          mirror(verified.sentence);
+          setPoll({ thread, study, sentence: verified.sentence, ackId: verified.ackId, status: '' });
         }
       } catch {
         if (!c.signal.aborted) {
-          setReceipt('');
-          setAckId('');
-          setStatus('Acknowledgment could not be verified.');
+          mirror('');
+          setPoll({
+            thread,
+            study,
+            sentence: '',
+            ackId: '',
+            status: 'Acknowledgment could not be verified.',
+          });
         }
       }
       if (!c.signal.aborted) timer = setTimeout(read, 2500);
@@ -268,48 +371,138 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
       c.abort();
       clearTimeout(timer);
     };
-  }, [thread, study, visible, viewer]);
+  }, [thread, study, visible, viewer, report]);
 
+  const fresh = poll.thread === thread && poll.study === study;
+  const receipt = fresh ? poll.sentence : '',
+    ackId = fresh ? poll.ackId : '',
+    status = fresh ? poll.status : '';
+  const forgotten = pending?.report === report ? pending.check : null;
   const signed = Boolean(report.signed),
     held = Boolean(report.heldInDraft);
-  const lines = [...report.communicationEntries!];
-  if (receipt && !lines.includes(receipt)) lines.push(receipt);
+  // A signed report renders the Communication lines frozen at signing.
+  const lines = signed ? splitLines(report.communication) : [...report.communicationEntries!];
+  if (!signed && receipt && !lines.includes(receipt)) lines.push(receipt);
+  // A receipt that arrives after signing is only a candidate for the Addendum.
+  const lateReceipt: InsertParams | null =
+    signed &&
+    receipt &&
+    !lines.includes(receipt) &&
+    !splitLines(report.addendum).includes(receipt) &&
+    summary?.text !== receipt
+      ? {
+          section: 'communication',
+          text: receipt,
+          source_refs: ackId ? [ackId] : [],
+          ...(ackId ? { human_ack_ref: ackId } : {}),
+        }
+      : null;
   const zoopInsert = forgotten?.insert ?? summary;
 
   const stageEmbed =
     typeof location !== 'undefined' && new URLSearchParams(location.search).get('embed') === '1';
 
   async function sign(force: boolean) {
-    if (report.signed) return;
-    if (stageEmbed && !thread) throw Error('Communication thread is still loading.');
-    const documented = lines.length > 0 || Boolean(report.communication);
-    if (thread && !force && !documented) {
+    // Snapshot what the radiologist is signing before any await.
+    const target = report,
+      threadId: string = thread,
+      frozen = [...lines];
+    const owns = () =>
+      live.current.report === target &&
+      live.current.thread === threadId &&
+      viewer.report === target &&
+      target.threadId === threadId;
+    if (target.signed) return;
+    if (!threadId)
+      throw Error(
+        stageEmbed
+          ? 'Communication thread is still loading.'
+          : 'Send the finding first to open a clinician thread.'
+      );
+    if (target.heldInDraft) throw Error(HOLD_BLOCKS_SIGN);
+    const documented = frozen.length > 0 || Boolean(target.communication);
+    if (!force && !documented) {
       let check: Forgotten | null;
       try {
-        check = await forgottenDocCheck(thread);
+        check = await forgottenDocCheck(threadId);
       } catch {
         check = { prompt: CHECK_UNAVAILABLE, insert: null };
       }
+      if (!owns()) throw Error(FINDING_CHANGED);
       if (check) {
-        setForgotten(check);
+        if (!target.heldInDraft) setPending({ report: target, check });
         return false;
       }
     }
-    if (thread) {
-      report.signKey ??= crypto.randomUUID();
-      await api('/v1/human/actions', {
-        thread_id: thread,
-        action: 'post',
-        type: 'status',
-        visibility: { scope: 'clinical_only' },
-        idempotency_key: report.signKey,
-        body: { code: 'report_signed', note: SIGNED_NOTE },
-      });
-    }
-    report.signed = true;
-    report.heldInDraft = false;
-    setForgotten(null);
+    if (!owns()) throw Error(FINDING_CHANGED);
+    if (target.heldInDraft) throw Error(HOLD_BLOCKS_SIGN);
+    target.signKey ??= crypto.randomUUID();
+    await api('/v1/human/actions', {
+      thread_id: threadId,
+      action: 'post',
+      type: 'status',
+      visibility: { scope: 'clinical_only' },
+      idempotency_key: target.signKey,
+      body: { code: 'report_signed', note: SIGNED_NOTE },
+    });
+    // The signature belongs to this draft's thread; never apply it to a draft that replaced it.
+    if (target.threadId !== threadId) throw Error(FINDING_CHANGED);
+    if (frozen.length) target.communication = frozen.join('\n');
+    target.signed = true;
+    target.heldInDraft = false;
+    setPending(null);
     viewer.notify();
+    rerender();
+  }
+
+  async function exportSr() {
+    // Snapshot the study, thread and draft at click time; later awaits never re-read them.
+    const target = report;
+    const snap = {
+      study: study as string,
+      thread: thread as string,
+      accession: accession as string,
+      findings: target.findings,
+      impression: target.impression,
+    };
+    const owns = () =>
+      live.current.report === target &&
+      live.current.study === snap.study &&
+      live.current.thread === snap.thread &&
+      viewer.report === target &&
+      currentStudy(viewer.imaging) === snap.study;
+    target.exportStatus = '';
+    rerender();
+    if (!snap.study || !owns()) throw Error(FINDING_CHANGED);
+    const measurements = serializeMeasurements(viewer.measurements());
+    const verified = snap.thread
+      ? await communicationDetail(snap.thread)
+      : { sentence: '', ackId: '' };
+    if (!owns()) throw Error(FINDING_CHANGED);
+    const r: any = await api('/r/v1/reports/' + encodeURIComponent(snap.study) + '/export', {
+      findings: snap.findings,
+      impression: snap.impression,
+      measurements,
+      ...(snap.accession ? { accession: snap.accession } : {}),
+      ...(snap.thread ? { thread_id: snap.thread } : {}),
+      // Only the freshly verified acknowledgment counts; a superseded one is never reused.
+      ...(verified.ackId ? { ack_id: verified.ackId } : {}),
+      include_dicom_sr: true,
+    });
+    if (!owns()) throw Error(FINDING_CHANGED);
+    if (
+      r?.study_instance_uid !== snap.study ||
+      (snap.accession && r.accession !== snap.accession) ||
+      r.preliminary !== true ||
+      r.signed !== false
+    )
+      throw Error(SR_UNAVAILABLE);
+    const bytes = dicomBytes(r.dicom_sr);
+    const filename =
+      'preliminary-sr-' + (snap.accession || snap.study).replace(/[^A-Za-z0-9._-]/g, '_') + '.dcm';
+    downloadDicom(bytes, filename);
+    target.exportStatus = 'Exported · ' + filename;
+    rerender();
   }
 
   return (
@@ -320,17 +513,18 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
           {signed ? 'Signed' : held ? 'Held in draft -- awaiting clinician contact' : 'Draft'}
         </span>
       </div>
-      {['Findings', 'Impression'].map((title) => (
-        <label key={title}>
-          {title}
+      {(['findings', 'impression'] as const).map((key) => (
+        <label key={key}>
+          {key === 'findings' ? 'Findings' : 'Impression'}
           <textarea
             rows={3}
             readOnly={signed}
-            value={viewer.report[title.toLowerCase()]}
+            value={report[key]}
             onChange={(e) => {
               if (report.signed) return;
-              viewer.report[title.toLowerCase()] = e.target.value;
+              report[key] = e.target.value;
               viewer.notify();
+              rerender();
             }}
           />
         </label>
@@ -351,6 +545,12 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
           <p>{report.addendum || 'No addendum.'}</p>
         </>
       )}
+      {lateReceipt && (
+        <div className="communication-summary">
+          <p>{lateReceipt.text}</p>
+          <ZoopButton viewer={viewer} insert={lateReceipt} run={run} busy={busy} />
+        </div>
+      )}
       {viewer.measurements().map((m) => (
         <div key={m.id}>
           {m.label ?? m.tool} · {m.origin === 'agent_proposed' ? 'Proposed' : 'Accepted'}
@@ -366,10 +566,10 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
           <p>{forgotten.prompt}</p>
           <div className="actions">
             {zoopInsert && <ZoopButton viewer={viewer} insert={zoopInsert} run={run} busy={busy} />}
-            <button disabled={busy} onClick={() => run(() => sign(true))}>
+            <button disabled={busy || held || !thread} onClick={() => run(() => sign(true))}>
               Sign anyway
             </button>
-            <button disabled={busy} onClick={() => setForgotten(null)}>
+            <button disabled={busy} onClick={() => setPending(null)}>
               Cancel
             </button>
           </div>
@@ -381,42 +581,27 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
           disabled={busy || signed}
           onClick={() => {
             report.heldInDraft = !report.heldInDraft;
+            // A hold withdraws any outstanding sign decision; releasing it needs a fresh one.
+            if (report.heldInDraft) setPending(null);
             viewer.notify();
+            rerender();
           }}
         >
           Hold in draft
         </button>
         <button
           className="primary"
-          disabled={busy || signed || held || !study || (stageEmbed && !thread)}
+          disabled={busy || signed || held || !study || !thread}
           onClick={() => run(() => sign(false))}
         >
           Sign report
         </button>
       </div>
-      {held && !signed && <small>Release the draft hold to sign.</small>}
-      <button
-        disabled={!study || busy}
-        onClick={() =>
-          run(async () => {
-            const verified = thread ? await communicationDetail(thread) : { sentence: '', ackId: '' };
-            const r = await api('/r/v1/reports/' + encodeURIComponent(study) + '/export', {
-              findings: viewer.report.findings,
-              impression: viewer.report.impression,
-              measurements: serializeMeasurements(viewer.measurements()),
-              ...(accession ? { accession } : {}),
-              ...(thread ? { thread_id: thread } : {}),
-              ...(verified.ackId || ackId ? { ack_id: verified.ackId || ackId } : {}),
-              include_dicom_sr: true,
-            });
-            const sop = r.sop_instance_uid ?? r.dicom_sr?.SOPInstanceUID;
-            setExported(sop ? 'Exported · ' + sop : 'Exported preliminary DICOM SR.');
-          })
-        }
-      >
+      {held && !signed && <small>{HOLD_BLOCKS_SIGN}</small>}
+      <button disabled={!study || busy} onClick={() => run(exportSr)}>
         Export DICOM SR
       </button>
-      <p role="status">{exported}</p>
+      <p role="status">{report.exportStatus}</p>
     </section>
   );
 }

@@ -6,9 +6,11 @@ import {
   CHAOS_OFFLINE_BADGE,
   formatRecordMatch,
 } from '../../apps/shared/clinical-strings';
+import { computeSubjectHash } from '../../../apps/shared/jcs';
 import {
   api,
   HttpError,
+  isDicomUid,
   refreshAfterChange,
   streamPost,
   subscribeStatus,
@@ -34,6 +36,7 @@ import {
   Report,
   ZoopButton,
   inReport,
+  bindReport,
   insertIntoReport,
   reportState,
   toInsert,
@@ -44,12 +47,25 @@ import {
 type Origin = 'chip' | 'typed' | 'asr';
 type Thumb = { key: string; src: string; label: string; series: string; sop: string; frame: number };
 type ActionKind = 'report_insert' | 'hold_in_draft' | 'notify_referrer' | 'request_disclosure';
+type DisclosureSubject = {
+  version: 1;
+  study_instance_uid: string;
+  text: string;
+  source_refs: string[];
+};
 type ProposedAction = {
   id: string;
   kind: ActionKind;
   label: string;
   text: string;
   insert: InsertParams | null;
+  /** Chart references the agent cited; forwarded to the clinician as `fhir_refs`. */
+  source_refs: string[];
+  /** Disclosure gate fields, kept verbatim so the client can re-derive and bind the subject hash. */
+  gate_type?: unknown;
+  target_id?: unknown;
+  subject?: unknown;
+  subject_hash?: unknown;
 };
 type Turn = {
   id: string;
@@ -73,12 +89,55 @@ const ACTION_LABELS: Record<ActionKind, string> = {
 };
 const IMAGE_TYPES = ['image/png', 'image/jpeg'];
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const SHA256 = /^[0-9a-f]{64}$/;
+const GATE_TARGET = /^[A-Za-z0-9_.:-]{1,96}$/;
+const DISCLOSURE_UNVERIFIED = 'Patient summary could not be verified. Nothing was sent.';
 const list = (value: unknown): any[] => (Array.isArray(value) ? value : []);
 const firstText = (...values: unknown[]) =>
   values.find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim();
+const refList = (value: unknown): string[] =>
+  list(value).filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
 function parseVariant(value: unknown): string | null {
   const v = typeof value === 'string' ? value.trim().toUpperCase() : '';
   return v === '3A' || v === '3B' ? v : null;
+}
+const LOOPBACK_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+/** Serialized origin of a loopback URL, or null. A default port is dropped, as in MessageEvent.origin. */
+function loopbackOrigin(value: unknown, exact: boolean): string | null {
+  if (typeof value !== 'string' || !value) return null;
+  if (exact && !LOOPBACK_ORIGIN.test(value)) return null;
+  try {
+    const origin = new URL(value).origin;
+    return LOOPBACK_ORIGIN.test(origin) ? origin : null;
+  } catch {
+    return null;
+  }
+}
+function stageOriginParam(): string | null {
+  return loopbackOrigin(new URLSearchParams(location.search).get('stage_origin'), true);
+}
+function defaultStageOrigin() {
+  return `${location.protocol}//${location.hostname}:3100`;
+}
+let cachedStageOrigin: string | undefined;
+/**
+ * The /stage host that embeds this viewer: a loopback ?stage_origin=, else a loopback
+ * referrer, else port 3100 on this host. Resolved once, since OHIF routing may drop the query.
+ */
+export function stageOrigin(): string {
+  if (cachedStageOrigin) return cachedStageOrigin;
+  const referrer = typeof document === 'undefined' ? null : document.referrer;
+  cachedStageOrigin =
+    stageOriginParam() ?? loopbackOrigin(referrer, false) ?? defaultStageOrigin();
+  return cachedStageOrigin;
+}
+/** Origins allowed to steer the viewer by postMessage. */
+function trustedParents(): Set<string> {
+  const origins = new Set([stageOrigin(), defaultStageOrigin()]);
+  const param = stageOriginParam();
+  if (param) origins.add(param);
+  if (location.origin && location.origin !== 'null') origins.add(location.origin);
+  return origins;
 }
 /** Only PNG/JPEG tiles with plain base64 pixels and a verified frame reference are shown. */
 function thumbnails(items: unknown): Thumb[] {
@@ -122,16 +181,66 @@ function proposedActions(items: unknown): ProposedAction[] {
       return [];
     const insert = kind === 'report_insert' ? toInsert(a, a.section ?? 'findings') : null;
     if (kind === 'report_insert' && !insert) return [];
+    const disclosure = kind === 'request_disclosure';
     return [
       {
         id: String(a.id ?? kind + ':' + i),
         kind,
         label: firstText(a.label) ?? ACTION_LABELS[kind],
-        text: firstText(a.text) ?? '',
+        // Disclosure text must match the hashed subject byte for byte, so it is not trimmed.
+        text: disclosure ? (typeof a.text === 'string' ? a.text : '') : (firstText(a.text) ?? ''),
         insert,
+        source_refs: refList(a.source_refs),
+        ...(disclosure
+          ? {
+              gate_type: a.gate_type,
+              target_id: a.target_id,
+              subject: a.subject,
+              subject_hash: a.subject_hash,
+            }
+          : {}),
       },
     ];
   });
+}
+/**
+ * Re-derives the disclosure subject hash on this study before anything is posted. The relay
+ * trusts the client hash for disclosure gates, so this check is the only text-to-hash binding.
+ */
+async function verifiedDisclosure(a: ProposedAction, study: string) {
+  const subject = a.subject as DisclosureSubject | undefined;
+  const hash = a.subject_hash;
+  const targetId =
+    typeof a.target_id === 'string' && a.target_id ? a.target_id : 'disclosure:' + study;
+  const closed =
+    subject !== null &&
+    typeof subject === 'object' &&
+    !Array.isArray(subject) &&
+    Object.keys(subject).sort().join(',') === 'source_refs,study_instance_uid,text,version';
+  if (
+    !study ||
+    a.gate_type !== 'disclosure' ||
+    !closed ||
+    subject.version !== 1 ||
+    subject.study_instance_uid !== study ||
+    typeof subject.text !== 'string' ||
+    !subject.text.trim() ||
+    subject.text !== a.text ||
+    !Array.isArray(subject.source_refs) ||
+    refList(subject.source_refs).length !== subject.source_refs.length ||
+    typeof hash !== 'string' ||
+    !SHA256.test(hash) ||
+    !GATE_TARGET.test(targetId)
+  )
+    throw Error(DISCLOSURE_UNVERIFIED);
+  let computed = '';
+  try {
+    computed = await computeSubjectHash(subject);
+  } catch {
+    throw Error(DISCLOSURE_UNVERIFIED);
+  }
+  if (computed !== hash) throw Error(DISCLOSURE_UNVERIFIED);
+  return { subject, subjectHash: hash, targetId };
 }
 /** The assistant service is absent or unreachable, as opposed to declining or failing a turn. */
 function unreachable(e: unknown) {
@@ -140,6 +249,8 @@ function unreachable(e: unknown) {
   );
 }
 
+const NO_STUDY_QUESTION = 'Open a study before asking a chart question.';
+const isQuestionChip = (chip: string) => /\?\s*$/.test(chip);
 const NO_MATCH_HINT =
   'Could not match that viewer action. Try Open R GSV, Lung window, Layout 1x2, or ask a clinical question.';
 const ALLOWED_COMMANDS = [
@@ -231,6 +342,8 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     description: '',
   });
   const { study, accession, modality, patient, description } = identity;
+  // Report drafts are scoped per study; bind before any child reads the viewer's report.
+  bindReport(viewer, study);
   const [hint, setHint] = useState(''),
     [choices, setChoices] = useState<{ query: string; options: SeriesInfo[] } | null>(null);
   const [turn, setTurn] = useState<Turn | null>(null),
@@ -295,32 +408,47 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     const subject = cases[accession];
     if (subject && patient === subject.patient) {
       const requested = new URLSearchParams(location.search).get('thread_id')?.trim() ?? '';
+      // Bind a deep-linked thread optimistically, then confirm it belongs to this study.
       if (requested) bindThread(requested);
       api('/v1/threads?accession=' + encodeURIComponent(accession), undefined, controller.signal)
         .then(({ threads }) => {
-          if (controller.signal.aborted || viewer.threadId) return;
-          const matching = threads
-            .filter(
-              (t) =>
-                t.accession === accession &&
-                t.patient_ref === 'Patient/syn-patient-case' + subject.letter &&
-                (!requested || t.thread_id === requested)
-            )
-            .sort((a, b) =>
-              String(b.updated_at ?? b.created_at).localeCompare(String(a.updated_at ?? a.created_at))
-            );
+          if (controller.signal.aborted) return;
+          const matching = threads.filter(
+            (t) =>
+              t.accession === accession &&
+              t.patient_ref === 'Patient/syn-patient-case' + subject.letter
+          );
+          if (requested) {
+            if (!matching.some((t) => t.thread_id === requested)) {
+              bindThread('');
+              onError(
+                Error('This case link does not match the open study. Reopen it from the worklist.')
+              );
+            }
+            return;
+          }
+          if (viewer.threadId) return;
+          matching.sort((a, b) =>
+            String(b.updated_at ?? b.created_at).localeCompare(String(a.updated_at ?? a.created_at))
+          );
           if (matching.length) bindThread(matching[0].thread_id);
         })
         .catch((e) => {
-          if (!controller.signal.aborted) onError(e);
+          if (controller.signal.aborted) return;
+          // An unverifiable deep link fails closed.
+          if (requested) bindThread('');
+          onError(e);
         });
     }
     return () => controller.abort();
   }, [accession, patient, bindThread, viewer, onError]);
   useEffect(() => {
-    // /stage announces the Scenario 3 branch to the embedded viewer.
+    // /stage announces the Scenario 3 branch to the embedded viewer. Only a loopback stage
+    // origin (or this window) may set it; any other framer is ignored.
+    const parents = trustedParents();
     const onMessage = (e: MessageEvent) => {
       if (e.source !== window.parent && e.source !== window.top && e.source !== window) return;
+      if (!parents.has(e.origin) && e.source !== window) return;
       if (e.data?.type === 'hilum:scenario-variant') setVariant(parseVariant(e.data.variant));
     };
     window.addEventListener('message', onMessage);
@@ -360,12 +488,18 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   }
   const context = () => ({ displays: im.displays, study, modality, studyDescription: description });
   async function chartQa(text: string) {
-    const r = await api('/r/v1/chart-qa', {
-      question: text,
-      ...(accession ? { accession } : {}),
-      ...(study ? { study_instance_uid: study } : {}),
-      ...(thread ? { thread_id: thread } : {}),
-    });
+    // The chart service answers only within a loaded study's context.
+    if (!study && !accession) throw Error(NO_STUDY_QUESTION);
+    const r = await api(
+      '/r/v1/chart-qa',
+      {
+        question: text,
+        ...(accession ? { accession } : {}),
+        ...(study ? { study_instance_uid: study } : {}),
+        ...(thread ? { thread_id: thread } : {}),
+      },
+      AbortSignal.timeout(TURN_TIMEOUT_MS)
+    );
     if (typeof r.answer !== 'string' || !r.answer.trim()) throw Error('No chart answer returned.');
     const matches = (r.record_matches ?? (r.record_match ? [r.record_match] : []))
       .map(matchText)
@@ -497,10 +631,14 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         state.viewports[0];
       if (!pane) return null;
       const out: Record<string, unknown> = { layout: state.layout };
-      if (pane.series_instance_uid) out.active_series_uid = pane.series_instance_uid;
-      if (pane.sop_instance_uid) out.sop_instance_uid = pane.sop_instance_uid;
-      if (Number.isInteger(pane.frame1)) out.frame1 = pane.frame1;
-      if (pane.voi)
+      if (isDicomUid(pane.series_instance_uid)) out.active_series_uid = pane.series_instance_uid;
+      if (isDicomUid(pane.sop_instance_uid)) out.sop_instance_uid = pane.sop_instance_uid;
+      if (Number.isInteger(pane.frame1) && pane.frame1 >= 1) out.frame1 = pane.frame1;
+      if (
+        pane.voi &&
+        Number.isFinite(pane.voi.windowWidth) &&
+        Number.isFinite(pane.voi.windowCenter)
+      )
         out.window = {
           width: Math.round(pane.voi.windowWidth),
           center: Math.round(pane.voi.windowCenter),
@@ -525,19 +663,23 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         : s;
     });
   }
-  function startCine(plan: object) {
+  function startCine(plan: object, turnId?: string) {
     const animate = (viewer as any).executeAnimated;
     if (typeof animate !== 'function') {
       setHint('Cine playback is unavailable in this viewer.');
+      if (turnId) viewer.endTurn(turnId);
       return;
     }
     setCineOn(true);
     Promise.resolve()
-      .then(() => animate.call(viewer, plan))
+      .then(() => animate.call(viewer, plan, turnId))
       .then((r) => {
         if (r?.ok === false && r.error) setError(r.error.code + ' · ' + r.error.message);
       }, onError)
-      .finally(() => setCineOn(false));
+      .finally(() => {
+        if (turnId) viewer.endTurn(turnId);
+        setCineOn(false);
+      });
   }
   function stopCine() {
     (viewer as any).stopCine?.();
@@ -627,12 +769,23 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
       thumbs: thumbnails(result.candidate_thumbnails),
       actions: proposedActions(result.proposed_actions),
     });
-    for (const cmd of list(result.commands)) {
-      const request = cmd?.protocol ? cmd : envelope(cmd?.command, cmd?.params ?? {});
-      if ((await runCommand(request, request.command === 'openpacs.loadComparison')) === false)
-        return false;
+    // One agent turn is one Undo: its commands and cine share the pre-turn view.
+    const turnId = viewer.beginTurn();
+    let cineOwnsTurn = false;
+    try {
+      for (const cmd of list(result.commands)) {
+        const request = cmd?.protocol ? cmd : envelope(cmd?.command, cmd?.params ?? {});
+        if ((await runCommand(request, request.command === 'openpacs.loadComparison')) === false)
+          return false;
+      }
+      if (result.cine_plan && typeof result.cine_plan === 'object') {
+        cineOwnsTurn = true;
+        startCine(result.cine_plan, turnId);
+      }
+    } finally {
+      // Cine closes the turn when playback ends; otherwise it closes here.
+      if (!cineOwnsTurn) viewer.endTurn(turnId);
     }
-    if (result.cine_plan && typeof result.cine_plan === 'object') startCine(result.cine_plan);
     return true;
   }
   async function submit(raw: string, origin: Origin = 'typed') {
@@ -644,7 +797,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
       if (origin === 'chip') {
         setRoute('Instant shortcut');
         // Question chips read the verified chart; every other chip is a local viewer shortcut.
-        return /\?\s*$/.test(text) ? chartQa(text) : deterministic(text, true);
+        return isQuestionChip(text) ? chartQa(text) : deterministic(text, true);
       }
       const blocked = blockedWindow(text);
       if (blocked) return execute(blocked);
@@ -659,6 +812,38 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         if (report.signed) throw Error('The report is already signed.');
         report.heldInDraft = true;
         viewer.notify();
+      } else if (a.kind === 'request_disclosure') {
+        // Snapshot the subject before any await; a study switch mid-request must not re-target it.
+        const threadId = thread;
+        if (!threadId) throw Error('Send the finding first to open a clinician thread.');
+        const { subject, subjectHash, targetId } = await verifiedDisclosure(a, study);
+        const key = 'pacs-disclosure:' + targetId + ':' + subjectHash.slice(0, 24);
+        // The frozen approval_request body is closed: exactly these four keys.
+        await api('/v1/human/actions', {
+          thread_id: threadId,
+          action: 'post',
+          type: 'approval_request',
+          visibility: { scope: 'clinical_only' },
+          idempotency_key: key,
+          body: {
+            gate_type: 'disclosure',
+            target_id: targetId,
+            subject_hash: subjectHash,
+            summary: subject.text,
+          },
+        });
+        // The approver needs the cited references to rebuild and check the same subject hash.
+        await api('/v1/human/actions', {
+          thread_id: threadId,
+          action: 'post',
+          type: 'question',
+          visibility: { scope: 'clinical_only' },
+          idempotency_key: key + ':question',
+          body: {
+            text: subject.text,
+            context_items: [{ label: 'to:ordering_provider', fhir_refs: subject.source_refs }],
+          },
+        });
       } else {
         if (!thread) throw Error('Send the finding first to open a clinician thread.');
         await api('/v1/human/actions', {
@@ -669,7 +854,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
           idempotency_key: 'pacs-action:' + turnId + ':' + a.id,
           body: {
             text: a.text || a.label,
-            context_items: [{ label: 'to:ordering_provider', fhir_refs: [] }],
+            context_items: [{ label: 'to:ordering_provider', fhir_refs: a.source_refs }],
           },
         });
       }
@@ -800,7 +985,11 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         <h2>Viewer shortcuts</h2>
         <div className="chips">
           {chips.map((chip) => (
-            <button disabled={busy} key={chip} onClick={() => submit(chip, 'chip')}>
+            <button
+              disabled={busy || (isQuestionChip(chip) && !study && !accession)}
+              key={chip}
+              onClick={() => submit(chip, 'chip')}
+            >
               {chip}
             </button>
           ))}
