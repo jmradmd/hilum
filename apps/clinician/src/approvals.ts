@@ -131,8 +131,8 @@ export interface SignedOrder {
 }
 
 // The one rule for "Order Signed": a signature-verified human approval of an order_draft gate whose
-// target and subject hash match a signature-verified order_draft on the same thread. The latest
-// signed revision per order key wins. No local flag can produce an entry.
+// target and subject hash match a signature-verified order_draft on the same thread. Keep each
+// verified revision so historical recommendation cards can display their own signature.
 export function verifiedSignedOrders(
   events: Message[],
   hashes: Record<string, string>,
@@ -160,14 +160,14 @@ export function verifiedSignedOrders(
           m.thread_id === approval.thread_id &&
           verified[m.message_id] === true &&
           hashes[m.message_id] === b.subject_hash &&
-          [m.body.order_key, m.message_id, ref, ref.split("/")[1]].includes(b.target_id) &&
+          m.body.order_key === b.target_id &&
           (version === undefined || version === ref)
         );
       })
       .at(-1);
     const orderKey = draft?.body.order_key;
     if (!draft || !orderKey) return;
-    signed.set(orderKey, {
+    signed.set(draft.message_id, {
       orderKey,
       display: draft.body.display ?? orderKey,
       draft,

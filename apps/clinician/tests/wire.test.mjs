@@ -109,10 +109,10 @@ test("choosing an OptionCard posts only the human's chosen label in the answer b
   }]);
 });
 
-function renderFeed(category, messages, mode = "reading") {
+function renderFeed(category, messages, mode = "reading", evidence = {}) {
   const snapshot = {
     thread: { thread_id: threadId, category, open_gates: [] },
-    messages, verified: {}, traces: new Map(), orderHashes: {},
+    messages, verified: {}, traces: new Map(), orderHashes: {}, ...evidence,
   };
   const wire = createElement(AgentWire, { threadId, mode, token: "synthetic", display: "inline", casesRead: 3, exchanges: 4 });
   return renderToStaticMarkup(createElement(Snapshot.Provider, { value: snapshot }, wire));
@@ -850,8 +850,10 @@ test("Phase-5 1.2 + B4-02 + B4-08a: StageView reconciles /v1/demo/mode + /r/v1/m
   try {
     mounted = mount(createElement(Snapshot.Provider, { value: undefined }, createElement(StageView)));
     await flush();
-    // 1. Consistent replay shows "Replay AI", NOT "Live AI" and NOT "Mixed / Replay"
-    assert.ok(mounted.button("Replay AI"), "Expected Replay AI button in consistent replay mode");
+    // The accessible mode control carries the sole visible replay indicator.
+    assert.equal(mounted.button("Replay AI").text.trim(), "REPLAY");
+    assert.equal(mounted.byTestId("stage-replay-badge").text, "REPLAY");
+    assert.equal(mounted.container.text.match(/replay/gi)?.length, 1);
     assert.equal(mounted.byTestId("stage-mixed-mode-badge"), undefined);
     assert.equal(mounted.find((n) => n.tagName === "BUTTON" && n.text.trim() === "Live AI"), undefined);
 
@@ -1243,7 +1245,7 @@ test("Phase-5 1.5: AgentWire named role headers, hidden lane filters (?dev=1 ove
   assert.equal(statsLog.at(-1)?.unread, 0);
 });
 
-test("Phase-5 1.6 + 2.1: Case A-D labels, Patient-middle CSS order & captions, title/favicon, and validated hilum:toggle-wire drawer", async (t) => {
+test("Stage keeps pane order, captions and branding; only the stage dock toggles the clinical feed", async (t) => {
   assert.deepEqual(
     STAGE_CASES.map((c) => [c.id, c.label]),
     [
@@ -1281,22 +1283,36 @@ test("Phase-5 1.6 + 2.1: Case A-D labels, Patient-middle CSS order & captions, t
   const captions = mounted.all((n) => n.getAttribute("class") === "stage-caption-label").map((n) => n.text.trim());
   assert.deepEqual(captions, ["OpenPACS", "Clinician", "Patient"]);
 
-  // 2.1: hilum:toggle-wire from untrusted origin/source is ignored; validated PACS message opens & toggles floating drawer
+  const pill = mounted.byTestId("stage-wire-pill");
+  const dock = mounted.find(n => n.tagName === "NAV" && n.getAttribute("aria-label") === "Stage panes");
+  for (const id of ["stage-wire-pill", "stage-toggle-pacs", "stage-toggle-clinician", "stage-toggle-patient", "stage-show-all"]) {
+    const controls = mounted.all(n => n.getAttribute("data-testid") === id);
+    assert.equal(controls.length, 1, id);
+    assert.ok([...dock.descendants()].includes(controls[0]), id);
+  }
+  const wire = mounted.byTestId("stage-wire");
+  for (const phone of ["Clinician phone", "Patient phone"]) {
+    const pane = mounted.find(n => n.getAttribute("aria-label") === phone);
+    assert.ok(pane);
+    assert.doesNotMatch(pane.text, /Coordination Feed/i);
+    assert.ok(![...pane.descendants()].includes(wire));
+  }
+
   const { emitFromPacs } = attachPacsFrame(mounted);
-  const wireSection = () => mounted.byTestId("stage-wire");
-  assert.match(wireSection().getAttribute("class"), /is-inline/);
-
-  emitFromPacs({ type: "hilum:toggle-wire" }, "https://evil.example:3000");
-  assert.match(wireSection().getAttribute("class"), /is-inline/);
-  emitFromPacs({ type: "hilum:toggle-wire" }, "http://127.0.0.1:3000", {});
-  assert.match(wireSection().getAttribute("class"), /is-inline/);
-
+  assert.match(wire.getAttribute("class"), /is-inline/);
+  for (const args of [[], ["https://evil.example:3000"], ["http://127.0.0.1:3000", {}]]) {
+    emitFromPacs({ type: "hilum:toggle-wire" }, ...args);
+    assert.match(wire.getAttribute("class"), /is-inline/);
+    assert.equal(pill.getAttribute("aria-pressed"), "true");
+  }
+  flushSync(() => Simulate.click(pill));
+  assert.equal(pill.getAttribute("aria-pressed"), "false");
+  assert.doesNotMatch(wire.getAttribute("class"), /is-open|is-inline/);
   emitFromPacs({ type: "hilum:toggle-wire" });
-  assert.match(wireSection().getAttribute("class"), /is-drawer is-open/);
-  emitFromPacs({ type: "hilum:toggle-wire" });
-  assert.doesNotMatch(wireSection().getAttribute("class"), /is-open/);
-  emitFromPacs({ type: "hilum:toggle-wire" });
-  assert.match(wireSection().getAttribute("class"), /is-drawer is-open/);
+  assert.equal(pill.getAttribute("aria-pressed"), "false");
+  flushSync(() => Simulate.click(pill));
+  assert.match(wire.getAttribute("class"), /is-drawer is-open/);
+  assert.equal(pill.getAttribute("aria-pressed"), "true");
 });
 
 test("Phase-5 2.3: OptionCard Other... submits 'Other: <custom>' on protocol cards without colliding with ask/question locators", async (t) => {
@@ -1380,4 +1396,41 @@ test("Phase-5 2.3: OptionCard Other... submits 'Other: <custom>' on protocol car
   } finally {
     nonProtocol.unmount();
   }
+});
+
+test("default feed separates internal timer and engine details from clinical messages", () => {
+  const message = (id, type, from, body) => ({ message_id: id, thread_id: threadId, type, sender: from, body });
+  const system = sender("system", "system");
+  const timers = ["timer_fired", "reminder", "escalated"].map(code =>
+    message(code, "status", system, { code, note: "Internal timer note " + code }));
+  const update = message("delivery", "status", system, { code: "delivered", note: "Delivery recorded" });
+  const note = message("clinical-note", "answer", sender("radiologist"), { text: "Review **comparison**." });
+  const answer = message("symptom", "answer", sender("patient", "human"), {
+    item_id: "pe.symptom_check", selected_option_ids: ["coughing_up_blood"],
+  });
+  const gate = { gate_type: "patient_instruction", target_id: "instr.go_to_ed_now", subject_hash: "a".repeat(64) };
+  const draft = { ...message("instruction", "approval_request", sender("ordering_provider"), {
+    ...gate, summary: "Instruction for review",
+  }), visibility: { scope: "clinical_only" } };
+  const approval = message("approve", "approval", sender("ordering_provider", "human"), { ...gate, decision: "approved" });
+  const events = [...timers, update, note, answer, draft, { ...approval, body: { ...approval.body, subject_hash: "b".repeat(64) } }];
+  const evidence = {
+    verified: { "clinical-note": true, symptom: false },
+    traces: new Map([["clinical-note", [{ model: "gpt-6.2-sol", duration_ms: 37 }]], ["instruction", [{ model: "policy" }]]]),
+  };
+  const html = renderFeed(2, events, "between", evidence);
+  const bubbles = html.match(/<ol class="wire-list"[^>]*>([\s\S]*?)<\/ol>/)[1];
+  assert.match(bubbles, /Review <strong>comparison<\/strong>/);
+  assert.doesNotMatch(bubbles, /\*\*|timer|reminder|escalated|relay|Deterministic policy|gpt-6\.2-sol|wire-engine/i);
+  assert.match(bubbles, /Delivery recorded/);
+  assert.match(bubbles, /Reported: Coughing up blood/);
+  assert.doesNotMatch(bubbles, /Patient: Answer/);
+  assert.equal(bubbles.match(/Verified Signature/g)?.length, 1);
+  assert.match(bubbles, /Signature not verified/);
+  assert.match(bubbles, /<strong[^>]*>Draft Patient Instruction -- Awaiting Clinician Approval<\/strong>/);
+  assert.doesNotMatch(renderFeed(2, [...events, approval]), /Draft Patient Instruction -- Awaiting Clinician Approval/);
+
+  const timerHistory = html.match(/data-testid="system-timers">([\s\S]*?)<\/ul>/)[1];
+  for (const timer of timers) assert.ok(timerHistory.includes("timer note " + timer.body.code));
+  assert.doesNotMatch(html, /\bRelay\b/i);
 });

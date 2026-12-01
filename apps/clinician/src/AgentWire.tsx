@@ -499,7 +499,7 @@ function WireFeed({
         </div>
       );
     }
-    const bound = recommendedOrder(proposal, events, thread.open_gates, snapshot.orderHashes);
+    const bound = recommendedOrder(proposal, events, thread.open_gates, snapshot.orderHashes, snapshot.signedOrders ?? []);
     if (!bound) return undefined;
     const { key: orderKey, state } = bound;
     const receipt = receiptGate(thread, events);
@@ -517,9 +517,7 @@ function WireFeed({
             const receipt = await signOrder(token, threadId, state.gate, body);
             if (state.gate.subject_hash)
               setReceiptsByHash((prev) => ({ ...prev, [state.gate!.subject_hash!]: receipt }));
-            const display = body.display ? readable(body.display) : humanize(orderKey, true);
-            const ehr = receipt.ehr_readback?.resource ?? receipt.ehr_readback?.order;
-            return "Order Signed · " + display + (ehr?.status ? " · EHR order " + humanize(ehr.status) : "");
+            return "Order approval submitted.";
           })
         }
       />

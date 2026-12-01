@@ -192,13 +192,14 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
     [id, token],
   );
   // The chart context is heavy (FHIR read plus claims): poll it slowly, and refresh it when the
-  // thread category or the number of open gates changes.
+  // thread category, open gate count or verified order approvals change.
   const feed = useFeed(load),
     chart = useFeed(loadContext, 30000);
   useThreadSocket(token, id, feed.refresh);
   // A newly signed order (from this chart or the coordination feed) also refreshes the EHR readback.
+  const approvalIds = feed.data?.signedOrders?.map(order => order.approval.message_id).join(",") ?? "";
   const chartKey = feed.data
-    ? `${feed.data.thread.category}|${feed.data.thread.open_gates.length}|${feed.data.signedOrders?.length ?? 0}`
+    ? `${feed.data.thread.category}|${feed.data.thread.open_gates.length}|${approvalIds}`
     : "";
   const lastChartKey = useRef("");
   useEffect(() => {
@@ -322,9 +323,9 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
       m.body.decision === "approved" &&
       m.body.subject_hash === expectedInstruction,
   );
-  const cta = orderState("cta_pe", since, events, gates, orderHash);
+  const cta = orderState("cta_pe", since, signedOrders, gates, orderHash);
   const { draft, draftRef, gate: orderGate, signed } = cta;
-  const consult = orderState("anticoagulation_consult", since, events, gates, orderHashes.anticoagulation_consult);
+  const consult = orderState("anticoagulation_consult", since, signedOrders, gates, orderHashes.anticoagulation_consult);
   const guideline = hero ? undefined : guidelineOrderset(thread);
   // Selectively prepared orders (a chosen protocol) join the guideline set so each gets its own card.
   const draftedKeys = hero
@@ -332,7 +333,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
     : events.flatMap((m) => (m.type === "order_draft" && typeof m.body.order_key === "string" ? [m.body.order_key] : []));
   const guidelineOrders = [...new Set([...(guideline?.orders ?? []), ...draftedKeys])].map((key) => ({
     key,
-    state: orderState(key, events, events, gates, orderHashes[key]),
+    state: orderState(key, events, signedOrders, gates, orderHashes[key]),
   }));
   const missingKeys = guidelineOrders.filter((o) => !o.state.draft).map((o) => o.key);
   const disclosures = disclosureCards(gates, events, verifiedRequests ?? {});
@@ -371,7 +372,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
   const ackReady = Boolean(ackId && !needsAck);
   // The provider agent's sign card signs its bound order in place, with the same gate as the order card.
   const signFollow = (proposal: (typeof events)[number]) => {
-    const bound = recommendedOrder(proposal, events, gates, orderHashes);
+    const bound = recommendedOrder(proposal, events, gates, orderHashes, signedOrders);
     if (!bound) return undefined;
     const { key, state } = bound;
     return (
