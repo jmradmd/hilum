@@ -3,13 +3,23 @@ import QRCode from 'qrcode';
 import { api, demoRadiologist, resolvePatientBaseUrl } from './api';
 import { envelope, Viewer } from './viewerCommands';
 
-export const cases = {
+type CaseConfig = {
+  scenario: string;
+  patient: string;
+  category: 1 | 2 | 3;
+  summary: string;
+  letter: string;
+  /** Synthetic date of birth for patient check-in; omitted when the case enrolls no patient. */
+  dob?: string;
+};
+export const cases: Record<string, CaseConfig> = {
   'SYN-ACC-A001': {
     scenario: 'hero.dvt-pe',
     patient: 'SYN-MRN-000001',
     category: 2,
     summary: 'Acute right popliteal vein DVT',
     letter: 'a',
+    dob: '1958-03-14',
   },
   'SYN-ACC-A002': {
     scenario: 'hero.dvt-pe',
@@ -22,22 +32,25 @@ export const cases = {
     scenario: 'critical.two-party',
     patient: 'SYN-MRN-000002',
     category: 1,
-    summary: '',
+    summary: 'Bilateral central pulmonary embolism with right ventricular strain',
     letter: 'b',
+    dob: '1965-03-24',
   },
   'SYN-ACC-C001': {
     patient: 'SYN-MRN-000003',
     scenario: 'followup.incidental',
     category: 3,
-    summary: '',
+    summary: 'Indeterminate right adrenal nodule requiring follow-up',
     letter: 'c',
+    dob: '1972-11-02',
   },
   'SYN-ACC-D002': {
     patient: 'SYN-MRN-000004',
     scenario: 'followup.incidental',
     category: 3,
-    summary: '',
+    summary: 'Arterial-phase hyperenhancing hepatic observation on multiphasic liver MRI',
     letter: 'd',
+    dob: '1963-05-16',
   },
 };
 export function Finding({
@@ -82,7 +95,7 @@ export function Finding({
     if (!config || !summary.trim()) return;
     if (patient !== config.patient)
       throw Error('The selected patient does not match this synthetic finding.');
-    const enroll = accession === 'SYN-ACC-A001';
+    const enroll = Boolean(config.dob);
     if (!attempt.current) {
       const image = keyImage ?? (await capture());
       const id = crypto.randomUUID(),
@@ -154,7 +167,7 @@ export function Finding({
       a.enrollment ??= await api('/v1/enrollments', {
         thread_id: a.id,
         party_id: a.party,
-        dob: '1958-03-14',
+        dob: config.dob,
       });
       const publicBase = await resolvePatientBaseUrl();
       if (!a.enrollment.token && !a.enrollment.url && !a.enrollment.patient_url)
@@ -175,6 +188,22 @@ export function Finding({
     }
     a.done = true;
     setSent(true);
+  }
+  function logReadback() {
+    const text = readback.trim();
+    if (!text || !thread) return;
+    void run(async () => {
+      await api('/v1/human/actions', {
+        thread_id: thread,
+        action: 'post',
+        type: 'status',
+        visibility: { scope: 'clinical_only' },
+        idempotency_key: crypto.randomUUID(),
+        body: { code: 'result_communicated', note: 'rad_noted: ' + text },
+      });
+      setReadback('');
+      setNote('Phone readback recorded.');
+    });
   }
   return (
     <section>
@@ -202,7 +231,6 @@ export function Finding({
           onChange={(e) => setSummary(e.target.value)}
         />
       </label>
-      {summary.trim() && <p className="finding-preview">{summary}</p>}
       <label>
         ACR category
         <select
@@ -232,7 +260,11 @@ export function Finding({
           {locked && !sent ? 'Resume send' : 'Send'}
         </button>
       </div>
-      {keyImage && <small>Key image selected · frame {keyImage.frame}</small>}
+      {keyImage && (
+        <small>
+          Key image selected{Number.isFinite(Number(keyImage.frame)) ? ' · frame ' + keyImage.frame : ''}
+        </small>
+      )}
       <p role="status">{note}</p>
       {link && (
         <a href={link} target="_blank" rel="noreferrer">
@@ -244,25 +276,19 @@ export function Finding({
           <summary>Phone readback</summary>
           <label>
             Readback note
-            <textarea rows={2} value={readback} onChange={(e) => setReadback(e.target.value)} />
+            <textarea
+              rows={2}
+              value={readback}
+              onChange={(e) => setReadback(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229)
+                  return;
+                e.preventDefault();
+                if (!busy && readback.trim()) logReadback();
+              }}
+            />
           </label>
-          <button
-            disabled={busy || !readback.trim()}
-            onClick={() =>
-              run(async () => {
-                await api('/v1/human/actions', {
-                  thread_id: thread,
-                  action: 'post',
-                  type: 'status',
-                  visibility: { scope: 'clinical_only' },
-                  idempotency_key: crypto.randomUUID(),
-                  body: { code: 'result_communicated', note: 'rad_noted: ' + readback.trim() },
-                });
-                setReadback('');
-                setNote('Phone readback recorded.');
-              })
-            }
-          >
+          <button disabled={busy || !readback.trim()} onClick={logReadback}>
             Log phone readback
           </button>
         </details>

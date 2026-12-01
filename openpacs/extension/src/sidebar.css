@@ -19,7 +19,8 @@
   overflow-wrap: anywhere;
 }
 @media (min-width: 860px) {
-  #viewerLayoutResizableRightPanel:has([data-theme='pacs']):not([data-panel-size='0']):not(
+  :root:not([data-openpacs-embedded='1'])
+    #viewerLayoutResizableRightPanel:has([data-theme='pacs']):not([data-panel-size='0']):not(
       [data-panel-size='0.0']
     ):not([data-state='collapsed']):not([data-panel-collapsed='true']) {
     min-width: 380px;
@@ -42,6 +43,19 @@
     min-width: 280px;
     max-width: 340px;
   }
+}
+/* /stage pane: a compact cockpit leaves the viewport room for 1x2 layouts. */
+:root[data-openpacs-embedded='1']
+  #viewerLayoutResizableRightPanel:has([data-theme='pacs']):not([data-panel-size='0']):not(
+    [data-panel-size='0.0']
+  ):not([data-state='collapsed']):not([data-panel-collapsed='true']) {
+  min-width: 250px;
+  max-width: 340px;
+}
+:root[data-openpacs-embedded='1'] [data-theme='pacs'] {
+  width: 100%;
+  padding: 12px;
+  font-size: 13px;
 }
 [data-theme='pacs'] *,
 [data-theme='pacs'] *::before {
@@ -185,6 +199,24 @@
 }
 [data-theme='pacs'] [role='alert'] {
   color: #fecaca;
+}
+[data-theme='pacs'] .hint {
+  color: #bfdbfe;
+  margin: 12px 0;
+}
+[data-theme='pacs'] .series-choices {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+}
+[data-theme='pacs'] .series-choices p {
+  margin: 0;
+}
+[data-theme='pacs'] .series-choices button {
+  text-align: left;
+}
+[data-theme='pacs'] textarea::placeholder {
+  color: #94a3b8;
 }
 [data-theme='pacs'] .chips {
   display: grid;

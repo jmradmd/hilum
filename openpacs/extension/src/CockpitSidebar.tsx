@@ -9,13 +9,56 @@ import {
 import { api, HttpError, refreshAfterChange, subscribeStatus, type Status } from './api';
 import { envelope, Viewer } from './viewerCommands';
 import { currentStudy, presetProtocol } from './hanging';
-import { field, presets } from './imaging';
+import { field } from './imaging';
+import {
+  isCommandLike,
+  isQuestion,
+  NO_PRIOR_HINT,
+  resolveViewerIntent,
+  seriesLabel,
+  seriesList,
+  shortcutChips,
+  type SeriesInfo,
+} from './intent';
 import { AgentActivity } from './AgentActivity';
 import { Composer } from './Composer';
 import { Finding, cases } from './Finding';
 import { Report } from './Report';
 
-const chips = ['Liver MRI + prior linked', 'CTA PE 1x2', 'Liver window', 'Lung window'];
+const NO_MATCH_HINT =
+  'Could not match that viewer action. Try Open R GSV, Lung window, Layout 1x2, or ask a clinical question.';
+const ALLOWED_COMMANDS = [
+  'setWindowPreset',
+  'setLayout',
+  'selectSeries',
+  'jumpToSlice',
+  'jumpToWorldPoint',
+  'openStudy',
+  'openpacs.applyHangingProtocol',
+  'openpacs.loadComparison',
+  'openpacs.undo',
+  'saveHangingProtocol',
+  'previewHangingProtocol',
+];
+// The interpreter may predate the optional series context; after one 422 send the base request only.
+let interpretAcceptsSeries = true;
+
+/** Record matches may omit template slots; never let one missing slot hide the answer. */
+function matchText(m: any): string {
+  if (typeof m === 'string') return m;
+  if (m?.template_key) {
+    try {
+      return formatRecordMatch(m.template_key, m.slots ?? {});
+    } catch {
+      return m.display || m.text || '';
+    }
+  }
+  return m?.display || m?.text || '';
+}
+function refLabel(ref: any): string {
+  const value = typeof ref === 'string' ? ref : (ref?.ref ?? ref?.reference ?? '');
+  return typeof value === 'string' ? (value.split('/').pop() ?? '') : '';
+}
 function localCommand(text: string) {
   const words = text
     .trim()
@@ -60,8 +103,16 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   const [answer, setAnswer] = useState<any>(null),
     [thread, setThread] = useState('');
   const im = viewer.imaging;
-  const [identity, setIdentity] = useState({ study: '', accession: '', modality: '', patient: '' });
-  const { study, accession, modality, patient } = identity;
+  const [identity, setIdentity] = useState({
+    study: '',
+    accession: '',
+    modality: '',
+    patient: '',
+    description: '',
+  });
+  const { study, accession, modality, patient, description } = identity;
+  const [hint, setHint] = useState(''),
+    [choices, setChoices] = useState<{ query: string; options: SeriesInfo[] } | null>(null);
   const onError = useCallback(
     (e) => setError(e instanceof Error ? e.message : 'Request unavailable.'),
     []
@@ -83,12 +134,14 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         accession: field(ds, 'AccessionNumber') ?? '',
         patient: field(ds, 'PatientID') ?? '',
         modality: field(ds, 'Modality') ?? '',
+        description: field(ds, 'StudyDescription') ?? '',
       };
       setIdentity((old) =>
         old.study === next.study &&
         old.accession === next.accession &&
         old.modality === next.modality &&
-        old.patient === next.patient
+        old.patient === next.patient &&
+        old.description === next.description
           ? old
           : next
       );
@@ -107,6 +160,8 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     bindThread('');
     setAnswer(null);
     setError('');
+    setHint('');
+    setChoices(null);
     const subject = cases[accession];
     if (subject && patient === subject.patient) {
       const requested = new URLSearchParams(location.search).get('thread_id');
@@ -131,15 +186,19 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     }
     return () => controller.abort();
   }, [accession, patient, bindThread, viewer, onError]);
-  async function run(operation: () => Promise<any>) {
-    if (inFlight.current) return;
+  /** Resolves true when the operation finished without an error or a hint for the user. */
+  async function run(operation: () => Promise<any>): Promise<boolean> {
+    if (inFlight.current) return false;
     inFlight.current = true;
     setBusy(true);
     setError('');
+    setHint('');
+    setChoices(null);
     try {
-      await operation();
+      return (await operation()) !== false;
     } catch (e) {
       onError(e);
+      return false;
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -150,79 +209,116 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     if (!r.ok) throw Error(r.error.code + ' · ' + r.error.message);
     return r.result;
   }
-  async function submit(raw: string) {
-    await run(async () => {
-      const text = raw.trim();
-      if (!text) return;
-      const isCommand =
-        chips.includes(text) ||
-        /^(?:hang|compare|set|jump|open|select|apply|show|layout|cta|abdomen ct|liver mr)\b/i.test(
-          text
-        ) ||
-        Object.keys({ ...presets, default: [] }).some((k) =>
-          text.toLowerCase().startsWith(k.replace('_', ' ') + ' window')
-        );
-      if (isCommand) {
-        let request;
-        try {
-          const r = await api('/r/v1/hanging/interpret', {
-            text,
-            ...(accession ? { accession } : {}),
-            ...(modality ? { current_modality: modality } : {}),
-            ...(viewer.receipt?.id ? { last_command_id: viewer.receipt.id } : {}),
-          });
-          if (r.ok === false || r.error) {
-            const err = r.error ?? { code: 'INVALID_PARAMS', message: 'Command declined.' };
-            throw Error(err.code + ' · ' + err.message);
-          }
-          request = r.envelope ?? r;
-          if (!request.protocol && request.command)
-            request = envelope(request.command, request.params);
-        } catch (e) {
-          if (
-            !(
-              e instanceof TypeError ||
-              (e instanceof HttpError && [404, 502, 503, 504].includes(e.status)) ||
-              (e instanceof DOMException && e.name === 'TimeoutError')
-            )
-          )
-            throw e;
-          request = localCommand(text);
-        }
-        if (
-          ![
-            'setWindowPreset',
-            'setLayout',
-            'selectSeries',
-            'jumpToSlice',
-            'jumpToWorldPoint',
-            'openStudy',
-            'openpacs.applyHangingProtocol',
-            'openpacs.loadComparison',
-          ].includes(request.command)
-        )
-          throw Error('Unsupported display command.');
-        await execute(request);
-      } else {
-        const r = await api('/r/v1/chart-qa', {
-          question: text,
-          accession,
-          study_instance_uid: study,
-          ...(thread ? { thread_id: thread } : {}),
-        });
-        if (typeof r.answer !== 'string' || !r.answer.trim())
-          throw Error('No chart answer returned.');
-        const matches = (r.record_matches ?? (r.record_match ? [r.record_match] : [])).map((m) =>
-          m.template_key ? formatRecordMatch(m.template_key, m.slots) : m.text
-        );
-        setAnswer({ ...r, formattedMatches: matches });
-      }
+  const context = () => ({ displays: im.displays, study, modality, studyDescription: description });
+  async function chartQa(text: string) {
+    const r = await api('/r/v1/chart-qa', {
+      question: text,
+      ...(accession ? { accession } : {}),
+      ...(study ? { study_instance_uid: study } : {}),
+      ...(thread ? { thread_id: thread } : {}),
     });
+    if (typeof r.answer !== 'string' || !r.answer.trim()) throw Error('No chart answer returned.');
+    const matches = (r.record_matches ?? (r.record_match ? [r.record_match] : []))
+      .map(matchText)
+      .filter(Boolean);
+    const refs = (Array.isArray(r.cited_refs) ? r.cited_refs : []).map(refLabel).filter(Boolean);
+    // Uncited prose is general reference material, not a record from this chart.
+    const general = !refs.length && r.answer.trim() !== 'No matching record found.';
+    setAnswer({ ...r, formattedMatches: matches, refs, general });
+  }
+  async function interpret(text: string) {
+    const base = {
+      text,
+      ...(accession ? { accession } : {}),
+      ...(modality ? { current_modality: modality } : {}),
+      ...(viewer.receipt?.id ? { last_command_id: viewer.receipt.id } : {}),
+    };
+    const series = seriesList(im.displays, study);
+    if (interpretAcceptsSeries && (study || series.length)) {
+      try {
+        return await api('/r/v1/hanging/interpret', {
+          ...base,
+          ...(study ? { study_instance_uid: study } : {}),
+          ...(series.length ? { viewer_series: series } : {}),
+        });
+      } catch (e) {
+        if (!(e instanceof HttpError && e.status === 422)) throw e;
+        interpretAcceptsSeries = false;
+      }
+    }
+    return api('/r/v1/hanging/interpret', base);
+  }
+  async function runCommand(request, comparison = false) {
+    if (!ALLOWED_COMMANDS.includes(request.command)) throw Error('Unsupported display command.');
+    if (!comparison) return execute(request);
+    const r = await viewer.execute(request);
+    if (r.ok) return r.result;
+    if (['MISSING_SERIES', 'STUDY_UNAVAILABLE'].includes(r.error.code)) {
+      setHint(NO_PRIOR_HINT);
+      return false;
+    }
+    throw Error(r.error.code + ' · ' + r.error.message);
+  }
+  async function submit(raw: string) {
+    return run(async () => {
+      const text = raw.trim();
+      if (!text) return false;
+      const chip = chips.includes(text);
+      if (!chip && isQuestion(text)) return chartQa(text);
+      const local = resolveViewerIntent(text, context());
+      if (local?.kind === 'command')
+        return runCommand(envelope(local.command, local.params), local.comparison);
+      if (local?.kind === 'choices') {
+        setChoices({ query: local.query, options: local.options });
+        return false;
+      }
+      if (local?.kind === 'hint') {
+        setHint(local.message);
+        return false;
+      }
+      if (!chip && !isCommandLike(text)) return chartQa(text);
+      let request;
+      try {
+        const r = await interpret(text);
+        if (r.pending && r.human_gate_required && r.command === 'saveHangingProtocol')
+          return runCommand(envelope('saveHangingProtocol', r.params));
+        if (r.ok === false || r.error) {
+          const err = r.error ?? { code: 'INVALID_PARAMS', message: 'Command declined.' };
+          if (/no matching viewer command/i.test(err.message ?? '')) {
+            if (isQuestion(text)) return chartQa(text);
+            setHint(NO_MATCH_HINT);
+            return false;
+          }
+          throw Error(err.code + ' · ' + err.message);
+        }
+        request = r.envelope ?? r;
+        if (!request.protocol && request.command)
+          request = envelope(request.command, request.params);
+      } catch (e) {
+        if (
+          !(
+            e instanceof TypeError ||
+            (e instanceof HttpError && [404, 502, 503, 504].includes(e.status)) ||
+            (e instanceof DOMException && e.name === 'TimeoutError')
+          )
+        )
+          throw e;
+        request = localCommand(text);
+      }
+      return runCommand(request);
+    });
+  }
+  function pickSeries(option: SeriesInfo) {
+    void run(() =>
+      execute(envelope('selectSeries', { series_instance_uid: option.series_instance_uid }))
+    );
   }
   const headerHasNotices =
     typeof document !== 'undefined' &&
     Boolean(document.querySelector('[data-openpacs-header-notices]'));
-  const selectedKey = status.provider && status.model ? status.provider + '/' + status.model : '';
+  const currentKey = status.provider && status.model ? status.provider + '/' + status.model : '';
+  const selectedKey = status.models.some((m) => m.key === currentKey) ? currentKey : '';
+  const chips = shortcutChips(context());
   return (
     <aside data-testid="openpacs-sidebar" data-theme="pacs" aria-label="OpenPACS cockpit">
       <header>
@@ -262,6 +358,11 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
               }}
             >
               {!status.models.length && <option value="">Unavailable</option>}
+              {status.models.length > 0 && !selectedKey && (
+                <option value="" disabled>
+                  Choose a model
+                </option>
+              )}
               {status.models.map((m) => (
                 <option key={m.key} value={m.key}>
                   {m.provider} · {m.model}
@@ -341,23 +442,52 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
             </button>
           </div>
         )}
+        {hint && (
+          <p className="hint" role="status">
+            {hint}
+          </p>
+        )}
+        {choices && (
+          <div className="series-choices">
+            <p>Several series match "{choices.query}". Choose one:</p>
+            {choices.options.map((option) => (
+              <button
+                key={option.series_instance_uid}
+                disabled={busy}
+                onClick={() => pickSeries(option)}
+              >
+                {seriesLabel(option)}
+              </button>
+            ))}
+          </div>
+        )}
         {answer && (
           <article>
-            <h3>Chart answer</h3>
+            <h3>{answer.general ? 'Clinical reference' : 'Chart answer'}</h3>
+            {answer.badge && <span className="badge">{String(answer.badge)}</span>}
             <p>{answer.answer}</p>
-            <details>
-              <summary>Record match</summary>
-              {answer.formattedMatches.map((text, i) => (
-                <p key={i}>{text}</p>
-              ))}
-              {answer.cited_refs?.map((ref, i) => (
-                <small key={i}>{String(ref).split('/').pop()}</small>
-              ))}
-            </details>
+            {!answer.general && (answer.refs.length > 0 || answer.formattedMatches.length > 0) && (
+              <details>
+                <summary>Record match</summary>
+                {answer.formattedMatches.map((text, i) => (
+                  <p key={i}>{text}</p>
+                ))}
+                {answer.refs.map((ref, i) => (
+                  <small key={i}>{ref}</small>
+                ))}
+              </details>
+            )}
           </article>
         )}
         <AgentActivity threadId={thread} />
-        {tab === 'Assistant' && <Composer submit={submit} busy={busy} onError={onError} />}
+        <Composer
+          submit={submit}
+          busy={busy}
+          onError={onError}
+          onHint={setHint}
+          modality={modality}
+          visible={tab === 'Assistant'}
+        />
       </div>
       <div
         role="tabpanel"

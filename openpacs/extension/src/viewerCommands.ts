@@ -1,5 +1,5 @@
 import validate from 'openpacs:validate';
-import { Imaging, CommandError, requireValue, field, type Snapshot } from './imaging';
+import { Imaging, CommandError, requireValue, field, ctWindowBlocked, type Snapshot } from './imaging';
 import { capture, comparison, compile, currentStudy } from './hanging';
 import { communication } from './jcsVerify';
 
@@ -226,7 +226,7 @@ export class Viewer extends EventTarget {
           result = this.getViewportState(p);
           break;
         case 'setWindowPreset':
-          if (v.modality !== 'US' || p.preset === 'default') rollback = snapshot;
+          if (!ctWindowBlocked(v.modality, p)) rollback = snapshot;
           await im.preset(v, p);
           action = p.preset
             ? 'Applied ' + p.preset.replaceAll('_', ' ') + ' window'

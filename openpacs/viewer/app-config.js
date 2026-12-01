@@ -2,7 +2,19 @@
 // Keep OHIF's bundled ONNX Emscripten loader anchored to this same-origin root on reload.
 window.__filename = new URL('app-config.js', document.baseURI).href;
 
-var isNarrowViewport = typeof window !== 'undefined' && window.innerWidth < 860;
+// Embedded in the /stage iframe (or ?embed=1): collapse the Studies drawer and keep the cockpit compact.
+var isEmbeddedViewer =
+  typeof window !== 'undefined' &&
+  (new URLSearchParams(window.location.search).get('embed') === '1' ||
+    (function () {
+      try {
+        return window.self !== window.top;
+      } catch (err) {
+        return true;
+      }
+    })());
+var viewerWidth = typeof window !== 'undefined' ? window.innerWidth : 1600;
+var isNarrowViewport = viewerWidth < 860;
 
 window.config = {
   openpacs: { identityKeyId: 'hilum-relay', publicPatientBaseUrl: '' },
@@ -23,11 +35,17 @@ window.config = {
         0: {
           layoutInstance: {
             props: {
+              leftPanelClosed: { $set: isEmbeddedViewer || viewerWidth < 1100 },
+              leftPanelResizable: { $set: true },
               rightPanels: { $unshift: ['openpacs-cockpit.panelModule.cockpit'] },
-              rightPanelClosed: { $set: isNarrowViewport },
+              rightPanelClosed: { $set: isEmbeddedViewer ? viewerWidth < 660 : isNarrowViewport },
               rightPanelResizable: { $set: true },
-              rightPanelInitialExpandedWidth: { $set: isNarrowViewport ? 320 : 420 },
-              rightPanelMinimumExpandedWidth: { $set: isNarrowViewport ? 280 : 380 },
+              rightPanelInitialExpandedWidth: {
+                $set: isEmbeddedViewer ? 290 : isNarrowViewport ? 300 : 420,
+              },
+              rightPanelMinimumExpandedWidth: {
+                $set: isEmbeddedViewer ? 250 : isNarrowViewport ? 280 : 380,
+              },
             },
           },
         },
@@ -214,6 +232,41 @@ var OPENPACS_GLOBAL_UX_CSS = [
   '}',
   '',
   '/* Study List responsive table, filter alignment, and expanded mode button wrap */',
+  '/* Viewport corner overlays: each corner keeps to its half so W/L and instance text never collide */',
+  '[data-cy="viewport-overlay-top-left"], [data-cy="viewport-overlay-bottom-left"] {',
+  '  max-width: calc(50% - 12px) !important;',
+  '  overflow: hidden !important;',
+  '}',
+  '[data-cy="viewport-overlay-top-right"], [data-cy="viewport-overlay-bottom-right"] {',
+  '  max-width: calc(50% - 24px) !important;',
+  '  overflow: hidden !important;',
+  '  text-align: right;',
+  '}',
+  '[data-cy^="viewport-overlay-"] > *, [data-cy^="viewport-overlay-"] .overlay-item {',
+  '  min-width: 0 !important;',
+  '  max-width: 100%;',
+  '  flex-wrap: wrap !important;',
+  '  column-gap: 4px;',
+  '}',
+  '[data-cy="viewport-overlay-top-right"] > *, [data-cy="viewport-overlay-bottom-right"] > *,',
+  '[data-cy="viewport-overlay-top-right"] .overlay-item, [data-cy="viewport-overlay-bottom-right"] .overlay-item {',
+  '  justify-content: flex-end;',
+  '}',
+  '[data-cy^="viewport-overlay-"] span {',
+  '  flex-shrink: 1 !important;',
+  '  min-width: 0;',
+  '  max-width: 100%;',
+  '  overflow: hidden;',
+  '  text-overflow: ellipsis;',
+  '  white-space: nowrap;',
+  '}',
+  '@media (max-width: 1100px) {',
+  '  [data-cy^="viewport-overlay-"], [data-cy^="viewport-overlay-"] * {',
+  '    font-size: 12px !important;',
+  '    line-height: 16px !important;',
+  '  }',
+  '}',
+  '',
   '#root .h-screen div.h-full.w-full:has(table) { overflow-x: auto !important; }',
   '#root .h-screen .container.relative.m-auto {',
   '  max-width: min(1400px, 100%) !important;',
@@ -442,8 +495,16 @@ function observeStageResize() {
   }
 }
 
+// Key the /stage host handles: Alt+1/2/3/0 for panes, Escape to leave focus. Typing is never taken.
 function stageDigitKey(e) {
-  if (!e || !e.altKey || e.ctrlKey || e.metaKey) return null;
+  if (!e) return null;
+  var target = e.target;
+  if (target && typeof target.closest === 'function' &&
+      target.closest('input,textarea,select,[contenteditable],[contenteditable="true"]')) {
+    return null;
+  }
+  if (e.key === 'Escape' && !e.altKey && !e.ctrlKey && !e.metaKey) return 'Escape';
+  if (!e.altKey || e.ctrlKey || e.metaKey) return null;
   if (['1', '2', '3', '0'].indexOf(e.key) >= 0) return e.key;
   if (['Digit1', 'Digit2', 'Digit3', 'Digit0'].indexOf(e.code) >= 0) return e.code.slice(5);
   return null;
@@ -473,7 +534,8 @@ function installOpenPACSStageSync() {
     if (!(window.parent && window.parent !== window)) return;
     var key = stageDigitKey(e);
     if (!key) return;
-    e.preventDefault();
+    // Escape still closes OHIF menus and dialogs; it is only forwarded.
+    if (key !== 'Escape') e.preventDefault();
     window.parent.postMessage({ type: 'hilum:stage-key', key: key }, '*');
   });
 }

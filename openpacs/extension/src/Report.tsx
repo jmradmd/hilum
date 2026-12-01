@@ -62,7 +62,9 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
         <div key={m.id}>
           {m.label ?? m.tool} · {m.origin === 'agent_proposed' ? 'Proposed' : 'Accepted'}
           {m.origin === 'agent_proposed' && (
-            <button onClick={() => viewer.acceptMeasurement(m.id)}>Accept measurement</button>
+            <button disabled={busy} onClick={() => run(async () => viewer.acceptMeasurement(m.id))}>
+              Accept measurement
+            </button>
           )}
         </div>
       ))}
