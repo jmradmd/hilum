@@ -399,33 +399,22 @@ async def react(turn, message):
         return
     if kind in {"proposal", "answer"} and sender["role"] == "radiologist" and sender["actor_type"] == "agent":
         if key := protocol_key(message):
-            # A human custom selection owns one mapping and confirmation, even if a peer also replies.
-            parent = next((m for m in await turn.messages() if m["message_id"] == message.get("in_reply_to")), None)
-            if (parent and parent["type"] == "answer" and parent["sender"]["actor_type"] == "human"
-                    and parent["body"].get("text", "").startswith("Other:")):
-                return await react(turn, parent)
             return await coordinate(turn, "provider_sign_recommended_order", key=key, message=message)
-    if kind == "answer" and sender["actor_type"] == "human" and sender in turn.thread["participants"]:
+    if (kind == "answer" and sender["actor_type"] == "human" and sender in turn.thread["participants"]
+            and sender["role"] in {"ordering_provider", "covering_provider"}):
         parent = next((m for m in await turn.messages() if m["message_id"] == message.get("in_reply_to")), None)
         if not parent or parent["type"] != "proposal" or parent["visibility"] != AUDIENCE:
             return
         prompt = parent["body"].get("details", {})
         prompt_kind = prompt.get("prompt_kind") if isinstance(prompt, dict) else None
         text = body.get("text", "")
-        if (prompt_kind == "incidental_rad_protocol" and parent["sender"]["role"] == "radiologist"
-                and parent["sender"]["actor_type"] == "agent" and sender["role"] == "radiologist"
-                and text.startswith("Other:")):
-            await turn.discover()
-            await turn.peer_key(parent)
-            return await coordinate(turn, "custom_protocol", custom_request=text[6:].strip(), message=message)
-        if (prompt_kind == "incidental_provider" and parent["sender"] == SENDER and
-                sender["role"] in {"ordering_provider", "covering_provider"}):
+        if prompt_kind == "incidental_provider" and parent["sender"] == SENDER:
             turn.verify_provider_message(parent)
             if text.startswith("Other:"):
                 return await coordinate(turn, "custom_protocol", custom_request=text[6:].strip(), message=message)
-            if body.get("text") == OPTIONS["option_a"]:
+            if text == OPTIONS["option_a"]:
                 return await coordinate(turn, "consult_radiology", message=message)
             for option in ("b", "c"):
-                if body.get("text") == OPTIONS["option_" + option]:
+                if text == OPTIONS["option_" + option]:
                     return await coordinate(turn, "provider_sign_recommended_order", key=OPTIONS["order_key_" + option],
                                             message=message)

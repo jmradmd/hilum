@@ -174,30 +174,24 @@ def test_first_name_prefers_current_patient_and_falls_back_to_matching_study(acc
     assert patient_first_name({"id": "unrelated"}, accession) == ""
 
 
-@pytest.mark.parametrize("radiology", [True, False])
-@pytest.mark.parametrize("request_text,selection,key", [
+@pytest.mark.parametrize("request_text,selection,key,fenced", [
     ("Chemical-shift adrenal MRI without dye in six months",
      {"order_key": "adrenal_mri_chemical_shift", "modality": "MRI", "contrast": "without IV contrast",
-      "interval": "P6M"}, "adrenal_mri_chemical_shift"),
+      "interval": "P6M"}, "adrenal_mri_chemical_shift", False),
     ("Repeat adrenal MRI with and without IV contrast next year",
      {"order_key": "adrenal_mri_or_ct_followup", "modality": "MRI", "contrast": "without and with IV contrast",
-      "interval": "P12M"}, "adrenal_mri_or_ct_followup"),
-    ("Adrenal PET in four weeks", None, None),
+      "interval": "P12M"}, "adrenal_mri_or_ct_followup", True),
+    ("Adrenal PET in four weeks", None, None, False),
     ("Adrenal MRI in two weeks", {"order_key": "adrenal_mri_chemical_shift", "modality": "MRI",
-                                  "contrast": "without IV contrast", "interval": "P2W"}, None),
+                                  "contrast": "without IV contrast", "interval": "P2W"}, None, False),
     ("Noncontrast adrenal MRI in 3 months", {"order_key": "adrenal_mri_chemical_shift", "modality": "MRI",
-                                            "contrast": "without IV contrast", "interval": "P6M"}, None),
-    ("Whole-body PET", {"order_key": "invented_pet_code"}, None),
+                                            "contrast": "without IV contrast", "interval": "P6M"}, None, False),
+    ("Whole-body PET", {"order_key": "invented_pet_code"}, None, False),
 ])
-async def test_custom_protocol_consult_or_version_bound_confirmation(flow, monkeypatch, radiology, request_text,
-                                                                    selection, key):
+async def test_custom_protocol_consult_or_version_bound_confirmation(flow, monkeypatch, request_text,
+                                                                    selection, key, fenced):
     w = flow
     card = (await w.client.post(w.path + "/incidental-review")).json()
-    sender = HUMAN
-    if radiology:
-        sender = {**RAD, "actor_type": "human", "participant_id": "reading-clinician"}
-        w.thread["participants"].append(sender)
-        card = await rad_reply(w, card, None, prompt_kind="incidental_rad_protocol")
     picks = []
     async def choose(req):
         assert req.cassette_name == "provider.followup.custom_protocol"
@@ -205,12 +199,12 @@ async def test_custom_protocol_consult_or_version_bound_confirmation(flow, monke
         assert payload["request"] == request_text and payload["patient_first_name"] == "Corinne"
         assert "adrenal_mri_chemical_shift" in payload["catalog"] and "cta_pe" not in payload["catalog"]
         picks.append(req)
-        raw = f"```json\n{json.dumps(selection)}\n```" if radiology and key else json.dumps(selection)
+        raw = f"```json\n{json.dumps(selection)}\n```" if fenced else json.dumps(selection)
         return LLMResponse(raw, [], "openai", "gpt-6.2-sol", 15, {})
     monkeypatch.setattr(w.service.router, "complete", choose)
-    answer = accepted(w, "answer", {"text": "Other: " + request_text}, parent=card, sender=sender)
+    answer = accepted(w, "answer", {"text": "Other: " + request_text}, parent=card, sender=HUMAN)
     async with w.service.session(w.token(SENDER)) as client:
-        if key and not radiology:
+        if key:
             prepare = w.service.orders.stage
 
             async def interrupted(*args, **kwargs):
@@ -224,9 +218,6 @@ async def test_custom_protocol_consult_or_version_bound_confirmation(flow, monke
             assert len(w.writes) == 1
         result = await activate_event(w.service, client, w.thread, answer)
         assert await activate_event(w.service, client, w.thread, answer) == result
-        if radiology and key:
-            peer = await rad_reply(w, answer, key)
-            assert await activate_event(w.service, client, w.thread, peer) == result
     assert len(picks) == 1 and result["in_reply_to"] == answer["message_id"]
     if key:
         draft, = [m["body"] for m in w.posts if m["type"] == "order_draft"]
@@ -243,6 +234,26 @@ async def test_custom_protocol_consult_or_version_bound_confirmation(flow, monke
     else:
         assert result["type"] == "question" and "catalog protocol" in result["body"]["text"]
         assert not w.writes and not any(m["type"] == "order_draft" for m in w.posts)
+    await w.audit()
+
+
+async def test_provider_defers_rad_other_to_radiologist_agent_and_stages_forwarded_selection(flow):
+    w = flow
+    card = (await w.client.post(w.path + "/incidental-review")).json()
+    human_rad = {**RAD, "actor_type": "human", "participant_id": "reading-clinician"}
+    w.thread["participants"].append(human_rad)
+    rad_card = await rad_reply(w, card, None, prompt_kind="incidental_rad_protocol")
+    other = accepted(w, "answer", {"text": "Other: CT washout at six months"}, parent=rad_card, sender=human_rad)
+    before_requests = len(w.requests)
+    async with w.service.session(w.token(SENDER)) as client:
+        assert await activate_event(w.service, client, w.thread, other) is None
+        assert len(w.requests) == before_requests and not w.writes
+        forwarded = await rad_reply(w, other, "adrenal_ct_washout")
+        sign_card = await activate_event(w.service, client, w.thread, forwarded)
+    assert sign_card["in_reply_to"] == forwarded["message_id"]
+    assert sign_card["body"]["proposal_type"] == "provider_sign_recommended_order"
+    assert sign_card["body"]["details"]["recommended_order_key"] == "adrenal_ct_washout"
+    assert len(w.writes) == 1 and w.writes[0]["status"] == "draft"
     await w.audit()
 
 
