@@ -418,3 +418,86 @@ export async function verifiedReportSigned(threadId: string, signal?: AbortSigna
       return true;
   return false;
 }
+
+export type SignedOrder = { orderKey: string; display: string; approvalId: string };
+const SUBJECT_HASH = /^[0-9a-f]{64}$/;
+/**
+ * Orders signed on the thread, read only from verified signed envelopes. An order counts as
+ * signed iff an identity-key-signed human clinician `approval` (`order_draft`, `approved`)
+ * names a verified `order_draft` by `order_key` and its `subject_hash` equals the SHA-256 of
+ * that draft body's JCS form. Any envelope that does not verify is ignored.
+ */
+export async function verifiedSignedOrders(
+  threadId: string,
+  signal?: AbortSignal
+): Promise<SignedOrder[]> {
+  if (!threadId) return [];
+  const path = '/v1/threads/' + encodeURIComponent(threadId);
+  const [backlog, keys] = await Promise.all([
+    api(path + '/messages', undefined, signal),
+    api('/v1/jwks', undefined, signal),
+  ]);
+  const rows = Array.isArray(backlog) ? backlog : (backlog?.messages ?? []);
+  const messages = rows.map((row) => row?.envelope ?? row).filter((m) => m?.thread_id === threadId);
+  const approvals = messages.filter(
+    (m) =>
+      m.type === 'approval' &&
+      m.body?.gate_type === 'order_draft' &&
+      m.body.decision === 'approved' &&
+      typeof m.body.target_id === 'string' &&
+      SUBJECT_HASH.test(String(m.body.subject_hash ?? '')) &&
+      m.sender?.actor_type === 'human' &&
+      m.authn &&
+      clinicianRoles.includes(m.sender.role)
+  );
+  if (!approvals.length) return [];
+  const registry = (Array.isArray(keys?.keys) ? keys.keys : []).filter(
+    (k) => k && !k.revoked_at && !k.d
+  );
+  const identityKeyId = await resolveIdentityKeyId(registry, signal);
+  const verified = async (m: any, human: boolean) => {
+    const eligible = registry.filter(
+      (k) => k.kid === m.signature?.kid && (!human || k.kid === identityKeyId)
+    );
+    if (typeof m.message_id !== 'string' || !m.message_id || eligible.length !== 1) return false;
+    try {
+      return await verifyDetached(m, eligible[0]);
+    } catch {
+      // DETERMINISTIC_FALLBACK: an envelope that cannot be canonicalized or verified is unsigned.
+      return false;
+    }
+  };
+  const hashOf = async (body: unknown) => {
+    try {
+      // subject_hash = hex SHA-256 over the JCS form of the draft body.
+      const digest = await crypto.subtle.digest('SHA-256', enc.encode(canonical(body)));
+      return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    } catch {
+      // DETERMINISTIC_FALLBACK: a draft body outside JCS never matches an approval hash.
+      return '';
+    }
+  };
+  const signed = new Map<string, SignedOrder>();
+  for (const approval of approvals) {
+    const orderKey: string = approval.body.target_id;
+    if (signed.has(orderKey) || !(await verified(approval, true))) continue;
+    for (const draft of messages) {
+      if (
+        draft.type !== 'order_draft' ||
+        draft.body?.order_key !== orderKey ||
+        typeof draft.body.display !== 'string' ||
+        !draft.body.display.trim() ||
+        (await hashOf(draft.body)) !== approval.body.subject_hash ||
+        !(await verified(draft, false))
+      )
+        continue;
+      signed.set(orderKey, {
+        orderKey,
+        display: draft.body.display.trim(),
+        approvalId: approval.message_id,
+      });
+      break;
+    }
+  }
+  return [...signed.values()];
+}
