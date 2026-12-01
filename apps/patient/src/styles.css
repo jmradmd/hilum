@@ -405,7 +405,7 @@ main.embedded-shell #question { min-height: 44px; height: 44px; padding: 6px 8px
 
 .phone-shell, .embedded-shell { transform: translate(0); }
 .companion-launcher {
-  position: fixed; right: 14px; bottom: 14px; z-index: 40;
+  position: fixed; right: 14px; bottom: 52px; z-index: 40;
   display: inline-flex; align-items: center; gap: 6px;
   height: 34px; min-height: 34px; padding: 0 12px; border-radius: 100px;
   color: #FFFFFF; background: #1B4D5C; border: 1px solid #2A6B7C;
