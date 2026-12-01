@@ -205,6 +205,8 @@ async def test_order_and_prefetch_share_trusted_patient_binding(gateway_app, mon
     # Code-first contrast orderset LOINCs (including code-only without display text).
     ("79077-4", None, True),
     ("24556-3", None, True),
+    ("24557-1", None, True),
+    ("24557-1", "MR abdomen without and with IV contrast, adrenal protocol", True),
     ("36950-4", None, True),
     # Code-first non-contrast orderset LOINCs with actual "without IV contrast" wording.
     ("30668-8", "MR abdomen without IV contrast, chemical-shift adrenal protocol", False),
