@@ -20,7 +20,13 @@ DICOM_CACHE = CACHE / "dicom-prepared"
 SEED_DIR = ROOT / "data" / "seed"
 SAMPLE_DIR = ROOT / "data" / "sample-study"
 CASE_D_STUDIES = {"d/mri-current", "d/mri-prior"}
-PHASE_LABELS = {7: "T1 FLASH arterial", 8: "T1 FLASH portal", 9: "T1 FLASH delayed"}
+PHASE_LABELS = {
+    6: "T1 FLASH opposed-phase",
+    7: "T1 FLASH precontrast",
+    8: "T1 FLASH arterial",
+    9: "T1 FLASH portal",
+    10: "T1 FLASH delayed",
+}
 WHISPER_CACHE = CACHE / "whisper"
 MODEL_DIRNAME = "Systran--faster-whisper-base.en"
 MODEL_URL = "https://huggingface.co/Systran/faster-whisper-base.en/resolve/main"

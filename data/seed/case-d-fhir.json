@@ -2185,7 +2185,7 @@
               "system": "http://dicom.nema.org/resources/ontology/DCM",
               "code": "MR"
             },
-            "description": "T1 FLASH (6)",
+            "description": "T1 FLASH opposed-phase",
             "numberOfInstances": 20
           },
           {
@@ -2195,7 +2195,7 @@
               "system": "http://dicom.nema.org/resources/ontology/DCM",
               "code": "MR"
             },
-            "description": "T1 FLASH arterial",
+            "description": "T1 FLASH precontrast",
             "numberOfInstances": 20
           },
           {
@@ -2205,7 +2205,7 @@
               "system": "http://dicom.nema.org/resources/ontology/DCM",
               "code": "MR"
             },
-            "description": "T1 FLASH portal",
+            "description": "T1 FLASH arterial",
             "numberOfInstances": 20
           },
           {
@@ -2215,7 +2215,7 @@
               "system": "http://dicom.nema.org/resources/ontology/DCM",
               "code": "MR"
             },
-            "description": "T1 FLASH delayed",
+            "description": "T1 FLASH portal",
             "numberOfInstances": 20
           },
           {
@@ -2225,7 +2225,7 @@
               "system": "http://dicom.nema.org/resources/ontology/DCM",
               "code": "MR"
             },
-            "description": "T1 FLASH (10)",
+            "description": "T1 FLASH delayed",
             "numberOfInstances": 20
           }
         ],
@@ -2349,7 +2349,7 @@
               "system": "http://dicom.nema.org/resources/ontology/DCM",
               "code": "MR"
             },
-            "description": "T1 FLASH (6)",
+            "description": "T1 FLASH opposed-phase",
             "numberOfInstances": 20
           },
           {
@@ -2359,7 +2359,7 @@
               "system": "http://dicom.nema.org/resources/ontology/DCM",
               "code": "MR"
             },
-            "description": "T1 FLASH arterial",
+            "description": "T1 FLASH precontrast",
             "numberOfInstances": 18
           },
           {
@@ -2369,7 +2369,7 @@
               "system": "http://dicom.nema.org/resources/ontology/DCM",
               "code": "MR"
             },
-            "description": "T1 FLASH portal",
+            "description": "T1 FLASH arterial",
             "numberOfInstances": 18
           },
           {
@@ -2379,7 +2379,7 @@
               "system": "http://dicom.nema.org/resources/ontology/DCM",
               "code": "MR"
             },
-            "description": "T1 FLASH delayed",
+            "description": "T1 FLASH portal",
             "numberOfInstances": 18
           },
           {
@@ -2389,7 +2389,7 @@
               "system": "http://dicom.nema.org/resources/ontology/DCM",
               "code": "MR"
             },
-            "description": "T1 FLASH (10)",
+            "description": "T1 FLASH delayed",
             "numberOfInstances": 20
           }
         ],
