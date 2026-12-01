@@ -100,41 +100,16 @@ BANNED_COPY_PATTERN = re.compile(
 )
 
 SAFE_FALLBACKS = {
-    "default": (
-        "Your care team reviews your visit details and will contact you directly with next steps. "
-        "Please keep your phone nearby and bring a photo ID, your insurance card, and a list of your regular medicines to any scheduled appointment. "
-        "I cannot share scan findings or give advice about medicines. "
-        "If you have scheduling questions, call your clinic, and if new urgent symptoms begin, call 911 right away."
-    ),
-    "prep": (
-        "For an upcoming imaging visit, wear comfortable clothing without metal zippers or jewelry, and arrive about fifteen minutes early to check in. "
-        "If your care team asks about contrast dye or allergies, let the front desk and technologist know as soon as you arrive. "
-        "Follow any food or drink instructions your clinic gave you. "
-        "If you feel unsure about preparation steps, call the imaging clinic before leaving home."
-    ),
-    "transport": (
-        "If getting to your appointment is difficult, let your care team know so a care coordinator can help review ride options, parking assistance, or wheelchair support at the entrance. "
-        "You are welcome to bring a family member or support person to help you check in and listen to instructions. "
-        "Arriving fifteen minutes early leaves extra time for parking and registration at the front desk."
-    ),
-    "results": (
-        "I cannot share scan findings, imaging reports, or medical advice here. "
-        "Your doctor or care team will review your information and reach out to explain what your visit showed and what happens next. "
-        "Please keep your phone nearby for their call or message. "
-        "If you notice any sudden or worsening symptoms while waiting, please seek urgent medical care or call 911 immediately."
-    ),
-    "medication": (
-        "I cannot give advice about starting, stopping, or changing any medicine or dose. "
-        "Please ask your doctor, nurse practitioner, or pharmacist before making any changes to your medications. "
-        "Bring an updated list of everything you take to your next appointment so your care team can review it safely with you. "
-        "If you have urgent symptoms right now, call 911 immediately."
-    ),
+    "default": "Your care team will contact you about next steps. Call 911 if you have urgent symptoms.",
+    "prep": "Follow the preparation instructions from your clinic. Call before your visit if you have questions.",
+    "transport": "Ask your clinic about parking, rides, or wheelchair help. You can bring someone with you.",
+    "results": "Your care team will explain your scan to you. Call 911 if you have urgent symptoms.",
+    "medication": "Ask your doctor or pharmacist before changing any medicine. Call 911 if you have urgent symptoms.",
 }
 
 SYSTEM_PROMPT = (
-    "Select the appropriate patient logistics response. Return exactly one label: "
-    "transport (parking, rides or accessibility), prep (arrival or preparation), "
-    "results (requests for findings), medication (medicine questions), or default (other logistics)."
+    "Classify the visit question as transport, prep, results, medication, or default. "
+    "Return only the label."
 )
 
 
@@ -254,7 +229,7 @@ async def _call_local_ollama(question: str, client: httpx.AsyncClient) -> tuple[
 def effective_demo_mode(demo_mode: str | None = None) -> str:
     if demo_mode is not None and demo_mode.strip():
         mode = demo_mode.strip().lower()
-    elif os.getenv("AGENT_RUNTIME", "").strip().lower() == "replay":
+    elif gateway.agent_runtime() == "replay":
         mode = "replay"
     else:
         mode = os.getenv("DEMO_MODE", "live").strip().lower()

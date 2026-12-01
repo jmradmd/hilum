@@ -9,6 +9,12 @@ from hilum.agents.patient.app import create_app
 from hilum.agents.patient.local import LocalEnrollment
 
 
+@pytest.mark.parametrize("reply", companion.SAFE_FALLBACKS.values())
+def test_companion_copy_is_brief_and_safe(reply):
+    assert 1 <= reply.count(".") <= 2
+    assert companion.is_safe_reply(reply)
+
+
 @pytest.mark.parametrize("finding", [
     "adenoma", "adrenal", "carcinoma", "hepatocellular", "HCC", "LI-RADS", "cirrhosis", "varices",
     "nodule", "lesion", "mass", "strain", "embolism", "embolus", "thrombosis", "thrombus", "DVT", "clot",

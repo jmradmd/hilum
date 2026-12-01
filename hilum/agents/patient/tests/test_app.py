@@ -70,12 +70,15 @@ def test_safe_dial_refuses_startup_outside_demo(profile, setting, monkeypatch):
 
 @pytest.mark.parametrize(("profile", "setting", "href"), [("demo", "1", None), ("prod", "0", "tel:911")])
 def test_health_and_dial_mode(profile, setting, href, monkeypatch):
+    monkeypatch.delenv("DEMO_MODE", raising=False)
+    monkeypatch.delenv("AGENT_RUNTIME", raising=False)
     monkeypatch.setenv("APP_PROFILE", profile)
     monkeypatch.setenv("DEMO_SAFE_DIAL", setting)
     with TestClient(create_app()) as client:
         assert client.get("/healthz").json() == {
             "ok": True, "service": "patient-gateway", "contract_version": "1.1.0",
             "app_profile": profile, "demo_safe_dial": setting == "1",
+            "demo_mode": "live", "agent_runtime": "native",
         }
         link = client.get(LINK).json()
         assert link["emergency_dial_href"] == href
