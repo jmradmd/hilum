@@ -12,4 +12,4 @@ COPY config/scenarios config/scenarios/
 COPY data/seed data/seed/
 USER 65534:65534
 EXPOSE 8140
-CMD ["uvicorn", "hilum.agents.patient.app:app", "--host", "0.0.0.0", "--port", "8140"]
+CMD ["uvicorn", "hilum.agents.patient.app:app", "--host", "0.0.0.0", "--port", "8140", "--proxy-headers"]

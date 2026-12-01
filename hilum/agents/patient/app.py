@@ -2,9 +2,13 @@
 
 import base64
 import hashlib
+import hmac
+import ipaddress
 import json
 import logging
 import os
+import time
+from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import date, datetime
@@ -31,6 +35,8 @@ PATIENT_ROLES = {"patient", "patient_proxy", "caregiver"}
 
 
 class VerifyDOB(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     dob: date
 
     @field_validator("dob", mode="before")
@@ -175,6 +181,85 @@ class Relay:
         })
 
 
+def _env_positive_int(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)).strip())
+        return value if value > 0 else default
+    except ValueError:
+        return default
+
+
+def _is_loopback(ip: str) -> bool:
+    host = (ip or "").strip().lower()
+    if host in {"localhost", "testclient"}:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_trusted_proxy(host: str) -> bool:
+    peer = (host or "").strip().lower()
+    if peer in {"localhost", "testclient"}:
+        return True
+    try:
+        addr = ipaddress.ip_address(peer)
+        return addr.is_loopback or addr.is_private
+    except ValueError:
+        return False
+
+
+def _client_ip(request: Request) -> str:
+    peer = request.client.host if request.client and request.client.host else ""
+    if _is_trusted_proxy(peer):
+        real_ip = (request.headers.get("X-Real-IP") or "").strip()
+        if real_ip:
+            return real_ip
+        forwarded = (request.headers.get("X-Forwarded-For") or "").strip()
+        if forwarded:
+            first = forwarded.split(",")[0].strip()
+            if first:
+                return first
+    return peer
+
+
+class _RateLimiter:
+    """Thread-safe sliding-window per-key and global rate limiter."""
+
+    def __init__(self, per_key_limit: int, global_limit: int, window_s: float = 60.0):
+        self.per_key_limit = max(1, per_key_limit)
+        self.global_limit = max(1, global_limit)
+        self.window_s = window_s
+        self._lock = Lock()
+        self._global: deque[float] = deque()
+        self._per_key: dict[str, deque[float]] = {}
+
+    def allow(self, key: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - self.window_s
+        with self._lock:
+            while self._global and self._global[0] <= cutoff:
+                self._global.popleft()
+            if len(self._global) >= self.global_limit:
+                return False
+            bucket = self._per_key.get(key)
+            if bucket is None:
+                if len(self._per_key) > 2048:
+                    stale = [k for k, q in self._per_key.items() if not q or q[-1] <= cutoff]
+                    for k in stale:
+                        del self._per_key[k]
+                bucket = deque()
+                self._per_key[key] = bucket
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if len(bucket) >= self.per_key_limit:
+                return False
+            bucket.append(now)
+            self._global.append(now)
+            return True
+
+
 def _credential(request):
     header = request.headers.get("Authorization")
     if header is not None:
@@ -264,6 +349,14 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
     bindings = {}
     opened_threads = set()
     lock = Lock()
+    checkin_limiter = _RateLimiter(
+        _env_positive_int("PATIENT_CHECKIN_RATE_LIMIT", 30),
+        _env_positive_int("PATIENT_CHECKIN_GLOBAL_RATE_LIMIT", 90),
+    )
+    companion_limiter = _RateLimiter(
+        _env_positive_int("PATIENT_COMPANION_RATE_LIMIT", 12),
+        _env_positive_int("PATIENT_COMPANION_GLOBAL_RATE_LIMIT", 40),
+    )
     app = FastAPI(title="Patient Gateway", version=gateway.VERSION, lifespan=relay.lifespan)
 
     @app.exception_handler(PatientError)
@@ -356,7 +449,7 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
             "discloses_result": False,
             "demo_safe_dial": safe_dial,
             "emergency_dial_href": dial_href,
-            "demo_mode": os.getenv("DEMO_MODE", "live"),
+            "demo_mode": companion.effective_demo_mode(),
         }
 
     def is_chaos_offline(context=None):
@@ -371,19 +464,28 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
         "a": ("SYN-ACC-A001", "Patient/syn-patient-casea", date(1958, 3, 14), "hero.dvt-pe", 2),
         "b": ("SYN-ACC-B001", "Patient/syn-patient-caseb", date(1965, 3, 24), "critical.two-party", 1),
         "c": ("SYN-ACC-C001", "Patient/syn-patient-casec", date(1972, 11, 2), "followup.incidental", 3),
-        "d": ("SYN-ACC-D002", "Patient/syn-patient-cased", date(1963, 5, 16), "followup.incidental", 3),
+        "d": ("SYN-ACC-D002", "Patient/syn-patient-cased", date(1963, 5, 16), "followup.incidental", 2),
     }
 
     @app.post("/p/v1/demo/active-checkin")
     async def demo_active_checkin(request: Request, response: Response, thread_id: str | None = Query(default=None)):
         if profile not in {"demo", "test"}:
             raise PatientError(404, "NOT_FOUND", "Not found")
+        client_ip = _client_ip(request)
+        if not _is_loopback(client_ip):
+            expected_pin = os.getenv("PATIENT_DEMO_PIN", "").strip()
+            supplied_pin = (request.headers.get("X-Patient-Demo-Pin") or request.query_params.get("pin") or "").strip()
+            if not expected_pin or not hmac.compare_digest(supplied_pin, expected_pin):
+                raise PatientError(403, "FORBIDDEN", "Demo check-in requires authorization")
+        if not checkin_limiter.allow(client_ip):
+            raise PatientError(429, "RATE_LIMITED", "Too many check-in attempts")
         case_key = (request.query_params.get("case") or "a").strip().lower()
         if case_key not in DEMO_CASES:
             raise PatientError(422, "INVALID_REQUEST", "Unknown demo case")
+        requested_thread_id = thread_id.strip() if thread_id and thread_id.strip() else None
         demo_acc, demo_patient, demo_dob, demo_scenario, demo_cat = DEMO_CASES[case_key]
         if local is not None:
-            token = local.demo_active_enrollment(demo_patient, demo_acc, demo_dob, demo_cat, thread_id)
+            token = local.demo_active_enrollment(demo_patient, demo_acc, demo_dob, demo_cat, requested_thread_id)
             verified = local.redeem(token, demo_dob)
             session = verified["token"]
         else:
@@ -401,8 +503,10 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
                 if thread.get("state") != "CLOSED" and thread.get("patient_ref") == demo_patient
                 and thread.get("accession") == demo_acc
             ]
+            if requested_thread_id:
+                candidates = [t for t in candidates if t["thread_id"] == requested_thread_id]
             candidates.sort(
-                key=lambda t: (t["thread_id"] == thread_id, t.get("updated_at") or t.get("created_at") or "",
+                key=lambda t: (t["thread_id"] == requested_thread_id, t.get("updated_at") or t.get("created_at") or "",
                                t.get("created_at") or ""),
                 reverse=True,
             )
@@ -423,6 +527,8 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
                     continue
                 break
             else:
+                if requested_thread_id:
+                    raise PatientError(409, "NOT_ENROLLED", "Patient check-in is not enrolled for this thread")
                 demo_party = f"pat-{case_key}-{uuid4().hex[:8]}"
                 thread = await relay.request("POST", "/v1/threads", session=clinical_session, payload={
                     "scenario_id": demo_scenario,
@@ -432,8 +538,13 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
                     "participants": [
                         {"participant_id": "demo-radiologist", "actor_type": "human", "role": "radiologist"},
                         {"participant_id": "demo-provider", "actor_type": "human", "role": "ordering_provider"},
+                        {"participant_id": "demo-covering-do", "actor_type": "human", "role": "covering_provider"},
+                        {"participant_id": "demo-covering-pa", "actor_type": "human", "role": "covering_provider"},
+                        {"participant_id": "demo-covering-np", "actor_type": "human", "role": "covering_provider"},
+                        {"participant_id": "demo-technologist", "actor_type": "human", "role": "technologist"},
                         {"participant_id": "radiologist-agent", "actor_type": "agent", "role": "radiologist"},
                         {"participant_id": "provider-agent", "actor_type": "agent", "role": "ordering_provider"},
+                        {"participant_id": "technologist-agent", "actor_type": "agent", "role": "technologist"},
                         {"participant_id": "demo-navigator", "actor_type": "human", "role": "care_navigator"},
                         {"participant_id": "navigator-agent", "actor_type": "agent", "role": "care_navigator"},
                         {"participant_id": demo_party, "actor_type": "human", "role": "patient"},
@@ -608,13 +719,20 @@ def create_app(*, local_enrollments=None, relay_transport=None, companion_model_
         with lock:
             locally_open = thread_id in opened_threads
 
+        breaker_open = locally_open or context["circuit_breaker_open"] or emergency or screened
+        offline_now = is_chaos_offline(context)
+        rate_limited = False
+        if not matches and not breaker_open and not offline_now:
+            rate_limited = not companion_limiter.allow(f"{digest(token)}:{_client_ip(request)}")
+
         result = await companion.respond(
             body.text,
             library=library,
-            circuit_breaker_open=locally_open or context["circuit_breaker_open"] or emergency or screened,
-            offline=is_chaos_offline(context),
-            demo_mode=os.getenv("DEMO_MODE", "live"),
+            circuit_breaker_open=breaker_open,
+            offline=offline_now,
+            demo_mode=companion.effective_demo_mode(),
             model_caller=companion_model_caller,
+            rate_limited=rate_limited,
         )
         if not result.circuit_breaker_open:
             # A different request or worker may have latched the thread during generation.

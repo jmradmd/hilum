@@ -135,7 +135,7 @@ def test_multiselect_retries_record_each_option_and_one_cat1_safety_net(patient)
 @pytest.mark.parametrize("kind", ["question", "symptom_report"])
 def test_free_text_pauses_and_negative_confirm_retains_review(patient, kind):
     patient.post(LINK + "/verify-dob", json=DOB)
-    response = patient.post(LINK + "/answer", json={"type": kind, "text": "I do NOT have ｃｈｅｓｔ — PAIN."})
+    response = patient.post(LINK + "/answer", json={"type": kind, "text": "I do NOT have ｃｈｅｓｔ \u2014 PAIN."})
     assert response.status_code == 202
     result = response.json()
     assert result["circuit_breaker_open"] is True
@@ -491,4 +491,137 @@ def test_demo_active_checkin_live_relay_reuses_newest_open_thread_and_cold_start
     assert len(created_payloads) == 1
     assert created_payloads[0]["scenario_id"] == "hero.dvt-pe"
     assert created_payloads[0]["category"] == 2
+    roles = {(p["role"], p["actor_type"]) for p in created_payloads[0]["participants"]}
+    assert ("technologist", "agent") in roles and ("covering_provider", "human") in roles
     assert cold_attempts == ([other_thread_id] if collision else []) + [created_thread_id]
+
+
+def test_verify_dob_rejects_extra_fields(patient):
+    res = patient.post(LINK + "/verify-dob", json={"dob": "1958-03-14", "unexpected": True})
+    assert res.status_code == 422
+    assert res.json() == {"error": {"code": "INVALID_REQUEST", "message": "Invalid patient request"}}
+
+
+def test_demo_active_checkin_explicit_clinical_only_thread_id_returns_409_no_fork():
+    clinical_tid = str(uuid4())
+    other_tid = str(uuid4())
+    created = []
+
+    def relay(request):
+        if request.url.path == "/v1/dev/login":
+            return httpx.Response(200, json={"token": "clin-jwt"})
+        if request.url.path == "/v1/threads" and request.method == "GET":
+            return httpx.Response(200, json={"threads": [
+                {
+                    "thread_id": clinical_tid, "state": "OPENED", "patient_ref": "Patient/syn-patient-caseb",
+                    "accession": "SYN-ACC-B001", "updated_at": "2026-12-01T00:00:00Z",
+                    "participants": [{"participant_id": "demo-radiologist", "actor_type": "human", "role": "radiologist"}],
+                },
+                {
+                    "thread_id": other_tid, "state": "OPENED", "patient_ref": "Patient/syn-patient-caseb",
+                    "accession": "SYN-ACC-B001", "updated_at": "2026-11-30T00:00:00Z",
+                    "participants": [{"participant_id": "pat-old", "actor_type": "human", "role": "patient"}],
+                },
+            ]})
+        if request.url.path == "/v1/threads" and request.method == "POST":
+            created.append(json.loads(request.content))
+            return httpx.Response(201, json={"thread_id": str(uuid4()), "state": "CREATED"})
+        raise AssertionError(f"Unexpected relay request: {request.method} {request.url}")
+
+    with TestClient(create_app(relay_transport=httpx.MockTransport(relay))) as client:
+        res = client.post("/p/v1/demo/active-checkin", params={"case": "b", "thread_id": clinical_tid})
+        assert res.status_code == 409
+        assert res.json()["error"]["code"] == "NOT_ENROLLED"
+        assert "set-cookie" not in res.headers
+    assert created == []
+
+
+def test_demo_active_checkin_local_explicit_unknown_thread_id_returns_409_no_fork():
+    with TestClient(create_app(local_enrollments={TOKEN: enrollment()})) as client:
+        res = client.post("/p/v1/demo/active-checkin", params={"case": "a", "thread_id": str(uuid4())})
+        assert res.status_code == 409
+        assert res.json()["error"]["code"] == "NOT_ENROLLED"
+
+
+def test_demo_active_checkin_case_d_uses_category_2():
+    created = []
+
+    def relay(request):
+        if request.url.path == "/v1/dev/login":
+            return httpx.Response(200, json={"token": "clin-jwt"})
+        if request.url.path == "/v1/threads" and request.method == "GET":
+            return httpx.Response(200, json={"threads": []})
+        if request.url.path == "/v1/threads" and request.method == "POST":
+            created.append(json.loads(request.content))
+            return httpx.Response(403, json={"error": {"code": "STOP", "message": "stop"}})
+        raise AssertionError(f"Unexpected relay request: {request.method} {request.url}")
+
+    with TestClient(create_app(relay_transport=httpx.MockTransport(relay))) as client:
+        client.post("/p/v1/demo/active-checkin?case=d")
+    assert len(created) == 1
+    assert created[0]["category"] == 2
+    assert created[0]["accession"] == "SYN-ACC-D002"
+
+
+def test_demo_active_checkin_blocks_non_loopback_without_pin_and_rate_limits(monkeypatch):
+    monkeypatch.setenv("PATIENT_DEMO_PIN", "stage-pin-99")
+    monkeypatch.setenv("PATIENT_CHECKIN_RATE_LIMIT", "2")
+    monkeypatch.setenv("PATIENT_CHECKIN_GLOBAL_RATE_LIMIT", "10")
+    with TestClient(create_app(local_enrollments={TOKEN: enrollment()})) as client:
+        # Non-loopback client with no PIN gets 403
+        blocked = client.post("/p/v1/demo/active-checkin", headers={"X-Real-IP": "192.168.1.42"})
+        assert blocked.status_code == 403
+        assert blocked.json()["error"]["code"] == "FORBIDDEN"
+
+        # Non-loopback client with wrong PIN gets 403
+        wrong = client.post("/p/v1/demo/active-checkin",
+                            headers={"X-Real-IP": "192.168.1.42", "X-Patient-Demo-Pin": "wrong"})
+        assert wrong.status_code == 403
+
+        # Valid PIN succeeds up to rate limit, then 429
+        ok1 = client.post("/p/v1/demo/active-checkin",
+                          headers={"X-Real-IP": "192.168.1.42", "X-Patient-Demo-Pin": "stage-pin-99"})
+        ok2 = client.post("/p/v1/demo/active-checkin?pin=stage-pin-99", headers={"X-Real-IP": "192.168.1.42"})
+        limited = client.post("/p/v1/demo/active-checkin?pin=stage-pin-99", headers={"X-Real-IP": "192.168.1.42"})
+        assert ok1.status_code == 200 and ok2.status_code == 200
+        assert limited.status_code == 429
+        assert limited.json()["error"]["code"] == "RATE_LIMITED"
+
+
+def test_companion_rate_limit_degrades_to_200_deterministic_without_throttling_red_flags(monkeypatch):
+    monkeypatch.setenv("DEMO_MODE", "live")
+    monkeypatch.delenv("AGENT_RUNTIME", raising=False)
+    monkeypatch.setenv("PATIENT_COMPANION_RATE_LIMIT", "2")
+    monkeypatch.setenv("PATIENT_COMPANION_GLOBAL_RATE_LIMIT", "10")
+    model_calls = 0
+
+    async def fake_model(_q):
+        nonlocal model_calls
+        model_calls += 1
+        return "transport"
+
+    with TestClient(create_app(local_enrollments={TOKEN: enrollment()}, companion_model_caller=fake_model)) as client:
+        assert client.post(LINK + "/verify-dob", json={"dob": "1958-03-14"}).status_code == 200
+        for _ in range(4):
+            resp = client.post(LINK + "/companion", json={"text": "Where should I park?"})
+            assert resp.status_code == 200
+            assert resp.json()["discloses_result"] is False
+        assert model_calls == 2
+
+        # Red-flag input MUST still screen and open the circuit breaker immediately even after rate limit!
+        red = client.post(LINK + "/companion", json={"text": "I am having sudden chest pain right now"})
+        assert red.status_code == 200
+        body = red.json()
+        assert body["possible_red_flag"] is True
+        assert body["circuit_breaker_open"] is True
+        assert body["llm_calls"] == 0
+        assert body["confirm_item"] is not None
+
+
+def test_link_fields_report_replay_when_agent_runtime_is_replay(monkeypatch):
+    monkeypatch.setenv("DEMO_MODE", "live")
+    monkeypatch.setenv("AGENT_RUNTIME", "replay")
+    with TestClient(create_app(local_enrollments={TOKEN: enrollment()})) as client:
+        res = client.get(LINK)
+        assert res.status_code == 200
+        assert res.json()["demo_mode"] == "replay"

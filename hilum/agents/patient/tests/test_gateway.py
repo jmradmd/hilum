@@ -15,12 +15,12 @@ TERMS = LIBRARY["free_text_screen"]["terms"]
 @pytest.mark.parametrize("term", TERMS)
 def test_every_canonical_term_survives_unicode_punctuation_whitespace_and_negation(term):
     noisy = "".join(chr(ord(c.upper()) + 0xFEE0) if "a" <= c <= "z" else c for c in term)
-    noisy = noisy.replace(" ", " —\u2003\t").replace("'", "ʼ\u00ad")
+    noisy = noisy.replace(" ", " \u2014\u2003\t").replace("'", "ʼ\u00ad")
     assert term in gateway.screen_free_text(f"I do NOT have {noisy} today", LIBRARY)
 
 
 def test_screen_normalization_is_exact():
-    assert gateway.normalize_for_screen("Ｃａｎ’ｔ\u00ad — BREATHE！") == "cantbreathe"
+    assert gateway.normalize_for_screen("Ｃａｎ’ｔ\u00ad \u2014 BREATHE！") == "cantbreathe"
     assert gateway.screen_free_text("I need a ride tomorrow") == []
     assert gateway.screen_free_text("chest ♥ pain") == []
     assert gateway.screen_free_text("dolor en el pecho") == []
@@ -125,3 +125,40 @@ def test_gateway_signer_matches_the_frozen_detached_jws_vectors():
             signed = signer.sign(envelope)
             assert signed == crypto.sign(envelope, key, "test-gateway")
             crypto.verify(signed, signer.public_jwk())
+
+
+@pytest.mark.parametrize("phrase", [
+    "adrenal adenoma",
+    "pancreatic cyst",
+    "hepatocellular carcinoma",
+    "LI-RADS 5 liver mass",
+    "cancer",
+    "malignancy",
+    "pulmonary nodule",
+    "hepatic lesion",
+    "metastasis",
+    "incidentaloma",
+])
+def test_ems_card_refuses_v03_case_c_and_d_diagnostic_terms(phrase):
+    chart = gateway.VerifiedChart(age=63, sex="M", procedure=phrase, outpatient_exam=phrase,
+                                  medication_stop_reason=phrase, contrast_severity=phrase)
+    card = gateway.build_ems_summary_card(chart, library=LIBRARY)
+    assert card.keys() == {"button_label", "discloses_result", "include_imaging_results",
+                           "care_team_alert_receipt", "age_sex"}
+
+
+def test_gateway_module_has_zero_llm_or_http_client_imports():
+    import ast
+    from pathlib import Path
+
+    source = Path(gateway.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+    banned = {"openai", "anthropic", "google", "genai", "ollama", "httpx", "aiohttp",
+              "requests", "urllib", "urllib3", "hilum.llm"}
+    assert not [name for name in imported if name in banned or name.split(".")[0] in banned]
