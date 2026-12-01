@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { REPLAY_BADGE } from "../../shared/clinical-strings";
 import { AgentWire, type ReadingMode, type WireStats } from "./AgentWire";
 import {
   api,
@@ -7,6 +8,7 @@ import {
   heroAccession,
   isHero,
   list,
+  messages,
   part,
   personas,
   providerPath,
@@ -116,7 +118,7 @@ const STAGE_CASES: readonly StageCaseSpec[] = [
     studyUid: "2.25.339812623941248221255554995207735409444",
     scenarioId: "followup.incidental",
     patientRef: "Patient/syn-patient-cased",
-    category: 3,
+    category: 2,
     summary: "Arterial-phase hyperenhancing hepatic observation on multiphasic liver MRI",
   },
 ];
@@ -161,7 +163,7 @@ export function StageView() {
   const viewerUrlFor = (spec: StageCaseSpec, embed = true, threadId?: string) =>
     `${viewerOrigin}/openpacs?StudyInstanceUIDs=${spec.studyUid}` +
     (threadId ? `&thread_id=${part(threadId)}` : "") +
-    (embed ? "&embed=1" : "");
+    (embed ? `&embed=1&stage_origin=${encodeURIComponent(window.location.origin)}` : "");
   const patientUrlFor = (spec: StageCaseSpec, embed: boolean, threadId?: string) => {
     const qs = new URLSearchParams();
     if (spec.id !== "a") qs.set("case", spec.id);
@@ -197,6 +199,12 @@ export function StageView() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [policy, setPolicy] = useState<PolicyPreset>("ACR");
   const [variant, setVariant] = useState<ScenarioVariant>();
+  const [variantPending, setVariantPending] = useState(false);
+  // Only the latest variant request may update the stage and the PACS; older replies are dropped.
+  const variantSeq = useRef(0);
+  // Synchronous latches: two clicks in one frame both see the same render-state `busy`.
+  const caseInFlight = useRef(false);
+  const chaosInFlight = useRef(false);
   const [demoMode, setDemoMode] = useState(config.DEMO_MODE);
   const tokens = useRef(new Map<Side, Promise<string>>());
 
@@ -410,17 +418,25 @@ export function StageView() {
       setStatus("Select Case D first.", true);
       return;
     }
-    setVariant(next);
-    pacsFrameRef.current?.contentWindow?.postMessage({ type: "hilum:scenario-variant", variant: next }, viewerOrigin);
+    const seq = ++variantSeq.current;
+    setVariantPending(true);
     try {
-      setStatus(await setScenarioVariant(await ensureToken(), activeThread, CASE_BY_ID[activeCase].accession, next, policy));
+      const note = await setScenarioVariant(await ensureToken(), activeThread, CASE_BY_ID[activeCase].accession, next, policy);
+      if (seq !== variantSeq.current) return;
+      // The agents hold the new variant now, so the stage and the PACS may follow.
+      setVariant(next);
+      pacsFrameRef.current?.contentWindow?.postMessage({ type: "hilum:scenario-variant", variant: next }, viewerOrigin);
+      setStatus(note);
     } catch (e) {
-      setStatus(reason(e), true);
+      if (seq === variantSeq.current) setStatus(reason(e), true);
+    } finally {
+      if (seq === variantSeq.current) setVariantPending(false);
     }
   }
 
   // Case C and Case D forward the institutional preset to the radiologist agent. On Case C an
-  // approved order also re-runs scheduling under the new preset; before approval that is a 409.
+  // approved order also re-runs scheduling under the new preset. Before approval that is a 409
+  // APPROVAL_REQUIRED, which is expected; any other refusal (such as a closed thread) is shown.
   async function choosePolicy(next: PolicyPreset) {
     setPolicy(next);
     if (!activeThread || (activeCase !== "c" && activeCase !== "d")) return;
@@ -437,7 +453,7 @@ export function StageView() {
         try {
           await api(providerPath(activeThread) + "/request-scheduling", auth, { policy_preset: next });
         } catch (e) {
-          if (!(e instanceof RequestFailure && e.status === 409)) throw e;
+          if (!(e instanceof RequestFailure && e.status === 409 && e.code === "APPROVAL_REQUIRED")) throw e;
         }
       }
       setStatus(note);
@@ -475,7 +491,8 @@ export function StageView() {
   }, []);
 
   async function toggleChaos() {
-    if (busy) return;
+    if (chaosInFlight.current || caseInFlight.current) return;
+    chaosInFlight.current = true;
     setBusy(true);
     setStatus("");
     try {
@@ -490,19 +507,40 @@ export function StageView() {
     } catch (e) {
       setStatus(reason(e), true);
     } finally {
+      chaosInFlight.current = false;
       setBusy(false);
     }
   }
 
   const ensureRadToken = () => tokenFor("rad");
 
+  // The stage finding is idempotent per thread, so re-posting it to repair a thread is safe.
+  const postStageFinding = (radAuth: string, threadId: string, spec: StageCaseSpec) =>
+    api("/v1/human/actions", radAuth, {
+      thread_id: threadId,
+      action: "post",
+      type: "finding",
+      visibility: { scope: "clinical_only" },
+      idempotency_key: `stage-finding:${threadId}`,
+      body: {
+        study_instance_uid: spec.studyUid,
+        accession: spec.accession,
+        category: spec.category,
+        summary: spec.summary,
+      },
+    });
+
   async function selectCase(caseId: CaseId, forceReset = false) {
-    if (busy) return;
+    if (caseInFlight.current || chaosInFlight.current) return;
+    caseInFlight.current = true;
     const spec = CASE_BY_ID[caseId];
-    // Switching studies is a natural pause, so held coordination choices surface now.
-    if (caseId !== activeCase) setMode("between");
-    // A new case or a reset thread starts without a scenario variant.
-    if (caseId !== activeCase || forceReset) setVariant(undefined);
+    // The presenter's Reading Study / Between Studies choice carries across case switches.
+    // A new case or a reset thread starts without a scenario variant, and drops any pending one.
+    if (caseId !== activeCase || forceReset) {
+      variantSeq.current += 1;
+      setVariantPending(false);
+      setVariant(undefined);
+    }
     setActiveCase(caseId);
     setBusy(true);
     setStatus("");
@@ -512,7 +550,13 @@ export function StageView() {
         await api("/v1/threads?accession=" + part(spec.accession), auth),
         "threads",
       )
-        .filter((t) => t.accession === spec.accession && t.state !== "CLOSED" && t.state !== "EXPIRED")
+        .filter(
+          (t) =>
+            t.accession === spec.accession &&
+            t.category === spec.category &&
+            t.state !== "CLOSED" &&
+            t.state !== "EXPIRED",
+        )
         // Newest first, the same rule the patient portal uses, so both phones bind to one thread.
         .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""));
       let thread: Thread | undefined = forceReset ? undefined : threads[0];
@@ -528,7 +572,6 @@ export function StageView() {
             scenario_id: spec.scenarioId,
             patient_ref: spec.patientRef,
             category: spec.category,
-            study_instance_uid: spec.studyUid,
             participants: [
               { participant_id: "demo-radiologist", role: "radiologist", actor_type: "human" },
               { participant_id: "demo-provider", role: "ordering_provider", actor_type: "human" },
@@ -546,19 +589,13 @@ export function StageView() {
               // Clinical-only cases enroll no patient party: the clinical team coordinates first.
             ],
           });
-          await api("/v1/human/actions", radAuth, {
-            thread_id: thread.thread_id,
-            action: "post",
-            type: "finding",
-            visibility: { scope: "clinical_only" },
-            idempotency_key: `stage-finding:${thread.thread_id}`,
-            body: {
-              study_instance_uid: spec.studyUid,
-              accession: spec.accession,
-              category: spec.category,
-              summary: spec.summary,
-            },
-          });
+          await postStageFinding(radAuth, thread.thread_id, spec);
+        }
+      } else if (spec.id !== "a") {
+        // A reused clinical-only thread whose finding post never landed gets the same envelope again.
+        const existing = await messages(thread.thread_id, auth, new AbortController().signal);
+        if (!existing.some((m) => m.type === "finding")) {
+          await postStageFinding(await ensureRadToken(), thread.thread_id, spec);
         }
       }
       setViewerSrc(viewerUrlFor(spec, true, thread.thread_id));
@@ -575,6 +612,7 @@ export function StageView() {
       setReloadKey((k) => k + 1);
       setStatus(reason(e), true);
     } finally {
+      caseInFlight.current = false;
       setBusy(false);
     }
   }
@@ -615,6 +653,11 @@ export function StageView() {
           <img src="/mark.svg" alt="" width={18} height={18} decoding="async" />
           <strong>OpenPACS + Hilum</strong>
           <span className="stage-tag">3-Pane Stage</span>
+          {demoMode === "replay" && (
+            <span className="badge replay" data-testid="stage-replay-badge">
+              {REPLAY_BADGE}
+            </span>
+          )}
           {status.text && (
             <span
               className={"stage-status" + (status.error ? " is-error" : "")}
@@ -675,9 +718,20 @@ export function StageView() {
             >
               Clinician
             </a>
-            <a href={patientUrlFor(CASE_BY_ID[activeCase], false, activeThread || undefined)} target="_blank" rel="noreferrer">
-              Patient
-            </a>
+            {activeCase !== "a" && !stats?.patientEnrolled ? (
+              // No patient is enrolled on a clinical-only case, so the portal has no thread to open.
+              <span
+                className="pill disabled"
+                aria-disabled="true"
+                title="Patient portal stays idle until patient enrollment."
+              >
+                Patient
+              </span>
+            ) : (
+              <a href={patientUrlFor(CASE_BY_ID[activeCase], false, activeThread || undefined)} target="_blank" rel="noreferrer">
+                Patient
+              </a>
+            )}
           </div>
         </div>
       </header>
@@ -730,6 +784,7 @@ export function StageView() {
                 type="button"
                 className={"stage-sub-pill" + (variant === v.id ? " is-active" : "")}
                 aria-pressed={variant === v.id}
+                disabled={busy || variantPending}
                 onClick={() => void chooseVariant(v.id)}
               >
                 {v.label}
@@ -746,6 +801,7 @@ export function StageView() {
                 className={"stage-sub-pill" + (policy === p.id ? " is-active" : "")}
                 aria-pressed={policy === p.id}
                 title={p.note}
+                disabled={Boolean(stats?.closed)}
                 onClick={() => void choosePolicy(p.id)}
               >
                 {p.label}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { EMS_SUMMARY_CARD, SN_EMERGENCY_NOW } from "../../shared";
-import { humanize, reason, RequestFailure, type Message } from "./api";
+import { api, humanize, reason, RequestFailure, type Message } from "./api";
 import { eligibleProposal, guidelineOrderset, signOrder } from "./approvals";
 import { readable } from "./evidence";
 import { orderState } from "./OrderCard";
@@ -41,7 +41,24 @@ export interface WireStats {
   unread: number;
   patientLive: boolean;
   patientEnrolled: boolean;
+  closed: boolean;
   breakthroughId?: string;
+}
+
+type NoteSender = "provider" | "rad";
+const NOTE_SENDERS: readonly { id: NoteSender; label: string }[] = [
+  { id: "provider", label: "Provider" },
+  { id: "rad", label: "Radiologist" },
+];
+
+// The forgotten-documentation prompt's verbal option records a human radiologist communication.
+const FORGOTTEN_DOC = "forgotten_doc";
+const VERBAL_CONSULT_OPTION = "Log a verbal consultation";
+
+function isVerbalConsult(proposal: Message, option: ProposalOption) {
+  const details = proposal.body.details;
+  const kind = details && typeof details === "object" ? details.prompt_kind : undefined;
+  return kind === FORGOTTEN_DOC && (option.label === VERBAL_CONSULT_OPTION || option.slot === "b");
 }
 
 interface Props {
@@ -167,6 +184,7 @@ function WireFeed({
   const [lane, setLane] = useState<Lane>("all");
   const [busy, setBusy] = useState("");
   const [note, setNote] = useState("");
+  const [sender, setSender] = useState<NoteSender>("provider");
   const seen = useRef<Set<string> | null>(null);
   const visible = display === "inline" || open;
   const listRef = useRef<HTMLOListElement>(null);
@@ -205,17 +223,33 @@ function WireFeed({
   const patientLive = patientEngaged(events);
   const patientEnrolled = Boolean(thread?.participants?.some((p) => p.role === "patient"));
   const activeBreakthroughId = breakthroughActive ? breakthrough?.message_id : undefined;
+  // Cat 1 threads and breakthroughs interrupt by design, so they never count as handled in the background.
+  const exchangeIds =
+    critical || breakthroughActive
+      ? []
+      : events
+          .filter((m) => m.sender.actor_type === "agent" && laneOf(m, byId) !== "clinician-patient" && !isBreakthrough(m))
+          .map((m) => m.message_id);
 
-  const statsKey = [agentIds.length, held, unread, patientLive, patientEnrolled, activeBreakthroughId].join("|");
+  const statsKey = [
+    exchangeIds.length,
+    held,
+    unread,
+    patientLive,
+    patientEnrolled,
+    closed,
+    activeBreakthroughId,
+  ].join("|");
   useEffect(() => {
     if (!snapshot) return;
     onStats({
       threadId,
-      exchangeIds: agentIds,
+      exchangeIds,
       held,
       unread,
       patientLive,
       patientEnrolled,
+      closed,
       breakthroughId: activeBreakthroughId,
     });
     // statsKey captures every reported value.
@@ -243,7 +277,7 @@ function WireFeed({
   const choose = (proposal: Message) => (option: ProposalOption) =>
     void run("choose:" + proposal.message_id, async () => {
       const target = targetOf(proposal, byId) ?? "provider";
-      return chooseOption({
+      const result = await chooseOption({
         threadId,
         proposal,
         option,
@@ -251,6 +285,18 @@ function WireFeed({
         providerToken: token,
         orderset: thread ? guidelineOrderset(thread)?.orderset : undefined,
       });
+      if (!isVerbalConsult(proposal, option)) return result;
+      // A distinct human radiologist status. It is not an acknowledgment and does not close the thread.
+      const radTok = tokenFor ? await tokenFor("rad") : token;
+      await api("/v1/human/actions", radTok, {
+        thread_id: threadId,
+        action: "post",
+        type: "status",
+        visibility: { scope: "clinical_only" },
+        idempotency_key: "verbal-consult:" + proposal.message_id,
+        body: { code: "result_communicated", note: "rad_noted: Verbal consultation logged" },
+      });
+      return result;
     });
 
   function followUp(proposal: Message) {
@@ -298,10 +344,13 @@ function WireFeed({
     const text = note.trim();
     if (!text) return;
     await run("note", async () => {
-      await postInterject(token, threadId, text);
+      const asRad = sender === "rad";
+      const auth = asRad ? await tokenFor("rad") : token;
+      if (asRad) await postInterject(auth, threadId, text, "ordering_provider");
+      else await postInterject(auth, threadId, text);
       setNote("");
       try {
-        await logCourseCorrection(token, threadId, "ordering_provider", text);
+        await logCourseCorrection(auth, threadId, asRad ? "radiologist" : "ordering_provider", text);
       } catch (err) {
         return "Note sent. Course-correction log unavailable: " + reason(err);
       }
@@ -429,6 +478,19 @@ function WireFeed({
       </ol>
       {snapshot?.traceError && <p className="wire-note muted">{snapshot.traceError}</p>}
       <form className="wire-interject" onSubmit={(e) => void submitNote(e)}>
+        <div className="wire-lanes" role="group" aria-label="Post note as">
+          {NOTE_SENDERS.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              className={"wire-pill" + (sender === s.id ? " is-active" : "")}
+              aria-pressed={sender === s.id}
+              onClick={() => setSender(s.id)}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
         <input
           type="text"
           aria-label="Direct note to thread"
