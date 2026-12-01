@@ -2665,10 +2665,21 @@ p code {
 .assistant-panel {
   padding: 8px;
   gap: 6px;
+  min-width: 0;
+}
+
+.assistant-panel > * {
+  min-width: 0;
 }
 
 .assistant-panel .ask-form {
   gap: 6px;
+  min-width: 0;
+}
+
+.assistant-panel .ask-form button {
+  flex: 0 0 auto;
+  padding: 6px 10px;
 }
 
 .assistant-panel .presets {
