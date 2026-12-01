@@ -16,10 +16,11 @@ import {
 const { vectors } = golden;
 
 const hooks = registerAppHooks();
-const { canReceive, config, personas, RequestFailure } = await import("../src/api.ts");
-const { eligibleDraft, instructionSubject, sendInstruction, signOrder } = await import(
-  "../src/approvals.ts"
-);
+const { JUDGE_PRESETS } = await import("../../shared/index.ts");
+const { canReceive, config, createHero, heroAccession, personas, RequestFailure } = await import("../src/api.ts");
+const { approveDisclosure, disclosureRequest, eligibleDraft, instructionSubject, sendInstruction, signOrder } =
+  await import("../src/approvals.ts");
+const { quickPrompts } = await import("../src/Questions.tsx");
 const { receiptGate } = await import("../src/receiptGate.ts");
 hooks.deregister();
 
@@ -540,4 +541,248 @@ test("qrcode.create produces a local patient check-in matrix without fetching", 
   assert.deepEqual(QRCode.create(url, options).modules.data, modules.data);
   assert.notDeepEqual(QRCode.create(url.replace(/a$/, "b"), options).modules.data, modules.data);
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("Seed #1: approveDisclosure verifies subject_hash, rejects tampered subjects with 409 SUBJECT_CHANGED before fetch, and posts bound approval", async (t) => {
+  const studyUid = "2.25.339812623941248221255554995207735409444";
+  const summary = "Stable liver lesion matching outside oncology report; care team reviewing continuity plan.";
+  const sourceRefs = ["DiagnosticReport/syn-dr-d-outside-onc"];
+  const subjectHash = await computeSubjectHash({
+    version: 1,
+    study_instance_uid: studyUid,
+    text: summary,
+    source_refs: sourceRefs,
+  });
+  const targetId = "disclosure:" + studyUid;
+  const gate = { gate_type: "disclosure", target_id: targetId, subject_hash: subjectHash };
+
+  const noFetch = t.mock.method(globalThis, "fetch", () => assert.fail("unexpected fetch"));
+  for (const [label, args] of [
+    ["tampered summary text", [gate, summary + " (edited)", studyUid, sourceRefs]],
+    ["tampered source_refs", [gate, summary, studyUid, ["DiagnosticReport/other"]]],
+    ["malformed subject_hash", [{ ...gate, subject_hash: "not-a-sha256" }, summary, studyUid, sourceRefs]],
+    ["wrong gate_type", [{ ...gate, gate_type: "order_draft" }, summary, studyUid, sourceRefs]],
+  ]) {
+    await assert.rejects(approveDisclosure(token, threadId, ...args), (error) => {
+      assert.ok(error instanceof RequestFailure, label);
+      assert.equal(error.status, 409, label);
+      assert.equal(error.code, "SUBJECT_CHANGED", label);
+      return true;
+    });
+  }
+  assert.equal(noFetch.mock.callCount(), 0);
+
+  const actions = captureActions(t, { message_id: "disclosure-approval-1" });
+  await approveDisclosure(token, threadId, gate, summary, studyUid, sourceRefs);
+  assert.deepEqual(actions, [
+    {
+      action: "approve",
+      gate_type: "disclosure",
+      target_id: targetId,
+      subject_hash: subjectHash,
+      thread_id: threadId,
+      idempotency_key: `disclosure:${targetId}:${subjectHash.slice(0, 24)}:approve`,
+    },
+  ]);
+
+  // disclosureRequest requires verified[request.message_id] === true
+  const reqMsg = {
+    message_id: "disc-req-cv",
+    thread_id: threadId,
+    type: "approval_request",
+    sender: { role: "radiologist", actor_type: "human", participant_id: "demo-radiologist" },
+    body: { gate_type: "disclosure", target_id: targetId, subject_hash: subjectHash, summary },
+  };
+  const companion = {
+    message_id: "disc-q-cv",
+    thread_id: threadId,
+    type: "question",
+    sender: { role: "radiologist", actor_type: "human", participant_id: "demo-radiologist" },
+    body: { text: summary, context_items: [{ label: "to:ordering_provider", fhir_refs: sourceRefs }] },
+  };
+  assert.equal(disclosureRequest([reqMsg, companion], gate, { "disc-req-cv": false }), undefined);
+  assert.deepEqual(disclosureRequest([reqMsg, companion], gate, { "disc-req-cv": true }), {
+    request: reqMsg,
+    summary,
+    studyUid,
+    sourceRefs,
+  });
+});
+
+test("Seed #1: CaseView renders open verified disclosure gate card and approves exact subject_hash on click", async (t) => {
+  const studyUid = "2.25.339812623941248221255554995207735409444";
+  const summary = "Known liver lesion unchanged from outside oncology comparison; awaiting clinician release.";
+  const sourceRefs = ["DiagnosticReport/syn-dr-d-outside-onc"];
+  const subjectHash = await computeSubjectHash({
+    version: 1,
+    study_instance_uid: studyUid,
+    text: summary,
+    source_refs: sourceRefs,
+  });
+  const targetId = "disclosure:" + studyUid;
+  const gate = { gate_type: "disclosure", target_id: targetId, subject_hash: subjectHash };
+  const reqMsg = {
+    message_id: "cv-disc-1",
+    thread_id: threadId,
+    type: "approval_request",
+    sender: { role: "radiologist", actor_type: "human", participant_id: "demo-radiologist" },
+    body: { gate_type: "disclosure", target_id: targetId, subject_hash: subjectHash, summary },
+  };
+  const companion = {
+    message_id: "cv-disc-q",
+    thread_id: threadId,
+    type: "question",
+    sender: { role: "radiologist", actor_type: "human", participant_id: "demo-radiologist" },
+    body: { text: summary, context_items: [{ label: "to:ordering_provider", fhir_refs: sourceRefs }] },
+  };
+  const finding = {
+    message_id: "cv-finding-d",
+    thread_id: threadId,
+    type: "finding",
+    sender: { role: "radiologist", actor_type: "human", participant_id: "demo-radiologist" },
+    body: { category: 2, accession: "SYN-ACC-D002", summary: "Hepatic observation" },
+  };
+  const caseDThread = {
+    thread_id: threadId,
+    accession: "SYN-ACC-D002",
+    scenario_id: "followup.incidental",
+    patient_ref: "Patient/syn-patient-cased",
+    category: 2,
+    state: "DELIVERED",
+    open_gates: [gate],
+    participants: [provider],
+    updated_at: "2026-12-01T01:00:00Z",
+  };
+  const actions = captureActions(t, { message_id: "cv-disc-approved" });
+  const refreshed = Promise.withResolvers();
+  rendering = {
+    buttons: [],
+    refreshed,
+    feeds: [
+      { thread: caseDThread, events: [finding, reqMsg, companion], orderHashes: {}, verified: { "cv-disc-1": true } },
+      undefined,
+    ],
+  };
+  const html = renderToStaticMarkup(
+    createElement(CaseView, {
+      id: threadId,
+      token,
+      persona: provider,
+      offline: false,
+      onProvenance: () => {},
+      standalone: true,
+      links: new Map(),
+    }),
+  );
+  assert.match(html, /data-testid="disclosure-gate"/);
+  assert.ok(html.includes(summary));
+  assert.ok(html.includes("Digest " + subjectHash.slice(0, 12)));
+  const approveBtn = rendering.buttons.find((b) => b["data-testid"] === "approve-disclosure");
+  assert.ok(approveBtn);
+  assert.equal(approveBtn.disabled, false);
+  approveBtn.onClick();
+  await refreshed.promise;
+  assert.deepEqual(actions, [
+    {
+      action: "approve",
+      gate_type: "disclosure",
+      target_id: targetId,
+      subject_hash: subjectHash,
+      thread_id: threadId,
+      idempotency_key: `disclosure:${targetId}:${subjectHash.slice(0, 24)}:approve`,
+    },
+  ]);
+});
+
+test("#209: createHero enrolls all covering DO/PA/NP, Care Nav, and Tech personas without duplicates", async (t) => {
+  let payload;
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    assert.equal(path, "/v1/threads");
+    payload = JSON.parse(init.body);
+    return Response.json(payload);
+  });
+  await createHero(token, personas[0]);
+  const ids = payload.participants.map((p) => p.participant_id);
+  assert.equal(new Set(ids).size, ids.length, "Expected deduplicated participants");
+  for (const required of [
+    "demo-provider",
+    "demo-covering-do",
+    "demo-covering-pa",
+    "demo-covering-np",
+    "demo-navigator",
+    "demo-technologist",
+    "demo-radiologist",
+    "demo-patient",
+    "radiologist-agent",
+    "provider-agent",
+    "technologist-agent",
+    "navigator-agent",
+  ]) {
+    assert.ok(ids.includes(required), "Missing participant in createHero: " + required);
+  }
+});
+
+test("#209: quickPrompts keeps Case A JUDGE_PRESETS verbatim and never leaks Case A DVT prompts onto unlisted accessions", () => {
+  const heroExpected = [
+    ["Medication", JUDGE_PRESETS.Medication],
+    ["Imaging", JUDGE_PRESETS.Imaging],
+  ];
+  assert.deepEqual(quickPrompts(heroAccession), heroExpected);
+  assert.deepEqual(quickPrompts(undefined), heroExpected);
+
+  for (const acc of ["SYN-ACC-E001", "SYN-ACC-D001", "SYN-ACC-CUSTOM"]) {
+    const prompts = quickPrompts(acc);
+    assert.ok(prompts.length >= 2, `Expected generic prompts for ${acc}`);
+    const joined = prompts.map(([, q]) => q).join(" ");
+    assert.doesNotMatch(joined, /\bDVT\b|anticoagulation|ultrasound clip/i, `Case A leak on ${acc}`);
+  }
+});
+
+test("#209: CaseView uses initialPatient demographics for Case B header before /context loads", () => {
+  const caseBThread = {
+    thread_id: "case-b-tid",
+    accession: "SYN-ACC-B001",
+    scenario_id: "critical.two-party",
+    patient_ref: "Patient/syn-patient-caseb",
+    category: 1,
+    state: "DELIVERED",
+    open_gates: [{ gate_type: "finding_ack", target_id: "f-b", category: 1 }],
+    participants: [provider],
+    updated_at: "2026-12-01T01:00:00Z",
+  };
+  const finding = {
+    message_id: "f-b",
+    thread_id: "case-b-tid",
+    type: "finding",
+    sender: { role: "radiologist", actor_type: "human", participant_id: "demo-radiologist" },
+    body: { category: 1, accession: "SYN-ACC-B001", summary: "Pulmonary embolism" },
+  };
+  const initialPatient = {
+    id: "syn-patient-caseb",
+    name: [{ given: ["Desmond"], family: "SYNTHETIC-CASEB" }],
+    birthDate: "1965-03-24",
+    gender: "male",
+    identifier: [{ value: "SYN-MRN-000002", type: { coding: [{ code: "MR" }] } }],
+  };
+  rendering = {
+    buttons: [],
+    refreshed: Promise.withResolvers(),
+    feeds: [{ thread: caseBThread, events: [finding], orderHashes: {}, verified: {} }, undefined],
+  };
+  const html = renderToStaticMarkup(
+    createElement(CaseView, {
+      id: "case-b-tid",
+      token,
+      persona: provider,
+      offline: false,
+      onProvenance: () => {},
+      standalone: true,
+      links: new Map(),
+      initialPatient,
+    }),
+  );
+  assert.ok(html.includes("Desmond"));
+  assert.doesNotMatch(html, /SYNTHETIC-CASEB/);
+  assert.ok(html.includes("DOB 1965-03-24"));
+  assert.ok(html.includes("MRN SYN-MRN-000002"));
 });
