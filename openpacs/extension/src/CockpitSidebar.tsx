@@ -368,7 +368,6 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     [viewer]
   );
   useEffect(() => {
-    viewer.addEventListener('change', update);
     const check = () => {
       const uid = currentStudy(im),
         ds = im.displays.find((d) => field(d, 'StudyInstanceUID') === uid);
@@ -389,13 +388,18 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
           : next
       );
     };
+    const onChange = () => {
+      check();
+      update();
+    };
+    viewer.addEventListener('change', onChange);
     check();
     const timer = setInterval(check, 700);
     const unsub = subscribeStatus(setStatus);
     return () => {
       unsub();
       clearInterval(timer);
-      viewer.removeEventListener('change', update);
+      viewer.removeEventListener('change', onChange);
     };
   }, [viewer, im]);
   useEffect(() => {

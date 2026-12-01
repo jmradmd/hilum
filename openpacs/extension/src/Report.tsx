@@ -7,6 +7,7 @@ import {
 import { api, HttpError, serializeMeasurements } from './api';
 import { envelope, type Viewer } from './viewerCommands';
 import { currentStudy } from './hanging';
+import { field } from './imaging';
 
 export type ReportState = {
   findings: string;
@@ -458,10 +459,11 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
   async function exportSr() {
     // Snapshot the study, thread and draft at click time; later awaits never re-read them.
     const target = report;
+    const ds = viewer.imaging.displays.find((d) => field(d, 'StudyInstanceUID') === study);
     const snap = {
       study: study as string,
       thread: thread as string,
-      accession: accession as string,
+      accession: (accession || field(ds, 'AccessionNumber') || '') as string,
       findings: target.findings,
       impression: target.impression,
     };
@@ -499,7 +501,9 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
       throw Error(SR_UNAVAILABLE);
     const bytes = dicomBytes(r.dicom_sr);
     const filename =
-      'preliminary-sr-' + (snap.accession || snap.study).replace(/[^A-Za-z0-9._-]/g, '_') + '.dcm';
+      'preliminary-sr-' +
+      (r.accession || snap.accession || snap.study).replace(/[^A-Za-z0-9._-]/g, '_') +
+      '.dcm';
     downloadDicom(bytes, filename);
     target.exportStatus = 'Exported · ' + filename;
     rerender();
