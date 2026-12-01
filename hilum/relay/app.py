@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import psycopg
-from fastapi import Body, Depends, FastAPI, Query, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
@@ -87,6 +87,19 @@ def clinical(person):
 def demo():
     if db.profile() not in {"demo", "test"}:
         raise RelayError(404, "NOT_FOUND", "Unknown endpoint")
+
+
+def demo_only():
+    if db.profile() != "demo":
+        raise HTTPException(status_code=404, detail="Not found")
+
+
+def clinical_caller(person: Identity):
+    require(person["side"] == "clinical" and person["actor_type"] in {"human", "agent"})
+    return person
+
+
+ClinicalCaller = Annotated[dict, Depends(clinical_caller)]
 
 
 def as_uuid(value):
@@ -634,6 +647,96 @@ def set_chaos(person: Identity, llm_chaos_offline: Annotated[bool, Body(embed=Tr
     with db.connect() as c:
         db.set_meta(c, "llm_chaos_offline", llm_chaos_offline)
         return {"llm_chaos_offline": llm_chaos_offline}
+
+
+MILESTONE_LABELS = {
+    "+10m": "+10 min",
+    "+5m_snooze": "+5 min snooze",
+    "+3h": "+3 hours",
+    "+6h": "+6 hours",
+    "+24h": "+24 hours",
+    "+48h": "+48 hours",
+}
+
+
+class TimeWarp(BaseModel):
+    thread_id: UUID
+    milestone: Literal["+10m", "+5m_snooze", "+3h", "+6h", "+24h", "+48h"]
+    outcome_hint: Literal["aware_no_call", "available_now", "callback_window", "no_response"] | None = None
+
+
+def milestones(c, thread_id):
+    return c.execute(
+        """SELECT milestone_key AS milestone, simulated_elapsed_label, outcome_hint, reminder_message_id, created_at
+           FROM demo_milestones WHERE thread_id=%s ORDER BY id""",
+        (thread_id,),
+    ).fetchall()
+
+
+@app.post("/v1/demo/time-warp", dependencies=[Depends(demo_only)])
+def time_warp(body: TimeWarp, person: ClinicalCaller):
+    with db.connect() as c:
+        engine = Engine(c, body.thread_id, app.state.signing)
+        views.authorize_read(c, engine.t, person)
+        label = MILESTONE_LABELS[body.milestone]
+        outcome = f"|outcome:{body.outcome_hint}" if body.outcome_hint else ""
+        note = f"milestone:{body.milestone}{outcome} -- Simulated {label} elapsed"
+        mid = engine.emit("status", {"code": "reminder", "note": note})
+        c.execute(
+            """INSERT INTO demo_milestones
+               (thread_id, milestone_key, simulated_elapsed_label, outcome_hint, reminder_message_id)
+               VALUES (%s,%s,%s,%s,%s)""",
+            (body.thread_id, body.milestone, label, body.outcome_hint, mid),
+        )
+        return {
+            **body.model_dump(mode="json"),
+            "simulated_elapsed_label": label,
+            "reminder_message_id": mid,
+            "milestones": milestones(c, body.thread_id),
+        }
+
+
+@app.get("/v1/demo/time-warp/{thread_id}", dependencies=[Depends(demo_only)])
+def get_time_warp(thread_id: UUID, person: ClinicalCaller):
+    with db.connect() as c:
+        views.authorize_read(c, db.thread(c, thread_id), person)
+        return {"thread_id": str(thread_id), "milestones": milestones(c, thread_id)}
+
+
+class NearMiss(BaseModel):
+    thread_id: UUID | None = None
+    kind: Literal["runaway_loop_halted", "human_override", "course_correction"]
+    actor_role: str = Field(min_length=1)
+    summary: str = Field(min_length=1)
+    hops: int = Field(default=0, ge=0, le=2**31 - 1)
+
+
+@app.post("/v1/demo/near-misses", dependencies=[Depends(demo_only), Depends(clinical_caller)])
+def record_near_miss(body: NearMiss):
+    with db.connect() as c:
+        try:
+            return c.execute(
+                """INSERT INTO agent_near_misses (id, thread_id, kind, actor_role, summary, hops)
+                   VALUES (%s,%s,%s,%s,%s,%s) RETURNING *""",
+                (uuid4(), body.thread_id, body.kind, body.actor_role, body.summary, body.hops),
+            ).fetchone()
+        except psycopg.errors.ForeignKeyViolation as exc:
+            raise RelayError(404, "NOT_FOUND", "Unknown thread") from exc
+
+
+@app.get("/v1/demo/near-misses", dependencies=[Depends(demo_only), Depends(clinical_caller)])
+def get_near_misses(thread_id: UUID | None = None):
+    with db.connect() as c:
+        entries = c.execute(
+            """SELECT * FROM agent_near_misses WHERE (%s::uuid IS NULL OR thread_id=%s)
+               ORDER BY created_at DESC, id""",
+            (thread_id, thread_id),
+        ).fetchall()
+        return {
+            "runaway_loops_halted": sum(row["kind"] == "runaway_loop_halted" for row in entries),
+            "human_overrides_logged": sum(row["kind"] == "human_override" for row in entries),
+            "entries": entries,
+        }
 
 
 def test_only():

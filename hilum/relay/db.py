@@ -45,11 +45,17 @@ def set_meta(c, key, value):
     )
 
 
+def ensure_demo_journals(c):
+    migration = Path(__file__).resolve().parents[2] / "deploy/postgres/demo-journals.sql"
+    c.execute(migration.read_text(encoding="utf-8"))
+
+
 def ensure_schema():
     validate("roles", ROLES)
     with connect() as c:
         c.execute("SELECT pg_advisory_xact_lock(8100, 1)")
         c.execute(Path(__file__).with_name("schema.sql").read_text())
+        ensure_demo_journals(c)
         for role in ROLES["roles"]:
             c.execute(
                 """INSERT INTO role_definitions(role, definition_json) VALUES (%s,%s)
