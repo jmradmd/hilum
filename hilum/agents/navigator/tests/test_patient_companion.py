@@ -170,8 +170,9 @@ async def test_companion_replay_and_live_without_keys_safe_fallback(monkeypatch)
         assert res.discloses_result is False
         assert res.circuit_breaker_open is False
         assert companion.is_safe_reply(res.reply)
+        assert res.reply == companion.SAFE_FALLBACKS["prep"]
         words = len(res.reply.split())
-        assert 40 <= words <= 90, f"word count={words}"
+        assert 10 <= words <= 90, f"word count={words}"
 
 
 async def test_patient_gateway_strips_status_note_relay_seq_audit_hash_and_token_key(monkeypatch):

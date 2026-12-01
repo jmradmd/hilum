@@ -1,6 +1,8 @@
 """Human-authorized imaging milestones and care coordination on port 8160."""
 
 import asyncio
+import logging
+import os
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
 from typing import Literal
@@ -19,7 +21,9 @@ from .advocate import SCAN_COMPLETE, analyze
 from .arsenal import FAMILIES, Sandbox, spawn_sandbox
 from .relay import CLINICAL, MODEL_ERRORS, SENDER, TECH, Service, emergency, issuer_key, messages
 
+LOG = logging.getLogger(__name__)
 PREFIX = "/nav/v1/threads/{id}"
+QUEUE_FETCHES = 8
 OPERATORS = {"care_navigator", "technologist"}
 Status = Literal["arrived", "exam_started", "exam_completed", "appointment_booked", "no_show"]
 TRANSITIONS = {
@@ -96,6 +100,32 @@ def queue_item(thread, backlog):
         checklist=checklist,
         may_acknowledge=False,
     )
+
+
+async def queue_backlogs(client, threads):
+    """Read every queue thread at once, at most QUEUE_FETCHES in flight; None marks a thread to leave out."""
+    gate = asyncio.Semaphore(QUEUE_FETCHES)
+
+    async def fetch(thread):
+        async with gate:
+            try:
+                return await messages(client, thread["thread_id"])
+            except httpx.HTTPStatusError as exc:
+                # Membership or the thread itself can change between the listing and this read.
+                if exc.response.status_code not in {403, 404}:
+                    raise
+                LOG.info("Queue thread left out (HTTP %s)", exc.response.status_code)
+                return None
+
+    tasks = [asyncio.create_task(fetch(thread)) for thread in threads]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        # Any other failure fails the whole queue. Stop the remaining reads before the session closes.
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 def create_app(*, service=None, technologist=None, authorizer=None):
@@ -184,6 +214,8 @@ def create_app(*, service=None, technologist=None, authorizer=None):
             contract_version="1.1.0",
             role=SENDER["role"],
             may_acknowledge=False,
+            demo_mode="replay" if any(persona.router.mode == "replay" for persona in personas) else "live",
+            agent_runtime=os.getenv("AGENT_RUNTIME", "").strip().lower() or "native",
             agent_id=SENDER["participant_id"],
             kid=service.gate.kid,
             tech_kid=technologist.gate.kid,
@@ -220,13 +252,15 @@ def create_app(*, service=None, technologist=None, authorizer=None):
         client, person = auth
         items = []
         if client:
-            for thread in (await client.list_threads())["threads"]:
-                if (
-                    person in thread["participants"]
-                    and thread["state"] != "CLOSED"
-                    and any(p["role"] in OPERATORS for p in thread["participants"])
-                ):
-                    items.append(queue_item(thread, await messages(client, thread["thread_id"])))
+            threads = [
+                thread
+                for thread in (await client.list_threads())["threads"]
+                if person in thread["participants"]
+                and thread["state"] != "CLOSED"
+                and any(p["role"] in OPERATORS for p in thread["participants"])
+            ]
+            backlogs = await queue_backlogs(client, threads)
+            items = [queue_item(t, backlog) for t, backlog in zip(threads, backlogs) if backlog is not None]
         for item in service.local.values():
             if person in item["thread"]["participants"]:
                 items.append(queue_item(item["thread"], item["messages"]))
