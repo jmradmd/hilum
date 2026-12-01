@@ -1741,3 +1741,840 @@ p code {
     transition: none;
   }
 }
+
+/* Stage subbar: reading mode, counter, simulated time and scenario controls. */
+.stage-subbar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 5px 16px;
+  background-color: #FFFFFF;
+  border-bottom: 1px solid #E2E8F0;
+  color: #1E3A5F;
+  font-size: 11px;
+  min-width: 0;
+}
+
+.stage-mode,
+.stage-variants {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid #CBD5E1;
+  border-radius: 100px;
+  background-color: #F8FAFC;
+}
+
+.stage-mode-pill,
+.stage-sub-pill,
+.stage-sub-btn,
+.wire-pill {
+  appearance: none;
+  border: 1px solid transparent;
+  background-color: transparent;
+  color: #1E3A5F;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  padding: 2px 9px;
+  border-radius: 100px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.stage-mode-pill.is-active,
+.stage-sub-pill.is-active,
+.wire-pill.is-active {
+  background-color: #0F2942;
+  border-color: #0F2942;
+  color: #FFFFFF;
+}
+
+.stage-sub-btn,
+.wire-pill {
+  border-color: #CBD5E1;
+  background-color: #FFFFFF;
+}
+
+.stage-mode-pill:hover:not(.is-active):not(:disabled),
+.stage-sub-pill:hover:not(.is-active):not(:disabled),
+.stage-sub-btn:hover:not(:disabled),
+.wire-pill:hover:not(.is-active):not(:disabled) {
+  border-color: #1E3A5F;
+}
+
+.stage-mode-pill:disabled,
+.stage-sub-pill:disabled,
+.stage-sub-btn:disabled,
+.wire-pill:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.stage-counter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: 100px;
+  background-color: #EEF2F7;
+  border: 1px solid #CBD5E1;
+  color: #0F2942;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.stage-counter-held {
+  padding: 0 6px;
+  border-radius: 100px;
+  background-color: #FFFFFF;
+  border: 1px solid #94A3B8;
+  color: #1E3A5F;
+  font-weight: 600;
+}
+
+.time-warp {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+}
+
+.time-warp-label {
+  color: #475569;
+  font-weight: 600;
+  margin-right: 2px;
+}
+
+.time-warp-badge {
+  padding: 2px 8px;
+  border-radius: 100px;
+  border: 1px solid #CBD5E1;
+  background-color: #F8FAFC;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.time-warp-badge.is-warped {
+  border-color: #1E3A5F;
+  color: #0F2942;
+  font-weight: 700;
+}
+
+.time-warp-outcomes {
+  display: inline-flex;
+  gap: 3px;
+  margin-left: 4px;
+}
+
+/* AgentWire: the clinical coordination feed. Grid is the drawer's positioning context. */
+.stage-grid {
+  position: relative;
+}
+
+.stage-wire {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background-color: #FFFFFF;
+  border: 1px solid #CBD5E1;
+  border-radius: 14px;
+  color: #0F2942;
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.stage-wire.is-drawer {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 6;
+  width: min(340px, calc(100vw - 32px));
+  box-shadow: 0 16px 36px rgb(15 23 42 / 0.18);
+  transform: translateX(calc(100% + 24px));
+  visibility: hidden;
+  transition: transform 180ms ease, visibility 0s linear 180ms;
+}
+
+.stage-wire.is-drawer.is-open {
+  transform: none;
+  visibility: visible;
+  transition: transform 180ms ease;
+}
+
+.wire-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px 6px 12px;
+  background-color: #F8FAFC;
+  border-bottom: 1px solid #E2E8F0;
+}
+
+.wire-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.wire-title strong {
+  font-size: 12px;
+}
+
+.wire-case {
+  color: #475569;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wire-head-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.wire-head-btn {
+  padding: 2px 8px;
+  border-radius: 100px;
+  border: 1px solid #CBD5E1;
+  background-color: #FFFFFF;
+  color: #1E3A5F;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.wire-head-btn:hover {
+  border-color: #1E3A5F;
+}
+
+.wire-lanes {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid #E2E8F0;
+}
+
+.wire-lanes .wire-pill {
+  font-size: 10.5px;
+  padding: 1px 7px;
+}
+
+.wire-breakthrough {
+  flex: 0 0 auto;
+  margin: 6px 8px 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 2px solid #B91C1C;
+  background-color: #FEF2F2;
+  color: #7F1D1D;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wire-reveal {
+  flex: 0 0 auto;
+  max-height: 60%;
+  overflow-y: auto;
+  margin: 6px 8px 0;
+  padding: 6px;
+  border-radius: 10px;
+  border: 2px solid #1E3A5F;
+  background-color: #F4F6F9;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wire-reveal-line {
+  margin: 0;
+  font-weight: 600;
+  color: #0F2942;
+  line-height: 1.35;
+}
+
+.wire-held,
+.wire-error,
+.wire-note,
+.wire-empty {
+  margin: 6px 8px 0;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.wire-held {
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px dashed #94A3B8;
+  color: #1E3A5F;
+}
+
+.wire-error {
+  color: #B91C1C;
+}
+
+.wire-empty {
+  color: #64748B;
+  list-style: none;
+}
+
+.wire-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: 6px 8px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wire-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-width: 94%;
+  align-self: flex-start;
+}
+
+.wire-msg.is-human {
+  align-self: flex-end;
+}
+
+.wire-msg.is-system {
+  align-self: center;
+  max-width: 100%;
+}
+
+.wire-msg-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: #475569;
+}
+
+.wire-sender {
+  font-weight: 700;
+  color: #1E3A5F;
+}
+
+.wire-to {
+  font-weight: 500;
+  color: #64748B;
+}
+
+.wire-msg time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wire-bubble {
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 12px;
+  background-color: #EEF2F7;
+  border: 1px solid #E2E8F0;
+  line-height: 1.38;
+  overflow-wrap: anywhere;
+}
+
+.wire-msg.side-rad .wire-bubble {
+  background-color: #E8EEF6;
+}
+
+.wire-msg.side-tech .wire-bubble,
+.wire-msg.side-scheduler .wire-bubble {
+  background-color: #F1F5F9;
+}
+
+.wire-msg.is-human .wire-bubble {
+  background-color: #0F2942;
+  border-color: #0F2942;
+  color: #FFFFFF;
+}
+
+.wire-msg.is-system .wire-bubble {
+  background-color: #FFFFFF;
+  border-style: dashed;
+  color: #475569;
+  font-size: 11px;
+}
+
+.wire-bubble.muted,
+.wire-msg.is-human .wire-bubble.muted {
+  background-color: #FFFFFF;
+  border-color: #E2E8F0;
+  color: #64748B;
+}
+
+.wire-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 10px;
+  color: #64748B;
+}
+
+.wire-verified,
+.wire-unverified,
+.wire-engine {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  border-radius: 100px;
+  border: 1px solid #E2E8F0;
+  line-height: 1.6;
+}
+
+.wire-verified {
+  color: #166534;
+  border-color: #BBF7D0;
+  background-color: #F0FDF4;
+}
+
+.wire-unverified {
+  color: #B91C1C;
+  border-color: #FECACA;
+  background-color: #FEF2F2;
+}
+
+.wire-engine {
+  font-variant-numeric: tabular-nums;
+}
+
+.wire-interject {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 4px;
+  padding: 6px 8px;
+  border-top: 1px solid #E2E8F0;
+  background-color: #F8FAFC;
+}
+
+.wire-interject input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid #CBD5E1;
+  background-color: #FFFFFF;
+  color: #0F2942;
+  font-size: 12px;
+}
+
+.wire-interject input:focus-visible {
+  outline: 2px solid #1E3A5F;
+  outline-offset: 0;
+}
+
+.wire-send {
+  padding: 4px 12px;
+  border-radius: 8px;
+  border: 1px solid #0F2942;
+  background-color: #0F2942;
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.wire-send:disabled {
+  opacity: 0.5;
+}
+
+.wire-health {
+  flex: 0 0 auto;
+  border-top: 1px solid #E2E8F0;
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  color: #1E3A5F;
+}
+
+.wire-health summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.wire-health-line,
+.wire-health-sub {
+  margin: 4px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.wire-health-sub {
+  color: #64748B;
+}
+
+.wire-health-list {
+  margin: 4px 0 0;
+  padding-left: 14px;
+  max-height: 96px;
+  overflow-y: auto;
+  color: #475569;
+}
+
+.wire-health-kind {
+  font-weight: 600;
+  color: #1E3A5F;
+}
+
+/* Option cards: one-click choices, shared by AgentWire and the clinician case view. */
+.option-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid #CBD5E1;
+  background-color: #FFFFFF;
+  color: #0F2942;
+  font-size: 12px;
+}
+
+.option-card.is-held {
+  border-style: dashed;
+  background-color: #F8FAFC;
+}
+
+.option-card-head {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.option-card-head strong {
+  font-size: 12.5px;
+}
+
+.option-card-from {
+  font-size: 10.5px;
+  color: #64748B;
+}
+
+.option-card-summary,
+.option-card-answered,
+.option-card-held,
+.callback-summary,
+.policy-preset-note {
+  margin: 0;
+  line-height: 1.38;
+}
+
+.option-card-answered {
+  color: #166534;
+  font-weight: 600;
+}
+
+.option-card-held {
+  color: #475569;
+  font-style: italic;
+}
+
+.option-card-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.option-btn {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid #CBD5E1;
+  background-color: #FFFFFF;
+  color: #0F2942;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.option-btn:hover:not(:disabled) {
+  border-color: #1E3A5F;
+  background-color: #F4F6F9;
+}
+
+.option-btn.is-recommended {
+  border: 2px solid #1E3A5F;
+}
+
+.option-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.option-num {
+  font-weight: 700;
+  color: #1E3A5F;
+}
+
+.option-label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.option-rec {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border-radius: 100px;
+  background-color: #0F2942;
+  color: #FFFFFF;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.option-follow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 11px;
+}
+
+.option-follow.success {
+  color: #166534;
+  font-weight: 600;
+}
+
+.option-sign {
+  padding: 4px 12px;
+  border-radius: 8px;
+  border: 1px solid #0F2942;
+  background-color: #0F2942;
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.option-sign:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.callback-card,
+.scheduler-card dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 8px;
+}
+
+.callback-card,
+.scheduler-card {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background-color: #F4F6F9;
+  border: 1px solid #E2E8F0;
+}
+
+.scheduler-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.callback-card > div,
+.scheduler-card dl > div {
+  display: contents;
+}
+
+.callback-card dt,
+.scheduler-card dt {
+  color: #475569;
+  font-weight: 600;
+}
+
+.callback-card dd,
+.scheduler-card dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.callback-summary {
+  color: #1E3A5F;
+}
+
+.fov-roadmap p {
+  margin: 2px 0 0;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.policy-preset {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid #E2E8F0;
+}
+
+.policy-preset-label {
+  font-weight: 600;
+  color: #1E3A5F;
+}
+
+.policy-preset-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.policy-preset-note {
+  color: #475569;
+  font-size: 11px;
+}
+
+.fov-roadmap {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px dashed #94A3B8;
+  background-color: #FFFFFF;
+  color: #1E3A5F;
+  font-size: 11px;
+  line-height: 1.38;
+}
+
+/* Inert patient pane: the portal stays idle until a person approves outreach or disclosure. */
+.stage-patient-idle {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: #F8F9FA;
+}
+
+.stage-patient-idle-head {
+  height: 52px;
+  flex: 0 0 52px;
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  background-color: #1B4D5C;
+  color: #FFFFFF;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.stage-patient-idle-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 16px;
+  padding: 20px 16px;
+  border-radius: 14px;
+  border: 1px solid #E2E8F0;
+  background-color: #FFFFFF;
+  color: #1B4D5C;
+  text-align: center;
+}
+
+.stage-patient-idle-body p {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.stage-patient-idle-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background-color: #94A3B8;
+}
+
+/* Floating feed pill for drawer mode, parked above the pane dock. */
+.stage-wire-pill {
+  position: fixed;
+  right: 16px;
+  bottom: 48px;
+  z-index: 7;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 100px;
+  border: 1px solid #0F2942;
+  background-color: #FFFFFF;
+  color: #0F2942;
+  font-size: 11.5px;
+  font-weight: 600;
+  box-shadow: 0 8px 20px rgb(15 23 42 / 0.16);
+}
+
+.stage-wire-pill.has-unread {
+  background-color: #0F2942;
+  color: #FFFFFF;
+}
+
+.stage-wire-pill-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: #94A3B8;
+}
+
+.stage-wire-pill.has-unread .stage-wire-pill-dot {
+  background-color: #FFFFFF;
+}
+
+/* 660px PACS guard: at 1600px, 1600 - 16 padding - 24 gaps - 296 feed - 500 phones = 764px for PACS. */
+@media (min-width: 1520px) {
+  .stage-grid.wire-inline {
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .stage-grid.wire-inline.layout-full .stage-phone-col,
+  .stage-grid.wire-inline.layout-pacs-one .stage-phone-col {
+    flex: 0 0 250px;
+    width: 250px;
+  }
+
+  .stage-wire.is-inline {
+    flex: 0 0 clamp(276px, 18.5vw, 312px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage-wire.is-drawer,
+  .stage-wire.is-drawer.is-open {
+    transition: none;
+  }
+}
+
+/* Clinician case view: mirrored one-click choices and single-order preparation. */
+.option-mirror {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prepare-only {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}

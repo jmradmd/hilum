@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
-import { registerHooks } from "node:module";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { test } from "node:test";
 import QRCode from "qrcode";
-import ts from "typescript";
 import golden from "../../../hilum/protocol/v1/test-vectors.json" with { type: "json" };
+import { registerAppHooks } from "./app-hooks.mjs";
 import {
   canonicalizeJcs,
   computeSubjectHash,
@@ -13,49 +12,7 @@ import {
 
 const { vectors } = golden;
 
-globalThis.window = {
-  __OPENPACS_CLINICIAN_CONFIG__: {
-    APP_PROFILE: "demo",
-    DEMO_MODE: "live",
-    PUBLIC_PATIENT_BASE_URL: "http://127.0.0.1:3200",
-  },
-  location: new URL("http://127.0.0.1:3100/"),
-};
-
-// Resolve the app's bundler-style imports and compile syntax Node cannot strip.
-const src = new URL("../src/", import.meta.url).href;
-const shared = new URL("../../shared/", import.meta.url).href;
-const hooks = registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const parent = context.parentURL;
-    if (parent?.startsWith(src) || parent?.startsWith(shared)) {
-      if (parent.startsWith(shared) && (specifier === "react" || specifier === "react/jsx-runtime")) {
-        return nextResolve(specifier, { ...context, parentURL: import.meta.url });
-      }
-      if (specifier.startsWith(".")) {
-        for (const suffix of [".ts", ".tsx", "/index.ts"]) {
-          const candidate = new URL(specifier + suffix, parent);
-          if (existsSync(candidate)) return nextResolve(candidate.href, context);
-        }
-      }
-    }
-    return nextResolve(specifier, context);
-  },
-  load(url, context, nextLoad) {
-    if (url === src + "api.ts" || url === shared + "badges.tsx") {
-      const { outputText } = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
-        compilerOptions: {
-          target: ts.ScriptTarget.ES2022,
-          module: ts.ModuleKind.ESNext,
-          jsx: ts.JsxEmit.ReactJSX,
-        },
-      });
-      return { format: "module", source: outputText, shortCircuit: true };
-    }
-    return nextLoad(url, context);
-  },
-});
-
+const hooks = registerAppHooks();
 const { canReceive, config, personas, RequestFailure } = await import("../src/api.ts");
 const { eligibleDraft, instructionSubject, sendInstruction, signOrder } = await import(
   "../src/approvals.ts"
@@ -92,6 +49,28 @@ test("a valid detached signature fails after a nested payload edit", async () =>
   assert.notEqual(tampered.body.category, signed_envelope.body.category);
   assert.equal(await verifyDetachedEd25519Jws(signed_envelope, public_jwk), true);
   assert.equal(await verifyDetachedEd25519Jws(tampered, public_jwk), false);
+});
+
+test("a fresh Ed25519 detached JWS binds the full envelope to its signing key", async () => {
+  const { unsigned_envelope, canonical_jcs_utf8 } = vectors[0];
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const kid = "synthetic-finding-key";
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid };
+  const header = Buffer.from(JSON.stringify({ alg: "EdDSA", kid })).toString("base64url");
+  const payload = Buffer.from(canonical_jcs_utf8).toString("base64url");
+  const signature = sign(null, Buffer.from(`${header}.${payload}`), privateKey).toString("base64url");
+  const envelope = {
+    ...unsigned_envelope,
+    signature: { alg: "EdDSA", kid, jws: `${header}..${signature}` },
+  };
+  assert.equal(await verifyDetachedEd25519Jws(envelope, jwk), true);
+  for (const edit of [{ sequence: envelope.sequence + 1 }, { body: { ...envelope.body, summary: "Changed" } }]) {
+    assert.equal(await verifyDetachedEd25519Jws({ ...envelope, ...edit }, jwk), false);
+  }
+  const otherKey = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" });
+  assert.equal(await verifyDetachedEd25519Jws(envelope, { ...otherKey, kid }), false);
+  const attached = { ...envelope.signature, jws: `${header}.${payload}.${signature}` };
+  assert.equal(await verifyDetachedEd25519Jws({ ...envelope, signature: attached }, jwk), false);
 });
 
 test("accountable receipt requires an authorized named MD, DO, PA or NP", () => {

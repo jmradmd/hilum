@@ -283,7 +283,17 @@ export interface Message extends SignedEnvelopeLike {
     escalation_level?: number;
     slots?: Record<string, string>;
     rendered_text?: string;
+    text?: string;
+    note?: string;
+    proposal_type?: string;
+    context_items?: ContextItem[];
   };
+  visibility?: { scope?: string };
+}
+export interface ContextItem {
+  label?: string;
+  text?: string;
+  fhir_refs?: string[];
 }
 export interface Readback {
   source?: string;
@@ -409,6 +419,8 @@ export function createHero(token: string, clinician: Persona) {
     { participant_id: "demo-patient", role: "patient", actor_type: "human" },
     { participant_id: "radiologist-agent", role: "radiologist", actor_type: "agent" },
     { participant_id: "provider-agent", role: "ordering_provider", actor_type: "agent" },
+    { participant_id: "technologist-agent", role: "technologist", actor_type: "agent" },
+    { participant_id: "navigator-agent", role: "care_navigator", actor_type: "agent" },
   ];
   return api<Thread>("/v1/threads", token, {
     thread_id,
