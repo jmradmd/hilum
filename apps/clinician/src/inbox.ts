@@ -1,0 +1,93 @@
+import {
+  ageSexOf, api, clockUtc, createHero, displayPatientName,
+  humanize, isOpenThread, list, part, type ChartPatient, type Persona, type Thread,
+} from "./api";
+import {
+  STAGE_CASES, createStageThread, devLogin, postStageFinding, RADIOLOGIST, type StageCaseSpec,
+} from "./cases";
+import { readable } from "./evidence";
+
+function matches(spec: StageCaseSpec, thread: Thread) {
+  return spec.accession === thread.accession && spec.patientRef === thread.patient_ref &&
+    spec.scenarioId === thread.scenario_id;
+}
+
+function session(spec?: StageCaseSpec, thread?: Thread, patient?: ChartPatient) {
+  const category = thread?.open_gates?.some(g => g.category === 1 || g.gate_type === "safety_net_ack")
+    ? 1 : thread?.category ?? spec!.category;
+  const closed = thread && !isOpenThread(thread);
+  const status = closed ? humanize(thread.state, true)
+    : category === 1 ? "Urgent"
+    : thread?.open_gates?.length ? "1 click needed"
+    : thread?.state === "CREATED" || (!thread && spec?.id === "d") ? "Draft"
+    : spec?.id === "c" && (!thread || ["DELIVERED", "OPENED", "ESCALATED"].includes(thread.state)) ? "1 click needed"
+    : "Active";
+  const chart = { ...spec?.patient, ...patient };
+  const updated = thread?.updated_at ?? spec?.started;
+  return {
+    key: spec?.id ?? thread!.thread_id,
+    name: displayPatientName(chart, thread?.patient_ref ?? spec?.patientRef),
+    ageSex: ageSexOf(chart), chart, spec, thread, category, status,
+    rank: status === "Urgent" ? 0 : status === "1 click needed" ? 1 : status === "Active" ? 2 : 3,
+    updated: Date.parse(updated ?? "") || 0,
+    time: clockUtc(updated),
+    study: spec?.study ?? readable(thread!.accession),
+    summary: spec?.summary,
+  };
+}
+export type ClinicalSession = ReturnType<typeof session>;
+
+export function indexSessions(threads: Thread[], patients?: Map<string, ChartPatient>) {
+  const episodes = threads.map(thread => session(
+    STAGE_CASES.find(spec => matches(spec, thread)), thread, patients?.get(thread.thread_id),
+  )).sort((a, b) =>
+    Number(isOpenThread(b.thread!)) - Number(isOpenThread(a.thread!)) ||
+    a.rank - b.rank || b.updated - a.updated,
+  );
+  // Keep the most urgent open episode in the index; keep every other episode in history.
+  const leads = new Map<string, ClinicalSession>();
+  const earlier: ClinicalSession[] = [];
+  for (const row of episodes) {
+    const thread = row.thread!;
+    const key = row.spec?.id ?? JSON.stringify([thread.accession, thread.patient_ref, thread.scenario_id]);
+    if (leads.has(key)) earlier.push({ ...row, key: thread.thread_id });
+    else leads.set(key, row);
+  }
+  for (const spec of STAGE_CASES) {
+    if (!leads.has(spec.id)) leads.set(spec.id, session(spec));
+  }
+  const sessions = [...leads.values()].sort((a, b) => a.rank - b.rank || b.updated - a.updated);
+  return { sessions, earlier: earlier.sort((a, b) => b.updated - a.updated) };
+}
+
+// Recheck on click since another surface may have opened the chart since the last poll.
+// Retain an unfinished creation so retrying the finding uses its original idempotency key.
+export function caseResolver(token: string, persona: Persona, refresh: () => void) {
+  const pending = new Map<string, Promise<Thread>>();
+  const unfinished = new Map<string, Thread>();
+  async function resolve(spec: StageCaseSpec) {
+    let thread = unfinished.get(spec.id);
+    if (!thread) {
+      const rows = list<Thread>(await api("/v1/threads?accession=" + part(spec.accession), token), "threads");
+      const existing = indexSessions(rows).sessions.find(row => row.key === spec.id)?.thread;
+      if (existing) return existing;
+    }
+    const radAuth = await devLogin(RADIOLOGIST);
+    if (!thread) {
+      thread = spec.id === "a" ? await createHero(token, persona) : await createStageThread(radAuth, spec);
+      unfinished.set(spec.id, thread);
+    }
+    await postStageFinding(radAuth, thread.thread_id, spec);
+    unfinished.delete(spec.id);
+    return thread;
+  }
+  return (row: ClinicalSession): Promise<Thread> => {
+    const inFlight = pending.get(row.key);
+    if (inFlight) return inFlight;
+    if (row.thread && !unfinished.has(row.key)) return Promise.resolve(row.thread);
+    const task = resolve(row.spec!).then(thread => { refresh(); return thread; })
+      .finally(() => pending.delete(row.key));
+    pending.set(row.key, task);
+    return task;
+  };
+}

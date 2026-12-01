@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement } from "react";
 import { flushSync } from "react-dom";
-import { createRoot } from "react-dom/client";
+import { mount, flush } from "./dom.mjs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Simulate } from "react-dom/test-utils";
 import { registerAppHooks } from "./app-hooks.mjs";
@@ -169,108 +169,6 @@ test("Cat 1 findings and safety nets alert immediately without releasing unrelat
   assert.match(criticalThread, /Confirm scanner/);
   assert.doesNotMatch(criticalThread, /choices? held|between-studies-reveal/);
 });
-
-// Minimal synthetic DOM host so React hooks, effects, clicks and form submits run in-process.
-class DomElement extends EventTarget {
-  nodeType = 1;
-  children = [];
-  attributes = new Map();
-  textContent = "";
-  style = {};
-  value = "";
-  disabled = false;
-  scrollHeight = 0;
-  scrollTop = 0;
-
-  constructor(doc, tag) {
-    super();
-    this.ownerDocument = doc;
-    this.nodeName = this.tagName = tag.toUpperCase();
-  }
-  get text() {
-    if (this.children.length === 0) return this.textContent;
-    return this.children.map((c) => (c.nodeType === 3 ? c.nodeValue : c.text)).join("");
-  }
-  appendChild(child) {
-    this.insertBefore(child, null);
-  }
-  insertBefore(child, sibling) {
-    child.parentNode?.removeChild(child);
-    const idx = sibling === null ? this.children.length : this.children.indexOf(sibling);
-    assert.notEqual(idx, -1);
-    this.children.splice(idx, 0, child);
-    child.parentNode = this;
-  }
-  removeChild(child) {
-    const idx = this.children.indexOf(child);
-    assert.notEqual(idx, -1);
-    this.children.splice(idx, 1);
-    child.parentNode = null;
-  }
-  setAttribute(name, value) {
-    this.attributes.set(name, String(value));
-    if (name === "disabled") this.disabled = true;
-    if (name === "value") this.value = String(value);
-  }
-  removeAttribute(name) {
-    this.attributes.delete(name);
-    if (name === "disabled") this.disabled = false;
-  }
-  getAttribute(name) {
-    return this.attributes.get(name) ?? null;
-  }
-  hasAttribute(name) {
-    return this.attributes.has(name);
-  }
-  *descendants() {
-    for (const child of this.children) {
-      if (child instanceof DomElement) {
-        yield child;
-        yield* child.descendants();
-      }
-    }
-  }
-}
-
-function mount(element) {
-  const prevDoc = globalThis.document;
-  const prevHtmlEl = globalThis.HTMLElement;
-  const prevIframe = window.HTMLIFrameElement;
-  window.HTMLIFrameElement = class {};
-  globalThis.HTMLElement = DomElement;
-  const doc = new EventTarget();
-  doc.activeElement = null;
-  doc.createElement = (tag) => new DomElement(doc, tag);
-  doc.createElementNS = (_ns, tag) => new DomElement(doc, tag);
-  doc.createTextNode = (nodeValue) => ({ nodeType: 3, nodeValue, parentNode: null });
-  globalThis.document = doc;
-  const container = doc.createElement("div");
-  const root = createRoot(container);
-  const render = (next) => flushSync(() => root.render(next));
-  render(element);
-  return {
-    container,
-    render,
-    all: (pred) => [...container.descendants()].filter(pred),
-    find: (pred) => [...container.descendants()].find(pred),
-    byTestId: (id) => [...container.descendants()].find((n) => n.getAttribute("data-testid") === id),
-    button: (label) => {
-      const node =
-        [...container.descendants()].find((n) => n.tagName === "BUTTON" && n.text.trim() === label) ??
-        [...container.descendants()].find((n) => n.tagName === "BUTTON" && n.text.includes(label));
-      assert.ok(node, "Expected button: " + label);
-      return node;
-    },
-    unmount() {
-      flushSync(() => root.unmount());
-      globalThis.document = prevDoc;
-      globalThis.HTMLElement = prevHtmlEl;
-      window.HTMLIFrameElement = prevIframe;
-    },
-  };
-}
-
-const flush = () => new Promise((r) => setTimeout(r, 15));
 
 test("wire engineOf and engineLabel enforce positive model families, omit 0ms, and surface replay", () => {
   const agentMsg = { type: "proposal", sender: sender("radiologist", "agent"), body: {} };
@@ -776,6 +674,22 @@ test("StageView preserves Reading Study across case switch (F13), disables Patie
     assert.ok(viewerIframe);
     assert.ok(viewerIframe.getAttribute("src").startsWith("http://127.0.0.1:3000/openpacs?"));
     assert.ok(!viewerIframe.getAttribute("src").includes("evil.example"));
+
+    const bar = mounted.byTestId("stage-bar");
+    const demo = mounted.byTestId("stage-demo-popover");
+    const toggle = mounted.byTestId("stage-demo-popover-btn");
+    assert.ok([...bar.descendants()].includes(toggle));
+    assert.equal(mounted.byTestId("stage-subbar"), undefined);
+    assert.ok(demo.hasAttribute("hidden"));
+    assert.ok([...demo.descendants()].includes(mounted.byTestId("time-warp-bar")));
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    flushSync(() => Simulate.click(toggle));
+    assert.equal(demo.hasAttribute("hidden"), false);
+    flushSync(() => Simulate.click(mounted.button("+1 case")));
+    assert.equal(mounted.byTestId("stage-counter").getAttribute("data-cases-read"), "1");
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    flushSync(() => document.dispatchEvent(new Event("pointerdown")));
+    assert.ok(demo.hasAttribute("hidden"));
 
     // Case A starts in Reading Study and has an enabled <a> Patient link
     assert.equal(mounted.button("Reading Study").getAttribute("aria-pressed"), "true");

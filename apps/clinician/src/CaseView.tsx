@@ -17,6 +17,7 @@ import {
   heroPatient,
   humanize,
   isHero,
+  isOpenThread,
   keys,
   messages,
   mrnOf,
@@ -139,12 +140,12 @@ type Props = {
   persona: Persona;
   offline: boolean;
   onProvenance: (model?: string, fallback?: boolean) => void;
-  standalone: boolean;
   links: Map<string, Promise<string>>;
   // Inbox patient row, so the header shows demographics before the chart context resolves.
   initialPatient?: ChartPatient;
+  focusRequest?: number;
 };
-export function CaseView({ id, token, persona, offline, onProvenance, standalone, links, initialPatient }: Props) {
+export function CaseView({ id, token, persona, offline, onProvenance, links, initialPatient, focusRequest = 0 }: Props) {
   const load = useCallback(
     async (signal: AbortSignal) => {
       const [thread, events] = await Promise.all([
@@ -195,6 +196,9 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
     lastChartKey.current = chartKey;
   }, [chartKey, chart.refresh]);
   const [tab, setTab] = useState<CaseTab>("alert");
+  useEffect(() => {
+    if (focusRequest) setTab("assistant");
+  }, [focusRequest]);
   const [drawer, setDrawer] = useState<{ ref: string; detail?: string }>();
   const [processing, setProcessing] = useState(""),
     [error, setError] = useState("");
@@ -395,12 +399,6 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
   const link = (context || chart.error) && (
     <PatientLink thread={thread} token={token} context={context} allowed={allowed} links={links} />
   );
-  if (!active && !standalone)
-    return (
-      <section className="empty panel">
-        <p>{feed.error || "Waiting on radiology. Nothing for you to do yet."}</p>
-      </section>
-    );
   // The hero chart is known locally, so its header never waits on the chart request.
   const chartPatient = context?.patient ?? initialPatient ?? (hero ? heroPatient : undefined);
   const name = displayPatientName(chartPatient, thread.patient_ref);
@@ -446,6 +444,18 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
     hidden: tab !== key,
     className: "case-panel",
   });
+  const questions = (
+    <Questions
+      id={id}
+      token={token}
+      focusRequest={focusRequest}
+      accession={thread.accession}
+      context={context}
+      offline={offline || context?.llm_chaos_offline === true}
+      onProvenance={onProvenance}
+      open={(ref, detail) => setDrawer({ ref, detail })}
+    />
+  );
   return (
     <div className="case" data-confirmed={confirmed ? "true" : "false"}>
       {feed.error && (
@@ -485,7 +495,8 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
           </details>
         )}
       </header>
-      {!active && <p className="muted">Waiting on radiology. Nothing for you to do yet.</p>}
+      {!active && <p className="muted">{isOpenThread(thread) ? "Clinical summary syncing…" : "Clinical summary ready for review."}</p>}
+      {!active && focusRequest > 0 && questions}
       {active && (
         <>
           <div className="segmented-tabs" role="tablist" aria-label="View sections">
@@ -576,19 +587,9 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
               {!needsAck && !ackId && <p className="muted">No receipt required.</p>}
             </section>
           </div>
-          {tab !== "action" && (
-            <Questions
-              id={id}
-              token={token}
-              accession={thread.accession}
-              context={context}
-              offline={offline || context?.llm_chaos_offline === true}
-              onProvenance={onProvenance}
-              open={(ref, detail) => setDrawer({ ref, detail })}
-            />
-          )}
+          {tab !== "action" && questions}
           <div {...panel("assistant")}>
-            {traceButton}
+            {tab === "assistant" && traceButton}
           </div>
           <div {...panel("action")}>
             {hasOrders && !ackReady && (
@@ -750,7 +751,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
             ) : (
               <p className="muted">No pending orders or patient instructions for this case.</p>
             )}
-            {traceButton}
+            {tab === "action" && traceButton}
           </div>
         </>
       )}
