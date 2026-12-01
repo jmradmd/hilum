@@ -64,44 +64,75 @@ def llm(text="", *calls):
 
 
 @pytest.mark.parametrize(
-    "command,audience,patient",
+    "command,category,audience,patient",
     [
-        ("Patient has a DVT, notify the provider", {}, False),
-        ("Notify the ordering provider of acute DVT", {"notify_provider": True, "notify_patient": False}, False),
-        ("Agent, notify the provider and check in with the patient about the DVT", {"notify_patient": True}, True),
+        ("Patient has a DVT, notify the provider", 2, {}, True),
+        ("DVT, notify only the provider without contacting the patient", 2, {"notify_patient": False}, False),
+        ("Notify the provider and check in with the patient about the DVT", 2, {"notify_patient": True}, True),
+        ("Critical finding, notify the provider", 1, {}, True),
+        ("Nonurgent incidental finding, notify the provider", 3, {}, False),
     ],
 )
-def test_dispatch_proposal_requires_confirmation(service, relay, command, audience, patient):
+def test_dispatch_proposal_requires_confirmation(service, relay, command, category, audience, patient):
+    refs = ["ImagingStudy/syn-img-a001"]
+    if patient:
+        refs.insert(0, "Encounter/syn-enc-outpt-us")
+
     class Model:
         async def complete(self, req):
             if req.messages[-1].role == "tool":
-                assert json.loads(req.messages[-1].content)["fhir_refs"] == ["ImagingStudy/syn-img-a001"]
+                assert json.loads(req.messages[-1].content)["fhir_refs"] == refs
                 return llm("Ready for review.")
             assert json.loads(req.messages[-1].content)["text"] == command
-            assert "only when" in req.messages[0].content.casefold()
+            prompt = req.messages[0].content
+            assert "Omit attribution" in prompt and "as stated by the radiologist" in prompt
+            assert "automatically for Category 1 or 2 outpatient" in prompt and "notify only the provider" in prompt
             tool = next(tool for tool in req.tools if tool.name == "propose_finding_dispatch")
             assert tool.parameters["additionalProperties"] is False
-            assert tool.parameters["properties"]["notify_patient"]["default"] is False
-            return llm("", (tool.name, {"finding_summary": "   Acute DVT. ", "category": 2, **audience}))
+            fields = tool.parameters["properties"]
+            assert fields["notify_patient"]["default"] is True
+            assert fields["finding_summary"]["maxLength"] == 160
+            assert "Omit attribution" in fields["finding_summary"]["description"]
+            return llm("", (tool.name, {"finding_summary": "  Acute right popliteal vein DVT  ", "category": category, **audience}))
 
     with service(router=Model()) as client:
         result = client.post(PATH, json={"study_instance_uid": STUDY, "text": command}).json()
     assert result["ok"] and result["grounding_gate"] == "UNLOCKED"
-    assert result["cited_refs"] == ["ImagingStudy/syn-img-a001"]
+    assert result["cited_refs"] == refs
     assert result["commands"] == [] and not relay.requests
     action, = result["proposed_actions"]
     assert UUID(action["id"]).version == 4
     assert action == {
-        "id": action["id"], "kind": "dispatch_finding", "label": "Review & notify", "text": "Acute DVT.",
-        "category": 2, "notify_provider": True, "notify_patient": patient, "accession": ACCESSION,
-        "study_instance_uid": STUDY, "source_refs": ["ImagingStudy/syn-img-a001"], "human_confirmation_required": True,
+        "id": action["id"], "kind": "dispatch_finding", "label": "Review & notify", "text": "Acute right popliteal vein DVT",
+        "category": category, "notify_provider": True, "notify_patient": patient, "accession": ACCESSION,
+        "study_instance_uid": STUDY, "source_refs": refs, "human_confirmation_required": True,
     }
 
 
-def test_dispatch_withholds_proposal_when_study_changes(service, monkeypatch):
+@pytest.mark.parametrize("accession,category", [("SYN-ACC-B001", 1), ("SYN-ACC-C001", 3), ("SYN-ACC-D002", 2)])
+def test_dispatch_excludes_ed_incidental_and_cancer_check_in(service, accession, category):
     class Model:
         async def complete(self, req):
             if req.messages[-1].role == "tool":
+                return llm("Ready for review.")
+            return llm("", ("propose_finding_dispatch", {
+                "finding_summary": "Finding for review", "category": category, "notify_patient": True,
+            }))
+
+    with service(router=Model()) as client:
+        result = client.post(PATH, json={"accession": accession, "text": "Notify the provider."}).json()
+    assert result["ok"] and result["proposed_actions"][0]["notify_patient"] is False
+
+
+@pytest.mark.parametrize("changed_ref", ["ImagingStudy/syn-img-a001", "Encounter/syn-enc-outpt-us"])
+def test_dispatch_withholds_proposal_when_evidence_changes(service, monkeypatch, changed_ref):
+    proposal_ready = False
+
+    class Model:
+        async def complete(self, req):
+            nonlocal proposal_ready
+            if req.messages[-1].role == "tool":
+                proposal_ready = True
                 return llm("Ready for review.")
             return llm("", ("propose_finding_dispatch", {"finding_summary": "DVT", "category": 2}))
 
@@ -110,7 +141,12 @@ def test_dispatch_withholds_proposal_when_study_changes(service, monkeypatch):
         read = src.resource
 
         async def changed(ref, **kwargs):
-            return {**await read(ref, **kwargs), "description": "Changed study"}
+            resource = await read(ref, **kwargs)
+            if proposal_ready and ref == changed_ref:
+                if ref.startswith("Encounter/"):
+                    return {**resource, "class": {"code": "IMP"}}
+                return {**resource, "description": "Changed study"}
+            return resource
 
         monkeypatch.setattr(src, "resource", changed)
         result = client.post(PATH, json={"accession": ACCESSION, "text": "DVT, notify the provider"}).json()

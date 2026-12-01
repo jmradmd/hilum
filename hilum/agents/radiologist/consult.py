@@ -130,9 +130,12 @@ def route(msg, finding, thread, rows, sender, variant):
         ):
             return Task(
                 "acute_location",
-                "Prepare location-specific options from the signed answer and chart. "
-                "If still supervised in ED CT Bay 2, offer to hold there and page the covering ED MD. "
-                "If departed, offer outpatient contact and an approved symptom check-in.",
+                "Use the signed technologist answer and the study encounter's class, status and disposition. "
+                "Only if the answer confirms the patient is still in imaging and the observations in "
+                "active_location_refs document an ED or inpatient imaging location, offer to hold there "
+                "and page the covering clinician. Cite the location observations. For an outpatient, "
+                "finished visit or departed patient, offer urgent ordering-clinician contact and an "
+                "approved symptom check-in only. If the location is unclear, seek clinician confirmation.",
                 options=True,
             )
         human_rad = actor["actor_type"] == "human" and actor["role"] == "radiologist"
@@ -346,20 +349,23 @@ async def compose(
     records = await src.verified_chart(study, variant)
     records[patient] = await src.resource(patient, strict=True)
     refs = {ref_of(study), patient}
+    locations = set()
     if task.kind == "acute_location":
         encounter = study["encounter"]["reference"]
         refs.update([encounter, *citation_lists(msg["body"])["fhir_refs"]])
-        if records[encounter]["status"] == "in-progress":
-            locations = [
+        visit = records[encounter]
+        acute_setting = visit.get("class", {}).get("code") in {"EMER", "IMP", "ACUTE", "NONAC"}
+        if visit["status"] == "in-progress" and acute_setting:
+            locations = {
                 ref
                 for ref, r in records.items()
                 if r["resourceType"] == "Observation"
                 and r.get("encounter", {}).get("reference") == encounter
+                and r.get("status") in {"final", "amended", "corrected"}
                 and "location" in r.get("code", {}).get("text", "").lower()
-                and r.get("valueString")
-            ]
-            if not locations:
-                raise ValueError("No current imaging location evidence")
+                and isinstance(r.get("valueString"), str)
+                and r["valueString"].strip()
+            }
             refs.update(locations)
         if not refs <= records.keys():
             raise ValueError("Location answer outside patient's chart")
@@ -385,6 +391,11 @@ async def compose(
         "generate_options": task.options,
         "scenario_variant": variant,
     }
+    if task.kind == "acute_location":
+        data.update(study_encounter=encounter, active_location_refs=sorted(locations))
+        data["records"][encounter].update(
+            {k: visit[k] for k in ("class", "hospitalization") if k in visit}
+        )
     if guide:
         data.update(guideline=guide, primary_keys=protocol_primary_keys(msg["body"], finding))
     if task.kind == "custom_protocol":
@@ -418,6 +429,8 @@ async def compose(
             if task.kind == "cancer_3b_callback"
             else ""
         )
+        if task.kind == "acute_location":
+            line_hint = " Omit any imaging location claim unsupported by the signed answer and cited active_location_refs."
         repair = await router.complete(
             LLMRequest(
                 [
@@ -439,6 +452,16 @@ async def compose(
         if repair.tool_calls or not (repair.text or "").strip():
             raise ValueError("Incomplete clinical card summary")
         reply = parse_composition(repair.text, task.kind)
+    if task.kind == "acute_location":
+        wording = "\n".join([reply.text, *(sanitize_agent_prose(o) for o in reply.options)])
+        claim = r"\b(?:bay\s*\d*|ed\s+ct|ct\s+bay|hold(?:ing)?\s+(?:in|there|at)|in\s+(?:the\s+)?scanner)\b"
+        if re.search(claim, wording, re.I):
+            if not locations or not locations.issubset(reply.cited_refs):
+                raise ValueError("Ungrounded imaging bay claim")
+            numbered_bays = r"\bbay\s*(\d+)\b"
+            documented = "\n".join(records[ref]["valueString"] for ref in locations)
+            if set(re.findall(numbered_bays, wording, re.I)) - set(re.findall(numbered_bays, documented, re.I)):
+                raise ValueError("Ungrounded imaging bay claim")
     refs.update(reply.cited_refs)
     if not refs <= records.keys():
         raise ValueError("Unverified consultation evidence")

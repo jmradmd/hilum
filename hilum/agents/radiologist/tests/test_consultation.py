@@ -1,4 +1,5 @@
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -158,12 +159,59 @@ async def test_proactive_location_then_signed_tech_answer_and_10m(world, relay, 
         assert response["body"]["context_items"][0]["label"] == "to:radiologist"
         card = response["body"]["details"]
         assert card["prompt_kind"] == "acute_location" and ("Bay 2" in card["option_a"]) == (case == "B001")
+        prompt = world.router.prompts[-1]
+        encounter = prompt["records"][prompt["study_encounter"]]
+        if case == "B001":
+            location = "Observation/syn-obs-b-patient-location"
+            assert prompt["active_location_refs"] == [location]
+            assert location in {ref for item in response["body"]["context_items"] for ref in item["fhir_refs"]}
+            assert response in relay.messages
+        else:
+            assert prompt["active_location_refs"] == []
+            assert encounter["class"]["code"] == "AMB"
+            assert encounter["hospitalization"]["dischargeDisposition"]["text"] == "Home"
         reminder = await world.handle(state, world.reminder("+10m"))
         details = reminder["body"]["details"]
         assert details["prompt_kind"] == "acute_10m" and details["option_a"] == "Wait 5 more minutes"
         assert details["option_b"] == "Escalate to covering provider"
         assert ("patient or proxy" in details["option_c"]) == (case == "A001")
         assert len(world.router.prompts) == 3
+        if case == "A001":
+            prompts = json.dumps(world.router.prompts).casefold()
+            assert "bay 2" not in prompts and "ed ct" not in prompts
+
+
+@pytest.mark.parametrize(
+    "case,claim,field,cite_location",
+    [
+        ("A001", "Hold in ED CT Bay 2", "options", False),
+        ("A001", "Still in the scanner.", "text", True),
+        ("B001", "Hold there until reviewed.", "options", False),
+        ("B001", "Patient is in Bay 2.", "text", False),
+        ("B001", "Hold in Bay 9.", "options", True),
+    ],
+)
+async def test_unsupported_location_claim_never_reaches_signing(world, relay, monkeypatch, case, claim, field, cite_location):
+    with world.start(case) as client:
+        state = client.app.state
+        question = await world.handle(state, world.finding)
+        tech = world.post(TECH, "answer", {
+            "text": "The visit has finished." if case == "A001" else "Still in imaging.",
+        }, question)
+        refs = [f"ImagingStudy/syn-img-{case.lower()}"]
+        if cite_location:
+            refs.append("Observation/syn-obs-b-patient-location")
+        reply = {"text": "Review location.", "options": ["Call clinician", "Review visit"], "cited_refs": refs}
+        reply[field] = claim if field == "text" else [reply["options"][0], claim]
+        model = AsyncMock(return_value=LLMResponse(json.dumps(reply), [], "openai", "gpt-6.2-sol", 20, {}))
+        monkeypatch.setattr(world.router, "complete", model)
+        sign = AsyncMock(wraps=state.turns.sign)
+        monkeypatch.setattr(state.turns, "sign", sign)
+        before = list(relay.messages)
+        assert await world.handle(state, tech) is None
+        model.assert_awaited_once()
+        sign.assert_not_awaited()
+        assert relay.messages == before
 
 
 @pytest.mark.parametrize(
