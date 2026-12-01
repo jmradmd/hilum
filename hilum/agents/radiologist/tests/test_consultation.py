@@ -49,6 +49,18 @@ class Model:
             out["primary_order_key"] = (
                 "pancreatic_cyst_mrcp_6m" if "cyst" in str(data["trigger"]) else "adrenal_mri_chemical_shift"
             )
+        if kind == "custom_protocol":
+            assert data["patient_first_name"] == "Corinne"
+            catalog = data["protocol_catalog"]
+            assert catalog["adrenal_ct_washout"]["interval"] == "P6M"
+            assert "without and with IV contrast" in catalog["adrenal_ct_washout"]["display"]
+            if data["custom_request"] == "CT washout at six months":
+                out["primary_order_key"] = "adrenal_ct_washout"
+            elif data["custom_request"] == "Whole body PET tomorrow":
+                out["primary_order_key"] = None
+                text = "Which adrenal follow-up protocol would you prefer?"
+            else:
+                pytest.fail("Unexpected custom protocol request")
         if kind == "cancer_3b_callback":
             text = "The referrer requested a callback.\nReview the current report together before release."
         return LLMResponse(
@@ -126,6 +138,7 @@ async def test_proactive_location_then_signed_tech_answer_and_10m(world, relay, 
         state = client.app.state
         # Role event and explicit stage activation share the same signed trigger and outbox.
         question = await world.handle(state, world.finding)
+        assert world.router.prompts[0]["patient_first_name"] == {"A001": "Maribel", "B001": "Desmond"}[case]
         resp = client.post(world.url + "/proactive-check", headers=world.headers)
         assert resp.json()["envelope"] == question
         assert question["type"] == "question" and question["body"]["context_items"][0] == {
@@ -169,6 +182,9 @@ async def test_protocol_selection_requires_exact_human_answer(world, kind, text,
         msg = world.post(PROVIDER, kind, body | {"context_items": [{"label": "to:radiologist", "fhir_refs": []}]})
         card = await world.handle(state, msg)
         d = card["body"]["details"]
+        prompt = world.router.prompts[-1]
+        assert prompt["patient_first_name"] == "Corinne"
+        assert ("pancreatic_cyst_mrcp_6m" in prompt["primary_keys"]) == text.startswith("Pancreatic cyst")
         assert card["type"] == "proposal" and d["prompt_kind"] == "incidental_rad_protocol"
         assert d["order_key_a"] == key and d["order_key_b"] == "adrenal_ct_12m_noncontrast"
         assert d["option_c"].endswith("555-0142") and card["body"]["summary"].count("\n") == 2
@@ -177,6 +193,47 @@ async def test_protocol_selection_requires_exact_human_answer(world, kind, text,
         assert signed["body"]["context_items"][0]["label"] == "to:ordering_provider"
         assert signed["body"]["details"]["recommended_order_key"] == key
         assert signed["body"]["details"]["option_a"] == "Sign Order" and len(world.router.prompts) == 2
+
+
+@pytest.mark.parametrize("clarify_first", [False, True])
+async def test_custom_protocol_matches_catalog_for_signature(world, clarify_first):
+    with world.start("C001") as client:
+        state = client.app.state
+        consult = world.post(PROVIDER, "question", {
+            "text": "Adrenal protocol? Family history of pancreatic cyst.",
+            "context_items": [{"label": "to:radiologist", "fhir_refs": []}, {"label": "topic:adrenal", "fhir_refs": []}],
+        })
+        # Confirm an out-of-scope primary key from the model is refused.
+        assert await world.handle(state, consult) is None
+        assert world.router.prompts[-1]["primary_keys"] == ["adrenal_mri_chemical_shift"]
+        consult = world.post(PROVIDER, "question", {
+            "text": "Which adrenal protocol?", "context_items": [{"label": "to:radiologist", "fhir_refs": []}],
+        })
+        card = await world.handle(state, consult)
+        if clarify_first:
+            other = world.post(RAD, "answer", {"text": "Other: Whole body PET tomorrow"}, card)
+            card = await world.handle(state, other)
+            assert card["type"] == "question"
+            assert card["body"]["context_items"][0]["label"] == "to:radiologist"
+            assert "?" in card["body"]["text"] and "details" not in card["body"]
+        prefix = "" if clarify_first else "Other: "
+        selected = world.post(RAD, "answer", {"text": prefix + "CT washout at six months"}, card)
+        rec = await world.handle(state, selected)
+        assert rec["type"] == "proposal" and rec["body"]["context_items"][0]["label"] == "to:ordering_provider"
+        assert rec["body"]["details"]["recommended_order_key"] == "adrenal_ct_washout"
+        assert "CT abdomen without and with IV contrast" in rec["body"]["summary"]
+        assert "6 months" in rec["body"]["summary"]
+        assert rec == await world.handle(state, selected)
+
+
+def test_first_name_prefers_fhir_and_scopes_synthetic_accession_fallback(service):
+    with service() as client:
+        name = client.app.state.sources.patient_first_name
+        record = {"resourceType": "Patient", "id": "syn-patient-casec", "name": [{"given": ["  Robin ", "Ann"]}]}
+        assert name(record, "SYN-ACC-C001") == "Robin"
+        missing = {**record, "name": []}
+        assert name(missing, "SYN-ACC-C001") == "Corinne"
+        assert name(missing, "SYN-ACC-A001") == "the patient"
 
 
 async def test_cancer_reminders_use_verified_directory_and_patient(world, relay):
@@ -189,6 +246,7 @@ async def test_cancer_reminders_use_verified_directory_and_patient(world, relay)
         for when in ("+3h", "+6h"):
             card = await world.handle(client.app.state, world.reminder(when, "callback_window"))
             details = card["body"]["details"]
+            assert world.router.prompts[-1]["patient_first_name"] == "Leonard"
             assert details["prompt_kind"] == "cancer_3b_callback" and details["ordering_md"] == "Elena Rostova MD"
             assert details["callback_phone"] == "555-0198" and details["callback_window"] == "1:00-3:00 PM CT"
             assert details["patient_mrn"] == "SYN-MRN-000004" and details["patient_name"] == "Leonard"

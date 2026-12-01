@@ -1,5 +1,6 @@
 import base64
 import json
+from uuid import UUID
 
 import httpx
 import pytest
@@ -60,6 +61,60 @@ def llm(text="", *calls):
         12,
         {},
     )
+
+
+@pytest.mark.parametrize(
+    "command,audience,patient",
+    [
+        ("Patient has a DVT, notify the provider", {}, False),
+        ("Notify the ordering provider of acute DVT", {"notify_provider": True, "notify_patient": False}, False),
+        ("Agent, notify the provider and check in with the patient about the DVT", {"notify_patient": True}, True),
+    ],
+)
+def test_dispatch_proposal_requires_confirmation(service, relay, command, audience, patient):
+    class Model:
+        async def complete(self, req):
+            if req.messages[-1].role == "tool":
+                assert json.loads(req.messages[-1].content)["fhir_refs"] == ["ImagingStudy/syn-img-a001"]
+                return llm("Ready for review.")
+            assert json.loads(req.messages[-1].content)["text"] == command
+            assert "only when" in req.messages[0].content.casefold()
+            tool = next(tool for tool in req.tools if tool.name == "propose_finding_dispatch")
+            assert tool.parameters["additionalProperties"] is False
+            assert tool.parameters["properties"]["notify_patient"]["default"] is False
+            return llm("", (tool.name, {"finding_summary": "   Acute DVT. ", "category": 2, **audience}))
+
+    with service(router=Model()) as client:
+        result = client.post(PATH, json={"study_instance_uid": STUDY, "text": command}).json()
+    assert result["ok"] and result["grounding_gate"] == "UNLOCKED"
+    assert result["cited_refs"] == ["ImagingStudy/syn-img-a001"]
+    assert result["commands"] == [] and not relay.requests
+    action, = result["proposed_actions"]
+    assert UUID(action["id"]).version == 4
+    assert action == {
+        "id": action["id"], "kind": "dispatch_finding", "label": "Review & notify", "text": "Acute DVT.",
+        "category": 2, "notify_provider": True, "notify_patient": patient, "accession": ACCESSION,
+        "study_instance_uid": STUDY, "source_refs": ["ImagingStudy/syn-img-a001"], "human_confirmation_required": True,
+    }
+
+
+def test_dispatch_withholds_proposal_when_study_changes(service, monkeypatch):
+    class Model:
+        async def complete(self, req):
+            if req.messages[-1].role == "tool":
+                return llm("Ready for review.")
+            return llm("", ("propose_finding_dispatch", {"finding_summary": "DVT", "category": 2}))
+
+    with service(router=Model()) as client:
+        src = client.app.state.sources
+        read = src.resource
+
+        async def changed(ref, **kwargs):
+            return {**await read(ref, **kwargs), "description": "Changed study"}
+
+        monkeypatch.setattr(src, "resource", changed)
+        result = client.post(PATH, json={"accession": ACCESSION, "text": "DVT, notify the provider"}).json()
+    assert result["error"]["code"] == "EVIDENCE_REFUSED" and result["proposed_actions"] == []
 
 
 def qido(request, *, fail_pixel=False):
