@@ -34,7 +34,7 @@ export const env = {
   navigatorUrl: serviceUrl('NAVIGATOR_URL', 'http://127.0.0.1:8160'),
   adaptersUrl: serviceUrl('ADAPTERS_URL', 'http://127.0.0.1:8170'),
   hapiUrl: serviceUrl('HAPI_URL', 'http://127.0.0.1:8888/fhir'),
-  demoMode: process.env.DEMO_MODE,
+  demoMode: process.env.AGENT_RUNTIME?.trim() === 'replay' ? 'replay' : process.env.DEMO_MODE,
   radiologistParty: process.env.E2E_RADIOLOGIST_PARTY ?? 'demo-radiologist',
   clinicianParty: process.env.E2E_CLINICIAN_PARTY ?? 'demo-provider',
   lockoutPatientUrl: process.env.E2E_LOCKOUT_PATIENT_URL,
@@ -150,7 +150,8 @@ export async function activeDemoMode(request: APIRequestContext): Promise<'live'
   );
   const mode = reply.demo_mode ?? reply.mode;
   if (mode !== 'live' && mode !== 'replay') throw new Error('Unrecognized staging demo mode');
-  if (env.demoMode !== undefined) expect(mode).toBe(env.demoMode);
+  const expectedMode = process.env.AGENT_RUNTIME?.trim() === 'replay' ? 'replay' : env.demoMode;
+  if (expectedMode !== undefined) expect(mode).toBe(expectedMode);
   return mode;
 }
 

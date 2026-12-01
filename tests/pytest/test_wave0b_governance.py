@@ -155,6 +155,7 @@ def test_env_backfills_without_rotating_or_printing_secrets(repo_root, tmp_path)
     assert values["HILUM_DB_PASSWORD"] and envfile.stat().st_mode & 0o077 == 0
     assert values["OPENPACS_PHI_EGRESS_ALLOW"] == "ollama,vllm,mlx"
     assert values["LLM_SERVICE_TIER"] == "priority"
+    assert values["PATIENT_BIND"] == "127.0.0.1"
     output += generate()
     assert envfile.read_bytes() == updated
     assert not any(value in output for value in [*original.values(), values["HILUM_DB_PASSWORD"]])
