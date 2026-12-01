@@ -124,3 +124,32 @@ def test_invalid_signature_metadata(variant):
     payload = "AA" if variant == "inline payload" else ""
     signature["jws"] = f"{head}.{payload}.{sig}"
     assert not verify_envelope(envelope, jwk)
+
+
+@pytest.mark.parametrize("bad_fields", [
+    {"alg": "RS256"},
+    {"alg": ""},
+    {"use": "enc"},
+    {"use": ""},
+    {"kid": None},
+])
+def test_jwk_metadata_validation_parity(bad_fields):
+    vector = VECTORS[0]
+    signed = vector["signed_envelope"]
+    pub_jwk = {**vector["public_jwk"], **bad_fields}
+    assert not verify_envelope(signed, pub_jwk)
+    with pytest.raises(SignatureVerificationError):
+        verify_envelope_or_raise(signed, pub_jwk)
+    if "kid" not in bad_fields:
+        priv_jwk = {**vector["private_jwk"], **bad_fields}
+        with pytest.raises(ValueError, match="JWK"):
+            Ed25519KeyPair.from_private_jwk(priv_jwk)
+
+
+def test_jwk_valid_optional_alg_and_use_accepted():
+    vector = VECTORS[0]
+    pub_jwk = {**vector["public_jwk"], "alg": "EdDSA", "use": "sig"}
+    priv_jwk = {**vector["private_jwk"], "alg": "EdDSA", "use": "sig"}
+    pair = Ed25519KeyPair.from_private_jwk(priv_jwk)
+    assert verify_envelope(vector["signed_envelope"], pub_jwk)
+    assert verify_envelope(vector["signed_envelope"], pair.private_jwk()) is False

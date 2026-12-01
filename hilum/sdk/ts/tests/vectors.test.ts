@@ -104,6 +104,13 @@ test("base64url helpers, fresh keys, and nonce", async () => {
   }
   assert.equal(await verifyEnvelope(signed, { ...publicJwk, kid: "other" }), false);
   assert.equal(await verifyEnvelope(signed, { ...publicJwk, crv: "X25519" }), false);
+  assert.equal(await verifyEnvelope(signed, { ...publicJwk, alg: "RS256" }), false);
+  assert.equal(await verifyEnvelope(signed, { ...publicJwk, use: "enc" }), false);
+  assert.equal(await verifyEnvelope(signed, { ...publicJwk, kid: null as unknown as string }), false);
+  assert.equal(await verifyEnvelope(signed, privateJwk), false);
+  assert.equal(await verifyEnvelope(signed, { ...publicJwk, alg: "EdDSA", use: "sig" }), true);
+  const other = await generateEd25519KeyPair("other");
+  await assert.rejects(signEnvelope(vectors[0].unsigned_envelope, { ...privateJwk, x: other.publicJwk.x }));
 });
 
 function signal(): { promise: Promise<void>; done: () => void } {

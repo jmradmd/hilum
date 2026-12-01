@@ -173,8 +173,8 @@ async def test_websocket_subscriptions_authenticate_first(monkeypatch):
             yield '{"type":"event"}'
 
     @asynccontextmanager
-    async def connect(url, *, open_timeout):
-        opened.append((url, open_timeout))
+    async def connect(url, *, open_timeout, proxy=True):
+        opened.append((url, open_timeout, proxy))
         yield Socket()
 
     monkeypatch.setattr("hilum.sdk.py.client.connect", connect)
@@ -185,6 +185,37 @@ async def test_websocket_subscriptions_authenticate_first(monkeypatch):
         assert [frame async for frame in client.subscribe_role()] == [{"type": "event"}]
 
     assert opened == [
-        ("wss://relay.example/base/v1/ws?accession=SYN+1&after=0", 2),
-        ("wss://relay.example/base/v1/ws/role", 2),
+        ("wss://relay.example/base/v1/ws?accession=SYN+1&after=0", 2, None),
+        ("wss://relay.example/base/v1/ws/role", 2, None),
     ]
+
+
+async def test_client_ignores_ambient_proxy_environment(monkeypatch):
+    import inspect
+    from hilum.sdk.py import client as sdk_client
+
+    assert "proxy" in inspect.signature(sdk_client.connect).parameters
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:9")
+
+    ws_kwargs = []
+
+    class Socket:
+        async def send(self, _frame):
+            return None
+
+        async def __aiter__(self):
+            yield '{"type":"ready"}'
+
+    @asynccontextmanager
+    async def connect(url, **kwargs):
+        ws_kwargs.append((url, kwargs))
+        yield Socket()
+
+    monkeypatch.setattr("hilum.sdk.py.client.connect", connect)
+    async with HilumClient("http://relay.example:8100", "synthetic", timeout=3) as client:
+        assert client._http._trust_env is False
+        assert [frame async for frame in client.subscribe_role()] == [{"type": "ready"}]
+
+    assert ws_kwargs == [("ws://relay.example:8100/v1/ws/role", {"open_timeout": 3, "proxy": None})]
