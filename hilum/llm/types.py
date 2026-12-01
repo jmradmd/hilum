@@ -1,6 +1,9 @@
 """Provider-independent turn and tool contracts. Runtimes have no signing handle."""
 from dataclasses import dataclass, field
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
+
+IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg"})
+IMAGE_DETAILS = frozenset({"low", "high", "auto"})
 
 
 @dataclass
@@ -18,6 +21,35 @@ class ToolCall:
     thought_signature: str | None = None
 
 
+@dataclass(repr=False)
+class ImagePart:
+    """One rendered frame sent to a vision model.
+
+    `descriptor` identifies the frame without pixels, e.g. {study_uid, series_uid,
+    sop_uid, frame1, window, width, height, sha256_16}. Replay hashing and traces
+    use only the descriptor; `data_b64` is sent to the provider and never persisted.
+    """
+    media_type: Literal["image/png", "image/jpeg"]
+    data_b64: str
+    descriptor: dict[str, Any] = field(default_factory=dict)
+    detail: Literal["low", "high", "auto"] = "low"
+
+    def __post_init__(self):
+        if self.media_type not in IMAGE_MEDIA_TYPES:
+            raise ValueError("unsupported image media type")
+        if self.detail not in IMAGE_DETAILS:
+            raise ValueError("unsupported image detail")
+        if not isinstance(self.data_b64, str) or not self.data_b64:
+            raise ValueError("image data must be non-empty base64 text")
+        if not isinstance(self.descriptor, dict) or "data_b64" in self.descriptor:
+            raise ValueError("image descriptor must be a pixel-free dict")
+
+    def __repr__(self):
+        # Keep base64 pixels out of logs, tracebacks and assertion output.
+        return (f"ImagePart(media_type={self.media_type!r}, data_b64=<{len(self.data_b64)} chars>, "
+                f"descriptor={self.descriptor!r}, detail={self.detail!r})")
+
+
 @dataclass
 class Message:
     role: Literal["system", "user", "assistant", "tool"]
@@ -25,6 +57,7 @@ class Message:
     tool_calls: list[ToolCall] = field(default_factory=list)
     tool_call_id: str | None = None
     name: str | None = None
+    images: list[ImagePart] = field(default_factory=list)
 
 
 @dataclass
@@ -39,6 +72,7 @@ class LLMRequest:
     service_tier: str | None = None
     cassette_name: str = "default"
     deadline_monotonic: float | None = None
+    timeout_s: float = 8.0
 
 
 @dataclass

@@ -12,10 +12,10 @@ from uuid import uuid4
 from jsonschema import Draft202012Validator
 from referencing import Registry
 
-from hilum.llm import (AgentTurnContext, ChaosOfflineError, LLMRequest, Message, ToolSpec,
+from hilum.llm import (AgentTurnContext, ChaosOfflineError, ImagePart, LLMRequest, Message, ToolSpec,
                        UnsignedTurnDraft)
 from hilum.llm.client import check_chaos
-from hilum.llm.evidence import citation_lists, require, validator, verify_evidence
+from hilum.llm.evidence import citation_lists, require, sanitize_agent_prose, validator, verify_evidence
 from hilum.llm.jcs import canonicalize
 from hilum.llm.signatures import private_handle, sign_envelope
 from .traces import AgentTraceRecorder, derive_trace_idempotency_key
@@ -29,6 +29,27 @@ def _offline_badge():
 
 
 DETERMINISTIC_FALLBACK = _offline_badge()
+MAX_AUTONOMOUS_A2A_HOPS = 6
+
+
+def count_autonomous_hops(messages: list[dict], trigger_id: str | None) -> int:
+    """Count agent envelopes including the trigger; a prospective agent reply adds one.
+
+    An incomplete or cyclic ancestry is not a human/system reset.
+    """
+    by_id = {message["message_id"]: message for message in messages}
+    seen = set()
+    while trigger_id is not None:
+        require(trigger_id in by_id, "missing reply ancestor")
+        require(trigger_id not in seen, "cyclic reply ancestry")
+        message = by_id[trigger_id]
+        actor = message["sender"]["actor_type"]
+        if actor in {"human", "system"}:
+            break
+        require(actor == "agent", "invalid sender in reply ancestry")
+        seen.add(trigger_id)
+        trigger_id = message.get("in_reply_to")
+    return len(seen)
 
 
 class ToolRegistry:
@@ -77,10 +98,15 @@ class AgentRunner:
     per_call_timeout_s = 8.0
     e2e_timeout_s = 14.0
 
-    def __init__(self, router, tools: ToolRegistry, trace_recorder=None, *, chaos_check=None):
+    def __init__(self, router, tools: ToolRegistry, trace_recorder=None, *, chaos_check=None,
+                 max_turns: int | None = None, per_call_timeout_s: float | None = None,
+                 e2e_timeout_s: float | None = None):
         self.router, self.tools = router, tools
         self.traces = trace_recorder or AgentTraceRecorder()
         self.chaos_check = chaos_check or self.traces.is_chaos_offline
+        self.max_turns = max_turns if max_turns is not None else type(self).max_turns
+        self.per_call_timeout_s = per_call_timeout_s if per_call_timeout_s is not None else type(self).per_call_timeout_s
+        self.e2e_timeout_s = e2e_timeout_s if e2e_timeout_s is not None else type(self).e2e_timeout_s
         self._seen = OrderedDict()
         self._running = set()
 
@@ -120,14 +146,16 @@ class AgentRunner:
         for _ in range(self.max_turns):
             await check_chaos(self.chaos_check)
             req = LLMRequest(list(messages), self.tools.specs, cassette_name=ctx.cassette_name,
-                             deadline_monotonic=deadline)
-            async with asyncio.timeout(min(self.per_call_timeout_s, deadline - time.monotonic())):
+                             deadline_monotonic=deadline,
+                             timeout_s=min(self.per_call_timeout_s, max(0.01, deadline - time.monotonic())))
+            async with asyncio.timeout(req.timeout_s):
                 reply = await self.router.complete(req)
             draft.model, draft.provider = reply.model, reply.provider
             if not reply.tool_calls:
                 draft.body["text"] = reply.text
                 return
             messages.append(Message("assistant", reply.text, reply.tool_calls))
+            collected_images: list[ImagePart] = []
             for call in reply.tool_calls:
                 start = time.monotonic()
                 allowed = hops < self.max_peer_hops
@@ -139,6 +167,9 @@ class AgentRunner:
                     raise
                 except Exception as exc:
                     result = {"error": "TOOL_FAILED", "exception_type": type(exc).__name__}
+                images = result.pop("_images", []) if isinstance(result, dict) else []
+                if not isinstance(images, list) or not all(isinstance(img, ImagePart) for img in images):
+                    result = {"error": "INVALID_TOOL_IMAGES"}
                 output = result
                 try:
                     refs = citation_lists(result) if isinstance(result, dict) else {}
@@ -152,12 +183,18 @@ class AgentRunner:
                     duration_ms=round((time.monotonic() - start) * 1000), status=status)
                 draft.trace_hashes.append(receipt.tool_result_sha256)
                 if not error:
+                    collected_images.extend(images)
                     draft.cited_fhir_refs.extend(refs.get("fhir_refs", []))
                     draft.cited_imaging_refs.extend(refs.get("imaging_refs", []))
                     draft.cited_guideline_refs.extend(refs.get("guideline_refs", []))
                     if self.tools.is_peer(call.name) and isinstance(result, dict):
                         draft.peer_answer_envelope = result.get("peer_answer_envelope")
                 messages.append(Message("tool", canonicalize(output).decode(), tool_call_id=call.id, name=call.name))
+            if collected_images:
+                labels = [{key: img.descriptor[key] for key in ("candidate_id", "frame1", "slice_index")
+                           if key in img.descriptor} for img in collected_images]
+                caption = "Candidate tiles in image order: " + canonicalize(labels).decode()
+                messages.append(Message("user", caption, images=collected_images))
         _degrade(draft, "TURN_LIMIT")
 
 
@@ -200,6 +237,9 @@ class ClinicalGroundingGate:
                     "clinical agent cannot sign this action")
             if draft.message_type == "answer":
                 require(draft.body.get("answered_by") == "agent_proposed", "invalid agent answer")
+            for field in ("text", "summary", "note", "reason"):
+                if isinstance(draft.body.get(field), str):
+                    draft.body[field] = sanitize_agent_prose(draft.body[field])
             async with asyncio.timeout(8.0):
                 refs = await verify_evidence(draft, thread_id, self.traces, *self.readers)
             unsigned = dict(contract_version="1.1.0", thread_id=thread_id, message_id=str(uuid4()),

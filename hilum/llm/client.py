@@ -11,6 +11,7 @@ from .providers import anthropic_provider, google_provider, openai_compat
 from .replay import ReplayStore
 from .types import ChaosOfflineError, LLMProviderError, LLMRequest, LLMResponse, LLMTimeoutError
 
+DEFAULT_TIMEOUT_S = 8.0
 _ADAPTERS = {"openai": openai_compat, "ollama": openai_compat, "vllm": openai_compat,
              "mlx": openai_compat, "anthropic": anthropic_provider, "gemini": google_provider}
 
@@ -49,7 +50,9 @@ class LLMRouter:
         self._live = (default_prov, env_model or default_model)
         self.provider, self.model = self._local if self.mode == "local" else self._live
         self.reasoning_effort = os.getenv("LLM_REASONING_EFFORT", "low")
-        self.service_tier = os.getenv("LLM_SERVICE_TIER", "default")
+        # Low Effort Fast Mode: priority tier, with a one-shot "default" retry in
+        # openai_compat when the account or model rejects the tier.
+        self.service_tier = os.getenv("LLM_SERVICE_TIER", "priority")
 
     def list_models(self):
         choices = dict.fromkeys([self._live, self._local, ("openai", "gpt-6.2-sol"),
@@ -81,7 +84,8 @@ class LLMRouter:
                       reasoning_effort=request.reasoning_effort or self.reasoning_effort,
                       service_tier=request.service_tier or self.service_tier)
         started = time.monotonic()
-        deadline = started + 8.0
+        budget = req.timeout_s if req.timeout_s and req.timeout_s > 0 else DEFAULT_TIMEOUT_S
+        deadline = started + budget
         if req.deadline_monotonic is not None:
             deadline = min(deadline, req.deadline_monotonic)
         if deadline <= started:

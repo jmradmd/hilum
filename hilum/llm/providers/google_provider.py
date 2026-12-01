@@ -5,6 +5,10 @@ from urllib.parse import quote
 from ..types import LLMResponse, ToolCall
 
 
+def _image_parts(m):
+    return [{"inlineData": {"mimeType": img.media_type, "data": img.data_b64}} for img in m.images]
+
+
 async def complete(client, request, timeout_s):
     contents, system, names = [], [], {}
     for m in request.messages:
@@ -22,8 +26,11 @@ async def complete(client, request, timeout_s):
                 result = m.content
             parts = [{"functionResponse": {"id": m.tool_call_id, "name": name,
                       "response": result if isinstance(result, dict) else {"result": result}}}]
+            parts.extend(_image_parts(m))
         else:
-            parts = [{"text": m.content}] if m.content else []
+            parts = _image_parts(m)
+            if m.content:
+                parts.append({"text": m.content})
             for c in m.tool_calls:
                 names[c.id] = c.name
                 part = {"functionCall": {"id": c.id, "name": c.name, "args": c.arguments}}
