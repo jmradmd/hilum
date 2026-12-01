@@ -5,6 +5,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -12,16 +13,19 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, time as wall_time
 from pathlib import Path
+from struct import error as StructError
 from zoneinfo import ZoneInfo
 
 import httpx
+from pydicom import dcmread
+from pydicom.errors import InvalidDicomError
 
 ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 
 from integrations.siim import RateLimiter, SIIMClient, SIIMError
-from integrations.siim.client import FHIR_LIMIT, STUDY_UID, SIIMInputError, transaction_refs
+from integrations.siim.client import FHIR_LIMIT, STUDY_INSTANCE_COUNT, STUDY_UID, SIIMInputError, transaction_refs
 from integrations.siim.rate_limit import SHARED_LIMITER, RateLimitDeadline
 from scripts.fetch_assets import dicom_files, reject_symlinks
 
@@ -39,11 +43,18 @@ RESET_MAX_WAIT = 20 * 60
 
 
 @dataclass(frozen=True)
+class PlannedStudy:
+    path: str
+    uid: str
+    instance_count: int
+
+
+@dataclass(frozen=True)
 class SeedPlan:
     bundles: tuple[tuple[Path, tuple[str, ...]], ...]
     resources: tuple[str, ...]
-    studies: tuple[tuple[str, str], ...]
-    sentinel_uid: str
+    studies: tuple[PlannedStudy, ...]
+    sentinel_study: PlannedStudy
 
 
 def _read_plan(root: Path) -> SeedPlan:
@@ -76,27 +87,30 @@ def _manifest_plan(seed: Path, manifest: dict) -> SeedPlan:
 
     studies = []
     covered_cases = set()
-    sentinel_uid = None
+    sentinel_study = None
     for study in manifest["studies"]:
         case = study["case"]
         if case not in CASES:
             continue
         path, uid = study["path"], study["study_instance_uid"]
+        count = study["instance_count"]
         if (
             Path(path).parts[:1] != (case.lower(),) or ".." in Path(path).parts
             or not STUDY_UID.fullmatch(uid) or len(uid) > 64
+            or type(count) is not int or count < 1
             or study["fhir_imaging_study"] not in bundles[CASES.index(case)][1]
         ):
             raise SIIMInputError("Invalid Case A-D study in seed manifest")
-        studies.append((path, uid))
+        planned = PlannedStudy(path, uid, count)
+        studies.append(planned)
         covered_cases.add(case)
-        if case == "A" and sentinel_uid is None:
-            sentinel_uid = uid
-    if covered_cases != set(CASES) or sentinel_uid is None:
+        if case == "A" and sentinel_study is None:
+            sentinel_study = planned
+    if covered_cases != set(CASES) or sentinel_study is None:
         raise SIIMInputError("Seed manifest is missing required Case A-D studies")
-    if len({uid for _, uid in studies}) != len(studies):
+    if len({study.uid for study in studies}) != len(studies):
         raise SIIMInputError("Seed manifest contains duplicate study UIDs")
-    return SeedPlan(tuple(bundles), tuple(dict.fromkeys(resources)), tuple(studies), sentinel_uid)
+    return SeedPlan(tuple(bundles), tuple(dict.fromkeys(resources)), tuple(studies), sentinel_study)
 
 
 def _bundle_payloads(plan: SeedPlan, root: Path) -> list[bytes]:
@@ -111,20 +125,33 @@ def _bundle_payloads(plan: SeedPlan, root: Path) -> list[bytes]:
     return payloads
 
 
+def _checked_headers(paths: list[Path], allowed_uids: set[str]) -> list[Path]:
+    if not paths:
+        raise SIIMInputError("Missing local DICOM study; prepare the manifest studies with make fetch-assets")
+    for path in paths:
+        try:
+            header = dcmread(path, stop_before_pixels=True, specific_tags=["StudyInstanceUID"])
+            uid = header.get("StudyInstanceUID")
+        except (InvalidDicomError, OSError, EOFError, StructError, ValueError):
+            raise SIIMInputError("Unreadable local DICOM header; run make fetch-assets") from None
+        if not isinstance(uid, str) or uid not in allowed_uids:
+            raise SIIMInputError("Local DICOM StudyInstanceUID does not match the plan; run make fetch-assets")
+    return paths
+
+
 def _dicom_paths(plan: SeedPlan, root: Path) -> list[Path]:
     cache = root / ".cache" / "dicom-prepared"
     reject_symlinks(root, cache)
     if cache.exists():
         if not cache.is_dir():
             raise SIIMInputError("Prepared DICOM cache is not a directory")
-        paths = [file for path, _ in plan.studies for file in dicom_files(cache, path)]
-    else:
-        sample = root / "data" / "sample-study"
-        reject_symlinks(root, sample)
-        paths = dicom_files(sample.parent, sample.name)
-    if not paths:
-        raise SIIMInputError("No DICOM files found in the prepared cache or bundled sample")
-    return paths
+        return [
+            path for study in plan.studies
+            for path in _checked_headers(dicom_files(cache, study.path), {study.uid})
+        ]
+    sample = root / "data" / "sample-study"
+    reject_symlinks(root, sample)
+    return _checked_headers(dicom_files(sample.parent, sample.name), {study.uid for study in plan.studies})
 
 
 def _dotenv(path: Path) -> dict[str, str]:
@@ -177,9 +204,8 @@ def _reset_delay(now: datetime) -> float:
 
 def _capability(metadata: dict, major: int) -> bool:
     version = metadata.get("fhirVersion")
-    return metadata.get("resourceType") == "CapabilityStatement" and (
-        version is None or (isinstance(version, str) and version.startswith(f"{major}."))
-    )
+    return (metadata.get("resourceType") == "CapabilityStatement"
+            and isinstance(version, str) and version.startswith(f"{major}."))
 
 
 def _wait_for_reset(
@@ -212,12 +238,27 @@ def _read_resource(client: SIIMClient, ref: str, *, r5: bool = False) -> bool:
     return resource is not None and (resource.get("resourceType"), resource.get("id")) == tuple(ref.split("/"))
 
 
-def _read_study(client: SIIMClient, uid: str) -> bool:
-    for result in client.qido_study(uid):
-        study = result.get("0020000D") if isinstance(result, dict) else None
-        if isinstance(study, dict) and study.get("Value") == [uid]:
-            return True
-    return False
+def _instance_count(dataset: dict) -> int | None:
+    attribute = dataset.get(STUDY_INSTANCE_COUNT)
+    if not isinstance(attribute, dict) or attribute.get("vr") != "IS":
+        return None
+    values = attribute.get("Value")
+    if not isinstance(values, list) or len(values) != 1:
+        return None
+    value = values[0]
+    if type(value) is int and value >= 0:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"\+?[0-9]{1,12}", value.strip()):
+        return int(value)
+    return None
+
+
+def _read_study(client: SIIMClient, study: PlannedStudy) -> dict | None:
+    for result in client.qido_study(study.uid):
+        uid = result.get("0020000D") if isinstance(result, dict) else None
+        if isinstance(uid, dict) and uid.get("Value") == [study.uid]:
+            return {"expected": study.instance_count, "actual": _instance_count(result)}
+    return None
 
 
 def _verify(
@@ -225,29 +266,38 @@ def _verify(
 ) -> tuple[bool, dict]:
     if precheck:
         r4 = {SENTINEL: _read_resource(client, SENTINEL)}
-        dicom = {plan.sentinel_uid: _read_study(client, plan.sentinel_uid)}
+        dicom = {plan.sentinel_study.uid: _read_study(client, plan.sentinel_study)}
     else:
         r4, dicom = {}, {}
-    metadata = known = False
-    reached_full_check = not precheck or (all(r4.values()) and all(dicom.values()))
-    if reached_full_check:
+    if all(r4.values()):
         for ref in plan.resources:
             if ref not in r4:
                 r4[ref] = _read_resource(client, ref)
-        for _, uid in plan.studies:
-            if uid not in dicom:
-                dicom[uid] = _read_study(client, uid)
-        metadata = _capability(client.probe_metadata(client.fhir_r5_base), 5)
-        known = _read_resource(client, r5_known_resource, r5=True)
+    if all(result is not None for result in dicom.values()):
+        for study in plan.studies:
+            if study.uid not in dicom:
+                dicom[study.uid] = _read_study(client, study)
+    counts = {uid: result for uid, result in dicom.items() if result is not None}
+    counts_verified = sum(result["actual"] == result["expected"] for result in counts.values())
+    check_r5 = len(r4) == len(plan.resources) and len(dicom) == len(plan.studies)
+    r5 = {"checked": check_r5, "metadata": False, "resource_ref": r5_known_resource, "known_resource": False}
+    if check_r5:
+        try:
+            r5["metadata"] = _capability(client.probe_metadata(client.fhir_r5_base), 5)
+            r5["known_resource"] = _read_resource(client, r5_known_resource, r5=True)
+        except SIIMError as exc:
+            r5["error"] = str(exc)
     summary = {
         "r4": {"expected": len(plan.resources), "checked": len(r4), "verified": sum(r4.values())},
-        "r5": {
-            "checked": reached_full_check, "metadata": metadata,
-            "resource_ref": r5_known_resource, "known_resource": known,
+        "r5": r5,
+        "dicomweb": {
+            "expected": len(plan.studies), "checked": len(dicom), "verified": len(counts),
+            "instance_counts": counts, "counts_verified": counts_verified,
         },
-        "dicomweb": {"expected": len(plan.studies), "checked": len(dicom), "verified": sum(dicom.values())},
     }
-    return reached_full_check and all(r4.values()) and all(dicom.values()) and metadata and known, summary
+    complete = (all(r4.values()) and counts_verified == len(plan.studies)
+                and r5["metadata"] and r5["known_resource"])
+    return complete, summary
 
 
 def _run(client: SIIMClient, root: Path, *, check: bool, r5_known_resource: str = R5_KNOWN_RESOURCE) -> dict:
@@ -255,18 +305,30 @@ def _run(client: SIIMClient, root: Path, *, check: bool, r5_known_resource: str 
     seeded, verified = _verify(client, plan, precheck=True, r5_known_resource=r5_known_resource)
     if seeded:
         return {"status": "OK" if check else "ALREADY_SEEDED", "verified": verified}
+    r4_needed = verified["r4"]["verified"] != len(plan.resources)
+    dicom = verified["dicomweb"]
+    dicom_needed = dicom["verified"] != len(plan.studies) or any(
+        count["actual"] is not None and count["actual"] != count["expected"]
+        for count in dicom["instance_counts"].values()
+    )
+    if not r4_needed and not dicom_needed:
+        reason = ("R5 verification failed" if dicom["counts_verified"] == len(plan.studies)
+                  else "DICOMweb instance counts unavailable")
+        return {"status": "VERIFICATION_FAILED", "reason": reason, "verified": verified}
     if check:
         return {"status": "NEEDS_RESEED", "verified": verified}
 
-    payloads = _bundle_payloads(plan, root)
+    payloads = _bundle_payloads(plan, root) if r4_needed else []
+    # A bad local cohort must also block a FHIR-only repair.
     paths = _dicom_paths(plan, root)
     for payload in payloads:
         client.post_fhir_bundle(payload)
-    batches = client.stow_dicom_files(paths)
+    batches = client.stow_dicom_files(paths) if dicom_needed else 0
     seeded, verified = _verify(client, plan, precheck=False, r5_known_resource=r5_known_resource)
     return {
         "status": "OK" if seeded else "VERIFICATION_FAILED",
-        "counts": {"fhir_transactions": len(payloads), "dicom_files": len(paths), "stow_batches": batches},
+        "counts": {"fhir_transactions": len(payloads), "dicom_files": len(paths) if dicom_needed else 0,
+                   "stow_batches": batches},
         "verified": verified,
     }
 
