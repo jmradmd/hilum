@@ -11,13 +11,10 @@ from datetime import date
 from pathlib import Path
 from uuid import uuid4
 
-import yaml
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
 from hilum.relay.jcs import canonicalize
 
 ROOT = Path(__file__).resolve().parents[3]
-LIBRARY_PATH = ROOT / "config/question-library/core.v1.yaml"
+LIBRARY_PATH = ROOT / "apps/shared/clinical-strings.ts"
 VERSION = "1.1.0"
 SYMPTOM_CHECK = "pe.symptom_check"
 CONFIRM = "pe.symptom_confirm"
@@ -29,6 +26,25 @@ DIAGNOSTIC = re.compile(
     re.IGNORECASE,
 )
 WIRE_KEY = re.compile(r"[A-Za-z0-9_.:-]{16,128}")
+SNOMED = "http://snomed.info/sct"
+RXNORM = "http://www.nlm.nih.gov/research/umls/rxnorm"
+ALLERGY_STATUS = "http://terminology.hl7.org/CodeSystem/allergyintolerance-"
+PROCEDURES = {
+    "609588000": "right total knee arthroplasty",
+    "1303413007": "laparoscopic sigmoid colectomy",
+    "6025007": "laparoscopic appendectomy",
+    "76009000": "upper endoscopy (EGD)",
+    "443755009": "ultrasound-guided liver biopsy",
+}
+EXAMS = {
+    "39443-7": ("US", "leg ultrasound"),
+    "79077-4": ("CT", "CTA pulmonary arteries"),
+    "36813-4": ("CT", "CT abdomen and pelvis"),
+    "30670-4": ("MR", "multiphasic liver MRI"),
+}
+MEDICATIONS = {"1364430": "Apixaban", "6809": "Metformin"}
+ALLERGENS = {"372687004": "amoxicillin", "764146007": "penicillin", "398731002": "sulfamethoxazole-trimethoprim"}
+NEGATED_REPORT = re.compile(r"\b(?:no|not|never|without|den(?:y|ies|ied)|don['’]?t|didn['’]?t)\b", re.I)
 
 
 def enabled(value):
@@ -52,7 +68,10 @@ def normalize_for_screen(text):
 
 
 def load_question_library(path=LIBRARY_PATH):
-    library = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    _, marker, generated = Path(path).read_text(encoding="utf-8").partition("export const CLINICAL_STRINGS = ")
+    if not marker:
+        raise ValueError("Missing generated patient question library")
+    library, _ = json.JSONDecoder().raw_decode(generated)
     terms = library["free_text_screen"]["terms"]
     card = library["ems_summary_card"]
     if (
@@ -171,6 +190,9 @@ class VerifiedChart:
     medication_stop_pod: int | None = None
     medication_stop_reason: str | None = None
     contrast_severity: str | None = None
+    emergency_exam: str | None = None
+    medication_statuses: tuple[str, ...] = ()
+    other_allergies: tuple[str, ...] = ()
 
 
 def _date(value):
@@ -180,8 +202,9 @@ def _date(value):
         return None
 
 
-def _codes(concept):
-    return {coding.get("code") for coding in concept.get("coding", [])}
+def _codes(concept, system):
+    return {coding["code"] for coding in concept.get("coding", [])
+            if coding.get("system") == system and "code" in coding}
 
 
 def chart_facts(bundle, patient_ref, accession, as_of, *, replay_study_day=False):
@@ -212,35 +235,34 @@ def chart_facts(bundle, patient_ref, accession, as_of, *, replay_study_day=False
 
     procedure_day = None
     procedure = None
+    procedure_label = None
     for resource in related:
-        if (
-            resource["resourceType"] == "Procedure"
-            and resource.get("status") == "completed"
-            and "609588000" in _codes(resource.get("code", {}))
-            and any(site.get("text") == "Right knee" for site in resource.get("bodySite", []))
-        ):
-            performed = _date(resource.get("performedDateTime"))
-            if performed and performed <= as_of and (procedure_day is None or performed > procedure_day):
-                procedure_day = performed
-                procedure = resource
+        if resource["resourceType"] != "Procedure" or resource.get("status") != "completed":
+            continue
+        performed = _date(resource.get("performedDateTime"))
+        if not performed or performed > as_of or (procedure_day and performed <= procedure_day):
+            continue
+        codes = _codes(resource.get("code", {}), SNOMED) & PROCEDURES.keys()
+        if len(codes) != 1:
+            continue
+        code = codes.pop()
+        if code == "609588000" and not any(site.get("text") == "Right knee" for site in resource.get("bodySite", [])):
+            continue
+        procedure_day, procedure, procedure_label = performed, resource, PROCEDURES[code]
 
-    requested = any(
-        r["resourceType"] == "ServiceRequest"
-        and r.get("status") == "completed"
-        and accession_matches(r)
-        and f"ServiceRequest/{r['id']}" in {ref.get("reference") for ref in study.get("basedOn", [])}
-        and "39443-7" in _codes(r.get("code", {}))
-        for r in related
+    orders = {ref.get("reference") for ref in study.get("basedOn", [])}
+    modalities = _codes({"coding": study.get("modality", [])}, "http://dicom.nema.org/resources/ontology/DCM")
+    exam_names = {
+        EXAMS[code][1] for r in related
+        if r["resourceType"] == "ServiceRequest" and r.get("status") == "completed" and accession_matches(r)
+        and f"ServiceRequest/{r['id']}" in orders
+        for code in _codes(r.get("code", {}), "http://loinc.org") & EXAMS.keys() if EXAMS[code][0] in modalities
+    }
+    exam = exam_names.pop() if study_day == as_of and len(exam_names) == 1 else None
+    setting = next(
+        (r.get("class", {}).get("code") for r in related if r["resourceType"] == "Encounter"
+         and f"Encounter/{r['id']}" == study.get("encounter", {}).get("reference")), None,
     )
-    outpatient = any(
-        r["resourceType"] == "Encounter"
-        and r.get("class", {}).get("code") == "AMB"
-        and f"Encounter/{r['id']}" == study.get("encounter", {}).get("reference")
-        for r in related
-    )
-    exam = "leg ultrasound" if requested and outpatient and study_day == as_of and any(
-        modality.get("code") == "US" for modality in study.get("modality", [])
-    ) else None
 
     stop_pod = None
     if procedure:
@@ -251,7 +273,7 @@ def chart_facts(bundle, patient_ref, accession, as_of, *, replay_study_day=False
                 medication["resourceType"] == "MedicationRequest"
                 and medication.get("status") == "stopped"
                 and medication.get("encounter") == procedure.get("encounter")
-                and "854235" in _codes(medication.get("medicationCodeableConcept", {}))
+                and "854235" in _codes(medication.get("medicationCodeableConcept", {}), RXNORM)
                 and reason.lower().startswith("surgical-site hematoma ")
                 and match
             ):
@@ -260,21 +282,35 @@ def chart_facts(bundle, patient_ref, accession, as_of, *, replay_study_day=False
                     stop_pod = int(match[1])
                     break
 
-    severities = ("mild", "moderate", "severe")
-    verified_severities = {
-        reaction.get("severity")
-        for allergy in related
+    medication_statuses = {
+        f"{MEDICATIONS[code]} {med['status'].replace('-', ' ')}" for med in related
+        if med["resourceType"] == "MedicationRequest" and med.get("intent") == "order"
+        and med.get("status") in {"on-hold", "stopped"}
+        and (authored := _date(med.get("authoredOn"))) and authored <= as_of
+        for code in _codes(med.get("medicationCodeableConcept", {}), RXNORM) & MEDICATIONS.keys()
+    }
+    confirmed = [
+        allergy for allergy in related
         if allergy["resourceType"] == "AllergyIntolerance"
-        and "active" in _codes(allergy.get("clinicalStatus", {}))
-        and "confirmed" in _codes(allergy.get("verificationStatus", {}))
-        and "426722004" in _codes(allergy.get("code", {}))
+        and "active" in _codes(allergy.get("clinicalStatus", {}), ALLERGY_STATUS + "clinical")
+        and "confirmed" in _codes(allergy.get("verificationStatus", {}), ALLERGY_STATUS + "verification")
+    ]
+    verified_severities = {
+        reaction.get("severity") for allergy in confirmed if "426722004" in _codes(allergy.get("code", {}), SNOMED)
         for reaction in allergy.get("reaction", [])
     }
-    severity = next((value for value in reversed(severities) if value in verified_severities), None)
+    severity = next((value for value in ("severe", "moderate", "mild") if value in verified_severities), None)
+    other_allergies = {
+        f"{ALLERGENS[code].capitalize()} allergy" for allergy in confirmed
+        for code in _codes(allergy.get("code", {}), SNOMED) & ALLERGENS.keys()
+    }
     days = (as_of - procedure_day).days if procedure_day else None
     return VerifiedChart(
-        age, sex, days, "right total knee arthroplasty" if procedure else None, exam,
-        stop_pod, "surgical hematoma" if stop_pod is not None else None, severity,
+        age=age, sex=sex, surgery_days=days, procedure=procedure_label,
+        outpatient_exam=exam if setting == "AMB" else None, emergency_exam=exam if setting == "EMER" else None,
+        medication_stop_pod=stop_pod, medication_stop_reason="surgical hematoma" if stop_pod is not None else None,
+        contrast_severity=severity, medication_statuses=tuple(sorted(medication_statuses)),
+        other_allergies=tuple(sorted(other_allergies)),
     )
 
 
@@ -290,12 +326,13 @@ def build_ems_summary_card(
         for option in get_symptom_check_item(library)["options"]
         if option["red_flag"] and option["id"] in selected
     }
-    # Accept a named symptom as a report. A substring match alone does not
-    # establish what the patient reported, and narrative can contain results.
-    terms = {normalize_for_screen(text) for text in symptom_reports}
+    # Screen even negations for safety, but don't present them as affirmative reports to EMS.
+    reports = [normalize_for_screen(clause) for text in symptom_reports
+               for clause in re.split(r"[.;!?]|\bbut\b", unicodedata.normalize("NFKC", text), flags=re.I)
+               if not NEGATED_REPORT.search(clause)]
     for term in library["free_text_screen"]["terms"]:
         normalized = normalize_for_screen(term)
-        if normalized in terms:
+        if any(normalized in report for report in reports):
             labels.setdefault(normalized, term)
     fields = {
         "care_team_alert_receipt": templates["care_team_alert_receipt"] if alerted
@@ -313,12 +350,19 @@ def build_ems_summary_card(
         )
     if chart.outpatient_exam:
         fields["outpatient_imaging_today"] = templates["outpatient_imaging_today"].format(exam=chart.outpatient_exam)
+    elif chart.emergency_exam:
+        fields["outpatient_imaging_today"] = f"{chart.emergency_exam} today"
     if chart.medication_stop_pod is not None and chart.medication_stop_reason:
         fields["medication_stop_reason"] = templates["medication_stop_reason"].format(
             day=chart.medication_stop_pod, reason=chart.medication_stop_reason,
         )
+    elif chart.medication_statuses:
+        fields["medication_stop_reason"] = "; ".join(chart.medication_statuses)
+    allergies = list(chart.other_allergies)
     if chart.contrast_severity:
-        fields["contrast_allergy"] = templates["contrast_allergy"].format(severity=chart.contrast_severity.capitalize())
+        allergies.insert(0, templates["contrast_allergy"].format(severity=chart.contrast_severity.capitalize()))
+    if allergies:
+        fields["contrast_allergy"] = "; ".join(allergies)
     return {
         "button_label": policy["button_label"],
         "discloses_result": False,
@@ -343,7 +387,7 @@ def b64url(data):
 class GatewaySigner:
     """Sign unsigned protocol envelopes with a caller-owned Ed25519 key."""
 
-    def __init__(self, private_key: Ed25519PrivateKey, kid: str):
+    def __init__(self, private_key, kid: str):
         self._private_key = private_key
         self.kid = kid
 
@@ -372,4 +416,10 @@ class GatewaySigner:
 
 
 def load_seed_bundle():
-    return json.loads((ROOT / "data/seed/case-a-fhir.json").read_text(encoding="utf-8"))
+    entries = {}
+    for case in "abcd":
+        bundle = json.loads((ROOT / f"data/seed/case-{case}-fhir.json").read_text(encoding="utf-8"))
+        for entry in bundle["entry"]:
+            if entries.setdefault(entry["fullUrl"], entry) != entry:
+                raise ValueError(f"Conflicting synthetic chart entries for {entry['fullUrl']}")
+    return {"resourceType": "Bundle", "type": "transaction", "entry": list(entries.values())}

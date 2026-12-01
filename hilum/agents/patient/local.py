@@ -38,33 +38,31 @@ class LocalEnrollment:
     failed_attempts: int = 0
     messages: list = field(default_factory=list)
     receipts: dict = field(default_factory=dict)
+    circuit_breaker_open: bool = False
 
 
 class LocalStore:
     def __init__(self, enrollments, library):
-        self._records = dict(enrollments)
+        self.demo_tokens = {}
+        for token, record in enrollments.items():
+            self.demo_tokens.setdefault((record.patient_ref, record.accession, record.dob), []).append(token)
         self.enrollments = {digest(token): record for token, record in enrollments.items()}
         self.library = library
         self.lock = Lock()
         self.sessions = {}
         self.signer = gateway.GatewaySigner(Ed25519PrivateKey.generate(), "patient-standalone")
 
-    def demo_active_enrollment(self, default_dob=date(1958, 3, 14)):
+    def demo_active_enrollment(self, patient_ref, accession, dob, category, thread_id):
         with self.lock:
-            for token, record in self._records.items():
-                if record.failed_attempts < 5:
-                    return token, record.dob
-            token = "demo-active"
-            if token in self._records:
-                token = f"demo-active-{uuid4().hex[:8]}"
-            record = LocalEnrollment(
-                default_dob,
-                patient_ref="Patient/syn-patient-casea",
-                accession="SYN-ACC-A001",
-            )
-            self._records[token] = record
+            tokens = self.demo_tokens.setdefault((patient_ref, accession, dob), [])
+            available = [t for t in tokens if self.enrollments[digest(t)].failed_attempts < 5]
+            if available:
+                return next((t for t in available if self.enrollments[digest(t)].thread_id == thread_id), available[0])
+            token = "demo-active" if not self.enrollments else f"demo-active-{uuid4().hex}"
+            record = LocalEnrollment(dob, patient_ref=patient_ref, accession=accession, category=category)
+            tokens.append(token)
             self.enrollments[digest(token)] = record
-            return token, record.dob
+            return token
 
     def redeem(self, token, dob):
         token_hash = digest(token)
@@ -97,12 +95,17 @@ class LocalStore:
                 return record
         raise unauthenticated()
 
-    def context(self, token, session):
+    def open_breaker(self, token, session):
+        with self.lock:
+            self._session_record(token, session).circuit_breaker_open = True
+
+    def context(self, token, session, *, include_messages=True):
         with self.lock:
             record = self._session_record(token, session)
             return {
                 "thread_id": record.thread_id, "patient_ref": record.patient_ref, "accession": record.accession,
-                "messages": list(record.messages), "circuit_breaker_open": False, "offline": False,
+                "circuit_breaker_open": record.circuit_breaker_open, "offline": False,
+                **({"messages": list(record.messages)} if include_messages else {}),
             }
 
     def _append(self, record, source, kind, body, *, key=None, reply=None):
