@@ -729,6 +729,11 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
           page.getByRole('button', { name: new RegExp(`^${variant}(?::|$)`) }).click(),
         ]);
         for (const res of responses) expect(res.status()).toBe(200);
+        const variantHref = await withDemoPopover(page, () =>
+          page.getByRole('link', { name: 'Clinician', exact: true }).getAttribute('href'),
+        );
+        const nextTid = new URL(variantHref!).searchParams.get('thread_id');
+        if (nextTid) caseD.tid = nextTid;
       };
 
       await setVariant('3A');
@@ -899,6 +904,14 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
           page.getByRole('button', { name: new RegExp(`^${variant}(?::|$)`) }).click(),
         ]);
         for (const r of resps) expect(r.status()).toBe(200);
+        const variantHref = await withDemoPopover(page, () =>
+          page.getByRole('link', { name: 'Clinician', exact: true }).getAttribute('href'),
+        );
+        const nextTid = new URL(variantHref!).searchParams.get('thread_id');
+        if (nextTid) {
+          caseD.tid = nextTid;
+          clinicalThreadIds.add(nextTid);
+        }
       }
       const [warpD] = await withDemoPopover(page, () => Promise.all([
         page.waitForResponse((r) => isResponse(r, 'POST', '/v1/demo/time-warp')),
