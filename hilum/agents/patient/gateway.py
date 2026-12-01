@@ -316,6 +316,36 @@ def chart_facts(bundle, patient_ref, accession, as_of, *, replay_study_day=False
     )
 
 
+_WORD_TOKENS = re.compile(r"[a-z0-9]+")
+
+
+def _clause_tokens(clause: str) -> list[str]:
+    text = unicodedata.normalize("NFKC", clause).lower()
+    text = text.translate(str.maketrans("", "", "'‘’ʼ\u00ad"))
+    return _WORD_TOKENS.findall(text)
+
+
+def _term_affirmed_in_clause(clause: str, term: str) -> bool:
+    term_tokens = _clause_tokens(term)
+    clause_tokens = _clause_tokens(clause)
+    if term_tokens and len(clause_tokens) >= len(term_tokens):
+        width = len(term_tokens)
+        found = False
+        for idx in range(len(clause_tokens) - width + 1):
+            if clause_tokens[idx:idx + width] == term_tokens:
+                found = True
+                pre_window = clause_tokens[max(0, idx - 3):idx]
+                if not any(NEGATED_REPORT.fullmatch(tok) for tok in pre_window):
+                    return True
+        if found:
+            return False
+    normalized_term = normalize_for_screen(term)
+    normalized_clause = normalize_for_screen(clause)
+    if normalized_term and normalized_term in normalized_clause:
+        return not NEGATED_REPORT.search(clause)
+    return False
+
+
 def build_ems_summary_card(
     chart=VerifiedChart(), *, symptom_ids=(), symptom_reports=(), alerted=False, library=None
 ):
@@ -328,13 +358,16 @@ def build_ems_summary_card(
         for option in get_symptom_check_item(library)["options"]
         if option["red_flag"] and option["id"] in selected
     }
-    # Screen even negations for safety, but don't present them as affirmative reports to EMS.
-    reports = [normalize_for_screen(clause) for text in symptom_reports
-               for clause in re.split(r"[.;!?]|\bbut\b", unicodedata.normalize("NFKC", text), flags=re.I)
-               if not NEGATED_REPORT.search(clause)]
+    # Screen even negations for safety, but evaluate negation per term in a narrow 0-3 word pre-term window.
+    clauses = [
+        clause
+        for text in symptom_reports
+        for clause in re.split(r"[.;!?,]|\bbut\b", unicodedata.normalize("NFKC", text), flags=re.I)
+        if clause.strip()
+    ]
     for term in library["free_text_screen"]["terms"]:
         normalized = normalize_for_screen(term)
-        if any(normalized in report for report in reports):
+        if any(_term_affirmed_in_clause(clause, term) for clause in clauses):
             labels.setdefault(normalized, term)
     fields = {
         "care_team_alert_receipt": templates["care_team_alert_receipt"] if alerted

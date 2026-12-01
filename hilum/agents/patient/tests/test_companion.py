@@ -156,3 +156,82 @@ async def test_companion_live_budget_exceeded_degrades_cleanly_to_deterministic(
     lines = [json.loads(line) for line in spend_log.read_text(encoding="utf-8").splitlines()]
     assert len(lines) == 1
     assert lines[0]["provider"] == "openai" and lines[0]["caller"] == "patient_companion"
+    assert lines[0]["seq"] == 1
+
+
+@pytest.mark.parametrize("bad_budget", ["0", "-1", "abc"])
+async def test_companion_live_budget_fails_closed_on_invalid_or_non_positive(monkeypatch, bad_budget):
+    monkeypatch.setenv("LIVE_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-test-only")
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai")
+    monkeypatch.delenv("AGENT_RUNTIME", raising=False)
+    monkeypatch.setenv("DEMO_MODE", "live")
+    monkeypatch.setenv("LIVE_CALL_BUDGET", bad_budget)
+    monkeypatch.setattr(companion, "_SPEND_COUNT", 0)
+
+    called = 0
+
+    def handler(_request):
+        nonlocal called
+        called += 1
+        return httpx.Response(200, json={"choices": [{"message": {"content": "transport"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        res = await companion.respond("Where should I park?", http_client=http)
+    assert called == 0
+    assert res.llm_calls == 0
+    assert res.reply == companion.SAFE_FALLBACKS["transport"]
+
+
+@pytest.mark.parametrize(("provider", "expected_url"), [
+    ("openai", "https://api.openai.com/v1/chat/completions"),
+    ("anthropic", "https://api.anthropic.com/v1/messages"),
+])
+async def test_companion_empty_llm_base_url_uses_provider_default(monkeypatch, provider, expected_url):
+    monkeypatch.setenv("LIVE_LLM_PROVIDER", provider)
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-test-only" if provider == "openai" else "")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-test-only" if provider == "anthropic" else "")
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", provider)
+    monkeypatch.setenv("LLM_BASE_URL", "")
+    monkeypatch.setenv("LIVE_LLM_MODEL", "")
+    monkeypatch.setenv("LLM_SERVICE_TIER", "default")
+    monkeypatch.delenv("AGENT_RUNTIME", raising=False)
+    monkeypatch.delenv("LIVE_CALL_BUDGET", raising=False)
+    monkeypatch.setenv("DEMO_MODE", "live")
+
+    seen_urls = []
+
+    def handler(request):
+        seen_urls.append(str(request.url))
+        if provider == "openai":
+            return httpx.Response(200, json={"choices": [{"message": {"content": "prep"}}]})
+        return httpx.Response(200, json={"content": [{"type": "text", "text": "prep"}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        res = await companion.respond("How should I prepare?", http_client=http)
+    assert seen_urls == [expected_url]
+    assert res.llm_calls == 1
+    assert res.reply == companion.SAFE_FALLBACKS["prep"]
+
+
+@pytest.mark.parametrize(("url", "allowed"), [
+    ("https://phi-sink.example", False),
+    ("http://198.51.100.10:11434", False),
+    ("http://localhost:11434", True),
+    ("http://host.docker.internal:11434", True),
+    ("http://127.0.0.1:11434", True),
+])
+async def test_companion_ollama_validates_local_host(monkeypatch, url, allowed):
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "ollama")
+    monkeypatch.setenv("OLLAMA_BASE_URL", url)
+    monkeypatch.delenv("AGENT_RUNTIME", raising=False)
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(200, json={"message": {"content": "transport"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        res = await companion.respond("Where should I park?", demo_mode="local", http_client=http)
+    assert len(seen) == int(allowed)
+    assert res.llm_calls == int(allowed)
