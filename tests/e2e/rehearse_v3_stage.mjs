@@ -208,7 +208,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     await resetCase(page, 'a');
     await reloadCase(page, 'a');
     await page.getByTestId('stage-shell').waitFor({ state: 'visible', timeout: 20_000 });
-    await page.getByTestId('stage-replay-badge').getByText('REPLAY', { exact: true }).waitFor({ timeout: 10_000 });
+    await page.getByTestId('stage-replay-badge').filter({ hasText: /^REPLAY$/ }).waitFor({ timeout: 10_000 });
 
     // --- BEAT 1 (0:55 - 2:15): Case A GSV + Cine + 1-click Undo ---
     if (beats.has('1')) {
@@ -245,7 +245,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     const caseB = await selectStageCase(page, 'b');
     await page.getByTestId('stage-patient-idle').getByText('Patient Portal Idle -- Clinical team coordinating first').waitFor({ timeout: 10_000 });
     const techRow = caseB.wire.locator('li.side-tech[data-lane="rad-tech"]').filter({ hasText: /ED CT Bay 2/i }).first();
-    await techRow.locator('.wire-verified').getByText('Verified signature', { exact: true }).waitFor({ timeout: TURN_TIMEOUT });
+    await techRow.locator('.wire-verified').filter({ hasText: /^Verified Signature$/ }).waitFor({ timeout: TURN_TIMEOUT });
     await capture('02_beat1_caseb_rad_tech', 'Beat 1 (1:31-1:44)', 'Case B Rad <-> Tech ED CT Bay 2 verified; patient idle');
 
     const [warp10] = await withDemoPopover(page, () => Promise.all([
@@ -333,7 +333,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     await consultBtn.click();
     const radProtRow = caseC.wire.locator('li').filter({ has: page.locator('[data-prompt-kind="incidental_rad_protocol"]') }).first();
     await radProtRow.getByText('Held until', { exact: false }).waitFor({ timeout: TURN_TIMEOUT });
-    await radProtRow.locator('.wire-verified').getByText('Verified signature', { exact: true }).waitFor({ timeout: TURN_TIMEOUT });
+    await radProtRow.locator('.wire-verified').filter({ hasText: /^Verified Signature$/ }).waitFor({ timeout: TURN_TIMEOUT });
     await capture('05_beat2_casec_sign_and_consult', 'Beat 2 (2:15-2:53)', 'Case C signed + background consult buffered');
 
     await withDemoPopover(page, () => btn(page, '40').click());
@@ -361,7 +361,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
       .locator('li.side-scheduler[data-lane="provider-scheduler"]')
       .filter({ has: page.getByTestId('scheduler-preauth-card') })
       .locator('.wire-verified')
-      .getByText('Verified signature', { exact: true })
+      .filter({ hasText: /^Verified Signature$/ })
       .first()
       .waitFor({ timeout: TURN_TIMEOUT });
     await capture('07_beat2_casec_signed_scheduler', 'Beat 2 (3:14-3:40)', 'Case C signed MRI + Scheduler open-bore pre-auth');

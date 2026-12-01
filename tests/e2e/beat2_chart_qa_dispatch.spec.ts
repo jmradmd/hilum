@@ -1,5 +1,5 @@
 import { performance } from 'node:perf_hooks';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page, type Request } from '@playwright/test';
 import { CHAOS_OFFLINE_BADGE, CLINICAL_STRINGS, JUDGE_PRESETS } from '../../apps/shared/clinical-strings';
 import {
   actionResponse, activeDemoMode, bearer, CASE_A, clinicianThreadUrl, devLogin, env, expectEd25519,
@@ -18,6 +18,24 @@ async function ask(page: Page, threadId: string, action: Locator, question: stri
   const result = await json<AskResult>(response);
   expect(result.timed_out).toBe(false);
   return result;
+}
+
+async function askPreset(page: Page, threadId: string, preset: keyof typeof JUDGE_PRESETS) {
+  const posts: string[] = [];
+  const countPost = (request: Request) => {
+    if (request.method() === 'POST') posts.push(new URL(request.url()).pathname);
+  };
+  page.on('request', countPost);
+  try {
+    await page.getByRole('button', { name: preset, exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Custom clinical question' })).toHaveValue(JUDGE_PRESETS[preset]);
+    expect(posts, 'Selecting a preset must only fill the composer').toEqual([]);
+    const result = await ask(page, threadId, page.getByRole('button', { name: 'Ask', exact: true }), JUDGE_PRESETS[preset]);
+    expect(posts.filter(path => path.endsWith('/ask'))).toEqual([`/pr/v1/threads/${threadId}/ask`]);
+    return result;
+  } finally {
+    page.off('request', countPost);
+  }
 }
 
 test('radiologist Send creates a Category 2 check-in and both judge choices run on the same thread', async ({
@@ -61,8 +79,7 @@ test('radiologist Send creates a Category 2 check-in and both judge choices run 
   await expect(clinician.getByText(CHAOS_OFFLINE_BADGE, { exact: true })).toBeHidden();
   await clinician.getByRole('tab', { name: 'Assistant', exact: true }).click();
 
-  const medication = await ask(clinician, threadId,
-    clinician.getByRole('button', { name: 'Medication', exact: true }), JUDGE_PRESETS.Medication);
+  const medication = await askPreset(clinician, threadId, 'Medication');
   expect(medication.hops).toBe(0);
   expect(medication.cited_refs).toContain(CASE_A.medicationRef);
   const citationLink = clinician.getByRole('button', { name: 'Record match', exact: true });
@@ -84,8 +101,7 @@ test('radiologist Send creates a Category 2 check-in and both judge choices run 
   const started = performance.now();
   const dispatched = clinician.waitForRequest((request) =>
     request.method() === 'POST' && new URL(request.url()).pathname === `/pr/v1/threads/${threadId}/ask`);
-  const imagingTurn = ask(clinician, threadId,
-    clinician.getByRole('button', { name: 'Imaging', exact: true }), JUDGE_PRESETS.Imaging);
+  const imagingTurn = askPreset(clinician, threadId, 'Imaging');
   const measuredTurn = imagingTurn.then((result) => {
     expect(performance.now() - started).toBeLessThanOrEqual(14_000);
     return result;

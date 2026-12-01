@@ -93,11 +93,11 @@ def drive():
         str(e2e / "node_modules/.bin/playwright"), "test", "--no-deps", "--workers=1",
         "--project=agentic-pacs-wire", "--project=chart-dispatch", "--project=wave2",
         "beat4_agentic_pacs_and_wire.spec.ts", "beat2_chart_qa_dispatch.spec.ts",
-        "wave2_patient_companion.spec.ts",
+        "wave2_patient_companion.spec.ts", "wave2_phase6_clinical_handoff.spec.ts",
     ], cwd=e2e, check=True, env=env)
     studies = json.loads((ROOT / "data/seed/manifest.json").read_bytes())["studies"]
     liver = next(s for s in studies if s["accession_number"] == "SYN-ACC-D002")
-    for text in ("scroll to the liver", "find the focal liver observation"):
+    for text in ("scroll to the liver",):
         req = Request("http://127.0.0.1:8110/r/v1/pacs-agent/turn", method="POST",
                       headers={"Content-Type": "application/json"}, data=json.dumps({
                           "study_instance_uid": liver["study_instance_uid"], "accession": liver["accession_number"],
@@ -182,17 +182,22 @@ def main():
     args = parser.parse_args()
     if args.verify_only:
         _, count = validate(REPLAY)
-        print(f"{count} replay assets verified")
+        print(f"{count} replay assets verified; 0 pixel/data_b64 leaks")
         return
     if os.getenv("HILUM_REPLAY_RECORD") != "1":
         parser.error("set HILUM_REPLAY_RECORD=1 to record live synthetic episodes")
     with _locked(REPLAY, fcntl.LOCK_EX):
         recover_import(REPLAY)
         validate(REPLAY)
-    report = run_preflight(expect_mode="live")
+    producers = containers()
+    # The viewer already authenticates its loopback DICOMweb proxy. Recording never
+    # needs a host .env file or the Orthanc password to check the seeded studies.
+    report = run_preflight(
+        expect_mode="live", orthanc_url="http://127.0.0.1:3000",
+        env_map={k: os.environ[k] for k in ("PATIENT_BIND", "PATIENT_DEMO_PIN") if k in os.environ},
+    )
     if not report["ok"]:
         raise RuntimeError("\n".join(report["errors"]))
-    producers = containers()
     drive()
     with TemporaryDirectory() as temp:
         sources = []

@@ -222,7 +222,7 @@ async function expectPacsWidth(page: Page): Promise<void> {
 async function expectHonestReplayStageHeader(page: Page): Promise<void> {
   await expect(page.getByTestId('stage-replay-badge')).toHaveText(REPLAY_BADGE);
   await expect(page.getByText('Live AI', { exact: true })).toHaveCount(0);
-  await expect(page.getByText('Replay AI', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Replay AI', { exact: true })).toContainText(REPLAY_BADGE);
 }
 
 async function expectIdlePatient(page: Page): Promise<void> {
@@ -238,8 +238,8 @@ async function expectIdlePatient(page: Page): Promise<void> {
 }
 
 async function expectReplayWireRow(row: Locator): Promise<void> {
-  await expect(row.locator('.wire-verified')).toHaveText('Verified signature', LIVE_TIMEOUT);
-  await expect(row.locator('.wire-engine')).toHaveText(/^Replay · .+(?: · \d+ms)?$/, LIVE_TIMEOUT);
+  await expect(row.locator('.wire-verified')).toHaveText('Verified Signature', LIVE_TIMEOUT);
+  await expect(row.locator('.wire-engine')).toHaveCount(0);
 }
 
 async function selectStageCase(page: Page, id: CaseId, doubleClickPill = false) {
@@ -954,7 +954,7 @@ test.describe('Drill B (POST :8100/v1/demo/chaos llm_chaos_offline=true)', () =>
       const original = await viewport(sidebar);
       await sidebar.getByRole('textbox').fill('Liver window');
       await button(sidebar, 'Send').click();
-      await expect(sidebar.getByRole('alert')).toContainText('INVALID_PARAMS');
+      await expect(sidebar.getByRole('alert')).toHaveText('CT windows are unavailable on ultrasound');
       await expect(button(sidebar, 'Undo')).toHaveCount(0);
       expect(await viewport(sidebar)).toEqual(original);
 
