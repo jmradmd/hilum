@@ -276,8 +276,12 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
   if (receipt && !lines.includes(receipt)) lines.push(receipt);
   const zoopInsert = forgotten?.insert ?? summary;
 
+  const stageEmbed =
+    typeof location !== 'undefined' && new URLSearchParams(location.search).get('embed') === '1';
+
   async function sign(force: boolean) {
     if (report.signed) return;
+    if (stageEmbed && !thread) throw Error('Communication thread is still loading.');
     const documented = lines.length > 0 || Boolean(report.communication);
     if (thread && !force && !documented) {
       let check: Forgotten | null;
@@ -384,7 +388,7 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
         </button>
         <button
           className="primary"
-          disabled={busy || signed || held || !study}
+          disabled={busy || signed || held || !study || (stageEmbed && !thread)}
           onClick={() => run(() => sign(false))}
         >
           Sign report
