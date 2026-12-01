@@ -70,6 +70,9 @@ async function phaseSeries(request: APIRequestContext, studyUid: string): Promis
       headers: { Accept: 'application/dicom+json' },
     }),
   );
+  for (const curated of ['opposed-phase', 'precontrast', 'arterial', 'portal', 'delayed']) {
+    expect(series.filter((row) => row['0008103E']?.Value?.[0] === `T1 FLASH ${curated}`)).toHaveLength(1);
+  }
   return ['arterial', 'portal'].map((phase) => {
     const matching = series.filter((row) => row['0008103E']?.Value?.[0] === `T1 FLASH ${phase}`);
     expect(matching).toHaveLength(1);
