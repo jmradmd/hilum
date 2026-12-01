@@ -8,6 +8,14 @@ import { api, HttpError, serializeMeasurements } from './api';
 import { envelope, type Viewer } from './viewerCommands';
 import { currentStudy } from './hanging';
 import { field } from './imaging';
+import {
+  announceEpisodeStarted,
+  cases,
+  ensureThread,
+  newDispatch,
+  postFinding,
+  type DispatchAttempt,
+} from './readingSessions';
 
 export type ReportState = {
   findings: string;
@@ -22,6 +30,8 @@ export type ReportState = {
   threadId?: string;
   /** Export DICOM SR status for this study's draft only. */
   exportStatus?: string;
+  /** Case C: the thread and finding that signing an unstarted study opens, kept for retries. */
+  signThread?: DispatchAttempt;
 };
 export type InsertParams = {
   section: 'findings' | 'impression' | 'communication';
@@ -51,6 +61,7 @@ function withMetadata(report: ReportState): ReportState {
     study: undefined,
     threadId: undefined,
     exportStatus: '',
+    signThread: undefined,
   }))
     if (!(key in report))
       Object.defineProperty(report, key, { value, writable: true, configurable: true });
@@ -130,6 +141,14 @@ function resetCommunication(report: ReportState) {
   report.heldInDraft = false;
   report.addendum = '';
   report.signKey = undefined;
+}
+/** A new reading episode on the open study: no thread, communication or sign state carries over. */
+export function resetReportEpisode(viewer: Viewer) {
+  const report = reportState(viewer);
+  resetCommunication(report);
+  report.threadId = undefined;
+  report.signThread = undefined;
+  viewer.notify();
 }
 function appendLine(existing: string | undefined, text: string) {
   return existing?.includes(text) ? existing : [existing, text].filter(Boolean).join('\n');
@@ -310,9 +329,79 @@ async function forgottenDocCheck(thread: string) {
 type Poll = { thread: string; study: string; sentence: string; ackId: string; status: string };
 const NO_POLL: Poll = { thread: '', study: '', sentence: '', ackId: '', status: '' };
 
-export function Report({ viewer, thread, study, accession, run, busy, visible }) {
+const NOT_RECORDED = 'Not provided in the study record.';
+const dicomDate = (value: unknown) => {
+  const m = /^(\d{4})(\d{2})(\d{2})$/.exec(String(value ?? ''));
+  return m ? m[1] + '-' + m[2] + '-' + m[3] : '';
+};
+/** Report header sections taken only from the loaded DICOM metadata; nothing is invented. */
+function studyHeader(viewer: Viewer, study: string, accession: string) {
+  const displays = viewer.imaging.displays;
+  const own = displays.filter((d) => field(d, 'StudyInstanceUID') === study);
+  const ds = own[0];
+  const unique = (values: unknown[]) =>
+    [...new Set(values.filter((v): v is string => typeof v === 'string' && v.trim().length > 0))];
+  const date = dicomDate(field(ds, 'StudyDate'));
+  const exam = [
+    field(ds, 'StudyDescription') || field(ds, 'Modality'),
+    accession || field(ds, 'AccessionNumber'),
+    date,
+  ].filter(Boolean);
+  const series = unique(own.map((d) => field(d, 'SeriesDescription')));
+  const modality = field(ds, 'Modality');
+  const patientId = field(ds, 'PatientID');
+  const priors = new Map<string, string>();
+  for (const d of displays) {
+    const uid = field(d, 'StudyInstanceUID');
+    if (!uid || uid === study || priors.has(uid) || !patientId || field(d, 'PatientID') !== patientId)
+      continue;
+    priors.set(
+      uid,
+      [field(d, 'StudyDescription') || field(d, 'Modality'), dicomDate(field(d, 'StudyDate'))]
+        .filter(Boolean)
+        .join(', ')
+    );
+  }
+  return {
+    exam: exam.join(' · ') || NOT_RECORDED,
+    indication:
+      firstText(
+        field(ds, 'ReasonForTheRequestedProcedure'),
+        field(ds, 'RequestedProcedureDescription')
+      ) ?? NOT_RECORDED,
+    technique: series.length
+      ? (modality ? modality + ': ' : '') + series.join('; ')
+      : NOT_RECORDED,
+    comparison: [...priors.values()].filter(Boolean).join('; ') || 'None.',
+  };
+}
+
+export function Report({
+  viewer,
+  thread,
+  study,
+  accession,
+  run,
+  busy,
+  visible,
+  patient,
+  onThread,
+}: {
+  viewer: Viewer;
+  thread: string;
+  study: string;
+  accession?: string;
+  run: (operation: () => Promise<any>) => Promise<boolean>;
+  busy: boolean;
+  visible: boolean;
+  /** Patient ID of the open study; signing an unstarted Case C study requires a match. */
+  patient?: string;
+  /** Receives the thread that signing an unstarted Case C study opens. */
+  onThread?: (id: string) => void;
+}) {
   const report = bindReport(viewer, study);
   const [, rerender] = useReducer((n: number) => n + 1, 0);
+  const [sheetOpen, setSheetOpen] = useState(false);
   const [poll, setPoll] = useState<Poll>(NO_POLL),
     [pending, setPending] = useState<{ report: ReportState; check: Forgotten } | null>(null);
   // Latest props, so work resumed after an await can tell whether its study still owns the pane.
@@ -402,25 +491,71 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
 
   const stageEmbed =
     typeof location !== 'undefined' && new URLSearchParams(location.search).get('embed') === '1';
+  // Case C (Cat 3 incidental) is the one case whose episode starts when the report is signed.
+  const subject = accession ? cases[accession] : undefined;
+  const opensThread =
+    !thread &&
+    Boolean(study) &&
+    subject?.letter === 'c' &&
+    subject.category === 3 &&
+    patient === subject.patient;
+
+  /**
+   * Opens the clinical-only Cat 3 thread and posts its finding. Each step is recorded on the
+   * draft, so a retry after a partial failure resumes instead of opening a second thread.
+   */
+  async function openSignThread(target: ReportState) {
+    if (!subject || !accession) throw Error(FINDING_CHANGED);
+    target.signThread ??= newDispatch({
+      config: subject,
+      accession,
+      party: '',
+      body: { study_instance_uid: study, accession, category: subject.category, summary: subject.summary },
+      actionId: 'pacs-sign-finding:' + crypto.randomUUID(),
+    });
+    const a = target.signThread;
+    await ensureThread(a);
+    await postFinding(a);
+    if (live.current.report !== target || viewer.report !== target) throw Error(FINDING_CHANGED);
+    target.threadId = a.id;
+    if (!a.done) {
+      a.done = true;
+      onThread?.(a.id);
+      if (stageEmbed)
+        announceEpisodeStarted({
+          caseId: subject.letter,
+          threadId: a.id,
+          studyUid: study,
+          accession,
+          patientEnrolled: false,
+        });
+    }
+    return a.id;
+  }
 
   async function sign(force: boolean) {
     // Snapshot what the radiologist is signing before any await.
     const target = report,
-      threadId: string = thread,
       frozen = [...lines];
+    let threadId: string = thread,
+      opened = false;
     const owns = () =>
       live.current.report === target &&
-      live.current.thread === threadId &&
+      (live.current.thread === threadId || (opened && !live.current.thread)) &&
       viewer.report === target &&
       target.threadId === threadId;
     if (target.signed) return;
-    if (!threadId)
-      throw Error(
-        stageEmbed
-          ? 'Communication thread is still loading.'
-          : 'Send the finding first to open a clinician thread.'
-      );
     if (target.heldInDraft) throw Error(HOLD_BLOCKS_SIGN);
+    if (!threadId) {
+      if (!opensThread)
+        throw Error(
+          stageEmbed
+            ? 'Communication thread is still loading.'
+            : 'Send the finding first to open a clinician thread.'
+        );
+      threadId = await openSignThread(target);
+      opened = true;
+    }
     const documented = frozen.length > 0 || Boolean(target.communication);
     if (!force && !documented) {
       let check: Forgotten | null;
@@ -516,7 +651,26 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
         <span className={'badge ' + (signed ? 'signed' : held ? 'held' : 'draft')}>
           {signed ? 'Signed' : held ? 'Held in draft -- awaiting clinician contact' : 'Draft'}
         </span>
+        <button
+          className="full-report-toggle"
+          data-testid="openpacs-full-report-btn"
+          aria-expanded={sheetOpen}
+          aria-controls="openpacs-full-report"
+          disabled={!study}
+          onClick={() => setSheetOpen((open) => !open)}
+        >
+          Full Report
+        </button>
       </div>
+      {sheetOpen && study && (
+        <ReportSheet
+          header={studyHeader(viewer, study, accession ?? '')}
+          report={report}
+          lines={lines}
+          signed={signed}
+          lateReceipt={Boolean(lateReceipt)}
+        />
+      )}
       {(['findings', 'impression'] as const).map((key) => (
         <label key={key}>
           {key === 'findings' ? 'Findings' : 'Impression'}
@@ -555,7 +709,7 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
           <ZoopButton viewer={viewer} insert={lateReceipt} run={run} busy={busy} />
         </div>
       )}
-      {viewer.measurements().map((m) => (
+      {viewer.measurements().map((m: any) => (
         <div key={m.id}>
           {m.label ?? m.tool} · {m.origin === 'agent_proposed' ? 'Proposed' : 'Accepted'}
           {m.origin === 'agent_proposed' && (
@@ -570,7 +724,10 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
           <p>{forgotten.prompt}</p>
           <div className="actions">
             {zoopInsert && <ZoopButton viewer={viewer} insert={zoopInsert} run={run} busy={busy} />}
-            <button disabled={busy || held || !thread} onClick={() => run(() => sign(true))}>
+            <button
+              disabled={busy || held || (!thread && !opensThread)}
+              onClick={() => run(() => sign(true))}
+            >
               Sign anyway
             </button>
             <button disabled={busy} onClick={() => setPending(null)}>
@@ -595,7 +752,7 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
         </button>
         <button
           className="primary"
-          disabled={busy || signed || held || !study || !thread}
+          disabled={busy || signed || held || !study || (!thread && !opensThread)}
           onClick={() => run(() => sign(false))}
         >
           Sign report
@@ -607,5 +764,67 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
       </button>
       <p role="status">{report.exportStatus}</p>
     </section>
+  );
+}
+
+/** Inline report sheet in the conventional section order; it never covers the Report tab. */
+function ReportSheet({
+  header,
+  report,
+  lines,
+  signed,
+  lateReceipt,
+}: {
+  header: ReturnType<typeof studyHeader>;
+  report: ReportState;
+  lines: string[];
+  signed: boolean;
+  lateReceipt: boolean;
+}) {
+  const addendum = splitLines(report.addendum);
+  const sections: [string, string][] = [
+    ['EXAM', header.exam],
+    ['INDICATION', header.indication],
+    ['TECHNIQUE', header.technique],
+    ['COMPARISON', header.comparison],
+    ['FINDINGS', String(report.findings ?? '').trim() || 'Not yet dictated.'],
+    ['IMPRESSION', String(report.impression ?? '').trim() || 'Not yet dictated.'],
+  ];
+  return (
+    <article id="openpacs-full-report" className="report-sheet" aria-label="Full radiology report">
+      {sections.map(([title, text]) => (
+        <section key={title}>
+          <h4>{title}</h4>
+          <p>{text}</p>
+        </section>
+      ))}
+      <section
+        className={
+          'report-sheet-communication' + (lines.length || addendum.length ? ' is-documented' : '')
+        }
+      >
+        <h4>COMMUNICATION</h4>
+        {lines.length ? (
+          lines.map((line, i) => <p key={i}>{line}</p>)
+        ) : (
+          <p className="muted">Pending verified clinician acknowledgment.</p>
+        )}
+        {(signed || addendum.length > 0) && (
+          <>
+            <h4>ADDENDUM</h4>
+            {addendum.length ? (
+              addendum.map((line, i) => <p key={i}>{line}</p>)
+            ) : (
+              <p className="muted">
+                {lateReceipt
+                  ? 'Verified communication arrived after signing. Add it to the addendum below.'
+                  : 'No addendum.'}
+              </p>
+            )}
+          </>
+        )}
+      </section>
+      <small>{signed ? SIGNED_NOTE : 'Preliminary report, not signed.'}</small>
+    </article>
   );
 }

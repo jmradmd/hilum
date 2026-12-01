@@ -1,56 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
-import QRCode from 'qrcode';
-import { api, demoRadiologist, resolvePatientBaseUrl } from './api';
+import { api } from './api';
 import { currentStudy } from './hanging';
+import {
+  ORDERING_PROVIDER_NAME,
+  cases,
+  enrollPatient,
+  ensureThread,
+  episodeRetryKey,
+  newDispatch,
+  postFinding,
+  type DispatchAttempt,
+  type DispatchProposal,
+} from './readingSessions';
 import { envelope, Viewer } from './viewerCommands';
 
-type CaseConfig = {
-  scenario: string;
-  patient: string;
-  category: 1 | 2 | 3;
-  summary: string;
-  letter: string;
-  /** Synthetic date of birth for patient check-in; omitted on clinical-only cases (B, C, D). */
-  dob?: string;
-};
-export const cases: Record<string, CaseConfig> = {
-  'SYN-ACC-A001': {
-    scenario: 'hero.dvt-pe',
-    patient: 'SYN-MRN-000001',
-    category: 2,
-    summary: 'Acute right popliteal vein DVT',
-    letter: 'a',
-    dob: '1958-03-14',
-  },
-  'SYN-ACC-A002': {
-    scenario: 'hero.dvt-pe',
-    patient: 'SYN-MRN-000001',
-    category: 1,
-    summary: '',
-    letter: 'a',
-  },
-  'SYN-ACC-B001': {
-    scenario: 'critical.two-party',
-    patient: 'SYN-MRN-000002',
-    category: 1,
-    summary: 'Acute bilateral central pulmonary embolism; RV risk stratification advised',
-    letter: 'b',
-  },
-  'SYN-ACC-C001': {
-    patient: 'SYN-MRN-000003',
-    scenario: 'followup.incidental',
-    category: 3,
-    summary: 'Indeterminate right adrenal nodule requiring follow-up',
-    letter: 'c',
-  },
-  'SYN-ACC-D002': {
-    patient: 'SYN-MRN-000004',
-    scenario: 'followup.incidental',
-    category: 2,
-    summary: 'Arterial-phase hyperenhancing hepatic observation on multiphasic liver MRI',
-    letter: 'd',
-  },
-};
+export { ORDERING_PROVIDER_NAME, cases, type DispatchProposal };
+
 export function Finding({
   viewer,
   accession,
@@ -110,42 +75,14 @@ export function Finding({
     if (!config || !summary.trim()) return;
     if (patient !== config.patient)
       throw Error('The selected patient does not match this synthetic finding.');
-    const enroll = Boolean(config.dob);
     if (!attempt.current) {
       const image = keyImage ?? (await capture());
-      const id = crypto.randomUUID(),
-        party = 'patient-' + id;
-      const members = [
-        ['radiologist', 'human', window.config?.openpacs?.participantId ?? demoRadiologist],
-        ['ordering_provider', 'human', 'demo-provider'],
-        ['covering_provider', 'human', 'demo-covering-do'],
-        ['covering_provider', 'human', 'demo-covering-pa'],
-        ['covering_provider', 'human', 'demo-covering-np'],
-        ['care_navigator', 'human', 'demo-navigator'],
-        ['technologist', 'human', 'demo-technologist'],
-        ['radiologist', 'agent', 'radiologist-agent'],
-        ['ordering_provider', 'agent', 'provider-agent'],
-        // Both :8160 personas join every clinical thread so their role feeds receive dispatches.
-        ['technologist', 'agent', 'technologist-agent'],
-        ['care_navigator', 'agent', 'navigator-agent'],
-      ];
-      if (enroll) members.push(['patient', 'human', party]);
-      attempt.current = {
-        id,
-        party,
-        request: {
-          thread_id: id,
-          accession,
-          scenario_id: config.scenario,
-          patient_ref: 'Patient/syn-patient-case' + config.letter,
-          category,
-          discloses_result: false,
-          participants: members.map(([role, actor_type, participant_id]) => ({
-            role,
-            actor_type,
-            participant_id,
-          })),
-        },
+      const threadId = crypto.randomUUID();
+      attempt.current = newDispatch({
+        config,
+        accession,
+        threadId,
+        party: config.dob ? 'patient-' + threadId : '',
         body: {
           study_instance_uid: study,
           accession,
@@ -154,64 +91,23 @@ export function Finding({
           key_image: image,
         },
         actionId: crypto.randomUUID(),
-        created: false,
-        posted: false,
-      };
+      });
       viewer.dispatches.set(study, attempt.current);
       setLocked(true);
     }
     const a = attempt.current;
-    if (!a.created) {
-      // Recover the specific client-assigned thread after an interrupted response.
-      if (a.tried) {
-        const { threads } = await api('/v1/threads?accession=' + encodeURIComponent(accession));
-        a.created = threads.some((t) => t.thread_id === a.id);
-      }
-      if (!a.created) {
-        a.tried = true;
-        await api('/v1/threads', a.request);
-        a.created = true;
-      }
-    }
+    await ensureThread(a);
     if (!a.posted) {
-      await api('/v1/human/actions', {
-        thread_id: a.id,
-        action: 'post',
-        type: 'finding',
-        body: a.body,
-        visibility: { scope: 'clinical_only' },
-        idempotency_key: a.actionId,
-      });
-      a.posted = true;
+      await postFinding(a);
       if (stillActive()) {
         onThread(a.id);
         setNote('Finding sent.');
       }
     }
-    if (enroll) {
-      a.enrollment ??= await api('/v1/enrollments', {
-        thread_id: a.id,
-        party_id: a.party,
-        dob: config.dob,
-      });
-      const publicBase = await resolvePatientBaseUrl();
-      if (!a.enrollment.token && !a.enrollment.url && !a.enrollment.patient_url)
-        throw Error('Patient check-in link unavailable.');
-      const url = new URL(
-        a.enrollment.patient_url ??
-          a.enrollment.url ??
-          '/l/' + encodeURIComponent(a.enrollment.token),
-        publicBase
-      );
-      if (!/^https?:$/.test(url.protocol) || !/^\/l\/[\w-]+$/.test(url.pathname))
-        throw Error('Invalid check-in link.');
-      const svg = await QRCode.toString(url.href, { type: 'svg', margin: 4, width: 176 });
-      a.link = url.href;
-      a.qr = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
-      if (stillActive()) {
-        setLink(a.link);
-        setQr(a.qr);
-      }
+    await enrollPatient(a);
+    if (a.link && stillActive()) {
+      setLink(a.link);
+      setQr(a.qr ?? '');
     }
     a.done = true;
     if (stillActive()) setSent(true);
@@ -320,6 +216,161 @@ export function Finding({
           </button>
         </details>
       )}
+    </section>
+  );
+}
+
+async function paneKeyImage(viewer: Viewer, study: string) {
+  // Key image is optional on the finding; capture only when the active pane shows this study.
+  if (viewer.imaging.pane().studyInstanceUID !== study) return undefined;
+  const r = await viewer.execute(envelope('openpacs.captureKeyImage'));
+  if (!r.ok) throw Error(r.error.message);
+  return r.result.key_image;
+}
+
+export function FindingDispatchConfirm({
+  viewer,
+  proposal,
+  study,
+  accession,
+  patient,
+  thread,
+  run,
+  busy,
+  isCurrent,
+  onDispatched,
+  onCancel,
+}: {
+  viewer: Viewer;
+  proposal: DispatchProposal;
+  study: string;
+  accession: string;
+  patient: string;
+  thread: string;
+  run: (operation: () => Promise<any>) => Promise<boolean>;
+  busy: boolean;
+  /** True while the proposal's study and episode still own the cockpit. */
+  isCurrent: () => boolean;
+  onDispatched: (threadId: string, patientEnrolled: boolean) => void;
+  onCancel: () => void;
+}) {
+  const config = cases[accession];
+  const [text, setText] = useState(proposal.text),
+    [notify, setNotify] = useState(proposal.notifyPatient),
+    [attemptKey, setAttemptKey] = useState('');
+  // A patient party can join only a thread this card creates.
+  const canEnroll = Boolean(config?.dob) && !thread;
+  const enroll = notify && canEnroll;
+  const category = proposal.category;
+  const action =
+    (thread
+      ? 'Post Cat ' + category + ' finding to the open thread and notify '
+      : 'Create Cat ' + category + ' clinical coordination thread and notify ') +
+    ORDERING_PROVIDER_NAME +
+    (enroll ? ' + send patient symptom check-in' : '');
+  const locked = Boolean(attemptKey);
+
+  async function confirm() {
+    if (!config || patient !== config.patient)
+      throw Error('The selected patient does not match this synthetic finding.');
+    const finding = text.trim();
+    if (!finding || !isCurrent()) return false;
+    const key =
+      attemptKey ||
+      (await episodeRetryKey({
+        study_uid: study,
+        accession,
+        episode_id: proposal.episodeId,
+        audience: enroll ? 'provider+patient' : 'provider',
+        finding,
+      }));
+    const slot = 'episode:' + key;
+    let a: DispatchAttempt | undefined = viewer.dispatches.get(slot);
+    if (!a) {
+      const image = await paneKeyImage(viewer, study);
+      if (!isCurrent()) return false;
+      const partyPrefix = 'patient-' + config.name.split(' ')[0].toLowerCase() + '-';
+      a = newDispatch({
+        config,
+        accession,
+        threadId: thread || undefined,
+        party: enroll ? partyPrefix + proposal.episodeId.slice(0, 8) : '',
+        partyPrefix,
+        body: {
+          study_instance_uid: study,
+          accession,
+          category,
+          summary: finding,
+          ...(image ? { key_image: image } : {}),
+        },
+        actionId: key,
+      });
+      // An already bound thread is reused, never re-created.
+      if (thread) a.created = true;
+      viewer.dispatches.set(slot, a);
+      setAttemptKey(key);
+    }
+    await ensureThread(a);
+    await postFinding(a);
+    await enrollPatient(a);
+    a.done = true;
+    if (isCurrent()) onDispatched(a.id, Boolean(a.party && a.enrollment));
+  }
+
+  return (
+    <section
+      className="dispatch-confirm"
+      data-testid="finding-dispatch-confirm"
+      aria-label="Confirm finding notification"
+    >
+      <h3>Confirm finding notification</h3>
+      <dl>
+        <dt>Finding</dt>
+        <dd>
+          <textarea
+            aria-label="Finding"
+            rows={2}
+            value={text}
+            disabled={locked}
+            onChange={(e) => setText(e.target.value)}
+          />
+        </dd>
+        <dt>Patient</dt>
+        <dd>
+          {(config?.name ?? 'Unknown patient') + ' · ' + accession}
+        </dd>
+        <dt>Recipient(s)</dt>
+        <dd>{enroll ? 'Ordering Provider + Patient Check-In' : 'Ordering Provider'}</dd>
+        <dt>Exact action</dt>
+        <dd>{action}</dd>
+      </dl>
+      {canEnroll && (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={notify}
+            disabled={locked}
+            onChange={(e) => setNotify(e.target.checked)}
+          />
+          Include Patient Check-In
+        </label>
+      )}
+      {proposal.notifyPatient && !canEnroll && (
+        <small>Patient check-in is not available for this case.</small>
+      )}
+      <div className="actions">
+        <button
+          className="primary"
+          data-testid="confirm-finding-dispatch"
+          disabled={busy || !text.trim() || !config || config.patient !== patient}
+          onClick={() => run(confirm)}
+        >
+          Confirm & Notify
+        </button>
+        <button data-testid="cancel-finding-dispatch" disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
     </section>
   );
 }
