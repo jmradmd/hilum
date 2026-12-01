@@ -861,6 +861,10 @@ input {
   flex: 1 1 160px;
 }
 
+.sources-expander[open] {
+  flex-basis: 100%;
+}
+
 .sources-expander summary {
   cursor: pointer;
   font-size: 12px;
@@ -1989,6 +1993,32 @@ p code {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.wire-disclosure {
+  flex: 0 0 auto;
+  margin: 6px 8px 0;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid #CBD5E1;
+  background-color: #FFFFFF;
+  display: grid;
+  gap: 6px;
+}
+
+.wire-disclosure h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.wire-disclosure .approval-section {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.digest-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .wire-breakthrough.is-resolved {

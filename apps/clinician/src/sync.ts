@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RequestFailure, reason } from "./api";
 
-// Coalesce concurrent refreshes and discard every result from a retired session.
+// Coalesce concurrent refreshes and discard every result from a retired session. The next poll is
+// armed only after a load settles, so a socket-driven refresh also pushes the next poll back.
 export function useFeed<T>(load: (signal: AbortSignal) => Promise<T>, interval = 3500) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState("");
@@ -10,13 +11,15 @@ export function useFeed<T>(load: (signal: AbortSignal) => Promise<T>, interval =
   useEffect(() => {
     const controller = new AbortController();
     let active = false,
-      again = false;
+      again = false,
+      timer = 0;
     async function update() {
       if (active) {
         again = true;
         return;
       }
       active = true;
+      clearTimeout(timer);
       try {
         const result = await load(controller.signal);
         if (!controller.signal.aborted) {
@@ -30,28 +33,36 @@ export function useFeed<T>(load: (signal: AbortSignal) => Promise<T>, interval =
         }
       } finally {
         active = false;
-        if (again && !controller.signal.aborted) {
-          again = false;
-          void update();
+        if (!controller.signal.aborted) {
+          if (again) {
+            again = false;
+            void update();
+          } else timer = window.setTimeout(update, interval);
         }
       }
     }
     trigger.current = update;
     void update();
-    const timer = window.setInterval(update, interval);
     return () => {
       controller.abort();
-      clearInterval(timer);
+      clearTimeout(timer);
       trigger.current = undefined;
     };
   }, [load, interval]);
   return { data, error, refresh };
 }
 
+const RECONNECT_BASE_MS = 2500;
+const RECONNECT_MAX_MS = 30000;
+
+// Reconnects back off exponentially (capped) and reset once the socket authenticates. A reconnect
+// refreshes the feed, so events sent while the socket was down are not missed.
 export function useThreadSocket(token: string, id: string, refresh: () => void) {
   useEffect(() => {
     let closed = false,
       timer = 0,
+      attempts = 0,
+      connectedBefore = false,
       ws: WebSocket;
     function connect() {
       const url = new URL("/v1/ws", location.href);
@@ -62,14 +73,23 @@ export function useThreadSocket(token: string, id: string, refresh: () => void) 
         ws.send(JSON.stringify({ type: "subscribe", thread_id: id }));
       };
       ws.onmessage = (event) => {
+        let type: unknown;
         try {
-          if (JSON.parse(event.data).type !== "authenticated") refresh();
+          type = JSON.parse(event.data).type;
         } catch {
           ws.close(1002, "Invalid event");
+          return;
         }
+        if (type !== "authenticated") return refresh();
+        attempts = 0;
+        if (connectedBefore) refresh();
+        connectedBefore = true;
       };
       ws.onclose = () => {
-        if (!closed) timer = window.setTimeout(connect, 2500);
+        if (closed) return;
+        const delay = Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS);
+        attempts++;
+        timer = window.setTimeout(connect, delay);
       };
     }
     connect();

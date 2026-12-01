@@ -1,5 +1,16 @@
 import { canonicalizeJcs, computeSubjectHash, verifyDetachedEd25519Jws, type Ed25519PublicJwk } from "../../shared";
-import { api, keys, list, messages, part, providerPath, threadPath, type Message, type Thread } from "./api";
+import {
+  api,
+  keys,
+  list,
+  messages,
+  part,
+  providerPath,
+  RequestFailure,
+  threadPath,
+  type Message,
+  type Thread,
+} from "./api";
 
 // Coordination feed helpers shared by the /stage AgentWire column and the clinician case mirror.
 
@@ -177,8 +188,11 @@ export interface WireSnapshot {
   messages: Message[];
   orderHashes: Record<string, string>;
   verified: Record<string, boolean>;
-  traces: Map<string, TraceRow[]>;
   verifyError?: string;
+}
+
+export interface TraceSnapshot {
+  traces: Map<string, TraceRow[]>;
   traceError?: string;
 }
 
@@ -192,28 +206,32 @@ export async function loadWire(id: string, token: string, signal: AbortSignal): 
   for (const m of events) if (m.type === "order_draft" && m.body.order_key) latest.set(m.body.order_key, m);
   const orderHashes: Record<string, string> = {};
   for (const [key, m] of latest) orderHashes[key] = await computeSubjectHash(m.body);
-  const [verified, provider, radiologist, navigator] = await Promise.allSettled([
-    verifyAll(events, token, signal),
+  try {
+    return { thread, messages: events, orderHashes, verified: await verifyAll(events, token, signal) };
+  } catch (e) {
+    if (signal.aborted) throw e;
+    return { thread, messages: events, orderHashes, verified: {}, verifyError: describe(e) };
+  }
+}
+
+// Agent traces for the wire, fetched apart from the messages. Any failed source is reported.
+export async function loadTraces(id: string, token: string, signal: AbortSignal): Promise<TraceSnapshot> {
+  const sources = await Promise.allSettled([
     traceRows(providerPath(id) + "/traces", token, signal),
     traceRows("/r/v1/threads/" + part(id) + "/traces", token, signal),
-    // Technologist and navigator agent traces; an older navigator without the route reads as none.
-    traceRows("/n/v1/threads/" + part(id) + "/traces", token, signal).catch((): TraceRow[] => []),
+    // Technologist and navigator agent traces; only an older navigator without the route reads as none.
+    traceRows("/n/v1/threads/" + part(id) + "/traces", token, signal).catch((e: unknown): TraceRow[] => {
+      if (e instanceof RequestFailure && e.status === 404) return [];
+      throw e;
+    }),
   ]);
   const traces = new Map<string, TraceRow[]>();
-  for (const source of [provider, radiologist, navigator])
+  for (const source of sources)
     if (source.status === "fulfilled")
       for (const row of source.value)
         if (row.message_id) traces.set(row.message_id, [...(traces.get(row.message_id) ?? []), row]);
-  const failed = [provider, radiologist].filter((s) => s.status === "rejected");
-  return {
-    thread,
-    messages: events,
-    orderHashes,
-    verified: verified.status === "fulfilled" ? verified.value : {},
-    verifyError: verified.status === "rejected" ? describe(verified.reason) : undefined,
-    traces,
-    traceError: failed.length === 2 ? "Agent traces unavailable." : undefined,
-  };
+  const failed = sources.filter((s) => s.status === "rejected");
+  return { traces, traceError: failed.length ? "Agent traces unavailable." : undefined };
 }
 
 function describe(e: unknown) {

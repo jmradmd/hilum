@@ -24,6 +24,7 @@ import {
   providerPath,
   reason,
   threadPath,
+  type ChartPatient,
   type Context,
   type Persona,
   type Readback,
@@ -32,6 +33,7 @@ import {
 } from "./api";
 import {
   act,
+  approveDisclosure,
   eligibleDraft,
   eligibleProposal,
   guidelineOrderset,
@@ -49,8 +51,9 @@ import { PatientLink } from "./PatientLink";
 import { receiptGate } from "./receiptGate";
 import { ReadbackCard } from "./ReadbackCard";
 import { Questions } from "./Questions";
+import { DisclosureCard, disclosureCards } from "./AgentWire";
 import { useFeed, useThreadSocket } from "./sync";
-import { answerTo, optionsOf, targetOf } from "./wire";
+import { answerTo, optionsOf, targetOf, verifyAll } from "./wire";
 
 type CaseTab = "alert" | "assistant" | "action";
 
@@ -138,8 +141,10 @@ type Props = {
   onProvenance: (model?: string, fallback?: boolean) => void;
   standalone: boolean;
   links: Map<string, Promise<string>>;
+  // Inbox patient row, so the header shows demographics before the chart context resolves.
+  initialPatient?: ChartPatient;
 };
-export function CaseView({ id, token, persona, offline, onProvenance, standalone, links }: Props) {
+export function CaseView({ id, token, persona, offline, onProvenance, standalone, links, initialPatient }: Props) {
   const load = useCallback(
     async (signal: AbortSignal) => {
       const [thread, events] = await Promise.all([
@@ -158,7 +163,18 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
         if (m.type === "order_draft" && m.body.order_key) latest.set(m.body.order_key, m);
       const orderHashes: Record<string, string> = {};
       for (const [key, m] of latest) orderHashes[key] = await computeSubjectHash(m.body);
-      return { thread, events, orderHashes, orderHash: orderHashes.cta_pe };
+      // Only a signature-verified disclosure request can back an approval card.
+      const requests = events.filter((m) => m.type === "approval_request" && m.body.gate_type === "disclosure");
+      let verified: Record<string, boolean> = {},
+        verifyError = "";
+      if (requests.length)
+        try {
+          verified = await verifyAll(requests, token, signal);
+        } catch (e) {
+          if (signal.aborted) throw e;
+          verifyError = reason(e);
+        }
+      return { thread, events, orderHashes, orderHash: orderHashes.cta_pe, verified, verifyError };
     },
     [id, token],
   );
@@ -166,9 +182,18 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
     (s: AbortSignal) => api<Context>(providerPath(id) + "/context", token, undefined, s),
     [id, token],
   );
+  // The chart context is heavy (FHIR read plus claims): poll it slowly, and refresh it when the
+  // thread category or the number of open gates changes.
   const feed = useFeed(load),
-    chart = useFeed(loadContext);
+    chart = useFeed(loadContext, 30000);
   useThreadSocket(token, id, feed.refresh);
+  const chartKey = feed.data ? `${feed.data.thread.category}|${feed.data.thread.open_gates.length}` : "";
+  const lastChartKey = useRef("");
+  useEffect(() => {
+    if (!chartKey) return;
+    if (lastChartKey.current && lastChartKey.current !== chartKey) chart.refresh();
+    lastChartKey.current = chartKey;
+  }, [chartKey, chart.refresh]);
   const [tab, setTab] = useState<CaseTab>("alert");
   const [drawer, setDrawer] = useState<{ ref: string; detail?: string }>();
   const [processing, setProcessing] = useState(""),
@@ -244,7 +269,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
     if (prepareEpisode) void prepare(prepareEpisode, false);
   }, [prepareEpisode, prepare]);
   if (!feed.data) return <p role="status">{feed.error || "Loading case…"}</p>;
-  const { thread, events, orderHash, orderHashes } = feed.data;
+  const { thread, events, orderHash, orderHashes, verified: verifiedRequests, verifyError } = feed.data;
   const context = chart.data;
   const last = (type: string) => events.filter((m) => m.type === type).at(-1);
   const finding = last("finding"),
@@ -298,6 +323,8 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
     state: orderState(key, events, events, gates, orderHashes[key]),
   }));
   const missingKeys = guidelineOrders.filter((o) => !o.state.draft).map((o) => o.key);
+  const disclosures = disclosureCards(gates, events, verifiedRequests ?? {});
+  const disclosureError = gates.some((g) => g.gate_type === "disclosure") ? verifyError : "";
   // One-click choices addressed to the ordering clinician, mirrored from the coordination feed.
   const byId = new Map(events.map((m) => [m.message_id, m]));
   const proposals = events.filter((m) => {
@@ -376,7 +403,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
       </section>
     );
   // The hero chart is known locally, so its header never waits on the chart request.
-  const chartPatient = context?.patient ?? (hero ? heroPatient : undefined);
+  const chartPatient = context?.patient ?? initialPatient ?? (hero ? heroPatient : undefined);
   const name = displayPatientName(chartPatient, thread.patient_ref);
   const dob = dobOf(chartPatient),
     mrn = mrnOf(chartPatient),
@@ -591,6 +618,20 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
                 {choiceNote && <p role="status">{choiceNote}</p>}
               </section>
             )}
+            {disclosures.map(({ gate: g, match }) => (
+              <DisclosureCard
+                key={g.target_id + ":" + g.subject_hash}
+                gate={g}
+                match={match}
+                disabled={disabled}
+                onApprove={() =>
+                  void run("disclosure", async () => {
+                    await approveDisclosure(token, id, g, match.summary, match.studyUid, match.sourceRefs);
+                  })
+                }
+              />
+            ))}
+            {disclosureError && <p className="muted">Signature check unavailable. {disclosureError}</p>}
             {pe ? (
               <>
                 <section className="panel approval-card" data-testid={instructionId}>

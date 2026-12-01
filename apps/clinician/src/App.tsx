@@ -177,6 +177,7 @@ function Inbox({
       onProvenance={onProvenance}
       links={links}
       standalone={Boolean(accession || requested)}
+      initialPatient={patients?.get(activeId)}
     />
   );
   const status = (

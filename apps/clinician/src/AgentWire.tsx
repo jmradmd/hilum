@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { EMS_SUMMARY_CARD, SN_EMERGENCY_NOW } from "../../shared";
-import { api, humanize, reason, RequestFailure, type Message } from "./api";
-import { eligibleProposal, guidelineOrderset, signOrder } from "./approvals";
+import { api, humanize, reason, RequestFailure, type Gate, type Message } from "./api";
+import {
+  approveDisclosure,
+  disclosureRequest,
+  eligibleProposal,
+  guidelineOrderset,
+  signOrder,
+  type DisclosureRequest,
+} from "./approvals";
 import { readable } from "./evidence";
 import { orderState } from "./OrderCard";
 import { chooseOption, OptionCard, SignOrderFollow, signOrderKey, type PolicyPreset } from "./OptionCards";
@@ -15,6 +22,7 @@ import {
   isBreakthrough,
   LANES,
   laneOf,
+  loadTraces,
   loadWire,
   logCourseCorrection,
   nearMisses,
@@ -29,6 +37,7 @@ import {
   type NearMisses,
   type ProposalOption,
   type Side,
+  type TraceSnapshot,
   type WireSnapshot,
 } from "./wire";
 
@@ -119,6 +128,52 @@ function bodyText(m: Message): string {
   return raw;
 }
 
+// An open disclosure gate bound to its verified approval_request: verbatim summary and digest.
+export function DisclosureCard({
+  gate,
+  match,
+  disabled,
+  onApprove,
+  className = "panel approval-card",
+}: {
+  gate: Gate;
+  match: DisclosureRequest;
+  disabled: boolean;
+  onApprove: () => void;
+  className?: string;
+}) {
+  const digest = gate.subject_hash ?? "";
+  return (
+    <section className={className + " disclosure-card"} data-testid="disclosure-gate">
+      <div className="approval-head">
+        <h3>Patient summary</h3>
+        <span className="metadata digest-badge" title={digest}>
+          Digest {digest.slice(0, 12)}
+        </span>
+      </div>
+      <blockquote className="approval-section">{match.summary}</blockquote>
+      <button
+        type="button"
+        className="primary block"
+        data-testid="approve-disclosure"
+        aria-label="Approve patient summary"
+        disabled={disabled}
+        onClick={onApprove}
+      >
+        Approve
+      </button>
+    </section>
+  );
+}
+
+// Open disclosure gates that match a verified approval_request on the same digest.
+export function disclosureCards(gates: Gate[], events: Message[], verified: Record<string, boolean>) {
+  return gates.flatMap((gate) => {
+    const match = disclosureRequest(events, gate, verified);
+    return match ? [{ gate, match }] : [];
+  });
+}
+
 function clock(iso?: string) {
   if (!iso) return "";
   const d = new Date(iso);
@@ -180,6 +235,9 @@ function WireFeed({
 }: Props) {
   const load = useCallback((signal: AbortSignal) => loadWire(threadId, token, signal), [threadId, token]);
   const feed = useFeed<WireSnapshot>(load, 3000);
+  // Traces load on their own feed so a slow trace endpoint never holds back new messages.
+  const loadTrace = useCallback((signal: AbortSignal) => loadTraces(threadId, token, signal), [threadId, token]);
+  const traceFeed = useFeed<TraceSnapshot>(loadTrace, 3000);
   useThreadSocket(token, threadId, feed.refresh);
   const [lane, setLane] = useState<Lane>("all");
   const [busy, setBusy] = useState("");
@@ -190,6 +248,7 @@ function WireFeed({
   const listRef = useRef<HTMLOListElement>(null);
 
   const snapshot = feed.data;
+  const traces = traceFeed.data;
   const events = snapshot?.messages ?? [];
   const byId = useMemo(() => new Map(events.map((m) => [m.message_id, m])), [events]);
   const thread = snapshot?.thread;
@@ -273,6 +332,12 @@ function WireFeed({
       feed.refresh();
     }
   }
+
+  const disclosures = thread ? disclosureCards(thread.open_gates, events, snapshot?.verified ?? {}) : [];
+  const approve = (gate: Gate, match: DisclosureRequest) => () =>
+    void run("disclosure:" + gate.target_id, async () => {
+      await approveDisclosure(token, threadId, gate, match.summary, match.studyUid, match.sourceRefs);
+    });
 
   const choose = (proposal: Message) => (option: ProposalOption) =>
     void run("choose:" + proposal.message_id, async () => {
@@ -388,6 +453,16 @@ function WireFeed({
           <span>{readable(bodyText(breakthrough))}</span>
         </div>
       )}
+      {disclosures.map(({ gate, match }) => (
+        <DisclosureCard
+          key={gate.target_id + ":" + gate.subject_hash}
+          className="wire-disclosure"
+          gate={gate}
+          match={match}
+          disabled={Boolean(busy) || closed}
+          onApprove={approve(gate, match)}
+        />
+      ))}
       {mode === "between" && pinned.length > 0 && (
         <div className="wire-reveal" data-testid="between-studies-reveal">
           <p className="wire-reveal-line">
@@ -425,7 +500,7 @@ function WireFeed({
           const side = sideOf(m.sender.role) ?? "system";
           const to = targetOf(m, byId);
           const verified = snapshot?.verified[m.message_id];
-          const engine = engineLabel(engineOf(m, snapshot?.traces.get(m.message_id)), demoMode);
+          const engine = engineLabel(engineOf(m, traces?.traces.get(m.message_id)), demoMode);
           const isCard = optionsOf(m).length > 0;
           const mine = m.sender.actor_type === "human";
           return (
@@ -476,7 +551,7 @@ function WireFeed({
           );
         })}
       </ol>
-      {snapshot?.traceError && <p className="wire-note muted">{snapshot.traceError}</p>}
+      {traces?.traceError && <p className="wire-note muted">{traces.traceError}</p>}
       <form className="wire-interject" onSubmit={(e) => void submitNote(e)}>
         <div className="wire-lanes" role="group" aria-label="Post note as">
           {NOTE_SENDERS.map((s) => (
