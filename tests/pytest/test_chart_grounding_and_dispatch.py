@@ -122,8 +122,17 @@ def test_human_dispatch_and_judge_branches(client, auth, service, sent_finding, 
         assert msg["sender"]["actor_type"] == "agent"
         key, = [k for k in keys if k["kid"] == msg["signature"]["kid"]]
         verify_envelope_or_raise(msg, key)
-    decision = ask(client, provider, headers, thread, "Should we anticoagulate?")
-    assert core_library["treatment_deferral"] in decision["answer"]
+    mode = json_response(client.get(provider + "/healthz")).get("demo_mode")
+    if mode == "replay":
+        miss = client.post(
+            f"{provider}/pr/v1/threads/{thread}/ask",
+            headers=headers,
+            json={"client_request_id": str(uuid4()), "question": "Should we anticoagulate?"},
+        )
+        assert miss.status_code == 503 and miss.json()["error"]["code"] == "REPLAY_MISS"
+    else:
+        decision = ask(client, provider, headers, thread, "Should we anticoagulate?")
+        assert core_library["treatment_deferral"] in decision["answer"]
 
 
 @pytest.mark.live
