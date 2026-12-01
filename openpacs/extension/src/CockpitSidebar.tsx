@@ -292,9 +292,10 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     setError('');
     setHint('');
     setChoices(null);
+    const requested = new URLSearchParams(location.search).get('thread_id')?.trim() ?? '';
+    if (requested) bindThread(requested);
     const subject = cases[accession];
     if (subject && patient === subject.patient) {
-      const requested = new URLSearchParams(location.search).get('thread_id');
       api('/v1/threads?accession=' + encodeURIComponent(accession), undefined, controller.signal)
         .then(({ threads }) => {
           if (controller.signal.aborted || viewer.threadId) return;
