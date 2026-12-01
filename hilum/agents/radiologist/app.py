@@ -32,7 +32,7 @@ from openpacs.hanging import make_viewer_command
 from .relay import Relay, RoleWorker, persistent_key
 from .skills import VettedSkillRegistry
 from .sources import GUIDELINES, ROOT, Sources, finding_image, guideline, identifiers, patient_of, ref_of
-from .sr_export import MeasurementInput, diagnostic_report, dicom_sr, study_context
+from .sr_export import ExportError, MeasurementInput, diagnostic_report, dicom_sr, read_source_images, study_context
 from .turns import Turns
 
 Bearer = Annotated[str | None, Header(alias="Authorization")]
@@ -398,18 +398,20 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def report_value_error(request: Request, exc: RequestValidationError):
-        if getattr(request.scope.get("route"), "name", None) == "report" and any(
-            error["loc"][:2] == ("body", "measurements") and error["loc"][-1] in {"value", "accepted"}
-            for error in exc.errors()
-        ):
-            return JSONResponse({"detail": "Measurements require a finite numeric value and boolean acceptance"}, 400)
+        if getattr(request.scope.get("route"), "name", None) == "report":
+            for error in exc.errors():
+                loc = error["loc"]
+                if loc[:2] != ("body", "measurements"):
+                    continue
+                if loc[-1] in {"value", "accepted"}:
+                    return JSONResponse({"detail": "Measurements require a finite numeric value and boolean acceptance"}, 400)
+                if error["type"] == "value_error" or loc[-1] in {"unit", "unit_code", "frame_number"}:
+                    return JSONResponse({"detail": error["msg"]}, 400)
         return await request_validation_exception_handler(request, exc)
 
     @app.post("/r/v1/reports/{study_uid}/export")
     async def report(study_uid: StudyUID, req: ReportRequest | None = None, bearer: Bearer = None):
         req = req or ReportRequest()
-        if any(m.origin == "agent_proposed" and m.accepted is not True for m in req.measurements):
-            raise HTTPException(400, "Agent-proposed measurements require explicit human acceptance")
         statement = await state.relay.statement(study_uid, req, bearer, state.sources)
         timeline = None
         if req.include_communication_timeline:
@@ -427,11 +429,20 @@ def create_app(
             "impression": req.impression,
             "communication_statement": statement,
         }
+        if req.include_dicom_sr:
+            instance_uids = {m.referenced_sop_instance_uid for m in req.measurements
+                             if m.referenced_sop_class_uid and m.referenced_sop_instance_uid}
+            try:
+                images = {}
+                if instance_uids:
+                    await state.relay.human(bearer)
+                    images = await read_source_images(state.sources, study_uid, instance_uids)
+                result["dicom_sr"] = dicom_sr(result, req.measurements, images)
+            except ExportError as exc:
+                raise HTTPException(400, str(exc)) from exc
         result["diagnostic_report"] = diagnostic_report(result, study)
         if timeline:
             result["communication_summary"] = timeline
-        if req.include_dicom_sr:
-            result["dicom_sr"] = dicom_sr(result, req.measurements)
         return result
 
     async def authorize_chaos(bearer: Bearer = None):
