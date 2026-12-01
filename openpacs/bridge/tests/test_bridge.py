@@ -1,8 +1,11 @@
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import pytest
+from fastapi import WebSocket, WebSocketDisconnect
 from fastapi.testclient import TestClient
 
-from openpacs.bridge.app import VALIDATOR, create_app
+from openpacs.bridge.app import VALIDATOR, Peer, create_app
 
 
 def request(command="openStudy", **params):
@@ -77,3 +80,40 @@ def test_isolated_session_and_disconnect_with_inflight_request():
             controller.send_json(msg)
             assert viewer.receive_json() == msg
         expect_failure(controller, "VIEWER_DISCONNECTED")
+
+
+@pytest.mark.parametrize("path", ["/bridge", "/ws"])
+def test_browser_origins_checked_before_registration(monkeypatch, path):
+    monkeypatch.setenv("BRIDGE_ALLOWED_ORIGINS", "https://pacs.example.test:8443")
+    url = path + "?role=viewer&session=a"
+    with TestClient(create_app()) as client:
+        for origin in ("http://localhost:3000", "https://127.0.0.1", "http://[::1]:3000", "https://pacs.example.test:8443"):
+            with client.websocket_connect(url, headers={"origin": origin}):
+                assert client.get("/healthz").json()["connections"] == 1
+        for origin in ("null", "", "http://localhost.example.test", "https://pacs.example.test", "https://example.test"):
+            with pytest.raises(WebSocketDisconnect) as error, client.websocket_connect(url, headers={"origin": origin}):
+                pytest.fail("untrusted browser origin was accepted")
+            assert error.value.code == 1008
+        assert client.get("/healthz").json()["connections"] == 0
+
+
+async def test_peer_send_reports_closed_socket():
+    socket = AsyncMock(spec=WebSocket)
+    socket.send_json.side_effect = RuntimeError("WebSocket already closed")
+    assert not await Peer(socket, "viewer").send({"ok": False})
+
+
+@pytest.mark.parametrize(("headers", "disconnect_at"), [
+    ([], "websocket.send"), ([], "websocket.close"), ([(b"origin", b"null")], "websocket.close"),
+])
+async def test_peer_disappears_during_rejection(headers, disconnect_at):
+    scope = {"type": "websocket", "path": "/bridge", "headers": headers, "query_string": b"role=unknown&session=a"}
+    received = []
+
+    async def send(message):
+        received.append(message["type"])
+        if message["type"] == disconnect_at:
+            raise RuntimeError("WebSocket already closed")
+
+    await create_app()(scope, AsyncMock(return_value={"type": "websocket.connect"}), send)
+    assert disconnect_at in received
