@@ -2,10 +2,10 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type Keyboard
 import { CLINICAL_STRINGS, REGULATORY_NOTICE, REPLAY_BADGE, SN_EMERGENCY_NOW, SYNTHETIC_BADGE } from "../../shared/clinical-strings";
 import { CompanionLauncher } from "./CompanionLauncher";
 import { HilumMark } from "./HilumMark";
-import { CheckIn } from "./CheckIn";
+import { CareTeamInstructionCard, CheckIn } from "./CheckIn";
 import { ContactText, SafeTelLink } from "./SafeTelLink";
 import { readConfig, type Config } from "./config";
-import { readReply } from "./gateway";
+import { deliveredInstructions, needsCheckInResponse, readReply } from "./gateway";
 import { linkPath } from "./outbox";
 import { screenFreeTextRedFlags } from "./safety";
 
@@ -76,17 +76,17 @@ function submitHomeOnEnter(e: ReactKeyboardEvent<HTMLTextAreaElement>) {
   if (e.currentTarget.value.trim()) e.currentTarget.form?.requestSubmit();
 }
 
-type Tile = { id: string; label: string; badge?: number; icon: string; target: "checkin" | "results" | "info" };
+type Tile = { id: string; label: string; icon: string; target: "checkin" | "results" | "info" };
 
 const RESULTS_NOTE = "Imaging results in review";
 const RESULTS_ICON = "M7 4h10v16H7zM10 9h4M10 13h4";
 
 const TILES: readonly Tile[] = [
   { id: "appointments", label: "Appointments", icon: "M7 3v3m10-3v3M4 9h16M5 6h14a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z", target: "info" },
-  { id: "messages", label: "Messages", badge: 1, icon: "M4 6h16v10H8l-4 3V6z", target: "checkin" },
+  { id: "messages", label: "Messages", icon: "M4 6h16v10H8l-4 3V6z", target: "checkin" },
   { id: "results", label: "Test Results", icon: RESULTS_ICON, target: "results" },
   { id: "medications", label: "Medications", icon: "M8 12l4-4a3 3 0 0 1 4 4l-4 4a3 3 0 0 1-4-4zm2-2l4 4", target: "info" },
-  { id: "checkin", label: "Care Check-In", badge: 1, icon: "M9 12l2 2 4-4m5 2a8 8 0 1 1-16 0 8 8 0 0 1 16 0z", target: "checkin" },
+  { id: "checkin", label: "Care Check-In", icon: "M9 12l2 2 4-4m5 2a8 8 0 1 1-16 0 8 8 0 0 1 16 0z", target: "checkin" },
   { id: "companion", label: "Care Companion", icon: "M12 4a8 8 0 0 1 7 11.8L20 20l-4.2-1A8 8 0 1 1 12 4z", target: "checkin" },
 ];
 
@@ -117,8 +117,59 @@ function StatusBar() {
   </div>;
 }
 
-function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey: CaseKey; config: Config }) {
-  const unstarted = new URLSearchParams(window.location.search).get("unstarted") === "1";
+function verifiedView(data: CheckInData) {
+  return data.locked !== true && data.authenticated !== false && data.dob_verified !== false &&
+    data.verified !== false && (data.verified === true || data.dob_verified === true);
+}
+
+// Updates come only from the same link that owns the DOB-verified cookie.
+function usePatientUpdates(path: string | undefined, receive: (data: CheckInData) => void,
+  onAccess: (status: number) => void, onUnavailable: () => void, alreadyLoaded = false) {
+  const skipFirst = useRef(alreadyLoaded);
+  useEffect(() => {
+    if (!path) return;
+    const url = path;
+    const controller = new AbortController();
+    let pending = false;
+    async function poll() {
+      if (pending) return;
+      pending = true;
+      try {
+        const res = await fetch(url, { credentials: "include", cache: "no-store", signal: controller.signal });
+        if (controller.signal.aborted) return;
+        if ([401, 403, 423].includes(res.status)) return onAccess(res.status);
+        if (!res.ok) throw new Error();
+        const reply = await readReply(res);
+        if (controller.signal.aborted) return;
+        if (!verifiedView(reply)) return onAccess(reply.locked === true ? 423 : 401);
+        receive(reply);
+      } catch {
+        if (!controller.signal.aborted) onUnavailable();
+      } finally { pending = false; }
+    }
+    if (skipFirst.current) skipFirst.current = false;
+    else void poll();
+    const timer = setInterval(poll, 4000);
+    window.addEventListener("online", poll);
+    return () => { controller.abort(); clearInterval(timer); window.removeEventListener("online", poll); };
+  }, [path, receive, onAccess, onUnavailable]);
+}
+
+function PortalHome({ onOpen, caseKey, config, sessionToken }: {
+  onOpen: OpenCheckIn; caseKey: CaseKey; config: Config; sessionToken: string;
+}) {
+  const query = new URLSearchParams(window.location.search);
+  const unstarted = query.get("unstarted") === "1";
+  const [view, setView] = useState<CheckInData>();
+  const clearView = useCallback(() => setView(undefined), []);
+  usePatientUpdates(sessionToken && !unstarted ? linkPath(sessionToken) : undefined, setView, clearView, clearView);
+  const thread = query.get("thread_id");
+  const currentView = !unstarted && (!thread || view?.thread_id === thread) ? view : undefined;
+  const instructions = currentView ? deliveredInstructions(currentView) : [];
+  const counts: Partial<Record<string, number>> = {
+    messages: instructions.length,
+    checkin: currentView && needsCheckInResponse(currentView) ? 1 : 0,
+  };
   const [code, setCode] = useState("");
   const [showCode, setShowCode] = useState(false);
   const [notice, setNotice] = useState("");
@@ -162,13 +213,14 @@ function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey:
     setOpening(true);
     setNotice("");
     try {
-      const endpoint = keepQuery(ACTIVE_CHECKIN_PATH, caseKey);
-      const response = await fetch(endpoint, { method: "POST", credentials: "include", cache: "no-store" });
+      const endpoint = sessionToken ? linkPath(sessionToken) : keepQuery(ACTIVE_CHECKIN_PATH, caseKey);
+      const response = await fetch(endpoint, { method: sessionToken ? "GET" : "POST", credentials: "include", cache: "no-store" });
       if (!response.ok) throw new Error("Check-in is not available");
       const reply = await readReply(response);
-      if (typeof reply.token !== "string" || !TOKEN_PATTERN.test(reply.token)) throw new Error("Check-in is not available");
+      const token = sessionToken || reply.token;
+      if (typeof token !== "string" || !TOKEN_PATTERN.test(token)) throw new Error("Check-in is not available");
       if (!mounted.current) return;
-      onOpen(reply.token, reply, focusCompanion, initialQuestion);
+      onOpen(token, reply, focusCompanion, initialQuestion);
     } catch {
       if (mounted.current) revealCode(CODE_FALLBACK_MESSAGE);
     } finally {
@@ -203,6 +255,8 @@ function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey:
 
   return <div className="home">
     <h1 className="greeting">Hi, {CASE_NAMES[caseKey].name}</h1>
+
+    <CareTeamInstructionCard instructions={instructions} config={config} />
 
     {!unstarted && <section className="urgent-alert" aria-labelledby="urgent-heading">
       <div className="urgent-title">
@@ -258,11 +312,11 @@ function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey:
           else if (tile.target === "results") setNotice(RESULTS_NOTE);
           else setNotice(`${tile.label} details are available after opening your check-in.`);
         }}>
-        <span className="tile-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <span className="tile-icon">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
             <path d={tile.icon} />
           </svg>
-          {!unstarted && tile.badge ? <span className="tile-badge" aria-label={`${tile.badge} unread`}>{tile.badge}</span> : null}
+          {Boolean(counts[tile.id]) && <span className="tile-badge">{counts[tile.id]}</span>}
         </span>
         <span className="tile-label">{tile.label}</span>
       </button>)}
@@ -308,7 +362,7 @@ function Enrollment({ token, initialData, config, onReplay, focusCompanion, init
   token: string; initialData?: CheckInData; config: Config; onReplay: () => void; focusCompanion: boolean;
   initialCompanionQuestion?: string; onConsumeInitialQuestion?: () => void;
 }) {
-  const hydrated = !!initialData && (initialData.verified === true || initialData.dob_verified === true);
+  const hydrated = !!initialData && verifiedView(initialData);
   const [stage, setStage] = useState<"loading" | "dob" | "ready" | "locked" | "unavailable">(hydrated ? "ready" : "loading");
   const [data, setData] = useState<CheckInData>(() => hydrated && initialData ? initialData : {});
   const [dob, setDob] = useState("");
@@ -316,12 +370,12 @@ function Enrollment({ token, initialData, config, onReplay, focusCompanion, init
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [urgent, setUrgent] = useState(false);
-  const skipFirstPoll = useRef(hydrated);
   const path = linkPath(token);
   const rememberEmergency = useCallback(() => setUrgent(true), []);
   const apply = useCallback((value: CheckInData) => {
     if (value.demo_mode === "replay") onReplay();
-    setData(old => ({ ...old, ...value }));
+    setData(value);
+    setError("");
   }, [onReplay]);
 
   const access = useCallback((status: number) => {
@@ -347,7 +401,7 @@ function Enrollment({ token, initialData, config, onReplay, focusCompanion, init
         if (controller.signal.aborted) return;
         if (reply.demo_mode === "replay") onReplay();
         if (reply.locked === true) return access(423);
-        if (reply.verified === true || reply.dob_verified === true) {
+        if (verifiedView(reply)) {
           apply(reply);
           setStage("ready");
         } else setStage("dob");
@@ -357,35 +411,8 @@ function Enrollment({ token, initialData, config, onReplay, focusCompanion, init
     return () => controller.abort();
   }, [path, refresh, apply, access, onReplay, hydrated]);
 
-  // Only this token's authenticated view can receive later clinician deliveries.
-  useEffect(() => {
-    if (stage !== "ready") return;
-    const controller = new AbortController();
-    let pending = false;
-    async function poll() {
-      if (pending) return;
-      pending = true;
-      try {
-        const res = await fetch(path, { credentials: "include", cache: "no-store", signal: controller.signal });
-        if (controller.signal.aborted) return;
-        if ([401, 403, 423].includes(res.status)) return access(res.status);
-        if (!res.ok) throw new Error();
-        const reply = await readReply(res);
-        if (!controller.signal.aborted) {
-          if (reply.locked === true) return access(423);
-          if (reply.verified === false || reply.dob_verified === false) return access(401);
-          apply(reply);
-          setError("");
-        }
-      } catch { if (!controller.signal.aborted) setError("Updates are unavailable. Trying again."); }
-      finally { pending = false; }
-    }
-    if (skipFirstPoll.current) skipFirstPoll.current = false;
-    else void poll();
-    const timer = setInterval(poll, 4000);
-    window.addEventListener("online", poll);
-    return () => { controller.abort(); clearInterval(timer); window.removeEventListener("online", poll); };
-  }, [stage, path, apply, access]);
+  const unavailable = useCallback(() => setError("Updates are unavailable. Trying again."), []);
+  usePatientUpdates(stage === "ready" ? path : undefined, apply, access, unavailable, hydrated);
 
   async function verify(event: FormEvent) {
     event.preventDefault();
@@ -402,7 +429,7 @@ function Enrollment({ token, initialData, config, onReplay, focusCompanion, init
       }
       const reply = await readReply(response);
       if (reply.locked === true) return access(423);
-      if (reply.verified === false || reply.dob_verified === false) { setError("Check your date of birth and try again."); return; }
+      if (!verifiedView(reply)) { setError("Check your date of birth and try again."); return; }
       apply(reply);
       setDob("");
       setStage("ready");
@@ -435,11 +462,17 @@ function Enrollment({ token, initialData, config, onReplay, focusCompanion, init
   </>;
 }
 
+function homeSessionToken(): string {
+  const value = window.history.state?.checkInToken;
+  return typeof value === "string" && TOKEN_PATTERN.test(value) ? value : "";
+}
+
 export default function App() {
   const [config] = useState(() => readConfig(window.__OPENPACS_PATIENT_CONFIG__));
   const [isEmbedded] = useState(() => new URLSearchParams(window.location.search).get("embed") === "1");
   const [caseKey, setCaseKey] = useState(parseCaseKey);
   const [token, setToken] = useState(parseToken);
+  const [homeToken, setHomeToken] = useState(homeSessionToken);
   const [focusCompanion, setFocusCompanion] = useState(false);
   const [initialQuestion, setInitialQuestion] = useState("");
   const [initialData, setInitialData] = useState<CheckInData | undefined>();
@@ -483,12 +516,14 @@ export default function App() {
       setInitialQuestion("");
       setCaseKey(parseCaseKey());
       setToken(parseToken());
+      setHomeToken(homeSessionToken());
     }
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
   }, []);
 
   const openCheckIn = useCallback<OpenCheckIn>((next, data, companion = false, question = "") => {
+    window.history.replaceState({ ...window.history.state, checkInToken: next }, "");
     window.history.pushState({ fromPortal: true }, "", keepQuery("/l/" + encodeURIComponent(next), caseKey ?? "a", isEmbedded));
     setInitialData(data);
     setFocusCompanion(companion);
@@ -499,7 +534,8 @@ export default function App() {
 
   const goHome = () => {
     if (!caseKey) return;
-    window.history.pushState(null, "", keepQuery("/", caseKey, isEmbedded));
+    window.history.pushState({ checkInToken: token }, "", keepQuery("/", caseKey, isEmbedded));
+    setHomeToken(token);
     setInitialData(undefined);
     setInitialQuestion("");
     setToken("");
@@ -540,7 +576,7 @@ export default function App() {
               focusCompanion={focusCompanion} initialCompanionQuestion={initialQuestion}
               onConsumeInitialQuestion={clearInitialQuestion} />
           </>
-        : <PortalHome onOpen={openCheckIn} caseKey={caseKey ?? "a"} config={config} />}
+        : <PortalHome key={homeToken} sessionToken={homeToken} onOpen={openCheckIn} caseKey={caseKey ?? "a"} config={config} />}
       <footer className="app-footer">
         <span className="badge synthetic">{SYNTHETIC_BADGE}</span>
         {replay && <span className="badge replay">{REPLAY_BADGE}</span>}

@@ -2,13 +2,20 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Window } from "happy-dom";
-import { CLINICAL_STRINGS, COMPANION_BANNERS, EMS_SUMMARY_CARD, PE_SYMPTOM_CHECK, SN_EMERGENCY_NOW } from "../../shared/clinical-strings.ts";
+import { CLINICAL_STRINGS, formatClinicalString, COMPANION_BANNERS, EMS_SUMMARY_CARD, PE_SYMPTOM_CHECK, SN_EMERGENCY_NOW } from "../../shared/clinical-strings.ts";
 import { CASE_A_FACTS } from "../src/emsCard.ts";
 import { optionKey } from "../src/outbox.ts";
 
 const html = readFileSync("dist/index.html", "utf8");
 const bundle = readFileSync("dist" + html.match(/src="(\/assets\/[^"]+\.js)"/)[1], "utf8");
 const css = readFileSync("dist" + html.match(/href="(\/assets\/[^"]+\.css)"/)[1], "utf8");
+const instructionCard = '[data-testid="care-team-instruction-card"]';
+const edBody = { item_id: "instr.go_to_ed_now", discloses_result: false, slots: {
+  nearest_er_name: "Lakeside Memorial Emergency Department", nearest_er_address: "250 E Superior St, Chicago, IL 60611",
+} };
+const edPost = { type: "patient_instruction", sender: { actor_type: "human", role: "ordering_provider" },
+  visibility: { scope: "all_participants" }, body: edBody };
+const edText = formatClinicalString(CLINICAL_STRINGS.items[edBody.item_id].instruction, edBody.slots);
 const next = () => new Promise(resolve => setTimeout(resolve, 5));
 async function until(predicate) {
   const start = performance.now();
@@ -227,21 +234,111 @@ test("a returning patient sees approved instructions and an existing emergency o
     { type: "answer", sender: { role: "patient" }, body: { item_id: "pe.symptom_confirm", selected_option_id: "yes" } },
     { type: "safety_net", visibility: { scope: "all_participants" }, body: { item_id: "sn.emergency_now" } },
     { type: "answer", body: { item_id: "pe.symptom_check", selected_option_id: "difficulty_breathing" } },
-    { type: "patient_instruction", body: { item_id: "instr.go_to_ed_now", slots: {
-      nearest_er_name: "Lakeside Memorial Emergency Department", nearest_er_address: "250 E Superior St"
-    } } },
+    edPost,
     { type: "status", visibility: { scope: "clinical_only" }, body: { code: "exam_completed" } }
   ];
-  const phone = handset(t, { profile: "prod", dial: "0", initial: { verified: true, messages, care_team_alerted: true } });
+  let verified = false;
+  const phone = handset(t, { route: "/l/synthetic?case=a", profile: "prod", dial: "0", handler: (path, body) => {
+    if (path.endsWith("/verify-dob")) verified = body.dob === "1958-03-14";
+    return { json: { verified, messages, care_team_alerted: true } };
+  } });
+  await until(() => phone.$("#dob-input"));
+  assert.equal(phone.$(".emergency"), null);
+  assert.equal(phone.$(instructionCard), null);
+  assert.ok(!phone.text().includes(edBody.slots.nearest_er_address));
+  await phone.input("#dob-input", "1958-03-14");
+  phone.button("Continue").click();
   await until(() => phone.$(".emergency"));
   assert.equal(phone.$(".dial").getAttribute("href"), "tel:911");
-  assert.ok(phone.text().includes("250 E Superior St"));
+  const card = phone.$(instructionCard);
+  assert.equal(phone.$(".emergency").parentElement.nextElementSibling, card);
+  assert.equal(card.querySelector("h2").textContent, "Message from Your Care Team");
+  assert.equal(card.querySelector("p").textContent, edText);
+  assert.equal(phone.text().split(edText).length, 2);
   assert.ok(!phone.text().includes(CLINICAL_STRINGS.items["status.scan_complete"].text));
   phone.button(EMS_SUMMARY_CARD.button_label).click();
   await until(() => phone.$('[data-testid="ems-summary-card"]'));
   assert.ok(phone.text().includes("Reporting difficulty breathing"));
   assert.ok(phone.text().includes("Reporting difficulty breathing, chest pain"));
   assert.ok(!phone.text().includes("68F"));
+});
+
+test("acknowledgment and approval alone never deliver an instruction; both views follow the posted history", async t => {
+  const draftBody = { ...edBody, slots: { ...edBody.slots, nearest_er_name: "Unreleased destination" } };
+  const hidden = { scope: "clinical_only" };
+  const draft = { type: "approval_request", visibility: hidden, body: draftBody };
+  const messages = [
+    draft, { ...draft, visibility: edPost.visibility },
+    { ...edPost, visibility: hidden, body: draftBody },
+    { ...edPost, visibility: undefined, body: draftBody },
+    { ...edPost, audience: "clinical_only", body: draftBody },
+    { ...edPost, sender: undefined, body: draftBody },
+    { ...edPost, sender: { actor_type: "agent", role: "ordering_provider" }, body: draftBody },
+    { ...edPost, body: { ...draftBody, approved: false } },
+    { ...edPost, visibility: { scope: "all_participants", roles: ["ordering_provider"] }, body: draftBody },
+    { type: "status", visibility: hidden, body: { code: "acknowledged" } },
+    { type: "status", visibility: edPost.visibility, body: { code: "acknowledged", ...draftBody } },
+  ];
+  let verified = true;
+  const view = () => ({ verified, active_items: { "pe.symptom_check": PE_SYMPTOM_CHECK }, messages,
+    patient_instruction: draftBody, instructions: [draftBody, { ...edPost, body: draftBody }] });
+  const phone = handset(t, { route: "/", handler: path => ({ json: path.endsWith("/active-checkin")
+    ? { ...view(), token: "enrolled" } : view() }) });
+  const card = () => phone.$(instructionCard);
+  const badge = label => [...phone.doc.querySelectorAll(".portal-tile")]
+    .find(tile => tile.querySelector(".tile-label").textContent === label)?.querySelector(".tile-badge")?.textContent;
+  const refresh = () => phone.window.dispatchEvent(new phone.window.Event("online"));
+  await until(() => phone.$(".tile-grid"));
+  assert.equal(phone.calls.length, 0);
+  assert.equal(card(), null);
+  assert.equal(badge("Messages"), undefined);
+  assert.equal(badge("Care Check-In"), undefined);
+  phone.button("Start Urgent Symptom Check").click();
+  await until(() => phone.$("#question"));
+  assert.equal(card(), null);
+  assert.ok(!phone.text().includes("Unreleased destination"));
+
+  phone.button("Back").click();
+  await until(() => badge("Care Check-In") === "1");
+  assert.equal(badge("Messages"), undefined);
+  assert.equal(card(), null);
+  messages.push({ type: "approval", visibility: hidden, body: { decision: "approved", gate_type: "patient_instruction" } },
+    { type: "answer", sender: { role: "patient" }, visibility: edPost.visibility,
+      body: { item_id: "pe.symptom_check", selected_option_id: "none" } });
+  refresh();
+  await until(() => badge("Care Check-In") === undefined);
+  assert.equal(badge("Messages"), undefined);
+  assert.equal(card(), null);
+
+  messages.push(edPost);
+  refresh();
+  await until(card);
+  assert.equal(card().querySelector("h2").textContent, "Message from Your Care Team");
+  assert.equal(card().querySelector("p").textContent, edText);
+  assert.equal(card().previousElementSibling, phone.$(".greeting"));
+  assert.equal(badge("Messages"), "1");
+  assert.equal(badge("Care Check-In"), undefined);
+  assert.ok(!phone.text().includes("Unreleased destination"));
+  // A second independent post counts even when it repeats the same library instruction.
+  messages.push({ ...edPost, message_id: "second" });
+  refresh();
+  await until(() => badge("Messages") === "2");
+  phone.button("Start Urgent Symptom Check").click();
+  await until(() => phone.$("#question"));
+  assert.equal(phone.$(".subhead").nextElementSibling.nextElementSibling, card());
+  assert.equal(card().querySelectorAll("p").length, 2);
+  assert.ok(!phone.text().includes("Unreleased destination"));
+  assert.ok(!phone.text().includes("Coordination Feed"));
+  assert.equal(phone.$('a[href]:not([href^="tel:"])'), null);
+  assert.ok(phone.calls.every(c => c.path === "/p/v1/demo/active-checkin" || c.path === "/p/v1/link/enrolled"));
+  phone.button("Back").click();
+  await until(card);
+  verified = false;
+  refresh();
+  await until(() => !card());
+  assert.equal(badge("Messages"), undefined);
+  assert.equal(badge("Care Check-In"), undefined);
+  assert.ok(!phone.text().includes(edText));
 });
 
 test("server-restored pe.symptom_confirm survives reload and pauses the companion", async t => {
@@ -305,7 +402,7 @@ test("bare home route places urgent banner above 2x3 tiles, opens symptom check 
   } });
   await until(() => phone.$(".tile-grid"));
   assert.equal(phone.doc.querySelectorAll(".portal-tile").length, 6);
-  assert.equal(phone.doc.querySelectorAll(".tile-badge").length, 2);
+  assert.equal(phone.doc.querySelectorAll(".tile-badge").length, 0);
   const bodyText = phone.text();
   assert.ok(bodyText.includes("Patient Care Portal"));
   assert.ok(bodyText.includes("Hi, Maribel"));

@@ -8,7 +8,8 @@ export async function readReply(response: Response) {
 }
 
 function visibleToPatient(envelope: Record<string, unknown>) {
-  if (envelope.visibility === undefined) return envelope.audience !== "clinical_only";
+  if (envelope.audience === "clinical_only") return false;
+  if (envelope.visibility === undefined) return true;
   const visibility = record(envelope.visibility);
   return visibility.scope === "all_participants" &&
     (visibility.roles === undefined || Array.isArray(visibility.roles) && visibility.roles.includes("patient"));
@@ -84,9 +85,11 @@ export function deliveredText(value: unknown) {
     case "notice.handoff_human":
     case "notice.thread_closed":
     case "status.scan_complete":
-      return items[id].text;
+      return envelope.type === "patient_instruction" ? undefined : items[id].text;
     case "instr.go_to_ed_now":
     case "instr.go_for_imaging_now": {
+      if (envelope.type !== "patient_instruction" || record(envelope.visibility).scope !== "all_participants" ||
+          record(envelope.sender).actor_type !== "human" || !("body" in envelope)) return;
       const slots = record(message.slots);
       const template = items[id].instruction;
       const values: Record<string, string> = {};
@@ -103,5 +106,27 @@ export function deliveredText(value: unknown) {
 export function notices(data: Record<string, unknown>) {
   const items = [data.patient_instruction, data.status, data.notice,
     ...messages(data), ...(Array.isArray(data.instructions) ? data.instructions : [])];
-  return [...new Set(items.map(deliveredText).filter((text): text is string => !!text))];
+  const texts = items.filter(item => record(item).type !== "patient_instruction")
+    .map(deliveredText).filter((text): text is string => !!text);
+  return [...new Set(texts)];
+}
+
+export function deliveredInstructions(data: Record<string, unknown>) {
+  // The authenticated patient history contains posts after the server's version-bound approval check.
+  return messages(data).filter(message => message.type === "patient_instruction")
+    .map(deliveredText).filter((text): text is string => !!text);
+}
+
+export function checkInClosed(delivered: string[]) {
+  return delivered.includes(CLINICAL_STRINGS.items["notice.thread_closed"].text)
+    || delivered.includes(CLINICAL_STRINGS.items["notice.handoff_human"].text);
+}
+
+export function needsCheckInResponse(data: Record<string, unknown>) {
+  if (hasEmergency(data) || checkInClosed(notices(data))) return false;
+  if (pendingConfirmId(data)) return true;
+  const active = data.active_items ?? data.items;
+  return (active === undefined || Boolean(record(active)["pe.symptom_check"])) && !reportedOptions(data).length &&
+    !messages(data).some(message => message.type === "symptom_report" ||
+      message.type === "answer" && record(message.body).item_id === "pe.symptom_check");
 }
