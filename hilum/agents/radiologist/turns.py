@@ -29,7 +29,7 @@ from hilum.llm import (
 from hilum.llm.evidence import citation_lists, validator, verify_resource
 from hilum.sdk.py import generate_nonce, subject_hash, verify_envelope_or_raise
 
-from .sources import GUIDELINES, ROOT, choose_image, guideline, identifiers, laterality, patient_of, ref_of
+from .sources import GUIDELINES, ROOT, finding_image, guideline, identifiers, laterality, patient_of, ref_of
 
 
 def clinical_strings():
@@ -110,17 +110,30 @@ def ranked_records(question, records):
     return sorted(scored, key=lambda item: (-item[0], item[1]))
 
 
+def is_history_overview(question):
+    words = set(re.findall(r"[a-z]+", question.casefold()))
+    return bool(words & {"history", "background", "summary", "overview", "pmh", "hpi"}) and words <= set(
+        "what s is the this patient his her their clinical medical pertinent relevant past chart "
+        "history background summary overview pmh hpi please show give me a brief summarize of "
+        "can you provide for".split()
+    )
+
+
 async def image_metadata(sources, selected, summary, signed_image):
     uid, acc = identifiers(selected)
     rows = await sources.series(selected)
-    refs = [
-        {"series_instance_uid": row["uid"], "sop_instance_uid": i["sop_instance_uid"]}
-        for row in rows
-        for i in row["instances"]
-    ]
     if summary is not None:
-        row, image = choose_image(rows, summary, signed_image)
+        match = finding_image(selected, rows, summary, signed_image)
+        if match is None:
+            raise ValueError("A specific key image is required")
+        row, image = match
         rows, refs = [row], [image]
+    else:
+        refs = [
+            {"series_instance_uid": row["uid"], "sop_instance_uid": i["sop_instance_uid"]}
+            for row in rows
+            for i in row["instances"]
+        ]
     return {
         "study_instance_uid": uid,
         "accession": acc,
@@ -480,7 +493,8 @@ class Turns:
 
     async def chart(self, tid, patient, question, study=None, *, accession=None):
         provider_url = os.getenv("PROVIDER_AGENT_URL", "").strip()
-        if provider_url and not await self.traces.is_chaos_offline():
+        offline = await self.traces.is_chaos_offline()
+        if provider_url and not offline:
             return await self._chart_via_provider_a2a(
                 provider_url, tid, patient, question, study=study, accession=accession
             )
@@ -506,10 +520,18 @@ class Turns:
         runner = AgentRunner(ChartSelector(self.router, best), tools_for(self.sources, study), self.traces)
         draft = await runner.run_turn(ctx)
         choice = draft.body["text"].strip()
-        selected = best if draft.fallback else choice
-        if selected not in refs:
-            selected = None
-        offline = await self.traces.is_chaos_offline()
+        offline = (
+            offline or draft.fallback_reason == "LLM_CHAOS_OFFLINE" or await self.traces.is_chaos_offline()
+        )
+        overview = offline and is_history_overview(question)
+        if overview:
+            # Prefer history and procedures to incidental lexical hits in lab or study descriptions.
+            selected = sorted(refs, key=lambda ref: (refs[ref][1]["resourceType"] not in {
+                "Condition", "Procedure",
+            }, ref))[:5]
+        else:
+            match = best if offline or draft.fallback else choice
+            selected = [match] if match in refs else []
         response = dict(
             thread_id=tid,
             trigger_id=trigger,
@@ -548,34 +570,43 @@ class Turns:
                 except (EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError):
                     pass  # DETERMINISTIC_FALLBACK: keep No matching record found when live LLM is unavailable
             return response
-        text, resource = refs[selected]
-        observed = await self.sources.resource(selected)
-        if observed != resource or patient_of(observed) != patient:
-            raise ValueError("Chart evidence changed")
-        verify_resource(selected, observed)
-        receipt = await self.traces.record(
-            thread_id=tid,
-            in_reply_to=trigger,
-            role="radiologist",
-            runtime=draft.runtime,
-            model=draft.model,
-            tool_name="chart_record_match",
-            result=observed,
-            cited_refs=[selected],
-        )
-        draft.trace_hashes.append(receipt.tool_result_sha256)
+        evidence = {}
+        for ref in selected:
+            observed = await self.sources.resource(ref)
+            if observed != refs[ref][1] or patient_of(observed) != patient:
+                raise ValueError("Chart evidence changed")
+            verify_resource(ref, observed)
+            evidence[ref] = observed
+            receipt = await self.traces.record(
+                thread_id=tid,
+                in_reply_to=trigger,
+                role="radiologist",
+                runtime=draft.runtime,
+                model=draft.model,
+                tool_name="chart_record_match",
+                result=observed,
+                cited_refs=[ref],
+            )
+            draft.trace_hashes.append(receipt.tool_result_sha256)
+        text = "\n".join(refs[ref][0] for ref in selected)
+        if overview:
+            text = f"{DETERMINISTIC_FALLBACK}\n{text}"
+        if offline:
+            draft.fallback = True
         draft.body = {
             "text": text,
             "answered_by": "agent_proposed",
-            "context_items": [{"fhir_refs": [selected]}],
+            "context_items": [{"fhir_refs": selected}],
         }
-        result = await self.sign(draft, tid, 1, Evidence({selected: resource}))
+        result = await self.sign(draft, tid, 1, Evidence(evidence))
         response["grounding_gate"] = "UNLOCKED" if result.unlocked else "REFUSED"
-        offline = await self.traces.is_chaos_offline()
-        if result.unlocked or (
-            (draft.fallback or offline) and await self.sources.resource(selected) == resource
-        ):
-            response.update(answer=text, fhir_refs=[selected], cited_refs=[selected], label="Record match")
+        offline = offline or await self.traces.is_chaos_offline()
+        if not result.unlocked and (draft.fallback or offline):
+            for ref in selected:
+                if await self.sources.resource(ref) != evidence[ref]:
+                    raise ValueError("Chart evidence changed")
+        if result.unlocked or draft.fallback or offline:
+            response.update(answer=text, fhir_refs=selected, cited_refs=selected, label="Record match")
         if offline:
             response.update(chaos_offline=True, badge=DETERMINISTIC_FALLBACK)
         return response
@@ -595,10 +626,14 @@ class Turns:
         identifier = body.get("guideline_id", GUIDELINES[0])
         registry = tools_for(self.sources, study, body["summary"], body.get("key_image"))
         runner = AgentRunner(ClipLookup(uid, identifier, self.router), registry, self.traces)
+        prompt = (
+            "Locate the reported key image." if body.get("key_image") else
+            "Identify the representative image from study metadata. Do not claim the finding is visible on that slice."
+        )
         ctx = self.context(
             tid,
             question["message_id"],
-            "Locate the reported key image.",
+            prompt,
             question["body"]["text"],
             "radiologist.imaging",
         )
@@ -621,8 +656,10 @@ class Turns:
         if not draft.fallback:
             evidence.imaging_hash, evidence.guideline_hash = draft.trace_hashes[-2:]
             evidence.guideline_id = identifier
+            summary = body["summary"].rstrip().rstrip(".")
+            answer = draft.body["text"].rstrip().rstrip(".")
             draft.body.update(
-                text=f"Finding {finding['message_id']}: {body['summary']}. {draft.body['text']}.",
+                text=f"Finding {finding['message_id']}: {summary}. {answer}.",
                 imaging_refs=draft.cited_imaging_refs,
                 guideline_refs=draft.cited_guideline_refs,
                 context_items=[{"fhir_refs": [ref_of(study)]}],

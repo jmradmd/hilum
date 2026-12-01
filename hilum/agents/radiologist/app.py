@@ -26,7 +26,7 @@ from .delivery import DeliveryTraces
 from .hanging import Hanging
 from .relay import Relay, RoleWorker, persistent_key
 from .skills import VettedSkillRegistry
-from .sources import GUIDELINES, ROOT, Sources, choose_image, guideline, identifiers, patient_of, ref_of
+from .sources import GUIDELINES, ROOT, Sources, finding_image, guideline, identifiers, patient_of, ref_of
 from .sr_export import MeasurementInput, diagnostic_report, dicom_sr, study_context
 from .turns import Turns
 
@@ -55,6 +55,8 @@ class HangingRequest(Input):
     text: Text
     current_modality: str | None = Field(None, validation_alias=AliasChoices("current_modality", "modality"))
     accession: str | None = None
+    study_instance_uid: StudyUID | None = None
+    viewer_series: list[dict] | None = None
     last_command_id: str | None = None
     study_metadata: dict | None = None
     prior_studies: list[dict] = Field(default_factory=list)
@@ -98,7 +100,7 @@ class Skill(Input):
 
 
 def scenario_defaults():
-    presets = {}
+    presets = {"SYN-ACC-D002": 3}
     for path in (ROOT / "config/scenarios").glob("*.yaml"):
         scenario = yaml.safe_load(path.read_text())
         for case in scenario.get("cases", [scenario]):
@@ -160,7 +162,7 @@ def create_app(
             )
             state = app.state
             state.models, state.sources, state.turns, state.relay = models, sources, turns, relay
-            state.skills, state.hanging = skills, Hanging(skills, models, recorder)
+            state.skills, state.hanging = skills, Hanging(skills, models, recorder, sources=sources)
             state.worker = RoleWorker(turns)
             listener = asyncio.create_task(relay.listen(state.worker)) if listen else None
             try:
@@ -230,7 +232,9 @@ def create_app(
         return {**result, "client_request_id": req.client_request_id}
 
     @app.post("/r/v1/hanging/interpret")
-    async def hanging(req: HangingRequest):
+    async def hanging(req: HangingRequest, bearer: Bearer = None):
+        if not demo and (req.study_instance_uid or req.accession or req.viewer_series):
+            await state.relay.human(bearer)
         return await state.hanging.interpret(req)
 
     @app.post("/r/v1/findings/draft")
@@ -247,14 +251,9 @@ def create_app(
         )
         gid = guideline(gid)["guideline_refs"][0]
         rows = await state.sources.series(study)
-        if req.key_image:
+        if req.key_image is not None:
             validator("key_image").validate(req.key_image)
-        try:
-            _, image = choose_image(rows, summary, req.key_image)
-        except ValueError:
-            if req.key_image:
-                raise
-            image = None
+        selected = finding_image(study, rows, summary, req.key_image)
         category = req.category or (defaults.get(accession) if demo else None)
         return {
             "draft_only": True,
@@ -263,7 +262,7 @@ def create_app(
             "summary": summary,
             "accession": accession,
             "study_instance_uid": uid,
-            "key_image": image,
+            "key_image": selected[1] if selected else None,
             "fhir_refs": [ref_of(study)],
             "guideline_id": gid,
         }
