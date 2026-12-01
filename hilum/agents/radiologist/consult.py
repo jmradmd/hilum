@@ -419,6 +419,7 @@ async def compose(
             option_c=f"Discuss by phone -- {details['callback_phone']}",
             order_key_a=key,
             order_key_b=other,
+            recommended="option_a",
         )
         draft.cited_guideline_refs = guide["guideline_refs"]
     items = [{"label": "to:" + task.target, "fhir_refs": [ref_of(study)]}]
@@ -433,8 +434,6 @@ async def compose(
         draft.message_type = "question"
         draft.body = {"text": reply.text, "context_items": items}
     else:
-        if "option_a" in details:
-            details["recommended"] = "option_a"
         draft.message_type = "proposal"
         draft.body = {
             "proposal_type": task.kind,

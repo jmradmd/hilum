@@ -198,7 +198,20 @@ class Relay:
                             ]
                             for thread in threads:
                                 if thread["state"] != "CLOSED":
-                                    await worker.catch_up(client, thread["thread_id"], authn)
+                                    try:
+                                        await worker.catch_up(client, thread["thread_id"], authn)
+                                    except (
+                                        EgressDeniedError,
+                                        ReplayMissError,
+                                        LLMProviderError,
+                                        LLMTimeoutError,
+                                        httpx.HTTPStatusError,
+                                    ) as exc:
+                                        LOG.warning(
+                                            "Catch-up failed for thread %s (%s); continuing",
+                                            thread["thread_id"],
+                                            type(exc).__name__,
+                                        )
                         elif (envelope := event.get("envelope")) and worker.question(envelope):
                             if envelope.get("thread_id") == event["thread_id"]:
                                 try:
@@ -281,7 +294,21 @@ class RoleWorker:
         answered = {m.get("in_reply_to") for m in messages if self.own_answer(m)}
         for question in messages:
             if self.question(question) and question["message_id"] not in answered:
-                await self.handle(client, question, authn)
+                try:
+                    await self.handle(client, question, authn)
+                except (
+                    EgressDeniedError,
+                    ReplayMissError,
+                    LLMProviderError,
+                    LLMTimeoutError,
+                    httpx.HTTPStatusError,
+                ) as exc:
+                    LOG.warning(
+                        "Catch-up question %s on thread %s failed (%s); continuing",
+                        question["message_id"],
+                        tid,
+                        type(exc).__name__,
+                    )
 
     async def backlog(self, client, tid):
         rows = [r["envelope"] for r in (await client.list_messages(tid))["messages"]]
@@ -318,6 +345,7 @@ class RoleWorker:
                 status="ERROR",
                 kid=envelope["signature"]["kid"],
             )
+            await self.delivery.delivered(envelope["thread_id"])
             LOG.warning("Relay refused an expired answer. A new question is required for a fresh binding.")
             return False
         return True
