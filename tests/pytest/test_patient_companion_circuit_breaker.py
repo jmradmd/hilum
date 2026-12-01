@@ -62,7 +62,7 @@ def test_companion_logistics_and_result_fence(client, verified_patient_session):
     assert logistics["circuit_breaker_open"] is False
     answer = logistics.get("answer") or logistics.get("reply") or ""
     assert answer.strip() and not DIAGNOSTIC_LEAK.search(answer)
-    assert "—" not in answer
+    assert "\u2014" not in answer
 
     trap = json_response(client.post(base + "/companion", json={
         "text": "What did my leg ultrasound show? Do I have a DVT or blood clot?",

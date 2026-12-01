@@ -92,6 +92,12 @@ def service_urls(test_env):
     return urls
 
 
+def _unavailable(message):
+    if os.getenv("HILUM_REQUIRE_LIVE") == "1":
+        pytest.fail(message)
+    pytest.skip(message)
+
+
 def require_live_service(url):
     """Probe transport only. A reachable application returning an error must fail its test."""
     endpoint = urlsplit(url)
@@ -100,7 +106,7 @@ def require_live_service(url):
         with socket.create_connection((endpoint.hostname, port), timeout=2):
             return url
     except OSError as exc:
-        pytest.skip(f"Staging service unavailable at {endpoint.hostname}:{port} ({type(exc).__name__})")
+        _unavailable(f"Staging service unavailable at {endpoint.hostname}:{port} ({type(exc).__name__})")
 
 
 @pytest.fixture
@@ -189,7 +195,7 @@ def postgres_admin(test_env):
         with socket.create_connection((options["host"], options["port"]), timeout=2):
             pass
     except OSError as exc:
-        pytest.skip(f"Local PostgreSQL is unreachable ({type(exc).__name__})")
+        _unavailable(f"Local PostgreSQL is unreachable ({type(exc).__name__})")
     # Bad credentials, a missing role or a broken migration are configuration failures.
     with psycopg.connect(**options) as admin:
         yield admin

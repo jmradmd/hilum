@@ -83,7 +83,9 @@ export type Envelope = {
     target_message_id?: string;
     gate_type?: string;
     target_id?: string;
+    decision?: string;
     subject_hash?: string;
+    note?: string;
     order_key?: string;
     fhir_draft_ref?: string;
     fhir_version_ref?: string;

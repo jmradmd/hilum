@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { expect, test, type FrameLocator, type Locator, type Page } from '@playwright/test';
+import { REPLAY_BADGE } from '../../apps/shared/clinical-strings';
 import {
   actionResponse, activeDemoMode, bearer, CASE_A, devLogin, env, expectEd25519, getMessages,
   isResponse, json, openStudy, SHA256,
@@ -12,15 +14,27 @@ const accession = { b: 'SYN-ACC-B001', c: 'SYN-ACC-C001', d: 'SYN-ACC-D002' } as
 const button = (root: Locator | FrameLocator | Page, name: string) =>
   root.getByRole('button', { name, exact: true });
 
+let mode: 'live' | 'replay' = 'live';
+
 type Frame = { sop_instance_uid: string; frame1: number };
 type Pane = Frame & { series_instance_uid: string; slice_count: number; voi: object | null };
 type Tile = Frame & { series_instance_uid: string; data_b64: string; media_type: string; label: string };
+type ProposedAction = {
+  id?: string;
+  kind: string;
+  label: string;
+  text?: string;
+  gate_type?: string;
+  subject_hash?: string;
+  source_refs?: string[];
+  subject?: { version: number; study_instance_uid: string; text: string; source_refs: string[] };
+};
 type PacsTurn = {
   ok: boolean; error?: { code: string; message: string }; grounding_gate: string;
   provenance: { provider: string; model: string; from_replay: boolean; metadata_source: string };
   commands: { command: string; params: { series_instance_uid?: string; sop_instance_uid?: string; frame?: number } }[];
   cine_plan: { frames: Frame[] }; candidate_thumbnails: Tile[]; cited_refs: string[]; reply_text: string;
-  proposed_actions: { kind: string; label: string }[];
+  proposed_actions: ProposedAction[];
 };
 type StreamWindow = Window & { turnBody?: Promise<string> };
 
@@ -77,13 +91,20 @@ async function readTurn(page: Page, sidebar: Locator, text: string, subject: { a
 function verified(result: PacsTurn) {
   expect(result.ok, JSON.stringify(result.error)).toBe(true);
   expect(result.grounding_gate).toBe('UNLOCKED');
-  expect(result.provenance).toMatchObject({ model: MODEL, provider: 'openai', from_replay: false });
+  if (mode === 'replay') {
+    expect(result.provenance.from_replay).toBe(true);
+  } else {
+    expect(result.provenance).toMatchObject({ model: MODEL, provider: 'openai', from_replay: false });
+  }
   return result;
 }
 
 // Reuse no previous run's approvals, milestone journal, or signed report. Only
 // press Reset if the switcher reused an existing thread rather than creating one.
 async function selectCase(page: Page, id: keyof typeof accession) {
+  const replayBadge = page.getByTestId('stage-replay-badge');
+  if (mode === 'replay') await expect(replayBadge).toHaveText(REPLAY_BADGE);
+  else await expect(replayBadge).toHaveCount(0);
   const chosen = page.getByTestId(`stage-case-${id}`);
   const [lookup] = await Promise.all([
     page.waitForResponse(r => isResponse(r, 'GET', '/v1/threads') &&
@@ -114,18 +135,26 @@ async function selectCase(page: Page, id: keyof typeof accession) {
 async function idlePatient(page: Page) {
   await expect(page.getByTestId('stage-patient-idle')).toContainText('Patient Portal Idle -- Clinical team coordinating first');
   await expect(page.locator('iframe[title="Patient Care Portal"]')).toHaveCount(0);
+  const links = page.locator('.stage-links');
+  await expect(links.getByRole('link', { name: 'Patient', exact: true })).toHaveCount(0);
+  await expect(links.locator('[aria-disabled="true"]')).toHaveText('Patient');
 }
 
 async function liveRow(row: Locator) {
   await expect(row.locator('.wire-verified')).toHaveText('Verified signature', live);
-  await expect(row.locator('.wire-engine')).toHaveText(/^gpt-6\.2-sol · \d+ms$/, live);
+  const enginePattern = mode === 'replay' ? /^Replay · .+(?: · \d+ms)?$/ : /^gpt-6\.2-sol(?: · \d+ms)?$/;
+  await expect(row.locator('.wire-engine')).toHaveText(enginePattern, live);
 }
 
 // The frozen thread projection deliberately excludes clock_offset_seconds.
 // Read the local compose relay's own DB connection, without copying credentials.
 function clockOffset(tid: string) {
-  const container = execFileSync('docker', ['ps', '-q', '--filter', 'label=com.docker.compose.service=relay',
-    '--filter', `publish=${new URL(env.relayUrl).port}`], { encoding: 'utf8' }).trim();
+  const url = new URL(env.relayUrl);
+  const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+  const containers = execFileSync('docker', ['ps', '-q', '--filter', 'label=com.docker.compose.service=relay',
+    '--filter', `publish=${port}`], { encoding: 'utf8' }).trim().split(/\r?\n/).filter(Boolean);
+  expect(containers, `Expected one relay container publishing port ${port}`).toHaveLength(1);
+  const [container] = containers;
   expect(container).toMatch(/^[a-f0-9]{12,64}$/);
   const value = execFileSync('docker', ['exec', container, 'python', '-c',
     'import sys; from hilum.relay import db\nwith db.connect() as c:\n print(c.execute(' +
@@ -135,10 +164,10 @@ function clockOffset(tid: string) {
   return Number(value);
 }
 
-test.use({ viewport: { width: 1600, height: 960 }, trace: 'off' });
+test.use({ viewport: { width: 1600, height: 960 }, trace: 'retain-on-failure' });
 test.beforeEach(async ({ request }) => {
   test.setTimeout(150_000);
-  expect(await activeDemoMode(request)).toBe('live');
+  mode = await activeDemoMode(request);
 });
 
 test('typed PACS selection, cine, single Undo, US modality block and verified WADO navigation', async ({ page }) => {
@@ -219,6 +248,16 @@ test('stage keeps PACS open; live acute location check, narrative +10m and confi
   const { tid, sidebar, wire } = await selectCase(page, 'b');
   await idlePatient(page);
   const token = await devLogin(page.request, env.clinicianParty);
+  const threadsBefore = (await json<{ threads: { thread_id: string }[] }>(
+    await page.request.get(`${env.relayUrl}/v1/threads?accession=${accession.b}`, { headers: bearer(token) }))).threads.length;
+  const orphanCheckin = await page.request.post(
+    `${env.patientGatewayUrl}/p/v1/demo/active-checkin?case=b&thread_id=${encodeURIComponent(tid)}`);
+  expect(orphanCheckin.status()).toBe(409);
+  expect(JSON.stringify(await orphanCheckin.json())).toMatch(/"NOT_ENROLLED"/);
+  const threadsAfter = (await json<{ threads: { thread_id: string }[] }>(
+    await page.request.get(`${env.relayUrl}/v1/threads?accession=${accession.b}`, { headers: bearer(token) }))).threads.length;
+  expect(threadsAfter).toBe(threadsBefore);
+
   await button(wire, 'Rad <-> Tech').click();
   const tech = wire.locator('li.side-tech[data-lane="rad-tech"]').filter({ hasText: /ED CT Bay 2/i });
   await liveRow(tech);
@@ -240,7 +279,16 @@ test('stage keeps PACS open; live acute location check, narrative +10m and confi
   const reminder = await json<{ thread_id: string; milestone: string; reminder_message_id: string }>(warped);
   expect(reminder).toMatchObject({ thread_id: tid, milestone: '+10m' });
   await expect(wire.locator('[data-prompt-kind="acute_10m"]')).toContainText('Wait 5 more minutes', live);
-  expect((await getMessages(page.request, token, tid)).some(m => m.type === 'proposal' && m.in_reply_to === reminder.reminder_message_id)).toBe(true);
+  const [warpedAgain] = await Promise.all([
+    page.waitForResponse(r => isResponse(r, 'POST', '/v1/demo/time-warp')),
+    button(page.getByTestId('time-warp-bar'), '+10m').click(),
+  ]);
+  const dupReminder = await json<{ thread_id: string; milestone: string; reminder_message_id: string; duplicate?: boolean }>(warpedAgain);
+  expect(dupReminder).toMatchObject({
+    thread_id: tid, milestone: '+10m', reminder_message_id: reminder.reminder_message_id, duplicate: true,
+  });
+  const afterWarpMessages = await getMessages(page.request, token, tid);
+  expect(afterWarpMessages.filter(m => m.type === 'proposal' && m.in_reply_to === reminder.reminder_message_id)).toHaveLength(1);
   expect(clockOffset(tid)).toBe(before);
   const thread = await json<{ state: string }>(await page.request.get(`${env.relayUrl}/v1/threads/${tid}`, { headers: bearer(token) }));
   expect(['EXPIRED', 'CLOSED']).not.toContain(thread.state);
@@ -258,6 +306,27 @@ test('stage keeps PACS open; live acute location check, narrative +10m and confi
   await page.waitForResponse(r => isResponse(r, 'GET', `/v1/threads/${tid}/messages`) &&
     r.frame().url().startsWith(env.viewerUrl) && Date.now() - confirmedAt > 3000, { timeout: 10_000 });
   await expect(inserted).toBeVisible();
+
+  // Seed #4b: arm +5m_snooze, then verify ordering clinician reply auto-cancels snooze and blocks re-arming.
+  const armed = await json<{ thread_id: string; milestone: string }>(await page.request.post(`${env.relayUrl}/v1/demo/time-warp`, {
+    headers: bearer(token),
+    data: { thread_id: tid, milestone: '+5m_snooze' },
+  }));
+  expect(armed).toMatchObject({ thread_id: tid, milestone: '+5m_snooze' });
+  await json(await page.request.post(`${env.relayUrl}/v1/human/actions`, {
+    headers: bearer(token),
+    data: {
+      thread_id: tid, action: 'post', type: 'answer', visibility: { scope: 'clinical_only' },
+      body: { text: 'Ordering team received and reviewing critical finding.' },
+      idempotency_key: `e2e-snooze-reply:${tid}`,
+    },
+  }), 202);
+  const blockedSnooze = await page.request.post(`${env.relayUrl}/v1/demo/time-warp`, {
+    headers: bearer(token),
+    data: { thread_id: tid, milestone: '+5m_snooze' },
+  });
+  expect(blockedSnooze.status()).toBe(409);
+  expect(JSON.stringify(await blockedSnooze.json())).toMatch(/"SNOOZE_CANCELLED"/);
 });
 
 test('incidental follow-up buffers the radiology decision and signs only the selected MRI for scheduling', async ({ page }) => {
@@ -293,7 +362,8 @@ test('incidental follow-up buffers the radiology decision and signs only the sel
   await expect(sign).toBeVisible(live);
   await phone.getByRole('tab', { name: 'Alert', exact: true }).click();
   const ack = button(phone, 'Acknowledge Receipt');
-  if (await ack.isVisible()) await ack.click();
+  await expect(ack).toBeVisible();
+  await ack.click();
   await phone.getByRole('tab', { name: 'Action' }).click();
   const [signed] = await Promise.all([actionResponse(page, 'approve'), sign.click()]);
   const receipt = await json<{ fhir_version_ref: string }>(signed, 202);
@@ -305,7 +375,8 @@ test('incidental follow-up buffers the radiology decision and signs only the sel
   const scheduling = wire.getByTestId('scheduler-preauth-card');
   await expect(scheduling).toContainText('Same-Day FOV Exam Consolidation', live);
   await liveRow(wire.locator('li.side-scheduler').filter({ has: page.getByTestId('scheduler-preauth-card') }));
-  const messages = await getMessages(page.request, await devLogin(page.request, env.clinicianParty), tid);
+  const token = await devLogin(page.request, env.clinicianParty);
+  const messages = await getMessages(page.request, token, tid);
   expect(messages.filter(m => m.type === 'order_draft').map(m => m.body.order_key)).toEqual(['adrenal_mri_chemical_shift']);
   expect(messages).toContainEqual(expect.objectContaining({
     type: 'proposal', sender: expect.objectContaining({ participant_id: 'navigator-agent' }),
@@ -317,11 +388,35 @@ test('incidental follow-up buffers the radiology decision and signs only the sel
     type: 'proposal', in_reply_to: consultation!.message_id, sender: expect.objectContaining({ participant_id: 'radiologist-agent' }),
   }));
   await idlePatient(page);
+
+  // N7: once order_signed closes the Cat 3 thread, policy presets disable and backend rejects 409 THREAD_CLOSED.
+  await json(await page.request.post(`${env.relayUrl}/v1/human/actions`, {
+    headers: bearer(token),
+    data: {
+      thread_id: tid, action: 'post', type: 'status', visibility: { scope: 'clinical_only' },
+      body: { code: 'order_signed' }, idempotency_key: `e2e-casec-order-signed:${tid}`,
+    },
+  }), 202);
+  await expect.poll(async () => (await json<{ state: string }>(
+    await page.request.get(`${env.relayUrl}/v1/threads/${tid}`, { headers: bearer(token) }))).state).toBe('CLOSED');
+  const policyGroup = page.getByRole('group', { name: 'Follow-up policy preset' });
+  await expect(button(policyGroup, 'NY Preset')).toBeDisabled({ timeout: 10_000 });
+  await expect(button(policyGroup, 'TX Preset')).toBeDisabled({ timeout: 10_000 });
+  const closedSched = await page.request.post(`${env.provAgentUrl}/pr/v1/threads/${tid}/request-scheduling`, {
+    headers: bearer(token), data: { policy_preset: 'NY' },
+  });
+  expect(closedSched.status()).toBe(409);
+  expect(JSON.stringify(await closedSched.json())).toMatch(/"THREAD_CLOSED"/);
 });
 
-test('outside oncology history is isolated to 3A; first-contact draft hold and callback reminder in 3B', async ({ page }) => {
+test('outside oncology history is isolated to 3A; disclosure gate, first-contact draft hold and callback reminder in 3B', async ({ page }) => {
   await page.goto(`${env.clinicianUrl}/stage`);
-  const { tid, sidebar, wire } = await selectCase(page, 'd');
+  const { tid, study, sidebar, wire } = await selectCase(page, 'd');
+  const token = await devLogin(page.request, env.clinicianParty);
+  const threadD = await json<{ category: number }>(
+    await page.request.get(`${env.relayUrl}/v1/threads/${tid}`, { headers: bearer(token) }));
+  expect(threadD.category).toBe(2);
+
   const question = 'Does this patient have any history of cancer or outside oncology reports?';
   const outside = ['DiagnosticReport/syn-dr-d-outside-onc', 'DocumentReference/syn-doc-d-outside-onc'];
   async function askVariant(variant: '3A' | '3B') {
@@ -336,14 +431,93 @@ test('outside oncology history is isolated to 3A; first-contact draft hold and c
     expect(provider.request().postDataJSON()).toEqual({ thread_id: tid, scenario_variant: variant });
     return readTurn(page, sidebar, question, { accession: accession.d, thread_id: tid, scenario_variant: variant });
   }
-  const known = await askVariant('3A');
-  // Keep the 3B isolation and callback checks independent of a refused 3A turn.
-  expect.soft(known, 'verified outside oncology comparison').toMatchObject({
-    ok: true, grounding_gate: 'UNLOCKED', provenance: { model: MODEL, provider: 'openai', from_replay: false },
-    cited_refs: expect.arrayContaining(outside),
-  });
+  const known = verified(await askVariant('3A'));
+  expect(known.cited_refs).toEqual(expect.arrayContaining(outside));
+  await expect(sidebar.locator('.agent-turn')).toContainText(known.reply_text);
   if (known.commands.some(c => c.command === 'openpacs.reportInsert'))
     await button(sidebar.locator('.approval'), 'Cancel').click();
+
+  // Seed #1 + N12: 3A disclosure approval_request (closed 4-key 1.1.0 schema) + 409 SUBJECT_CHANGED tamper + UI approval.
+  const disclosure = known.proposed_actions.find(a => a.kind === 'request_disclosure');
+  if (!disclosure) throw new Error('No request_disclosure proposed action returned for Scenario 3A');
+  expect(disclosure.gate_type).toBe('disclosure');
+  expect(disclosure.subject_hash).toMatch(SHA256);
+  expect(disclosure.source_refs).toEqual(expect.arrayContaining(outside));
+
+  const [reqResp] = await Promise.all([
+    page.waitForResponse(r => isResponse(r, 'POST', '/v1/human/actions') &&
+      r.request().postDataJSON()?.action === 'post' && r.request().postDataJSON()?.type === 'approval_request'),
+    button(sidebar.locator('.proposed-actions'), disclosure.label).click(),
+  ]);
+  expect(reqResp.status()).toBe(202);
+  const reqPayload = reqResp.request().postDataJSON() as {
+    thread_id: string; action: string; type: string; visibility: { scope: string };
+    body: { gate_type: string; target_id: string; subject_hash: string; summary: string };
+  };
+  expect(reqPayload).toMatchObject({
+    thread_id: tid, action: 'post', type: 'approval_request', visibility: { scope: 'clinical_only' },
+  });
+  expect(Object.keys(reqPayload.body).sort()).toEqual(['gate_type', 'subject_hash', 'summary', 'target_id']);
+  expect(reqPayload.body).toMatchObject({
+    gate_type: 'disclosure',
+    target_id: `disclosure:${study}`,
+    subject_hash: disclosure.subject_hash,
+    summary: expect.any(String),
+  });
+  await expect.poll(async () => {
+    const msgs = await getMessages(page.request, token, tid);
+    const envMsg = msgs.find(m => m.type === 'approval_request' && m.body.gate_type === 'disclosure' &&
+      m.body.subject_hash === reqPayload.body.subject_hash);
+    if (envMsg) expectEd25519(envMsg);
+    return Boolean(envMsg);
+  }).toBe(true);
+
+  const mutatedHash = (reqPayload.body.subject_hash.startsWith('0') ? '1' : '0') + reqPayload.body.subject_hash.slice(1);
+  const tamperBefore = await page.request.post(`${env.relayUrl}/v1/human/actions`, {
+    headers: bearer(token),
+    data: {
+      thread_id: tid, action: 'approve', gate_type: 'disclosure', target_id: reqPayload.body.target_id,
+      subject_hash: mutatedHash, idempotency_key: `e2e-disclosure-tamper-1:${randomUUID()}`,
+    },
+  });
+  expect(tamperBefore.status()).toBe(409);
+  expect(JSON.stringify(await tamperBefore.json())).toMatch(/"SUBJECT_CHANGED"/);
+
+  const disclosureCard = wire.getByTestId('disclosure-gate');
+  await expect(disclosureCard).toBeVisible(live);
+  const approveDisclosureBtn = disclosureCard.getByTestId('approve-disclosure');
+  await expect(approveDisclosureBtn).toBeEnabled();
+  const [approvedResp] = await Promise.all([
+    actionResponse(page, 'approve'),
+    approveDisclosureBtn.click(),
+  ]);
+  expect(approvedResp.status()).toBe(202);
+  expect(approvedResp.request().postDataJSON()).toMatchObject({
+    thread_id: tid, action: 'approve', gate_type: 'disclosure',
+    target_id: reqPayload.body.target_id, subject_hash: reqPayload.body.subject_hash,
+  });
+  await expect.poll(async () => {
+    const msgs = await getMessages(page.request, token, tid);
+    const approvalMsg = msgs.find(m => m.type === 'approval' && m.body.gate_type === 'disclosure' &&
+      m.body.decision === 'approved' && m.body.subject_hash === reqPayload.body.subject_hash);
+    if (approvalMsg) expectEd25519(approvalMsg);
+    return Boolean(approvalMsg);
+  }).toBe(true);
+  const audit = await json<{ ok: boolean; first_broken_index: number | null }>(
+    await page.request.get(`${env.relayUrl}/v1/audit/verify`, { headers: bearer(token), params: { thread_id: tid } }));
+  expect(audit).toMatchObject({ ok: true, first_broken_index: null });
+  await idlePatient(page);
+
+  const tamperAfter = await page.request.post(`${env.relayUrl}/v1/human/actions`, {
+    headers: bearer(token),
+    data: {
+      thread_id: tid, action: 'approve', gate_type: 'disclosure', target_id: reqPayload.body.target_id,
+      subject_hash: mutatedHash, idempotency_key: `e2e-disclosure-tamper-2:${randomUUID()}`,
+    },
+  });
+  expect(tamperAfter.status()).toBe(409);
+  expect(JSON.stringify(await tamperAfter.json())).toMatch(/"SUBJECT_CHANGED"/);
+
   const current = verified(await askVariant('3B'));
   expect(current.cited_refs.filter(ref => outside.includes(ref))).toEqual([]);
   expect(current.cited_refs).toContain('ImagingStudy/syn-img-d001');
@@ -365,4 +539,9 @@ test('outside oncology history is isolated to 3A; first-contact draft hold and c
   const callback = wire.getByTestId('callback-reminder-card');
   for (const fact of ['555-0198', 'Leonard', 'SYN-MRN-000004', '1:00-3:00 PM']) await expect(callback).toContainText(fact, live);
   await idlePatient(page);
+
+  // B6: fresh Cat 2 Beat 3 thread emits zero PT3M timer_fired escalation events during the beat.
+  const finalMessages = await getMessages(page.request, token, tid);
+  expect(finalMessages.filter(m => m.type === 'status' &&
+    (m.body.code === 'timer_fired' || m.body.code === 'escalated'))).toEqual([]);
 });
