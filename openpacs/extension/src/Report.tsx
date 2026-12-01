@@ -1,5 +1,9 @@
 import { useEffect, useState } from 'react';
-import { communicationDetail, verifiedCommunicationTimeline } from './jcsVerify';
+import {
+  communicationDetail,
+  verifiedCommunicationTimeline,
+  verifiedReportSigned,
+} from './jcsVerify';
 import { api, HttpError, serializeMeasurements } from './api';
 import { envelope, type Viewer } from './viewerCommands';
 
@@ -187,27 +191,20 @@ export function ZoopButton({
 }
 
 type Forgotten = { prompt: string; insert: InsertParams | null };
-async function forgottenDocCheck(thread: string, study: string, accession: string) {
-  const path = '/r/v1/threads/' + encodeURIComponent(thread) + '/forgotten-doc-check';
-  let r: any;
-  try {
-    r = await api(path);
-  } catch (e) {
-    if (!(e instanceof HttpError && e.status === 405)) throw e;
-    r = await api(path, {
-      ...(study ? { study_instance_uid: study } : {}),
-      ...(accession ? { accession } : {}),
-      report_has_communication: false,
-    });
-  }
-  const prompt = firstText(r?.prompt, r?.message);
-  const needed = r?.needs_documentation ?? r?.forgotten ?? r?.prompt_required ?? Boolean(prompt);
-  if (!needed || !prompt) return null;
+async function forgottenDocCheck(thread: string) {
+  const r: any = await api(
+    '/r/v1/threads/' + encodeURIComponent(thread) + '/forgotten-doc-check',
+    { communication_documented: false }
+  );
+  // Offline or refused: the caller shows CHECK_UNAVAILABLE rather than signing silently.
+  if (r?.ok === false || r?.chaos_offline) throw Error('Documentation check offline.');
+  const prompt = firstText(r?.reply_text, r?.prompt, r?.message);
+  if (!r?.needed || !prompt) return null;
   const localVerified = await verifiedCommunicationTimeline(thread).catch(() => null);
-  const verifiedInsert: InsertParams | null = localVerified?.text
+  const insert: InsertParams | null = localVerified?.text
     ? { section: 'communication', text: localVerified.text, source_refs: strings(localVerified.refs) }
-    : toInsert(r.insert ?? r.suggested_insert ?? null);
-  return { prompt, insert: verifiedInsert } as Forgotten;
+    : null;
+  return { prompt, insert } as Forgotten;
 }
 
 export function Report({ viewer, thread, study, accession, run, busy, visible }) {
@@ -235,6 +232,15 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
     const c = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const read = async () => {
+      if (!report.signed) {
+        // Sign state lives in the viewer; a remounted pane recovers it from the signed thread.
+        const signedOnThread = await verifiedReportSigned(thread, c.signal).catch(() => false);
+        if (signedOnThread && !c.signal.aborted && report.threadId === thread && !report.signed) {
+          report.signed = true;
+          report.heldInDraft = false;
+          viewer.notify();
+        }
+      }
       try {
         const verified = await communicationDetail(thread, undefined, c.signal);
         if (!c.signal.aborted) {
@@ -276,7 +282,7 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
     if (thread && !force && !documented) {
       let check: Forgotten | null;
       try {
-        check = await forgottenDocCheck(thread, study, accession);
+        check = await forgottenDocCheck(thread);
       } catch {
         check = { prompt: CHECK_UNAVAILABLE, insert: null };
       }
