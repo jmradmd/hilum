@@ -189,6 +189,30 @@ def test_bundle_limit_is_strict_and_every_entry_must_put_its_id(clock):
     assert requests[0].content == valid
 
 
+def stored_sop(instance_uid):
+    return {
+        "00081150": {"vr": "UI", "Value": ["1.2.840.10008.5.1.4.1.1.7"]},
+        "00081155": {"vr": "UI", "Value": [instance_uid]},
+    }
+
+
+@pytest.mark.parametrize(("status", "dataset"), [
+    (200, {"resourceType": "OperationOutcome", "issue": [{"severity": "error"}]}),
+    (200, {"00081199": {"vr": "SQ", "Value": [None]}}),
+    (200, {"00081199": {"vr": "SQ", "Value": [{}]}}),
+    (200, {"00081199": {"vr": "SQ", "Value": [stored_sop(UID)]}, "00081198": {"vr": "UI"}}),
+    (200, {"00081198": {"vr": "SQ", "Value": [stored_sop(UID)]}}),
+    (202, {"00081199": {"vr": "SQ", "Value": [stored_sop(UID)]}}),
+])
+def test_stow_rejects_non_dicom_malformed_or_partial_confirmation(clock, tmp_path, status, dataset):
+    path = tmp_path / "synthetic.dcm"
+    path.write_bytes(b"synthetic upload")
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, json=dataset))
+    with SIIMClient(KEY, limiter=clock.limiter(), transport=transport) as client:
+        with pytest.raises(SIIMError, match="STOW-RS"):
+            client.stow_dicom_files([path])
+
+
 def test_stow_splits_only_between_files_and_counts_multipart_overhead(clock, tmp_path):
     sizes = [5 * 1024 * 1024, 3 * 1024 * 1024, 1024]
     paths = []
@@ -209,11 +233,15 @@ def test_stow_splits_only_between_files_and_counts_multipart_overhead(clock, tmp
         boundary = content_type.split('"')[-2].encode()
         assert int(request.headers["content-length"]) == len(request.content) < STOW_LIMIT
         assert request.content.endswith(b"--" + boundary + b"--\r\n")
+        stored = []
         for part in request.content.split(b"--" + boundary)[1:-1]:
             head = b"\r\nContent-Type: application/dicom\r\n\r\n"
             assert part.startswith(head) and part.endswith(b"\r\n")
             received.append((part[len(head)], len(part) - len(head) - 2))
-        return httpx.Response(200, json={"00081198": {"vr": "SQ"}})
+            stored.append(stored_sop(f"2.25.{part[len(head)]}"))
+        return httpx.Response(200, json={
+            "00081198": {"vr": "SQ"}, "00081199": {"vr": "SQ", "Value": stored},
+        })
 
     with SIIMClient(KEY, limiter=clock.limiter(), transport=httpx.MockTransport(handler)) as client:
         assert client.stow_dicom_files(paths) == 2

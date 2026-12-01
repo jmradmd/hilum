@@ -23,6 +23,7 @@ FHIR_JSON = "application/fhir+json"
 DICOM_JSON = "application/dicom+json"
 RESOURCE_REF = re.compile(r"[A-Z][A-Za-z0-9]*/[A-Za-z0-9.-]{1,64}")
 STUDY_UID = re.compile(r"[0-9]+(?:\.[0-9]+)+")
+STUDY_INSTANCE_COUNT = "00201208"
 _MISSING = {404, 410}
 _RETRYABLE = {429, 503}
 _ATTEMPTS = 4
@@ -122,13 +123,27 @@ def _transaction_response(response: httpx.Response, count: int) -> dict:
     return bundle
 
 
-def _has_failed_sop(dataset: dict) -> bool:
-    seq = dataset.get("00081198")
-    if seq is None:
+def _referenced_uid(attribute: object) -> bool:
+    if not isinstance(attribute, dict) or attribute.get("vr") != "UI":
         return False
-    if not isinstance(seq, dict):
-        return True
-    return bool(seq.get("Value"))
+    values = attribute.get("Value")
+    return (isinstance(values, list) and len(values) == 1 and isinstance(values[0], str)
+            and len(values[0]) <= 64 and STUDY_UID.fullmatch(values[0]) is not None)
+
+
+def _stored_sops(dataset: object) -> bool:
+    if not isinstance(dataset, dict):
+        return False
+    if "00081198" in dataset and dataset["00081198"] not in ({"vr": "SQ"}, {"vr": "SQ", "Value": []}):
+        return False
+    stored = dataset.get("00081199")
+    if not isinstance(stored, dict) or stored.get("vr") != "SQ":
+        return False
+    items = stored.get("Value")
+    return isinstance(items, list) and bool(items) and all(
+        isinstance(item, dict) and _referenced_uid(item.get("00081150")) and _referenced_uid(item.get("00081155"))
+        for item in items
+    )
 
 
 def _checked_stow(response: httpx.Response) -> None:
@@ -139,9 +154,7 @@ def _checked_stow(response: httpx.Response) -> None:
     except (ValueError, RecursionError):
         raise SIIMError("STOW-RS returned invalid JSON") from None
     datasets = data if isinstance(data, list) else [data]
-    if response.status_code == 202 or not datasets or any(
-        not isinstance(dataset, dict) or _has_failed_sop(dataset) for dataset in datasets
-    ):
+    if response.status_code == 202 or not datasets or not all(_stored_sops(dataset) for dataset in datasets):
         raise SIIMError("STOW-RS did not confirm storage of the full batch")
 
 
@@ -309,7 +322,7 @@ class SIIMClient(_Endpoints):
     def qido_study(self, study_uid: str) -> list:
         return _studies(self._request(
             "QIDO-RS", "GET", self._studies_url(study_uid), DICOM_JSON,
-            params={"StudyInstanceUID": study_uid},
+            params={"StudyInstanceUID": study_uid, "includefield": STUDY_INSTANCE_COUNT},
         ))
 
     def stow_dicom_files(self, paths: Iterable[Path], *, batch_limit: int = STOW_BATCH_TARGET) -> int:
@@ -382,7 +395,7 @@ class AsyncSIIMClient(_Endpoints):
     async def qido_study(self, study_uid: str) -> list:
         response = await self._request(
             "QIDO-RS", "GET", self._studies_url(study_uid), DICOM_JSON,
-            params={"StudyInstanceUID": study_uid},
+            params={"StudyInstanceUID": study_uid, "includefield": STUDY_INSTANCE_COUNT},
         )
         return _studies(response)
 
