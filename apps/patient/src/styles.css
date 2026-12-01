@@ -187,6 +187,14 @@ main.embedded-shell .phone-scroll {
   background: var(--surface); border: 1px solid #CBD5E1; border-radius: 14px;
 }
 .companion-home-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 7px; }
+.companion-home-head:last-child { margin-bottom: 0; }
+.companion-home-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.companion-minimize {
+  min-height: 22px; padding: 1px 7px; border-radius: 999px;
+  background: transparent; border: 1px solid #CBD5E1; color: var(--muted);
+  font-size: 11px; font-weight: 600; line-height: 1.2; cursor: pointer;
+}
+.companion-minimize:hover { border-color: #94A3B8; color: var(--teal); }
 .companion-home-title {
   margin: 0; font-size: .94rem; font-weight: 700; line-height: 1.22; letter-spacing: -.012em; color: var(--teal);
 }
@@ -395,6 +403,7 @@ main.embedded-shell #question { min-height: 44px; height: 44px; padding: 6px 8px
   *, *::before, *::after { transition-duration: 0.01ms !important; }
 }
 
+.phone-shell, .embedded-shell { transform: translate(0); }
 .companion-launcher {
   position: fixed; right: 14px; bottom: 14px; z-index: 40;
   display: inline-flex; align-items: center; gap: 6px;

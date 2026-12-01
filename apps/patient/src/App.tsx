@@ -122,6 +122,7 @@ function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey:
   const [codeMessage, setCodeMessage] = useState("");
   const [homeQuestion, setHomeQuestion] = useState("");
   const [homeUrgentAlert, setHomeUrgentAlert] = useState(false);
+  const [companionCollapsed, setCompanionCollapsed] = useState(false);
   const [opening, setOpening] = useState(false);
   const [focusCode, setFocusCode] = useState(0);
   const inFlight = useRef(false);
@@ -213,26 +214,35 @@ function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey:
 
     <section className="card companion-home-card" data-testid="home-companion-card" aria-label="Care Companion">
       <div className="companion-home-head">
-        <h2 className="companion-home-title">Care Companion</h2>
-        <p className="companion-home-sub">Ask about your visit, parking, or next steps.</p>
+        <div className="companion-home-head-row">
+          <h2 className="companion-home-title">Care Companion</h2>
+          <button type="button" className="companion-minimize" data-testid="minimize-companion-btn"
+            aria-label={companionCollapsed ? "Expand Care Companion" : "Minimize Care Companion"}
+            aria-expanded={!companionCollapsed} onClick={() => setCompanionCollapsed(v => !v)}>
+            {companionCollapsed ? "Show" : "Hide"}
+          </button>
+        </div>
+        {!companionCollapsed && <p className="companion-home-sub">Ask about your visit, parking, or next steps.</p>}
       </div>
       {homeUrgentAlert && <div className="companion-home-urgent" role="alert" data-testid="home-urgent-alert">
         <p>You mentioned symptoms that could be urgent. If this is an emergency, call 911 now.</p>
         <SafeTelLink phone="911" label={SN_EMERGENCY_NOW.button_label} config={config} className="dial companion-home-dial" />
       </div>}
-      <div className="companion-home-chips" role="group" aria-label="Quick questions">
-        {HOME_COMPANION_PROMPTS.map(prompt => <button type="button" key={prompt} className="companion-chip"
-          disabled={opening} onClick={() => submitHomeQuestion(prompt)}>{prompt}</button>)}
-      </div>
-      <form className="companion-home-form" onSubmit={handleHomeCompanionSubmit}>
-        <textarea ref={questionInput} id="home-companion-question" aria-label="Ask Care Companion"
-          placeholder="Ask a question about your visit or next steps..."
-          rows={2} value={homeQuestion} enterKeyHint="send"
-          onKeyDown={submitHomeOnEnter} onChange={e => setHomeQuestion(e.target.value)} />
-        <button type="submit" className="companion-home-send" disabled={!homeQuestion.trim() || opening}>
-          {opening ? "..." : "Send"}
-        </button>
-      </form>
+      {!companionCollapsed && <>
+        <div className="companion-home-chips" role="group" aria-label="Quick questions">
+          {HOME_COMPANION_PROMPTS.map(prompt => <button type="button" key={prompt} className="companion-chip"
+            disabled={opening} onClick={() => submitHomeQuestion(prompt)}>{prompt}</button>)}
+        </div>
+        <form className="companion-home-form" onSubmit={handleHomeCompanionSubmit}>
+          <textarea ref={questionInput} id="home-companion-question" aria-label="Ask Care Companion"
+            placeholder="Ask a question about your visit or next steps..."
+            rows={2} value={homeQuestion} enterKeyHint="send"
+            onKeyDown={submitHomeOnEnter} onChange={e => setHomeQuestion(e.target.value)} />
+          <button type="submit" className="companion-home-send" disabled={!homeQuestion.trim() || opening}>
+            {opening ? "..." : "Send"}
+          </button>
+        </form>
+      </>}
     </section>
 
     <section className="tile-grid" aria-label="Portal shortcuts">
@@ -279,7 +289,11 @@ function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey:
         <button className="secondary">Continue</button>
       </form>}
     </section>
-    <CompanionLauncher input={questionInput} home
+    <CompanionLauncher input={questionInput} home collapsed={companionCollapsed}
+      onExpand={() => {
+        setCompanionCollapsed(false);
+        requestAnimationFrame(() => questionInput.current?.focus());
+      }}
       onOpenNotice={notice ? () => void openActiveCheckIn(true) : undefined} />
   </div>;
 }
