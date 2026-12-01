@@ -80,6 +80,12 @@ class Sources:
             for entry in json.loads(path.read_bytes())["entry"]:
                 resource = entry["resource"]
                 self.seed[ref_of(resource)] = resource
+        outside_path = ROOT / "data/seed/variants/d-outside-report.fhir.json"
+        self._variant_3a = (
+            {ref_of(r): r for e in json.loads(outside_path.read_bytes())["entry"] if (r := e["resource"])}
+            if outside_path.exists()
+            else {}
+        )
 
     async def _get(self, url, *, strict=False, **kwargs):
         try:
@@ -99,18 +105,18 @@ class Sources:
     def variant_records(self, scenario_variant):
         if scenario_variant != "3A" or not self.seed_allowed:
             return {}
-        path = ROOT / "data/seed/variants/d-outside-report.fhir.json"
-        return {ref_of(r): r for e in json.loads(path.read_bytes())["entry"] if (r := e["resource"])}
+        return dict(self._variant_3a)
 
     async def resource(self, ref, *, scenario_variant=None, strict=False):
         if not FHIR_REF.fullmatch(ref):
             raise ValueError("Invalid resource reference")
-        if self.seed_allowed and ref in OUTSIDE_REFS:
+        base_ref = ref.partition("/_history/")[0]
+        if base_ref in OUTSIDE_REFS:
             variant = self.variant_records(scenario_variant)
-            if ref not in variant:
+            if base_ref not in variant:
                 raise ValueError("Outside report is not in the active chart")
-            verify_resource(ref, variant[ref])
-            return variant[ref]
+            verify_resource(ref, variant[base_ref])
+            return variant[base_ref]
         result = await self._get(f"{self.fhir}/{ref}", strict=strict) if self.fhir else None
         if result is None:
             result = self.seed.get(ref) if self.seed_allowed else None
@@ -217,7 +223,7 @@ class Sources:
             raise ValueError("Invalid patient reference")
         rows = await asyncio.gather(*(self.search(kind, patient=patient, _count="200", strict=strict) for kind in RECORD_TYPES
                                       if kind != "PractitionerRole"))
-        records = {ref_of(r): r for group in rows for r in group if not self.seed_allowed or ref_of(r) not in OUTSIDE_REFS}
+        records = {ref_of(r): r for group in rows for r in group if ref_of(r) not in OUTSIDE_REFS}
         # PractitionerRole is not in the patient compartment. Follow only this
         # patient's CareTeam references, never search the global role directory.
         roles = sorted({ref for team in records.values() if team["resourceType"] == "CareTeam"

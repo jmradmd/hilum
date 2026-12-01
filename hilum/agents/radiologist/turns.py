@@ -403,7 +403,9 @@ class Turns:
                 await registry.register_agent({**binding, "agent_card": card, "public_jwk": self.public})
             self._a2a_registered = True
 
-    async def _chart_via_provider_a2a(self, provider_url, tid, patient, question, study=None, accession=None):
+    async def _chart_via_provider_a2a(
+        self, provider_url, tid, patient, question, study=None, accession=None, *, scenario_variant=None
+    ):
         await self._ensure_registered()
         trigger = str(uuid4())
         acc = accession or (identifiers(study)[1] if study else None)
@@ -437,9 +439,13 @@ class Turns:
         )
         q_draft.message_type = "question"
         q_draft.body = {"text": question, "client_request_id": trigger}
+        if scenario_variant:
+            q_draft.body["context_items"] = [{"label": f"variant:{scenario_variant}", "fhir_refs": study_refs}]
         q_draft.cited_fhir_refs = study_refs
         q_draft.trace_hashes.append(q_receipt.tool_result_sha256)
-        q_gate = await self.sign(q_draft, tid, 1, Evidence({ref_of(study): study} if study else {}))
+        q_gate = await self.sign(
+            q_draft, tid, 1, Evidence({ref_of(study): study} if study else {}, scenario_variant=scenario_variant)
+        )
         if not q_gate.unlocked or not q_gate.signed_envelope:
             raise ValueError("Unable to sign radiologist A2A chart question")
         question_envelope = q_gate.signed_envelope
@@ -553,14 +559,20 @@ class Turns:
             provider_kid=prov_kid,
         )
 
-    async def chart(self, tid, patient, question, study=None, *, accession=None):
+    async def chart(self, tid, patient, question, study=None, *, accession=None, scenario_variant=None):
         provider_url = os.getenv("PROVIDER_AGENT_URL", "").strip()
         offline = await self.traces.is_chaos_offline()
         if provider_url and not offline:
             return await self._chart_via_provider_a2a(
-                provider_url, tid, patient, question, study=study, accession=accession
+                provider_url,
+                tid,
+                patient,
+                question,
+                study=study,
+                accession=accession,
+                scenario_variant=scenario_variant,
             )
-        ranked = ranked_records(question, await self.sources.chart(patient))
+        ranked = ranked_records(question, await self.sources.chart(patient, scenario_variant=scenario_variant))
         if study:
             ranked = [
                 item
@@ -637,7 +649,7 @@ class Turns:
             return response
         evidence = {}
         for ref in selected:
-            observed = await self.sources.resource(ref)
+            observed = await self.sources.resource(ref, scenario_variant=scenario_variant)
             if observed != refs[ref][1] or patient_of(observed) != patient:
                 raise ValueError("Chart evidence changed")
             verify_resource(ref, observed)
@@ -663,12 +675,12 @@ class Turns:
             "answered_by": "agent_proposed",
             "context_items": [{"fhir_refs": selected}],
         }
-        result = await self.sign(draft, tid, 1, Evidence(evidence))
+        result = await self.sign(draft, tid, 1, Evidence(evidence, scenario_variant=scenario_variant))
         response["grounding_gate"] = "UNLOCKED" if result.unlocked else "REFUSED"
         offline = offline or await self.traces.is_chaos_offline()
         if not result.unlocked and (draft.fallback or offline):
             for ref in selected:
-                if await self.sources.resource(ref) != evidence[ref]:
+                if await self.sources.resource(ref, scenario_variant=scenario_variant) != evidence[ref]:
                     raise ValueError("Chart evidence changed")
         if result.unlocked or draft.fallback or offline:
             response.update(answer=text, fhir_refs=selected, cited_refs=selected, label="Record match")

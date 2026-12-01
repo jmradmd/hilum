@@ -204,7 +204,7 @@ def test_chaos_requires_a_clinical_human(harness, caller):
             == 403
         )
         result = json_response(
-            client.post(f"{API}/chart-qa", json={"question": "Why was enoxaparin stopped?"})
+            client.post(f"{API}/chart-qa", json={"accession": ACCESSION, "question": "Why was enoxaparin stopped?"})
         )
         assert result["chaos_offline"] is False
 
@@ -230,7 +230,7 @@ def test_chaos_accepts_both_payloads_and_preserves_record_match(harness):
             assert "hematoma" in result["answer"].lower()
             assert result["grounding_gate"] == ("REFUSED" if enabled else "UNLOCKED")
             if enabled:
-                assert result["badge"] == "AI offline — deterministic"
+                assert result["badge"] == "AI offline \u2014 deterministic"
 
 
 @pytest.mark.parametrize("suffix", ["", "?stream=1"])

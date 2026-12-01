@@ -4,6 +4,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from weakref import WeakValueDictionary
 
+import psycopg
 from psycopg.types.json import Jsonb
 
 from hilum.agents.traces import AgentTraceRecorder
@@ -117,3 +118,75 @@ class Delivery:
             await self.store.delivered(tid, self.participant)
         else:
             self.memory.pop(tid, None)
+
+
+class VariantStore:
+    """Persist thread-scoped scenario variants in PostgreSQL while isolating thread-less writes."""
+
+    def __init__(self, db_url=None):
+        self.db_url = db_url
+        self._ready = False
+        self._lock = asyncio.Lock()
+        self._memory = {}
+
+    async def _initialize(self, conn):
+        if self._ready:
+            return
+        await conn.execute("SELECT pg_advisory_xact_lock(8110, 2)")
+        await conn.execute(
+            """CREATE TABLE IF NOT EXISTS radiologist_scenario_variants (
+                thread_id uuid PRIMARY KEY,
+                accession text NOT NULL,
+                variant text CHECK (variant IS NULL OR variant IN ('3A', '3B')),
+                policy_preset text NOT NULL DEFAULT 'ACR' CHECK (policy_preset IN ('ACR', 'NY', 'TX')),
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )"""
+        )
+        self._ready = True
+
+    async def set(self, tid, accession, variant, policy_preset="ACR"):
+        value = (variant, policy_preset)
+        self._memory[(tid, accession)] = value
+        if not tid or not self.db_url:
+            return value
+        async with self._lock:
+            async with await psycopg.AsyncConnection.connect(self.db_url) as conn:
+                async with conn.transaction():
+                    await self._initialize(conn)
+                    await conn.execute(
+                        """INSERT INTO radiologist_scenario_variants
+                           (thread_id, accession, variant, policy_preset, updated_at)
+                           VALUES (%s, %s, %s, %s, now())
+                           ON CONFLICT (thread_id) DO UPDATE
+                           SET accession = EXCLUDED.accession,
+                               variant = EXCLUDED.variant,
+                               policy_preset = EXCLUDED.policy_preset,
+                               updated_at = now()""",
+                        (tid, accession, variant, policy_preset),
+                    )
+        return value
+
+    async def get(self, tid, accession):
+        if not tid:
+            return self._memory.get((None, accession))
+        if self.db_url:
+            async with self._lock:
+                async with await psycopg.AsyncConnection.connect(self.db_url) as conn:
+                    async with conn.transaction():
+                        await self._initialize(conn)
+                        cur = await conn.execute(
+                            "SELECT accession, variant, policy_preset FROM radiologist_scenario_variants "
+                            "WHERE thread_id=%s",
+                            (tid,),
+                        )
+                        row = await cur.fetchone()
+            if row is not None:
+                row_acc, variant, preset = row
+                if not accession or row_acc == accession:
+                    self._memory[(tid, row_acc)] = (variant, preset)
+                    return (variant, preset)
+                return None
+        return self._memory.get((tid, accession))
+
+    def has_threadless(self):
+        return any(tid is None for tid, _ in self._memory)
