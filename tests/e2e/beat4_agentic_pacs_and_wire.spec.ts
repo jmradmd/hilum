@@ -549,6 +549,10 @@ test('outside oncology history is isolated to 3A; disclosure gate, first-contact
 
   await withDemoPopover(page, () => button(page.getByTestId('time-warp-bar'), '+6h').click());
   await expect(wire.locator('[data-prompt-kind="cancer_3b_outreach"]').first()).toBeAttached(live);
+  await expect.poll(async () => {
+    const msgs = await getMessages(page.request, token, activeTid);
+    return msgs.filter(m => m.sender?.role === 'ordering_provider' && m.sender?.actor_type === 'agent').length;
+  }, live).toBeGreaterThanOrEqual(2);
   await button(sidebar, 'Hold in draft').click();
   await button(sidebar, 'Sign report').click();
   await button(sidebar, 'Sign anyway').click();
