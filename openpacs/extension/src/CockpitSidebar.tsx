@@ -6,6 +6,7 @@ import {
   CHAOS_OFFLINE_BADGE,
   formatRecordMatch,
 } from '../../apps/shared/clinical-strings';
+import { computeSubjectHash } from '../../../apps/shared/jcs';
 import {
   api,
   HttpError,
@@ -34,6 +35,7 @@ import {
   Report,
   ZoopButton,
   inReport,
+  bindReport,
   insertIntoReport,
   reportState,
   toInsert,
@@ -44,12 +46,25 @@ import {
 type Origin = 'chip' | 'typed' | 'asr';
 type Thumb = { key: string; src: string; label: string; series: string; sop: string; frame: number };
 type ActionKind = 'report_insert' | 'hold_in_draft' | 'notify_referrer' | 'request_disclosure';
+type DisclosureSubject = {
+  version: 1;
+  study_instance_uid: string;
+  text: string;
+  source_refs: string[];
+};
 type ProposedAction = {
   id: string;
   kind: ActionKind;
   label: string;
   text: string;
   insert: InsertParams | null;
+  /** Chart references the agent cited; forwarded to the clinician as `fhir_refs`. */
+  source_refs: string[];
+  /** Disclosure gate fields, kept verbatim so the client can re-derive and bind the subject hash. */
+  gate_type?: unknown;
+  target_id?: unknown;
+  subject?: unknown;
+  subject_hash?: unknown;
 };
 type Turn = {
   id: string;
@@ -73,9 +88,14 @@ const ACTION_LABELS: Record<ActionKind, string> = {
 };
 const IMAGE_TYPES = ['image/png', 'image/jpeg'];
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const SHA256 = /^[0-9a-f]{64}$/;
+const GATE_TARGET = /^[A-Za-z0-9_.:-]{1,96}$/;
+const DISCLOSURE_UNVERIFIED = 'Patient summary could not be verified. Nothing was sent.';
 const list = (value: unknown): any[] => (Array.isArray(value) ? value : []);
 const firstText = (...values: unknown[]) =>
   values.find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim();
+const refList = (value: unknown): string[] =>
+  list(value).filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
 function parseVariant(value: unknown): string | null {
   const v = typeof value === 'string' ? value.trim().toUpperCase() : '';
   return v === '3A' || v === '3B' ? v : null;
@@ -122,16 +142,66 @@ function proposedActions(items: unknown): ProposedAction[] {
       return [];
     const insert = kind === 'report_insert' ? toInsert(a, a.section ?? 'findings') : null;
     if (kind === 'report_insert' && !insert) return [];
+    const disclosure = kind === 'request_disclosure';
     return [
       {
         id: String(a.id ?? kind + ':' + i),
         kind,
         label: firstText(a.label) ?? ACTION_LABELS[kind],
-        text: firstText(a.text) ?? '',
+        // Disclosure text must match the hashed subject byte for byte, so it is not trimmed.
+        text: disclosure ? (typeof a.text === 'string' ? a.text : '') : (firstText(a.text) ?? ''),
         insert,
+        source_refs: refList(a.source_refs),
+        ...(disclosure
+          ? {
+              gate_type: a.gate_type,
+              target_id: a.target_id,
+              subject: a.subject,
+              subject_hash: a.subject_hash,
+            }
+          : {}),
       },
     ];
   });
+}
+/**
+ * Re-derives the disclosure subject hash on this study before anything is posted. The relay
+ * trusts the client hash for disclosure gates, so this check is the only text-to-hash binding.
+ */
+async function verifiedDisclosure(a: ProposedAction, study: string) {
+  const subject = a.subject as DisclosureSubject | undefined;
+  const hash = a.subject_hash;
+  const targetId =
+    typeof a.target_id === 'string' && a.target_id ? a.target_id : 'disclosure:' + study;
+  const closed =
+    subject !== null &&
+    typeof subject === 'object' &&
+    !Array.isArray(subject) &&
+    Object.keys(subject).sort().join(',') === 'source_refs,study_instance_uid,text,version';
+  if (
+    !study ||
+    a.gate_type !== 'disclosure' ||
+    !closed ||
+    subject.version !== 1 ||
+    subject.study_instance_uid !== study ||
+    typeof subject.text !== 'string' ||
+    !subject.text.trim() ||
+    subject.text !== a.text ||
+    !Array.isArray(subject.source_refs) ||
+    refList(subject.source_refs).length !== subject.source_refs.length ||
+    typeof hash !== 'string' ||
+    !SHA256.test(hash) ||
+    !GATE_TARGET.test(targetId)
+  )
+    throw Error(DISCLOSURE_UNVERIFIED);
+  let computed = '';
+  try {
+    computed = await computeSubjectHash(subject);
+  } catch {
+    throw Error(DISCLOSURE_UNVERIFIED);
+  }
+  if (computed !== hash) throw Error(DISCLOSURE_UNVERIFIED);
+  return { subject, subjectHash: hash, targetId };
 }
 /** The assistant service is absent or unreachable, as opposed to declining or failing a turn. */
 function unreachable(e: unknown) {
@@ -140,6 +210,8 @@ function unreachable(e: unknown) {
   );
 }
 
+const NO_STUDY_QUESTION = 'Open a study before asking a chart question.';
+const isQuestionChip = (chip: string) => /\?\s*$/.test(chip);
 const NO_MATCH_HINT =
   'Could not match that viewer action. Try Open R GSV, Lung window, Layout 1x2, or ask a clinical question.';
 const ALLOWED_COMMANDS = [
@@ -231,6 +303,8 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     description: '',
   });
   const { study, accession, modality, patient, description } = identity;
+  // Report drafts are scoped per study; bind before any child reads the viewer's report.
+  bindReport(viewer, study);
   const [hint, setHint] = useState(''),
     [choices, setChoices] = useState<{ query: string; options: SeriesInfo[] } | null>(null);
   const [turn, setTurn] = useState<Turn | null>(null),
@@ -360,12 +434,18 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   }
   const context = () => ({ displays: im.displays, study, modality, studyDescription: description });
   async function chartQa(text: string) {
-    const r = await api('/r/v1/chart-qa', {
-      question: text,
-      ...(accession ? { accession } : {}),
-      ...(study ? { study_instance_uid: study } : {}),
-      ...(thread ? { thread_id: thread } : {}),
-    });
+    // The chart service answers only within a loaded study's context.
+    if (!study && !accession) throw Error(NO_STUDY_QUESTION);
+    const r = await api(
+      '/r/v1/chart-qa',
+      {
+        question: text,
+        ...(accession ? { accession } : {}),
+        ...(study ? { study_instance_uid: study } : {}),
+        ...(thread ? { thread_id: thread } : {}),
+      },
+      AbortSignal.timeout(TURN_TIMEOUT_MS)
+    );
     if (typeof r.answer !== 'string' || !r.answer.trim()) throw Error('No chart answer returned.');
     const matches = (r.record_matches ?? (r.record_match ? [r.record_match] : []))
       .map(matchText)
@@ -644,7 +724,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
       if (origin === 'chip') {
         setRoute('Instant shortcut');
         // Question chips read the verified chart; every other chip is a local viewer shortcut.
-        return /\?\s*$/.test(text) ? chartQa(text) : deterministic(text, true);
+        return isQuestionChip(text) ? chartQa(text) : deterministic(text, true);
       }
       const blocked = blockedWindow(text);
       if (blocked) return execute(blocked);
@@ -659,6 +739,38 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         if (report.signed) throw Error('The report is already signed.');
         report.heldInDraft = true;
         viewer.notify();
+      } else if (a.kind === 'request_disclosure') {
+        // Snapshot the subject before any await; a study switch mid-request must not re-target it.
+        const threadId = thread;
+        if (!threadId) throw Error('Send the finding first to open a clinician thread.');
+        const { subject, subjectHash, targetId } = await verifiedDisclosure(a, study);
+        const key = 'pacs-disclosure:' + targetId + ':' + subjectHash.slice(0, 24);
+        // The frozen approval_request body is closed: exactly these four keys.
+        await api('/v1/human/actions', {
+          thread_id: threadId,
+          action: 'post',
+          type: 'approval_request',
+          visibility: { scope: 'clinical_only' },
+          idempotency_key: key,
+          body: {
+            gate_type: 'disclosure',
+            target_id: targetId,
+            subject_hash: subjectHash,
+            summary: subject.text,
+          },
+        });
+        // The approver needs the cited references to rebuild and check the same subject hash.
+        await api('/v1/human/actions', {
+          thread_id: threadId,
+          action: 'post',
+          type: 'question',
+          visibility: { scope: 'clinical_only' },
+          idempotency_key: key + ':question',
+          body: {
+            text: subject.text,
+            context_items: [{ label: 'to:ordering_provider', fhir_refs: subject.source_refs }],
+          },
+        });
       } else {
         if (!thread) throw Error('Send the finding first to open a clinician thread.');
         await api('/v1/human/actions', {
@@ -669,7 +781,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
           idempotency_key: 'pacs-action:' + turnId + ':' + a.id,
           body: {
             text: a.text || a.label,
-            context_items: [{ label: 'to:ordering_provider', fhir_refs: [] }],
+            context_items: [{ label: 'to:ordering_provider', fhir_refs: a.source_refs }],
           },
         });
       }
@@ -800,7 +912,11 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         <h2>Viewer shortcuts</h2>
         <div className="chips">
           {chips.map((chip) => (
-            <button disabled={busy} key={chip} onClick={() => submit(chip, 'chip')}>
+            <button
+              disabled={busy || (isQuestionChip(chip) && !study && !accession)}
+              key={chip}
+              onClick={() => submit(chip, 'chip')}
+            >
               {chip}
             </button>
           ))}

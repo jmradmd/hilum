@@ -9,7 +9,7 @@ type CaseConfig = {
   category: 1 | 2 | 3;
   summary: string;
   letter: string;
-  /** Synthetic date of birth for patient check-in; omitted when the case enrolls no patient. */
+  /** Synthetic date of birth for patient check-in; omitted on clinical-only cases (B, C, D). */
   dob?: string;
 };
 export const cases: Record<string, CaseConfig> = {
@@ -41,15 +41,13 @@ export const cases: Record<string, CaseConfig> = {
     category: 3,
     summary: 'Indeterminate right adrenal nodule requiring follow-up',
     letter: 'c',
-    dob: '1972-11-02',
   },
   'SYN-ACC-D002': {
     patient: 'SYN-MRN-000004',
     scenario: 'followup.incidental',
-    category: 3,
+    category: 2,
     summary: 'Arterial-phase hyperenhancing hepatic observation on multiphasic liver MRI',
     letter: 'd',
-    dob: '1963-05-16',
   },
 };
 export function Finding({
@@ -105,6 +103,8 @@ export function Finding({
         ['covering_provider', 'human', 'demo-covering-do'],
         ['covering_provider', 'human', 'demo-covering-pa'],
         ['covering_provider', 'human', 'demo-covering-np'],
+        ['care_navigator', 'human', 'demo-navigator'],
+        ['technologist', 'human', 'demo-technologist'],
         ['radiologist', 'agent', 'radiologist-agent'],
         ['ordering_provider', 'agent', 'provider-agent'],
         // Both :8160 personas join every clinical thread so their role feeds receive dispatches.
