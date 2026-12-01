@@ -128,11 +128,11 @@ make fetch-assets
 COMPOSE_PROFILES=wave2 make up-v2
 # (explicit Compose equivalent: make env && docker compose -f docker-compose.yml -f docker-compose.v2.yml --env-file .env --profile wave2 up -d --wait)
 
-# 3. Seed synthetic studies/FHIR and run live cross-service pytest + 5-Beat Playwright E2E
-make seed && make test-golden-path
+# 3. Seed synthetic studies/FHIR, run fail-closed stage preflight, and execute live + E2E checks
+make seed && make preflight && make test-golden-path
 ```
 
-*(Note: Step 3 chains `make seed` into `make test-golden-path` for a fresh database; once seeded, run `make test-golden-path` alone.)*
+*(Note: Step 3 chains `make seed` and `make preflight` into `make test-golden-path` for a fresh database; once seeded, run `make preflight` or `make test-golden-path` standalone.)*
 
 ### Progressive Hospital Deployment Ladder (`Level 0 -> Level 3`)
 
@@ -163,9 +163,9 @@ make seed && make test-golden-path
 
 ## 6. Live Demo Walkthroughs (`/stage` Multi-Scenario `DEMO_SCRIPT_V3.md` & 5-Beat Golden Path)
 
-On `http://localhost:3100/stage` (see [`docs/pitch/DEMO_SCRIPT_V3.md`](docs/pitch/DEMO_SCRIPT_V3.md) and [`docs/pitch/SLIDES_OUTLINE_V3.md`](docs/pitch/SLIDES_OUTLINE_V3.md)), `AgentWire` coordinates signed multi-agent workflows across `Rad <-> Tech`, `Rad <-> Provider`, `Provider <-> Scheduler`, and `Clinician <-> Patient` for four synthetic cases: **Case A · Maribel** (`SYNTHETIC-CASEA`, 68F, DOB `1958-03-14`, MRN `SYN-MRN-000001`, POD5 right total knee arthroplasty, Category 2 acute right popliteal vein DVT on `SYN-ACC-A001`), **Case B · Desmond** (61M POD19 colectomy, Category 1 bilateral central PE CTPA `SYN-ACC-B001`, `Rad <-> Tech` ED CT Bay 2 check), **Case C · Corinne** (54F CKD 3a + iohexol allergy + claustrophobia, Category 3 adrenal incidentaloma CT `SYN-ACC-C001`, background `Rad <-> Provider` chemical-shift open-bore MRI protocoling + `Provider <-> Scheduler` slot/prior-auth readiness), and **Case D · Leonard** (63M HBV cirrhosis with rising AFP, Category 2 multiphasic liver MRI with 218-day prior `SYN-ACC-D002`/`SYN-ACC-D001`, branching between `3A: Known Outside Mets` version-bound `disclosure` approval and `3B: New First-Time Cancer` `Hold in draft`, callback reminder, and post-sign verbal-consult `Addendum`).
+On `http://localhost:3100/stage` (see [`docs/pitch/DEMO_SCRIPT_V3.md`](docs/pitch/DEMO_SCRIPT_V3.md), [`docs/pitch/SLIDES_OUTLINE_V3.md`](docs/pitch/SLIDES_OUTLINE_V3.md), and the V3 5-slide opener deck under `docs/pitch/deck/v3/`), `AgentWire` coordinates signed multi-agent workflows across `Rad <-> Tech`, `Rad <-> Provider`, `Provider <-> Scheduler`, and `Clinician <-> Patient` for four synthetic cases: **Case A · Maribel** (`SYNTHETIC-CASEA`, 68F, DOB `1958-03-14`, MRN `SYN-MRN-000001`, POD5 right total knee arthroplasty, Category 2 acute right popliteal vein DVT on `SYN-ACC-A001`), **Case B · Desmond** (61M POD19 colectomy, Category 1 bilateral central PE CTPA `SYN-ACC-B001`, `Rad <-> Tech` ED CT Bay 2 check), **Case C · Corinne** (54F CKD 3a + iohexol allergy + claustrophobia, Category 3 adrenal incidentaloma CT `SYN-ACC-C001`, background `Rad <-> Provider` chemical-shift open-bore MRI protocoling + `Provider <-> Scheduler` slot/prior-auth readiness), and **Case D · Leonard** (63M HBV cirrhosis with rising AFP, Category 2 multiphasic liver MRI with 218-day prior `SYN-ACC-D002`/`SYN-ACC-D001`, branching between `3A: Known Outside Mets` version-bound `disclosure` approval and `3B: New First-Time Cancer` `Hold in draft`, callback reminder, and post-sign verbal-consult `Addendum`).
 
-The automated E2E suite also exercises the full 5-Beat Golden Path:
+The automated Playwright E2E suite (`22/22` tests passing in both `live` mode and pure offline `AGENT_RUNTIME=replay`) exercises the multi-scenario `/stage` workflows alongside the full 5-Beat Golden Path:
 1. **Beat 1 (`DICOM -> FHIR -> Hilum` & Multimodal Agentic PACS):** Natural-language series selection, Cornerstone `CinePlayer` scroll with 1-click `Undo`, two-pass WADO-RS navigation (`"Candidate region at slice N, for radiologist review"`), and modality safety (`Liver window` refused on ultrasound).
 2. **Beat 2 (Category 2 Dispatch & Live Judge-Choice A2A):** Radiologist dispatches a signed Category 2 DVT finding and QR check-in link. Judge chooses **Medication** (*"Why was anticoagulation stopped?"* -> `0` hops, FHIR `MedicationRequest` quoting POD2 surgical-site hematoma stop reason) or **Imaging** (*"Which ultrasound clip confirms the DVT?"* -> `1` signed peer hop `:8120 -> :8110`, two distinct Ed25519 `kid`s, `grounding_gate: UNLOCKED` in `AgentTraceDrawer`).
 3. **Beat 3 (`LLM_CHAOS_OFFLINE=1` -> `<10 ms` On-Device `Call 911 now` + Circuit Breaker -> Joint Commission Receipt):** Toggle **Chaos on** (`AI offline — deterministic` across all workers). Maribel opens her check-in (`1`-tap portal check-in or `/l/<token>` with DOB `1958-03-14`) and checks `Chest pain` -> `:3200` displays **`Call 911 now`** on-device in `<10 ms` (`DEMO_SAFE_DIAL=1`), opens the verified non-diagnostic **EMS Dispatcher Summary Card**, and trips the companion circuit breaker. Relay atomically escalates Category 2 -> Category 1. Dr. Elena Rostova, MD clicks **Acknowledge Receipt** with AI 100% off -> `:3000` Report tab auto-populates the JWKS-verified Joint Commission communication sentence (`Zoop into Report`).
@@ -177,7 +177,9 @@ The automated E2E suite also exercises the full 5-Beat Golden Path:
 ## 7. Verification, Governance & Licensing
 
 ```bash
-make test-unit                                   # Offline + Postgres unit & Spec-TDD suites (1,040+ Python + 96+ JS checks)
+make test-unit                                   # Python + JS/TS suites (1,418 Python [1,382 unit + 36 live, 0 skipped] + 157 JS/TS checks + check:dist)
+npm --prefix tests/e2e test                      # 22/22 Playwright E2E in both live mode and pure offline AGENT_RUNTIME=replay
+make preflight                                   # Fail-closed stage, 6-study local cohort, mode/chaos, and /v1/audit/verify gate
 make ui-lint                                     # Clinical anti-slop & daylight surface check (0 violations)
 python3 config/generate_clinical_strings.py --check  # Verify byte-identical frozen clinical copy
 make scan-secrets                                # gitleaks git + working tree scan (0 leaks)

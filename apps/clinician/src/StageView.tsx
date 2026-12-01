@@ -94,6 +94,27 @@ interface StageCaseSpec {
   summary: string;
 }
 
+export function stageThreadParticipants(caseId: StageCaseSpec["id"], threadId: string) {
+  return [
+    { participant_id: "demo-radiologist", role: "radiologist", actor_type: "human" },
+    { participant_id: "demo-provider", role: "ordering_provider", actor_type: "human" },
+    ...["demo-covering-do", "demo-covering-pa", "demo-covering-np"].map((participant_id) => ({
+      participant_id,
+      role: "covering_provider",
+      actor_type: "human",
+    })),
+    { participant_id: "demo-technologist", role: "technologist", actor_type: "human" },
+    ...(caseId === "a"
+      ? [{ participant_id: `demo-patient-${threadId.slice(0, 8)}`, role: "patient", actor_type: "human" }]
+      : []),
+    { participant_id: "radiologist-agent", role: "radiologist", actor_type: "agent" },
+    { participant_id: "provider-agent", role: "ordering_provider", actor_type: "agent" },
+    { participant_id: "technologist-agent", role: "technologist", actor_type: "agent" },
+    { participant_id: "demo-navigator", role: "care_navigator", actor_type: "human" },
+    { participant_id: "navigator-agent", role: "care_navigator", actor_type: "agent" },
+  ];
+}
+
 const STAGE_CASES: readonly StageCaseSpec[] = [
   {
     id: "a",
@@ -204,6 +225,7 @@ export function StageView() {
       : `${clinicianOrigin}/?accession=${part(initialSpec.accession)}&embed=1`,
   );
   const [patientSrc, setPatientSrc] = useState(() => patientUrlFor(initialSpec, true));
+  const [patientCase, setPatientCase] = useState<CaseId>(initialCase);
   const [activeThread, setActiveThread] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -342,7 +364,8 @@ export function StageView() {
   const wireDisplay: "inline" | "drawer" = wide && docked && solo === null ? "inline" : "drawer";
   // Clinical-only cases keep the patient portal idle until a patient is enrolled on the thread and a
   // person approves outreach or disclosure. An approved disclosure without a patient stays a note.
-  const patientLive = activeCase === "a" || Boolean(stats?.patientEnrolled && stats.patientLive);
+  const patientLive =
+    (activeCase === "a" && patientCase === "a") || Boolean(stats?.patientEnrolled && stats.patientLive);
   const disclosureWaiting = activeCase !== "a" && Boolean(stats?.patientLive && !stats.patientEnrolled);
   useEffect(() => {
     if (!pacsVisible) return;
@@ -584,7 +607,8 @@ export function StageView() {
             t.scenario_id === spec.scenarioId &&
             t.category === spec.category &&
             t.state !== "CLOSED" &&
-            t.state !== "EXPIRED",
+            t.state !== "EXPIRED" &&
+            (spec.id !== "a" || t.participants?.some((p) => p.role === "patient")),
         )
         // Newest first, the same rule the patient portal uses, so both phones bind to one thread.
         .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""));
@@ -601,22 +625,7 @@ export function StageView() {
             scenario_id: spec.scenarioId,
             patient_ref: spec.patientRef,
             category: spec.category,
-            participants: [
-              { participant_id: "demo-radiologist", role: "radiologist", actor_type: "human" },
-              { participant_id: "demo-provider", role: "ordering_provider", actor_type: "human" },
-              ...["demo-covering-do", "demo-covering-pa", "demo-covering-np"].map((participant_id) => ({
-                participant_id,
-                role: "covering_provider",
-                actor_type: "human",
-              })),
-              { participant_id: "demo-technologist", role: "technologist", actor_type: "human" },
-              { participant_id: "radiologist-agent", role: "radiologist", actor_type: "agent" },
-              { participant_id: "provider-agent", role: "ordering_provider", actor_type: "agent" },
-              { participant_id: "technologist-agent", role: "technologist", actor_type: "agent" },
-              { participant_id: "demo-navigator", role: "care_navigator", actor_type: "human" },
-              { participant_id: "navigator-agent", role: "care_navigator", actor_type: "agent" },
-              // Clinical-only cases enroll no patient party: the clinical team coordinates first.
-            ],
+            participants: stageThreadParticipants(spec.id, threadId),
           });
           await postStageFinding(radAuth, thread.thread_id, spec);
         }
@@ -630,6 +639,7 @@ export function StageView() {
       setViewerSrc(viewerUrlFor(spec, true, thread.thread_id));
       setClinicianSrc(`${clinicianOrigin}/?thread_id=${part(thread.thread_id)}&embed=1`);
       setPatientSrc(patientUrlFor(spec, true, thread.thread_id));
+      setPatientCase(spec.id);
       setActiveThread(thread.thread_id);
       setReloadKey((k) => k + 1);
       setStatus(`${spec.shortLabel} ready`);
@@ -637,6 +647,7 @@ export function StageView() {
       setViewerSrc(viewerUrlFor(spec));
       setClinicianSrc(`${clinicianOrigin}/?accession=${part(spec.accession)}&embed=1`);
       setPatientSrc(patientUrlFor(spec, true));
+      setPatientCase(spec.id);
       setActiveThread("");
       setReloadKey((k) => k + 1);
       setStatus(reason(e), true);
