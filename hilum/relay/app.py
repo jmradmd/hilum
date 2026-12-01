@@ -11,7 +11,7 @@ import psycopg
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import audit, consents, crypto, db, policy, views, ws
 from .engine import Engine
@@ -110,6 +110,7 @@ def as_uuid(value):
 
 
 class Login(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     role: str
     participant_id: str = Field(min_length=1)
     actor_type: Literal["human", "agent"] = "human"
@@ -175,6 +176,7 @@ def directory():
 
 
 class Registration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     role_definition: dict | None = None
     agent_card: dict | None = None
     public_jwk: dict | None = None
@@ -257,6 +259,7 @@ def register(body: Registration, person: Identity):
 
 
 class ThreadInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     thread_id: UUID = Field(default_factory=uuid4)
     accession: str
     scenario_id: str
@@ -375,6 +378,7 @@ def a2a(body: dict):
 
 
 class Action(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     thread_id: UUID
     action: Literal["approve", "reject", "acknowledge", "post", "confirm_identity"]
     type: str | None = None
@@ -632,13 +636,15 @@ def export(person: Identity, format: Literal["fhir", "atna"] = "fhir", thread_id
 
 @app.get("/v1/demo/mode", dependencies=[Depends(demo)])
 def mode():
-    return {"mode": os.getenv("DEMO_MODE", "live")}
+    runtime = (os.getenv("AGENT_RUNTIME") or "").strip().lower() or "native"
+    demo_mode = "replay" if runtime == "replay" else (os.getenv("DEMO_MODE") or "live").strip().lower()
+    return {"mode": demo_mode, "demo_mode": demo_mode, "agent_runtime": runtime}
 
 
 @app.get("/v1/demo/chaos", dependencies=[Depends(demo)])
 def chaos():
     with db.connect() as c:
-        return {"llm_chaos_offline": db.meta(c, "llm_chaos_offline")}
+        return {"llm_chaos_offline": os.getenv("LLM_CHAOS_OFFLINE") == "1" or bool(db.meta(c, "llm_chaos_offline"))}
 
 
 @app.post("/v1/demo/chaos", dependencies=[Depends(demo)])
@@ -660,6 +666,7 @@ MILESTONE_LABELS = {
 
 
 class TimeWarp(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     thread_id: UUID
     milestone: Literal["+10m", "+5m_snooze", "+3h", "+6h", "+24h", "+48h"]
     outcome_hint: Literal["aware_no_call", "available_now", "callback_window", "no_response"] | None = None
@@ -668,9 +675,29 @@ class TimeWarp(BaseModel):
 def milestones(c, thread_id):
     return c.execute(
         """SELECT milestone_key AS milestone, simulated_elapsed_label, outcome_hint, reminder_message_id, created_at
-           FROM demo_milestones WHERE thread_id=%s ORDER BY id""",
+           FROM demo_milestones WHERE thread_id=%s AND cancelled_at IS NULL ORDER BY id""",
         (thread_id,),
     ).fetchall()
+
+
+def referrer_responded(c, thread_id):
+    ack_roles = sorted(policy.ACK_ROLES)
+    return bool(
+        c.execute(
+            """SELECT 1 FROM open_gates WHERE thread_id=%s AND status='ACKNOWLEDGED' LIMIT 1""",
+            (thread_id,),
+        ).fetchone()
+        or c.execute(
+            """SELECT 1 FROM thread_messages
+               WHERE thread_id=%s AND (
+                   (type='answer' AND sender_actor_type='human' AND sender_role=ANY(%s))
+                   OR (type='proposal' AND sender_role=ANY(%s)
+                       AND envelope_json->'body'->>'proposal_type'='referrer_response')
+               )
+               LIMIT 1""",
+            (thread_id, ack_roles, ack_roles),
+        ).fetchone()
+    )
 
 
 @app.post("/v1/demo/time-warp", dependencies=[Depends(demo_only)])
@@ -678,6 +705,26 @@ def time_warp(body: TimeWarp, person: ClinicalCaller):
     with db.connect() as c:
         engine = Engine(c, body.thread_id, app.state.signing)
         views.authorize_read(c, engine.t, person)
+        if engine.t["state"] == "CLOSED":
+            raise RelayError(409, "THREAD_CLOSED", "Thread is closed")
+        if body.milestone == "+5m_snooze" and referrer_responded(c, body.thread_id):
+            raise RelayError(409, "SNOOZE_CANCELLED", "Referrer has already responded; snooze cancelled")
+        existing = c.execute(
+            """SELECT milestone_key AS milestone, simulated_elapsed_label, outcome_hint, reminder_message_id, created_at
+               FROM demo_milestones
+               WHERE thread_id=%s AND milestone_key=%s AND outcome_hint IS NOT DISTINCT FROM %s
+                 AND cancelled_at IS NULL
+               ORDER BY id DESC LIMIT 1""",
+            (body.thread_id, body.milestone, body.outcome_hint),
+        ).fetchone()
+        if existing:
+            return {
+                **body.model_dump(mode="json"),
+                "simulated_elapsed_label": existing["simulated_elapsed_label"],
+                "reminder_message_id": str(existing["reminder_message_id"]),
+                "milestones": milestones(c, body.thread_id),
+                "duplicate": True,
+            }
         label = MILESTONE_LABELS[body.milestone]
         outcome = f"|outcome:{body.outcome_hint}" if body.outcome_hint else ""
         note = f"milestone:{body.milestone}{outcome} -- Simulated {label} elapsed"
@@ -704,6 +751,7 @@ def get_time_warp(thread_id: UUID, person: ClinicalCaller):
 
 
 class NearMiss(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     thread_id: UUID | None = None
     kind: Literal["runaway_loop_halted", "human_override", "course_correction"]
     actor_role: str = Field(min_length=1)
@@ -745,6 +793,7 @@ def test_only():
 
 
 class Advance(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     thread_id: UUID
     seconds: int = Field(ge=0, strict=True)
 

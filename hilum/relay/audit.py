@@ -1,3 +1,4 @@
+from collections import defaultdict
 import re
 from datetime import datetime
 
@@ -10,6 +11,18 @@ from .validator import VERSION, validate
 
 GENESIS = "0" * 64
 MESSAGE_EVENTS = {"message_emitted", "message_accepted"}
+_VALID_AUDIT_DIGESTS = set()
+_VALID_MESSAGE_DIGESTS = set()
+_MAX_VALID_CACHE = 100_000
+
+
+def _validate_cached(kind, obj, key, cache_set):
+    if key in cache_set:
+        return
+    validate(kind, obj)
+    if len(cache_set) >= _MAX_VALID_CACHE:
+        cache_set.clear()
+    cache_set.add(key)
 
 
 def prepare(c, tid, kind, details):
@@ -52,12 +65,15 @@ def append(c, tid, kind, details):
     return insert(c, prepare(c, tid, kind, details))
 
 
-def signing_jwk(c, envelope, relay_jwk, historical=False):
+def signing_jwk(c, envelope, relay_jwk, historical=False, directory=None):
     kid = envelope["signature"]["kid"]
     if kid == relay_jwk["kid"]:
         return relay_jwk
-    query = "SELECT * FROM agent_directory WHERE kid=%s"
-    key = c.execute(query, (kid,)).fetchone()
+    if directory is not None:
+        key = directory.get(kid)
+    else:
+        query = "SELECT * FROM agent_directory WHERE kid=%s"
+        key = c.execute(query, (kid,)).fetchone()
     sender = envelope["sender"]
     if (
         not key
@@ -69,21 +85,25 @@ def signing_jwk(c, envelope, relay_jwk, historical=False):
     return key["jwk_json"]
 
 
-def check_message(c, row, relay_jwk):
+def check_message(c, row, relay_jwk, cache=None):
     details = row["details"]
-    m = c.execute("SELECT * FROM thread_messages WHERE message_id=%s", (details["message_id"],)).fetchone()
+    if cache is not None:
+        messages_by_id, directory_by_kid, traces_by_msg = cache
+        m = messages_by_id.get(str(details["message_id"]))
+    else:
+        directory_by_kid = None
+        traces_by_msg = None
+        m = c.execute("SELECT * FROM thread_messages WHERE message_id=%s", (details["message_id"],)).fetchone()
     if not m or (m["thread_id"], m["audit_hash"]) != (row["thread_id"], row["hash"]):
         return "MESSAGE_BINDING_MISMATCH"
     envelope = m["envelope_json"]
-    if (
-        subject_hash(envelope) != details["message_sha256"]
-        or m["message_sha256"] != details["message_sha256"]
-    ):
+    env_digest = subject_hash(envelope)
+    if env_digest != details["message_sha256"] or m["message_sha256"] != details["message_sha256"]:
         return "MESSAGE_HASH_MISMATCH"
-    validate("thread-message", envelope)
+    _validate_cached("thread-message", envelope, env_digest, _VALID_MESSAGE_DIGESTS)
     if envelope["message_id"] != details["message_id"] or envelope["thread_id"] != str(row["thread_id"]):
         return "MESSAGE_BINDING_MISMATCH"
-    crypto.verify(envelope, signing_jwk(c, envelope, relay_jwk, historical=True))
+    crypto.verify(envelope, signing_jwk(c, envelope, relay_jwk, historical=True, directory=directory_by_kid))
     if (
         m["visibility_scope"] != envelope["visibility"]["scope"]
         or m["visibility_roles"] != envelope["visibility"].get("roles")
@@ -99,11 +119,14 @@ def check_message(c, row, relay_jwk):
         match = re.fullmatch(r"tr:([0-9a-f]{32}):(.{16})", key)
         if not match:
             return "TRACE_HASH_MISMATCH"
-        traces = c.execute(
-            """SELECT tool_name,status,tool_result_sha256,in_reply_to,role,kid FROM agent_traces
-                              WHERE thread_id=%s AND message_id=%s ORDER BY created_at,trace_id""",
-            (row["thread_id"], m["message_id"]),
-        ).fetchall()
+        if traces_by_msg is not None:
+            traces = traces_by_msg.get((str(row["thread_id"]), str(m["message_id"])), [])
+        else:
+            traces = c.execute(
+                """SELECT tool_name,status,tool_result_sha256,in_reply_to,role,kid FROM agent_traces
+                                  WHERE thread_id=%s AND message_id=%s ORDER BY created_at,trace_id""",
+                (row["thread_id"], m["message_id"]),
+            ).fetchall()
         if (
             not traces
             or subject_hash([t["tool_result_sha256"] for t in traces])[:32] != match[1]
@@ -127,6 +150,15 @@ def verify_chain(c, jwk, tid=None, checkpoint_length=None, checkpoint_head_hash=
     # All tables must be seen at the same committed point, even during live writes.
     c.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
     rows = c.execute("SELECT * FROM relay_audit ORDER BY seq").fetchall()
+    messages_by_id = {str(r["message_id"]): r for r in c.execute("SELECT * FROM thread_messages").fetchall()}
+    directory_by_kid = {r["kid"]: r for r in c.execute("SELECT * FROM agent_directory").fetchall()}
+    traces_by_msg = defaultdict(list)
+    for tr in c.execute(
+        """SELECT thread_id,message_id,tool_name,status,tool_result_sha256,in_reply_to,role,kid
+           FROM agent_traces WHERE message_id IS NOT NULL ORDER BY created_at,trace_id"""
+    ).fetchall():
+        traces_by_msg[(str(tr["thread_id"]), str(tr["message_id"]))].append(tr)
+    cache = (messages_by_id, directory_by_kid, traces_by_msg)
     result = {
         "ok": True,
         "length": len(rows),
@@ -141,15 +173,18 @@ def verify_chain(c, jwk, tid=None, checkpoint_length=None, checkpoint_head_hash=
 
     prev = GENESIS
     seen = set()
+    tid_str = str(tid) if tid else None
     for seq, row in enumerate(rows, 1):
         event = row["event_json"]
         try:
-            validate("audit-event", event)
+            if not isinstance(event, dict):
+                validate("audit-event", event)
+            digest = subject_hash({k: v for k, v in event.items() if k != "hash"})
+            _validate_cached("audit-event", event, (digest, event.get("hash")), _VALID_AUDIT_DIGESTS)
             if seq != row["seq"] or event["seq"] != seq:
                 return broken(seq, "SEQUENCE_GAP")
             if row["prev_hash"] != prev or event["prev_hash"] != prev:
                 return broken(seq, "PREV_HASH_MISMATCH")
-            digest = subject_hash({k: v for k, v in event.items() if k != "hash"})
             if (
                 digest != row["hash"]
                 or event["hash"] != digest
@@ -161,17 +196,17 @@ def verify_chain(c, jwk, tid=None, checkpoint_length=None, checkpoint_head_hash=
             ):
                 return broken(seq, "AUDIT_HASH_MISMATCH")
             if row["event_type"] in MESSAGE_EVENTS:
-                reason = check_message(c, row, jwk)
+                reason = check_message(c, row, jwk, cache=cache)
                 if reason:
                     return broken(seq, reason)
-                if tid and row["thread_id"] == tid:
+                if tid_str and str(row["thread_id"]) == tid_str:
                     seen.add(row["details"]["message_id"])
         except (RelayError, ValueError, KeyError, TypeError) as exc:
             return broken(seq, exc.error["code"] if isinstance(exc, RelayError) else "INVALID_EVENT")
         prev = row["hash"]
-    if tid:
-        messages = c.execute("SELECT message_id FROM thread_messages WHERE thread_id=%s", (tid,))
-        if {str(m["message_id"]) for m in messages} != seen:
+    if tid_str:
+        expected_mids = {mid for mid, m in messages_by_id.items() if str(m["thread_id"]) == tid_str}
+        if expected_mids != seen:
             return broken(len(rows) + 1, "MISSING_AUDIT_EVENT")
     if checkpoint_length is not None:
         if len(rows) < checkpoint_length:

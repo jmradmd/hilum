@@ -2,6 +2,7 @@
 
 import base64
 import binascii
+from functools import lru_cache
 import json
 import time
 from cryptography.exceptions import InvalidSignature
@@ -32,14 +33,23 @@ def public_jwk(key, kid):
     }
 
 
+@lru_cache(maxsize=512)
+def _load_public_key(kid, x):
+    return Ed25519PublicKey.from_public_bytes(decode(x))
+
+
 def public_key(jwk):
     if (jwk.get("kty"), jwk.get("crv"), jwk.get("alg", "EdDSA")) != ("OKP", "Ed25519", "EdDSA"):
         raise ValueError("Expected Ed25519 public JWK")
     if "d" in jwk or not isinstance(jwk.get("kid"), str) or not jwk["kid"]:
         raise ValueError("Invalid public JWK")
-    return Ed25519PublicKey.from_public_bytes(decode(jwk["x"]))
+    x = jwk["x"]
+    if not isinstance(x, str):
+        raise ValueError("Invalid public JWK")
+    return _load_public_key(jwk["kid"], x)
 
 
+@lru_cache(maxsize=512)
 def header64(kid):
     return b64(canonicalize({"alg": "EdDSA", "kid": kid}))
 
