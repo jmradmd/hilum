@@ -34,6 +34,7 @@ import {
 import {
   act,
   approveDisclosure,
+  draftHashes,
   eligibleDraft,
   eligibleProposal,
   guidelineOrderset,
@@ -42,13 +43,14 @@ import {
   ORDER_INTERVALS,
   sendInstruction,
   signOrder,
+  verifiedSignedOrders,
   type ActionResult,
 } from "./approvals";
-import { OrderCard, orderState, readbackFor } from "./OrderCard";
+import { OrderCard, OrderSignedReceipts, orderState, readbackFor } from "./OrderCard";
 import { chooseOption, isSigningCard, OptionCard, recommendedOrder, SignOrderFollow, type PolicyPreset } from "./OptionCards";
 import { AgentTraceDrawer } from "./AgentTraceDrawer";
+import { ClinicalText } from "./ClinicalText";
 import { readable } from "./evidence";
-import { PatientLink } from "./PatientLink";
 import { receiptGate } from "./receiptGate";
 import { ReadbackCard } from "./ReadbackCard";
 import { Questions } from "./Questions";
@@ -140,12 +142,11 @@ type Props = {
   persona: Persona;
   offline: boolean;
   onProvenance: (model?: string, fallback?: boolean) => void;
-  links: Map<string, Promise<string>>;
   // Inbox patient row, so the header shows demographics before the chart context resolves.
   initialPatient?: ChartPatient;
   focusRequest?: number;
 };
-export function CaseView({ id, token, persona, offline, onProvenance, links, initialPatient, focusRequest = 0 }: Props) {
+export function CaseView({ id, token, persona, offline, onProvenance, initialPatient, focusRequest = 0 }: Props) {
   const load = useCallback(
     async (signal: AbortSignal) => {
       const [thread, events] = await Promise.all([
@@ -164,8 +165,14 @@ export function CaseView({ id, token, persona, offline, onProvenance, links, ini
         if (m.type === "order_draft" && m.body.order_key) latest.set(m.body.order_key, m);
       const orderHashes: Record<string, string> = {};
       for (const [key, m] of latest) orderHashes[key] = await computeSubjectHash(m.body);
-      // Only a signature-verified disclosure request can back an approval card.
-      const requests = events.filter((m) => m.type === "approval_request" && m.body.gate_type === "disclosure");
+      // Only a signature-verified disclosure request can back an approval card, and only a verified
+      // order approval bound to a verified order draft reads as a signed order.
+      const requests = events.filter(
+        (m) =>
+          (m.type === "approval_request" && m.body.gate_type === "disclosure") ||
+          m.type === "order_draft" ||
+          (m.type === "approval" && m.body.gate_type === "order_draft"),
+      );
       let verified: Record<string, boolean> = {},
         verifyError = "";
       if (requests.length)
@@ -175,7 +182,8 @@ export function CaseView({ id, token, persona, offline, onProvenance, links, ini
           if (signal.aborted) throw e;
           verifyError = reason(e);
         }
-      return { thread, events, orderHashes, orderHash: orderHashes.cta_pe, verified, verifyError };
+      const signedOrders = verifiedSignedOrders(events, await draftHashes(events), verified);
+      return { thread, events, orderHashes, orderHash: orderHashes.cta_pe, verified, verifyError, signedOrders };
     },
     [id, token],
   );
@@ -184,11 +192,15 @@ export function CaseView({ id, token, persona, offline, onProvenance, links, ini
     [id, token],
   );
   // The chart context is heavy (FHIR read plus claims): poll it slowly, and refresh it when the
-  // thread category or the number of open gates changes.
+  // thread category, open gate count or verified order approvals change.
   const feed = useFeed(load),
     chart = useFeed(loadContext, 30000);
   useThreadSocket(token, id, feed.refresh);
-  const chartKey = feed.data ? `${feed.data.thread.category}|${feed.data.thread.open_gates.length}` : "";
+  // A newly signed order (from this chart or the coordination feed) also refreshes the EHR readback.
+  const approvalIds = feed.data?.signedOrders?.map(order => order.approval.message_id).join(",") ?? "";
+  const chartKey = feed.data
+    ? `${feed.data.thread.category}|${feed.data.thread.open_gates.length}|${approvalIds}`
+    : "";
   const lastChartKey = useRef("");
   useEffect(() => {
     if (!chartKey) return;
@@ -270,7 +282,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, links, ini
     if (prepareEpisode) void prepare(prepareEpisode, false);
   }, [prepareEpisode, prepare]);
   if (!feed.data) return <p role="status">{feed.error || "Loading case…"}</p>;
-  const { thread, events, orderHash, orderHashes, verified: verifiedRequests, verifyError } = feed.data;
+  const { thread, events, orderHash, orderHashes, verified: verifiedRequests, verifyError, signedOrders = [] } = feed.data;
   const context = chart.data;
   const last = (type: string) => events.filter((m) => m.type === type).at(-1);
   const finding = last("finding"),
@@ -311,9 +323,9 @@ export function CaseView({ id, token, persona, offline, onProvenance, links, ini
       m.body.decision === "approved" &&
       m.body.subject_hash === expectedInstruction,
   );
-  const cta = orderState("cta_pe", since, events, gates, orderHash);
+  const cta = orderState("cta_pe", since, signedOrders, gates, orderHash);
   const { draft, draftRef, gate: orderGate, signed } = cta;
-  const consult = orderState("anticoagulation_consult", since, events, gates, orderHashes.anticoagulation_consult);
+  const consult = orderState("anticoagulation_consult", since, signedOrders, gates, orderHashes.anticoagulation_consult);
   const guideline = hero ? undefined : guidelineOrderset(thread);
   // Selectively prepared orders (a chosen protocol) join the guideline set so each gets its own card.
   const draftedKeys = hero
@@ -321,7 +333,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, links, ini
     : events.flatMap((m) => (m.type === "order_draft" && typeof m.body.order_key === "string" ? [m.body.order_key] : []));
   const guidelineOrders = [...new Set([...(guideline?.orders ?? []), ...draftedKeys])].map((key) => ({
     key,
-    state: orderState(key, events, events, gates, orderHashes[key]),
+    state: orderState(key, events, signedOrders, gates, orderHashes[key]),
   }));
   const missingKeys = guidelineOrders.filter((o) => !o.state.draft).map((o) => o.key);
   const disclosures = disclosureCards(gates, events, verifiedRequests ?? {});
@@ -360,7 +372,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, links, ini
   const ackReady = Boolean(ackId && !needsAck);
   // The provider agent's sign card signs its bound order in place, with the same gate as the order card.
   const signFollow = (proposal: (typeof events)[number]) => {
-    const bound = recommendedOrder(proposal, events, gates, orderHashes);
+    const bound = recommendedOrder(proposal, events, gates, orderHashes, signedOrders);
     if (!bound) return undefined;
     const { key, state } = bound;
     return (
@@ -396,9 +408,6 @@ export function CaseView({ id, token, persona, offline, onProvenance, links, ini
         ? "Escalation timer fired"
         : "Awaiting accountable receipt"
       : "Receipt recorded";
-  const link = (context || chart.error) && (
-    <PatientLink thread={thread} token={token} context={context} allowed={allowed} links={links} />
-  );
   // The hero chart is known locally, so its header never waits on the chart request.
   const chartPatient = context?.patient ?? initialPatient ?? (hero ? heroPatient : undefined);
   const name = displayPatientName(chartPatient, thread.patient_ref);
@@ -416,6 +425,9 @@ export function CaseView({ id, token, persona, offline, onProvenance, links, ini
     Boolean(ackId) &&
     (received?.id === ackId || ackEvent?.sender.participant_id === persona.participant_id);
   const personaLabel = persona.name + (persona.credential ? ", " + persona.credential : "");
+  const signedReceipts = (
+    <OrderSignedReceipts orders={signedOrders} receiptsByHash={receiptsByHash} context={context?.ehr_readback} />
+  );
   const traceButton = (
     <button type="button" className="trace-trigger" onClick={() => setDrawer({ ref: "" })}>
       Agent activity &amp; verification
@@ -449,6 +461,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, links, ini
       id={id}
       token={token}
       focusRequest={focusRequest}
+      showPresets={tab === "assistant"}
       accession={thread.accession}
       context={context}
       offline={offline || context?.llm_chaos_offline === true}
@@ -483,12 +496,6 @@ export function CaseView({ id, token, persona, offline, onProvenance, links, ini
         <p className="demographics-line" title={demographics.join(" · ")}>
           {demographics.join(" · ")}
         </p>
-        {tab === "alert" && thread.participants.some((p) => p.role === "patient") && link && (
-          <details className="qr-expander">
-            <summary>Patient QR &amp; check-in link</summary>
-            <div className="qr-expander-body">{link}</div>
-          </details>
-        )}
       </header>
       {!active && <p className="muted">{isOpenThread(thread) ? "Clinical summary syncing…" : "Clinical summary ready for review."}</p>}
       {!active && focusRequest > 0 && questions}
@@ -514,7 +521,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, links, ini
             <section className="panel finding-card compact">
               <h3>
                 {finding?.body.summary
-                  ? readable(finding.body.summary)
+                  ? <ClinicalText text={readable(finding.body.summary)} />
                   : cat === 1
                     ? "Critical clinical alert"
                     : CATEGORY_LABEL[cat] + " finding"}
@@ -581,12 +588,14 @@ export function CaseView({ id, token, persona, offline, onProvenance, links, ini
               )}
               {!needsAck && !ackId && <p className="muted">No receipt required.</p>}
             </section>
+            {signedReceipts}
           </div>
           {tab !== "action" && questions}
           <div {...panel("assistant")}>
             {tab === "assistant" && traceButton}
           </div>
           <div {...panel("action")}>
+            {signedReceipts}
             {hasOrders && !ackReady && (
               <div className="inline-prompt" role="note">
                 <p>Acknowledge receipt before approving instructions or signing orders.</p>

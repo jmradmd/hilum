@@ -24,11 +24,13 @@ function session(spec?: StageCaseSpec, thread?: Thread, patient?: ChartPatient) 
     : "Active";
   const chart = { ...spec?.patient, ...patient };
   const updated = thread?.updated_at ?? spec?.started;
+  // Cat 1 critical stays on top, an active Cat 2 urgent finding comes next, then everything else.
+  const urgentCat2 = category === 2 && !closed && status !== "Draft";
   return {
     key: spec?.id ?? thread!.thread_id,
     name: displayPatientName(chart, thread?.patient_ref ?? spec?.patientRef),
     ageSex: ageSexOf(chart), chart, spec, thread, category, status,
-    rank: status === "Urgent" ? 0 : status === "1 click needed" ? 1 : status === "Active" ? 2 : 3,
+    rank: status === "Urgent" ? 0 : urgentCat2 ? 1 : status === "1 click needed" ? 2 : status === "Active" ? 3 : 4,
     updated: Date.parse(updated ?? "") || 0,
     time: clockUtc(updated),
     study: spec?.study ?? readable(thread!.accession),

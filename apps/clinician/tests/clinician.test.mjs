@@ -4,7 +4,7 @@ import { before, test } from "node:test";
 import { createElement } from "react";
 import jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
-import QRCode from "qrcode";
+import { readFileSync } from "node:fs";
 import golden from "../../../hilum/protocol/v1/test-vectors.json" with { type: "json" };
 import { registerAppHooks } from "./app-hooks.mjs";
 import {
@@ -17,10 +17,11 @@ const { vectors } = golden;
 
 const hooks = registerAppHooks();
 const { JUDGE_PRESETS } = await import("../../shared/index.ts");
-const { canReceive, config, createHero, heroAccession, personas, RequestFailure } = await import("../src/api.ts");
-const { approveDisclosure, disclosureRequest, eligibleDraft, instructionSubject, sendInstruction, signOrder } =
+const { canReceive, createHero, heroAccession, personas, RequestFailure } = await import("../src/api.ts");
+const { approveDisclosure, disclosureRequest, eligibleDraft, instructionSubject, sendInstruction, signOrder, draftHashes, verifiedSignedOrders } =
   await import("../src/approvals.ts");
-const { referenceLabel } = await import("../src/evidence.ts");
+const { ClinicalText } = await import("../src/ClinicalText.tsx");
+const { readable, referenceLabel } = await import("../src/evidence.ts");
 const { quickPrompts } = await import("../src/Questions.tsx");
 const { receiptGate } = await import("../src/receiptGate.ts");
 hooks.deregister();
@@ -347,7 +348,10 @@ async function orderEpisode(caseB = false) {
   const [v1, v2] = revisions;
   const events = [finding, ack, v1.order, ...(caseB ? [] : [v1.card]), v2.order, ...(caseB ? [] : [v2.card])];
   function render(View, { messages = events, gates = [v2.gate], chart, hash = v2.hash } = {}) {
-    const snapshot = { thread: { ...thread, open_gates: gates }, events: messages, messages, orderHashes: { [key]: hash }, verified: {} };
+    const verified = Object.fromEntries(messages.map(m => [m.message_id, true]));
+    const signedOrders = verifiedSignedOrders(messages, { [v1.order.message_id]: v1.hash, [v2.order.message_id]: v2.hash }, verified);
+    const snapshot = { thread: { ...thread, open_gates: gates }, events: messages, messages,
+      orderHashes: { [key]: hash }, signedOrders, verified };
     rendering = { feeds: [snapshot, chart], refreshed: Promise.withResolvers(), buttons: [] };
     const html = renderToStaticMarkup(createElement(View, {
       id: threadId, threadId, token, tokenFor: async () => token, persona: personas[0],
@@ -463,7 +467,7 @@ test("readback selection and final display distinguish explicit history from rec
   for (const refs of [[v1.ref], [logical], [logical, v1.ref]]) {
     assert.doesNotMatch(render(CaseView, { chart: { ehr_readback: value(...refs) } }).html, /<dt>Order ID/);
   }
-  const current = orderState(key, events, events, [v2.gate], v2.hash);
+  const current = orderState(key, events, [], [v2.gate], v2.hash);
   const normalized = value(logical);
   const receipts = { [v1.hash]: { fhir_version_ref: version, ehr_readback: normalized } };
   assert.deepEqual(readbackFor(current, receipts, normalized), { version: undefined, readback: undefined });
@@ -520,28 +524,53 @@ test("sendInstruction requests approval, approves, and posts only the patient in
   ]);
 });
 
-test("qrcode.create produces a local patient check-in matrix without fetching", (t) => {
-  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("unexpected fetch"));
-  const options = { errorCorrectionLevel: "M" };
-  const url = new URL("/l/synthetic-check-in-a", config.PUBLIC_PATIENT_BASE_URL).href;
-  const { modules, version } = QRCode.create(url, options);
-  assert.ok(version >= 1);
-  assert.equal(modules.size, 17 + 4 * version);
-  assert.equal(modules.data.length, modules.size ** 2);
-
-  const finder = [
-    "1111111", "1000001", "1011101", "1011101", "1011101", "1000001", "1111111",
-  ];
-  const farEdge = modules.size - finder.length;
-  for (const [top, left] of [[0, 0], [0, farEdge], [farEdge, 0]]) {
-    const rows = finder.map((row, y) =>
-      Array.from(row, (_, x) => modules.get(top + y, left + x)).join(""),
-    );
-    assert.deepEqual(rows, finder);
+test("ClinicalText renders bold as text nodes, including literal HTML and unmatched markers", () => {
+  const text = readable("See **first** and **<i>second</i>** then **unfinished");
+  assert.equal(typeof text, "string");
+  assert.equal(renderToStaticMarkup(createElement(ClinicalText, { text })),
+    "See <strong>first</strong> and <strong>&lt;i&gt;second&lt;/i&gt;</strong> then unfinished");
+  for (const name of ["ClinicalText", "ClinicianChat", "Questions", "CaseView", "AgentWire"]) {
+    assert.doesNotMatch(readFileSync(new URL("../src/" + name + ".tsx", import.meta.url), "utf8"), /dangerouslySetInnerHTML/);
   }
-  assert.deepEqual(QRCode.create(url, options).modules.data, modules.data);
-  assert.notDeepEqual(QRCode.create(url.replace(/a$/, "b"), options).modules.data, modules.data);
-  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("Cat 1 stays solid red, Cat 2 has a red outline and the Hilum launcher is circular", () => {
+  const css = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+  const rule = selector => {
+    const block = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .find(([, selectors]) => selectors.split(",").some(s => s.trim() === selector));
+    assert.ok(block, selector);
+    return block[2];
+  };
+  assert.match(rule(".category.cat1"), /background-color:\s*#B91C1C/i);
+  assert.match(rule(".category.cat2"), /border:\s*1px solid #DC2626/i);
+  assert.match(rule(".category.cat2"), /color:\s*#B91C1C/i);
+  const launcher = rule(".clinician-chat-launcher");
+  assert.match(launcher, /border-radius:\s*50%/);
+  const width = launcher.match(/\bwidth:\s*(\d+px)/)[1];
+  assert.equal(launcher.match(/\bheight:\s*(\d+px)/)[1], width);
+});
+
+test("signed order receipts require two verified envelopes bound to the same thread, order key and revision", async () => {
+  const { v1, v2 } = await orderEpisode();
+  const { order, approval } = v2;
+  const hashes = await draftHashes([v1.order, order]);
+  const verified = { [approval.message_id]: true, [order.message_id]: true };
+  const project = (a = approval, signatures = verified) => verifiedSignedOrders([order, a], hashes, signatures);
+  assert.deepEqual(project(), [{
+    orderKey: order.body.order_key, display: order.body.display, draft: order, approval, draftRef: v2.ref,
+  }]);
+  assert.deepEqual(verifiedSignedOrders([order], hashes, verified), []);
+  for (const id of Object.keys(verified)) assert.deepEqual(project(approval, { ...verified, [id]: false }), []);
+  assert.deepEqual(project({ ...approval, thread_id: "another-thread" }), []);
+  assert.deepEqual(project({ ...approval, sender: order.sender }), []);
+  for (const changes of [
+    { gate_type: "patient_instruction" }, { decision: "denied" }, { subject_hash: v1.hash },
+    { fhir_version_ref: v1.ref }, { target_id: "other-order" }, { target_id: order.message_id },
+    { target_id: v2.ref }, { target_id: v2.ref.split("/")[1] },
+  ]) {
+    assert.deepEqual(project({ ...approval, body: { ...approval.body, ...changes } }), [], JSON.stringify(changes));
+  }
 });
 
 test("Seed #1: approveDisclosure verifies subject_hash, rejects tampered subjects with 409 SUBJECT_CHANGED before fetch, and posts bound approval", async (t) => {

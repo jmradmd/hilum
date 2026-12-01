@@ -114,6 +114,70 @@ export function guidelineOrderset(thread: { accession: string; scenario_id: stri
 }
 // Interval metadata lives on the FHIR resource, not the draft body.
 export const ORDER_INTERVALS: Record<string, string> = { adrenal_mri_or_ct_followup: "12 months" };
+
+// Subject hash of every order_draft envelope, keyed by message id, so each approval binds to its own revision.
+export async function draftHashes(events: Message[]): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const m of events) if (m.type === "order_draft") out[m.message_id] = await computeSubjectHash(m.body);
+  return out;
+}
+
+export interface SignedOrder {
+  orderKey: string;
+  display: string;
+  draft: Message;
+  approval: Message;
+  draftRef: string;
+}
+
+// The one rule for "Order Signed": a signature-verified human approval of an order_draft gate whose
+// target and subject hash match a signature-verified order_draft on the same thread. Keep each
+// verified revision so historical recommendation cards can display their own signature.
+export function verifiedSignedOrders(
+  events: Message[],
+  hashes: Record<string, string>,
+  verified: Record<string, boolean>,
+): SignedOrder[] {
+  const signed = new Map<string, SignedOrder>();
+  events.forEach((approval, index) => {
+    const b = approval.body;
+    const version = (b as { fhir_version_ref?: unknown }).fhir_version_ref;
+    if (
+      approval.type !== "approval" ||
+      approval.sender.actor_type !== "human" ||
+      b.gate_type !== "order_draft" ||
+      b.decision !== "approved" ||
+      !b.subject_hash ||
+      verified[approval.message_id] !== true
+    )
+      return;
+    const draft = events
+      .slice(0, index)
+      .filter((m) => {
+        const ref = m.body.fhir_draft_ref ?? "";
+        return (
+          m.type === "order_draft" &&
+          m.thread_id === approval.thread_id &&
+          verified[m.message_id] === true &&
+          hashes[m.message_id] === b.subject_hash &&
+          m.body.order_key === b.target_id &&
+          (version === undefined || version === ref)
+        );
+      })
+      .at(-1);
+    const orderKey = draft?.body.order_key;
+    if (!draft || !orderKey) return;
+    signed.set(draft.message_id, {
+      orderKey,
+      display: draft.body.display ?? orderKey,
+      draft,
+      approval,
+      draftRef: draft.body.fhir_draft_ref ?? "",
+    });
+  });
+  return [...signed.values()];
+}
+
 export async function signOrder(token: string, id: string, gate: Gate, orderSubject: Draft) {
   const subject_hash = await computeSubjectHash(orderSubject);
   checkHash(gate, subject_hash);

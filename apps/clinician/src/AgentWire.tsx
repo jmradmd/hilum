@@ -7,10 +7,13 @@ import {
   eligibleProposal,
   guidelineOrderset,
   signOrder,
+  type ActionResult,
   type DisclosureRequest,
 } from "./approvals";
 import { RADIOLOGIST } from "./cases";
+import { ClinicalText } from "./ClinicalText";
 import { readable } from "./evidence";
+import { OrderSignedReceipts } from "./OrderCard";
 import { chooseOption, isSigningCard, OptionCard, recommendedOrder, SignOrderFollow, type PolicyPreset } from "./OptionCards";
 import { receiptGate } from "./receiptGate";
 import { useFeed, useThreadSocket } from "./sync";
@@ -20,6 +23,7 @@ import {
   engineLabel,
   engineOf,
   isBreakthrough,
+  isTimerChurn,
   LANES,
   laneOf,
   loadTraces,
@@ -30,6 +34,7 @@ import {
   optionsOf,
   patientEngaged,
   postInterject,
+  reportedLabel,
   SIDE_LABEL,
   sideOf,
   targetOf,
@@ -131,9 +136,29 @@ export const REVEAL_MS = 650;
 // Approved wording only: the care-team receipt and the patient's emergency screen title.
 const SAFETY_NET_TEXT = `Safety net · ${EMS_SUMMARY_CARD.field_templates.care_team_alert_receipt} · Patient shown: ${SN_EMERGENCY_NOW.title}`;
 
+// A patient-instruction approval request with no matching approval yet is a draft the patient has not seen.
+export const DRAFT_INSTRUCTION_HEADER = "Draft Patient Instruction -- Awaiting Clinician Approval";
+export function isDraftInstruction(m: Message, events: Message[]) {
+  return (
+    m.type === "approval_request" &&
+    m.body.gate_type === "patient_instruction" &&
+    !events.some(
+      (a) =>
+        a.type === "approval" &&
+        a.sender.actor_type === "human" &&
+        a.body.decision === "approved" &&
+        a.body.gate_type === "patient_instruction" &&
+        a.body.target_id === m.body.target_id &&
+        a.body.subject_hash === m.body.subject_hash,
+    )
+  );
+}
+
 function bodyText(m: Message): string {
   const b = m.body;
   if (m.type === "safety_net") return SAFETY_NET_TEXT;
+  const reported = reportedLabel(m);
+  if (reported) return reported;
   if (m.type === "status") {
     const note = (b.note ?? b.summary)?.replace(/^milestone:\S+\s*--\s*/, "");
     return [humanize(b.code ?? "status", true), note].filter(Boolean).join(" · ");
@@ -266,6 +291,9 @@ function WireFeed({
   const [busy, setBusy] = useState("");
   const [note, setNote] = useState("");
   const [sender, setSender] = useState<NoteSender>("provider");
+  // EHR activation receipts returned by signing, keyed by subject hash, so the readback is never dropped.
+  const [receiptsByHash, setReceiptsByHash] = useState<Record<string, ActionResult>>({});
+  const dev = devView();
   const seen = useRef<Set<string> | null>(null);
   const visible = display === "inline" || open;
   const listRef = useRef<HTMLOListElement>(null);
@@ -385,8 +413,14 @@ function WireFeed({
     breakthrough && optionsOf(breakthrough).length === 0 && !isSigningCard(breakthrough)
       ? breakthrough.message_id
       : undefined;
+  // Network timer bookkeeping is listed under System Health; the clinical feed shows it only in ?dev=1.
+  const timers = events.filter(isTimerChurn);
   const shown = events.filter(
-    (m) => isRevealed(m.message_id) && m.message_id !== bannerId && (lane === "all" || laneOf(m, byId) === lane),
+    (m) =>
+      isRevealed(m.message_id) &&
+      m.message_id !== bannerId &&
+      (dev || !isTimerChurn(m)) &&
+      (lane === "all" || laneOf(m, byId) === lane),
   );
 
   useEffect(() => {
@@ -465,7 +499,7 @@ function WireFeed({
         </div>
       );
     }
-    const bound = recommendedOrder(proposal, events, thread.open_gates, snapshot.orderHashes);
+    const bound = recommendedOrder(proposal, events, thread.open_gates, snapshot.orderHashes, snapshot.signedOrders ?? []);
     if (!bound) return undefined;
     const { key: orderKey, state } = bound;
     const receipt = receiptGate(thread, events);
@@ -480,8 +514,10 @@ function WireFeed({
           void run("sign:" + orderKey, async () => {
             const body = state.draft?.body;
             if (!state.gate || !body || !eligibleProposal(body, orderKey)) throw new Error("Versioned proposal unavailable.");
-            await signOrder(token, threadId, state.gate, body);
-            return "Order signed.";
+            const receipt = await signOrder(token, threadId, state.gate, body);
+            if (state.gate.subject_hash)
+              setReceiptsByHash((prev) => ({ ...prev, [state.gate!.subject_hash!]: receipt }));
+            return "Order approval submitted.";
           })
         }
       />
@@ -511,7 +547,7 @@ function WireFeed({
 
   return (
     <>
-      <div className="wire-lanes" role="group" aria-label="Conversation lanes" hidden={!devView()}>
+      <div className="wire-lanes" role="group" aria-label="Conversation lanes" hidden={!dev}>
         {LANES.map((l) => (
           <button
             key={l.id}
@@ -527,13 +563,13 @@ function WireFeed({
       {breakthrough && breakthroughActive && (
         <div className="wire-breakthrough" role="alert">
           <strong>Critical</strong>
-          <span>{readable(bodyText(breakthrough))}</span>
+          <span><ClinicalText text={readable(bodyText(breakthrough))} /></span>
         </div>
       )}
       {breakthrough && !breakthroughActive && (
         <div className="wire-breakthrough is-resolved" role="status">
           <strong>{closed ? "Critical · thread closed" : "Critical · acknowledged"}</strong>
-          <span>{readable(bodyText(breakthrough))}</span>
+          <span><ClinicalText text={readable(bodyText(breakthrough))} /></span>
         </div>
       )}
       {disclosures.map(({ gate, match }) => (
@@ -577,6 +613,7 @@ function WireFeed({
         </p>
       )}
       {snapshot?.verifyError && <p className="wire-error">Signature check unavailable. {snapshot.verifyError}</p>}
+      <OrderSignedReceipts orders={snapshot?.signedOrders ?? []} receiptsByHash={receiptsByHash} />
       <ol className="wire-list" ref={listRef} aria-live="polite">
         {!snapshot && !feed.error && <li className="wire-empty">Loading coordination feed...</li>}
         {snapshot && shown.length === 0 && <li className="wire-empty">No messages yet.</li>}
@@ -584,7 +621,9 @@ function WireFeed({
           const side = sideOf(m.sender.role) ?? "system";
           const to = targetOf(m, byId);
           const verified = snapshot?.verified[m.message_id];
-          const engine = engineLabel(engineOf(m, traces?.traces.get(m.message_id)), demoMode);
+          // Per-bubble model and latency details show only in the developer view (?dev=1).
+          const engine = dev ? engineLabel(engineOf(m, traces?.traces.get(m.message_id)), demoMode) : undefined;
+          const draftInstruction = isDraftInstruction(m, events);
           const isCard = optionsOf(m).length > 0 || isSigningCard(m);
           const mine = m.sender.actor_type === "human";
           return (
@@ -620,8 +659,17 @@ function WireFeed({
                   onPolicy={closed ? undefined : onPolicy}
                   followUp={followUp(m)}
                 />
+              ) : draftInstruction ? (
+                <div className="wire-bubble wire-draft-instruction" data-testid="draft-patient-instruction">
+                  <strong className="wire-draft-head">{DRAFT_INSTRUCTION_HEADER}</strong>
+                  <p>
+                    <ClinicalText text={readable(bodyText(m))} />
+                  </p>
+                </div>
               ) : (
-                <p className="wire-bubble">{readable(bodyText(m))}</p>
+                <p className="wire-bubble">
+                  <ClinicalText text={readable(bodyText(m))} />
+                </p>
               )}
               <div className="wire-meta">
                 {verified === true && (
@@ -632,7 +680,7 @@ function WireFeed({
                         d="M4 7V5a4 4 0 1 1 8 0v2h1v8H3V7h1Zm2 0h4V5a2 2 0 1 0-4 0v2Z"
                       />
                     </svg>
-                    Verified signature
+                    Verified Signature
                   </span>
                 )}
                 {verified === false && <span className="wire-unverified">Signature not verified</span>}
@@ -670,12 +718,12 @@ function WireFeed({
           Send
         </button>
       </form>
-      <SystemHealth threadId={threadId} token={token} />
+      <SystemHealth threadId={threadId} token={token} timers={timers} />
     </>
   );
 }
 
-function SystemHealth({ threadId, token }: { threadId: string; token: string }) {
+function SystemHealth({ threadId, token, timers }: { threadId: string; token: string; timers: Message[] }) {
   const [expanded, setExpanded] = useState(false);
   const [data, setData] = useState<NearMisses>();
   const [error, setError] = useState("");
@@ -718,13 +766,25 @@ function SystemHealth({ threadId, token }: { threadId: string; token: string }) 
           <ul className="wire-health-list">
             {data.entries.slice(0, 5).map((e) => (
               <li key={e.id}>
-                <span className="wire-health-kind">{humanize(e.kind, true)}</span> {readable(e.summary)}
+                <span className="wire-health-kind">{humanize(e.kind, true)}</span> <ClinicalText text={readable(e.summary)} />
               </li>
             ))}
           </ul>
         </>
       )}
       {!data && !error && <p className="wire-health-sub">Loading...</p>}
+      {timers.length > 0 && (
+        <>
+          <p className="wire-health-sub">Escalation timers on this case</p>
+          <ul className="wire-health-list" data-testid="system-timers">
+            {timers.slice(-5).map((m) => (
+              <li key={m.message_id}>
+                <span className="wire-health-kind">{clock(m.created_at)}</span> {readable(bodyText(m))}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </details>
   );
 }

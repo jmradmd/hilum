@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import type { Gate, Message } from "./api";
 import { readable } from "./evidence";
+import type { SignedOrder } from "./approvals";
 import { orderState, type OrderState } from "./OrderCard";
 import {
   detailsOf,
@@ -91,7 +92,9 @@ export function isSigningCard(proposal: Message) {
   );
 }
 
-export function recommendedOrder(proposal: Message, events: Message[], gates: Gate[], hashes: Record<string, string>) {
+export function recommendedOrder(
+  proposal: Message, events: Message[], gates: Gate[], hashes: Record<string, string>, signedOrders: SignedOrder[],
+) {
   const { prompt_kind, target_id, recommended_order_key, order_key_a, gate_type, subject_hash, fhir_draft_ref } =
     detailsOf(proposal);
   if (
@@ -102,7 +105,7 @@ export function recommendedOrder(proposal: Message, events: Message[], gates: Ga
     gate_type !== "order_draft" || typeof subject_hash !== "string" || !/^[0-9a-f]{64}$/.test(subject_hash) ||
     typeof fhir_draft_ref !== "string" || !/^ServiceRequest\/[\w.-]+\/_history\/[\w.-]+$/.test(fhir_draft_ref)
   ) return undefined;
-  const state = orderState(target_id, events, events, gates, hashes[target_id], { subject_hash, fhir_draft_ref });
+  const state = orderState(target_id, events, signedOrders, gates, hashes[target_id], { subject_hash, fhir_draft_ref });
   return state.gate || state.signed ? { key: target_id, state } : undefined;
 }
 
