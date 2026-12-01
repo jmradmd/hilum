@@ -2,12 +2,14 @@
 
 import asyncio
 from contextlib import asynccontextmanager, suppress
+from dataclasses import asdict
 from typing import Literal
 from uuid import UUID, uuid4
 
 import httpx
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
@@ -361,6 +363,30 @@ def create_app(*, service=None, technologist=None, authorizer=None):
     @app.post("/n/v1/threads/{tid}/unreachable-step")
     async def unreachable(tid: UUID, auth=Depends(authorized)):
         return await clinical_action(service, str(tid), auth, "unreachable-step")
+
+    @app.get("/n/v1/threads/{tid}/traces")
+    async def traces(tid: UUID, auth=Depends(authorized)):
+        human, person = auth
+        key = str(tid)
+        if human is not None:
+            thread = await human.get_thread(key)
+        elif key in service.local:
+            thread = service.local[key]["thread"]
+        else:
+            raise HTTPException(404, "Thread not found")
+        if thread["thread_id"] != key or person not in thread["participants"]:
+            raise HTTPException(403, "Clinical thread membership required")
+        seen, rows = set(), []
+        for persona in personas:
+            for row in await persona.traces.list_for_thread(key):
+                if row.trace_id in seen:
+                    continue
+                seen.add(row.trace_id)
+                data = jsonable_encoder(asdict(row))
+                if row.tool_name == "grounding_gate":
+                    data["grounding_gate"] = row.status
+                rows.append(data)
+        return {"thread_id": key, "traces": rows}
 
     return app
 

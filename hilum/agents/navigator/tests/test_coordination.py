@@ -215,6 +215,11 @@ async def test_tech_peer_answer_and_fresh_http_check(world, case, text, ref):
     resp = await w.post("tech-location-check")
     assert resp.status_code == 200 and resp.json() == w.sent[1]
     assert resp.json()["in_reply_to"] != question["message_id"] and w.reads.count(ref) == 4
+    traces_resp = await w.http.get(f"/n/v1/threads/{w.tid}/traces", headers={"Authorization": "Bearer human"})
+    assert traces_resp.status_code == 200
+    trace_rows = traces_resp.json()["traces"]
+    assert any(r["role"] == "technologist" and r["model"] == "gpt-6.2-sol" and r["grounding_gate"] == "UNLOCKED"
+               for r in trace_rows if r["tool_name"] == "grounding_gate")
 
 
 @pytest.mark.parametrize("failure", ["wrong_patient", "changed_observation", "invented_citation", "protocol", "404"])
