@@ -8,7 +8,7 @@ OpenPACS + Hilum (`jmradmd/hilum`) source code, configuration, schemas, and scri
 
 ## 1. Public De-Identified Medical Imaging Datasets
 
-### 1.1 FUMPE — Ferdowsi University of Mashhad Pulmonary Embolism Dataset
+### 1.1 FUMPE: Ferdowsi University of Mashhad Pulmonary Embolism Dataset
 - **Used in:** Case A follow-up CT Pulmonary Angiography (`SYN-ACC-A002`, `PAT013` positive / `PAT024` negative) and Case B acute central/saddle pulmonary embolism (`SYN-ACC-B001`, `PAT005`).
 - **License:** [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/)
 - **Modifications:** Re-packaged into synthetic research accessions (`SYN-ACC-A002`, `SYN-ACC-B001`) with synthetic DICOM headers (`SYN-MRN-000001`, `SYN-MRN-000002`) and audited for zero burned-in annotations.
@@ -17,7 +17,7 @@ OpenPACS + Hilum (`jmradmd/hilum`) source code, configuration, schemas, and scri
 - **Publication Citation:**
   > Masoudi, M., Pourreza, H. R., Saadatmand-Tarzjan, M., Eftekhari, N., Zargar, F. S., & Rad, M. P. (2018). A new dataset of computed-tomography angiography images for computer-aided detection of pulmonary embolism. *Scientific Data*, 5, 180180. https://doi.org/10.1038/sdata.2018.180
 
-### 1.2 ThrombUS+ — Compression Ultrasound Dataset for Deep Vein Thrombosis
+### 1.2 ThrombUS+: Compression Ultrasound Dataset for Deep Vein Thrombosis
 - **Used in:** Case A index outpatient lower-extremity venous duplex compression ultrasound (`SYN-ACC-A001`, right popliteal vein DVT compression clips).
 - **License:** [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/)
 - **Modifications:** Selected de-identified B-mode compression clips assigned synthetic DICOM identifiers (`SYN-MRN-000001`, `SYN-ACC-A001`) for evaluation of cross-agent imaging citation and key-image grounding.
@@ -31,7 +31,7 @@ OpenPACS + Hilum (`jmradmd/hilum`) source code, configuration, schemas, and scri
 - **Dataset Citation:**
   > Moawad, A. W., Ahmed, A. A., ElMohr, M., Eltaher, M., Habra, M. A., Fisher, S., Perrier, N., Zhang, M., Fuentes, D., & Elsayes, K. (2023). *Voxel-level segmentation of pathologically-proven Adrenocortical carcinoma with Ki-67 expression (Adrenal-ACC-Ki67-Seg)* [Data set]. The Cancer Imaging Archive. https://doi.org/10.7937/1FPG-VM46
 
-### 1.4 TCGA-LIHC — The Cancer Genome Atlas Liver Hepatocellular Carcinoma Collection (via TCIA)
+### 1.4 TCGA-LIHC: The Cancer Genome Atlas Liver Hepatocellular Carcinoma Collection (via TCIA)
 - **Used in:** Case D multiphasic liver MRI current and 218-day prior comparison studies (`SYN-ACC-D002` and `SYN-ACC-D001`) for voice-activated hanging-protocol and scroll/VOI synchronization evaluation.
 - **License:** [Creative Commons Attribution 3.0 Unported (CC BY 3.0)](https://creativecommons.org/licenses/by/3.0/)
 - **Modifications:** Re-headered with synthetic identifiers (`SYN-MRN-000004`, `SYN-ACC-D001`, `SYN-ACC-D002`) and curated `SeriesDescription` phase labels (`T1 FLASH arterial`, `T1 FLASH portal`, `T1 FLASH delayed`) on repeated dynamic postcontrast series via `scripts/fetch_assets.py`.
