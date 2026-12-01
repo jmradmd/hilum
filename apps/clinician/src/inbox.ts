@@ -1,6 +1,6 @@
 import {
   ageSexOf, api, clockUtc, createHero, displayPatientName,
-  humanize, isOpenThread, list, part, type ChartPatient, type Persona, type Thread,
+  humanize, isOpenThread, list, part, RequestFailure, type ChartPatient, type Persona, type Thread,
 } from "./api";
 import {
   STAGE_CASES, createStageThread, devLogin, postStageFinding, RADIOLOGIST, type StageCaseSpec,
@@ -74,7 +74,16 @@ export function caseResolver(token: string, persona: Persona, refresh: () => voi
     }
     const radAuth = await devLogin(RADIOLOGIST);
     if (!thread) {
-      thread = spec.id === "a" ? await createHero(token, persona) : await createStageThread(radAuth, spec);
+      if (spec.id === "a") {
+        try {
+          thread = await createHero(token, persona);
+        } catch (e) {
+          if (!(e instanceof RequestFailure && e.status === 409)) throw e;
+          thread = await createStageThread(radAuth, spec);
+        }
+      } else {
+        thread = await createStageThread(radAuth, spec);
+      }
       unfinished.set(spec.id, thread);
     }
     await postStageFinding(radAuth, thread.thread_id, spec);
