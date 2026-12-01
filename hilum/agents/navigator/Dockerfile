@@ -12,6 +12,8 @@ COPY hilum/agents/radiologist/delivery.py hilum/agents/radiologist/
 COPY hilum/agents/patient/gateway.py hilum/agents/patient/
 COPY hilum/agents/navigator hilum/agents/navigator
 COPY config config
+COPY data/seed /app/data/seed
+COPY data/replay /app/data/replay
 COPY apps/shared/clinical-strings.ts apps/shared/
 RUN install -d -m 0700 -o 65534 -g 65534 /var/lib/hilum-navigator
 ENV NAVIGATOR_STATE_DIR=/var/lib/hilum-navigator

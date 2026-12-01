@@ -15,7 +15,7 @@ from hilum.relay.crypto import session_claims
 from hilum.relay.errors import RelayError
 from .advocate import SCAN_COMPLETE, analyze
 from .arsenal import FAMILIES, Sandbox, spawn_sandbox
-from .relay import CLINICAL, SENDER, Service, emergency, issuer_key, messages
+from .relay import CLINICAL, MODEL_ERRORS, SENDER, TECH, Service, emergency, issuer_key, messages
 
 PREFIX = "/nav/v1/threads/{id}"
 OPERATORS = {"care_navigator", "technologist"}
@@ -45,6 +45,11 @@ class AdvocateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=4000)
     possible_red_flag: bool = False
+
+
+class ReadinessRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    policy_preset: Literal["ACR", "NY", "TX"] | None = None
 
 
 def sender(claims):
@@ -91,22 +96,28 @@ def queue_item(thread, backlog):
     )
 
 
-def create_app(*, service=None, authorizer=None):
+def create_app(*, service=None, technologist=None, authorizer=None):
     service = service or Service()
+    technologist = technologist or Service(TECH)
+    if service.public["x"] == technologist.public["x"] or service.gate.kid == technologist.gate.kid:
+        raise ValueError("Clinical personas must have independent signing identities")
+    personas = (service, technologist)
 
     @asynccontextmanager
     async def lifespan(app):
-        task = asyncio.create_task(service.listen()) if service.url else None
+        tasks = [asyncio.create_task(persona.listen()) for persona in personas if persona.url]
         try:
             yield
         finally:
-            if task:
+            for task in tasks:
                 task.cancel()
+            for task in tasks:
                 with suppress(asyncio.CancelledError):
                     await task
 
     app = FastAPI(title="Care Navigator", version="1.1.0", lifespan=lifespan)
     app.state.navigator = service
+    app.state.technologist = technologist
 
     @app.exception_handler(httpx.HTTPError)
     async def upstream_error(request, exc):
@@ -173,6 +184,9 @@ def create_app(*, service=None, authorizer=None):
             may_acknowledge=False,
             agent_id=SENDER["participant_id"],
             kid=service.gate.kid,
+            tech_kid=technologist.gate.kid,
+            personas=[persona.sender["participant_id"] for persona in personas],
+            registered={persona.sender["participant_id"]: persona.registered for persona in personas},
         )
 
     @app.get("/nav/v1/arsenal/roles")
@@ -319,6 +333,34 @@ def create_app(*, service=None, authorizer=None):
         if any(map(emergency, backlog)) or (client and await service.paused(client, str(id))):
             raise HTTPException(409, "Non-emergency coordination paused")
         return {"visibility": CLINICAL, **analyze(body.text, possible_red_flag=body.possible_red_flag)}
+
+    async def clinical_action(persona, tid, auth, action, preset=None):
+        human, person = auth
+        if human is None:
+            raise HTTPException(503, "Authenticated relay connection required")
+        thread = await human.get_thread(tid)
+        if (thread["thread_id"] != tid or person not in thread["participants"]
+                or persona.sender not in thread["participants"]):
+            raise HTTPException(403, "Clinical thread membership required")
+        try:
+            async with persona.agent_session() as (client, authn):
+                return await persona.coordinate(client, tid, authn, action, human=human, preset=preset)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except MODEL_ERRORS as exc:
+            raise HTTPException(503, "Clinical model unavailable") from exc
+
+    @app.post("/n/v1/threads/{tid}/schedule-readiness")
+    async def scheduling(tid: UUID, body: ReadinessRequest | None = None, auth=Depends(authorized)):
+        return await clinical_action(service, str(tid), auth, "schedule-readiness", body.policy_preset if body else None)
+
+    @app.post("/n/v1/threads/{tid}/tech-location-check")
+    async def location(tid: UUID, auth=Depends(authorized)):
+        return await clinical_action(technologist, str(tid), auth, "tech-location-check")
+
+    @app.post("/n/v1/threads/{tid}/unreachable-step")
+    async def unreachable(tid: UUID, auth=Depends(authorized)):
+        return await clinical_action(service, str(tid), auth, "unreachable-step")
 
     return app
 
