@@ -340,3 +340,17 @@ def test_private_documentation_check_does_not_consume_a_finding_trigger(world, r
             client.post(world.url + "/proactive-check", headers=world.headers).json()["envelope"]["type"]
             == "question"
         )
+
+
+def test_parse_composition_accepts_null_options_and_question_only_empty_citations():
+    from hilum.agents.radiologist.consult import parse_composition
+
+    parsed = parse_composition(
+        '{"text": "Can you confirm whether Maribel is still physically in imaging?", "cited_refs": [], "options": null}',
+        "location_check",
+    )
+    assert parsed.cited_refs == []
+    assert parsed.options == []
+    with pytest.raises(ValueError, match="cited_refs"):
+        parse_composition('{"text": "Outpatient contact options.", "cited_refs": [], "options": ["Call", "Portal"]}', "acute_location")
+
