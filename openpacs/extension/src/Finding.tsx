@@ -107,6 +107,9 @@ export function Finding({
         ['covering_provider', 'human', 'demo-covering-np'],
         ['radiologist', 'agent', 'radiologist-agent'],
         ['ordering_provider', 'agent', 'provider-agent'],
+        // Both :8160 personas join every clinical thread so their role feeds receive dispatches.
+        ['technologist', 'agent', 'technologist-agent'],
+        ['care_navigator', 'agent', 'navigator-agent'],
       ];
       if (enroll) members.push(['patient', 'human', party]);
       attempt.current = {

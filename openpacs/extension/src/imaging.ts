@@ -61,6 +61,10 @@ export type Pane = {
   modality: string | null;
   frameOfReferenceUID: string | null;
   sliceIndex: number;
+  /** SOP Instance UID displayed at `sliceIndex` (null when the pane is empty). */
+  sopInstanceUID: string | null;
+  /** 1-based frame number inside `sopInstanceUID` (null when the pane is empty). */
+  frame1: number | null;
   voi: VOI | null;
   camera: any;
   syncGroups: { id: string; type: string; source: boolean; target: boolean }[];
@@ -81,10 +85,42 @@ function blank(viewportId: string): Pane {
     modality: null,
     frameOfReferenceUID: null,
     sliceIndex: 0,
+    sopInstanceUID: null,
+    frame1: null,
     voi: null,
     camera: null,
     syncGroups: [],
   };
+}
+/** One displayed image position: the exact DICOM frame behind a viewport stack index. */
+export type FrameRef = {
+  studyUID: string | null;
+  seriesUID: string | null;
+  sopUID: string | null;
+  frame1: number;
+  viewportIndex0: number;
+};
+export type FrameTarget = { sop_instance_uid?: string; frame?: number; slice_index?: number };
+const uidPattern = /^[0-9]+(?:\.[0-9]+)*$/;
+/**
+ * Reads SOP Instance UID and 1-based frame number from a Cornerstone image ID.
+ * Handles WADO-RS (`.../instances/<sop>/frames/<n>`) and WADO-URI (`objectUID=<sop>`) forms.
+ */
+export function parseImageId(imageId: unknown): { sop: string | null; frame1: number | null } {
+  const id = String(imageId ?? '');
+  const sop =
+    /\/instances\/([0-9.]+)(?:\/|$|\?)/.exec(id)?.[1] ??
+    /[?&]objectUID=([0-9.]+)(?:&|$)/.exec(id)?.[1] ??
+    null;
+  const frame = /\/frames\/(\d+)(?:\/|$|\?)/.exec(id)?.[1];
+  return {
+    sop: sop && uidPattern.test(sop) ? sop : null,
+    frame1: frame !== undefined && Number(frame) >= 1 ? Number(frame) : null,
+  };
+}
+function frameCount(value: unknown) {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 1 ? n : 1;
 }
 const wait = () => new Promise((resolve) => setTimeout(resolve, 25));
 async function settle(read: () => boolean, message: string) {
@@ -183,6 +219,7 @@ export class Imaging {
               .filter((s) => ['imageslice', 'stackimage', 'voi'].includes(s.type.toLowerCase()));
           }
         }
+        this.locate(pane);
         return pane;
       });
       this.state = {
@@ -259,6 +296,8 @@ export class Imaging {
     this.label(v, ids);
     v.sliceIndex = 0;
     v.voi = null;
+    v.sopInstanceUID = null;
+    v.frame1 = null;
     if (ids.length && this.services.cornerstoneViewportService?.getViewportInfo) {
       await settle(() => {
         const info = this.services.cornerstoneViewportService.getViewportInfo(v.viewportId);
@@ -277,6 +316,9 @@ export class Imaging {
         );
       }, 'The selected series has not finished loading.');
     }
+    const live = this.currentIndex(v);
+    if (live !== undefined) v.sliceIndex = live;
+    this.locate(v);
   }
   async window(v: Pane, value: VOI | null) {
     const vp = this.live(v.viewportId);
@@ -313,34 +355,143 @@ export class Imaging {
     const values = p.preset ? presets[p.preset] : [p.window_width, p.window_center];
     await this.window(v, values ? { windowWidth: values[0], windowCenter: values[1] } : null);
   }
-  async slice(v: Pane, index: number) {
+  /** Live Cornerstone stack index, or undefined when no live viewport reports one. */
+  currentIndex(v: Pane): number | undefined {
     const vp = this.live(v.viewportId);
-    if (vp?.setImageIdIndex) await vp.setImageIdIndex(index);
-    else if (vp?.scroll) vp.scroll(index - (vp.getSliceIndex?.() ?? v.sliceIndex));
-    else if (this.ctx.commandsManager)
-      await this.ctx.commandsManager.runCommand('jumpToImage', {
-        viewportId: v.viewportId,
-        imageIndex: index,
-      });
-    vp?.render?.();
-    v.sliceIndex = index;
+    const index = vp?.getCurrentImageIdIndex?.() ?? vp?.getSliceIndex?.();
+    return Number.isInteger(index) && index >= 0 ? index : undefined;
   }
-  frames(v: Pane) {
-    const images = instances(this.dataset(v.displaySetInstanceUID));
-    const frames = images.flatMap((image) =>
-      Array.from({ length: Number(image.NumberOfFrames) || 1 }, (_, i) => ({
-        sop_instance_uid: image.SOPInstanceUID,
-        frame: i + 1,
-      }))
-    );
+  /**
+   * Authoritative frame map for a pane: one entry per viewport stack position.
+   * Live viewports are read from `getImageIds()` in display order, so reversed CT/MR stacks
+   * and multi-frame clips map `sopUID` + `frame1` to the exact `viewportIndex0`. Without a live
+   * stack (headless or still loading) the instance metadata is expanded frame by frame.
+   */
+  frameMap(v: Pane): FrameRef[] {
+    const ds = this.dataset(v.displaySetInstanceUID);
+    const images: any[] = instances(ds);
+    const base = { studyUID: v.studyInstanceUID, seriesUID: v.seriesInstanceUID };
     const ids = this.live(v.viewportId)?.getImageIds?.();
-    if (!ids?.length) return frames;
-    return ids.map((id) => {
-      const sop =
-        /\/instances\/([\d.]+)/.exec(id)?.[1] ??
-        images.find((i) => i.imageId === id)?.SOPInstanceUID;
-      return { sop_instance_uid: sop, frame: Number(/\/frames\/(\d+)/.exec(id)?.[1] ?? 1) };
-    });
+    if (Array.isArray(ids) && ids.length) {
+      const seen = new Map<string, number>();
+      return ids.map((id, viewportIndex0) => {
+        const parsed = parseImageId(id);
+        const sopUID =
+          parsed.sop ??
+          images.find((i) => i.imageId === id || (i.imageId && String(id).startsWith(i.imageId)))
+            ?.SOPInstanceUID ??
+          null;
+        // Without an explicit `/frames/<n>`, frames of one instance arrive in ascending order.
+        const occurrence = (seen.get(sopUID ?? String(id)) ?? 0) + 1;
+        seen.set(sopUID ?? String(id), occurrence);
+        return { ...base, sopUID, frame1: parsed.frame1 ?? occurrence, viewportIndex0 };
+      });
+    }
+    // `numImageFrames` counts every image in a stack, so it describes per-instance frames only
+    // when the series holds a single (multi-frame) instance.
+    const single = images.length === 1 ? ds?.numImageFrames : undefined;
+    const refs: FrameRef[] = [];
+    for (const image of images) {
+      const count = frameCount(image?.NumberOfFrames ?? single ?? 1);
+      for (let frame1 = 1; frame1 <= count; frame1++)
+        refs.push({
+          ...base,
+          sopUID: image?.SOPInstanceUID ?? null,
+          frame1,
+          viewportIndex0: refs.length,
+        });
+    }
+    if (!refs.length && Number(ds?.numImageFrames) > 0)
+      for (let i = 0; i < frameCount(ds.numImageFrames); i++)
+        refs.push({ ...base, sopUID: null, frame1: i + 1, viewportIndex0: i });
+    return refs;
+  }
+  /** Frame map for a viewport (the active one by default). */
+  resolveFrames(viewportId?: string): FrameRef[] {
+    return this.frameMap(this.pane(viewportId));
+  }
+  /**
+   * Resolves a jump target to a viewport stack index, or -1 when the series lacks it.
+   * `slice_index` is a display position; `sop_instance_uid` + `frame` (1-based, default 1)
+   * names an exact DICOM frame. A bare `frame` is accepted only for single-instance clips.
+   */
+  resolveTargetIndex(v: Pane, ds: any, params: FrameTarget, refs = this.frameMap(v)): number {
+    const count = refs.length || Number(ds?.numImageFrames) || 0;
+    if (params.slice_index !== undefined) {
+      const index = params.slice_index;
+      return Number.isInteger(index) && index >= 0 && index < count ? index : -1;
+    }
+    const frame1 = params.frame ?? 1;
+    if (!Number.isInteger(frame1) || frame1 < 1) return -1;
+    let sop = params.sop_instance_uid;
+    if (!sop) {
+      const sops = new Set(refs.map((r) => r.sopUID));
+      if (sops.size !== 1 || params.frame === undefined) return -1;
+      sop = [...sops][0] ?? undefined;
+      if (!sop) return -1;
+    }
+    return refs.find((r) => r.sopUID === sop && r.frame1 === frame1)?.viewportIndex0 ?? -1;
+  }
+  /** Updates `sopInstanceUID` / `frame1` on a pane from its current `sliceIndex`. */
+  locate(v: Pane, refs?: FrameRef[]) {
+    if (!v.displaySetInstanceUID) {
+      v.sopInstanceUID = null;
+      v.frame1 = null;
+      return;
+    }
+    const ref = (refs ?? this.frameMap(v))[v.sliceIndex];
+    v.sopInstanceUID = ref?.sopUID ?? null;
+    v.frame1 = ref ? ref.frame1 : null;
+  }
+  /**
+   * Seeks a pane to a stack index with the live Cornerstone viewport and confirms the
+   * displayed index actually moved. Pane state only changes after a confirmed seek, so a
+   * refusing or failing viewport never reports movement that did not happen.
+   */
+  async slice(v: Pane, index: number, refs?: FrameRef[]) {
+    const vp = this.live(v.viewportId);
+    const read = () => {
+      const now = vp?.getCurrentImageIdIndex?.();
+      return Number.isInteger(now) ? (now as number) : undefined;
+    };
+    try {
+      if (vp?.setImageIdIndex) await vp.setImageIdIndex(index);
+      else if (vp?.scroll) {
+        const from = read() ?? vp.getSliceIndex?.() ?? v.sliceIndex;
+        if (index !== from) vp.scroll(index - from);
+      } else if (this.ctx.commandsManager)
+        await this.ctx.commandsManager.runCommand('jumpToImage', {
+          viewportId: v.viewportId,
+          imageIndex: index,
+        });
+      else if (vp) throw new CommandError('UNSUPPORTED', 'Image navigation unavailable.');
+      vp?.render?.();
+    } catch (error) {
+      if (error instanceof CommandError) throw error;
+      throw new CommandError('SEEK_FAILED', 'The viewport could not move to that image.', true);
+    }
+    if (vp && read() !== undefined) {
+      const end = performance.now() + 4000;
+      while (read() !== index) {
+        if (this.closed) throw new CommandError('VIEWER_CLOSED', 'Viewer closed.');
+        if (performance.now() >= end) {
+          v.sliceIndex = read() ?? v.sliceIndex;
+          this.locate(v, refs);
+          throw new CommandError(
+            'SEEK_FAILED',
+            'The viewport did not move to the requested image.',
+            true
+          );
+        }
+        await wait();
+      }
+    }
+    v.sliceIndex = index;
+    this.locate(v, refs);
+  }
+  /** Compatibility view of the frame map used by world-point and key-image lookups. */
+  frames(v: Pane) {
+    return this.frameMap(v).map((r) => ({ sop_instance_uid: r.sopUID, frame: r.frame1 }));
   }
   sync(v: Pane, groups: Pane['syncGroups']) {
     const sg = this.services.syncGroupService,
@@ -367,7 +518,14 @@ export class Imaging {
       )
         await this.assign(v, saved.displaySetInstanceUIDs);
       if (saved.displaySetInstanceUID || v.voi || saved.voi) {
-        if (v.sliceIndex !== saved.sliceIndex) await this.slice(v, saved.sliceIndex);
+        const refs = this.frameMap(v);
+        let target = saved.sopInstanceUID
+          ? this.resolveTargetIndex(v, null, { sop_instance_uid: saved.sopInstanceUID, frame: saved.frame1 ?? 1 }, refs)
+          : -1;
+        if (target < 0) target = saved.sliceIndex;
+        const current = this.currentIndex(v) ?? v.sliceIndex;
+        if (current !== target || v.sliceIndex !== target) await this.slice(v, target, refs);
+        else this.locate(v, refs);
         await this.window(v, saved.voi);
         if (saved.camera) {
           const vp = this.live(v.viewportId);

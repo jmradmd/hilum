@@ -6,10 +6,17 @@ import {
   CHAOS_OFFLINE_BADGE,
   formatRecordMatch,
 } from '../../apps/shared/clinical-strings';
-import { api, HttpError, refreshAfterChange, subscribeStatus, type Status } from './api';
+import {
+  api,
+  HttpError,
+  refreshAfterChange,
+  streamPost,
+  subscribeStatus,
+  type Status,
+} from './api';
 import { envelope, Viewer } from './viewerCommands';
 import { currentStudy, presetProtocol } from './hanging';
-import { field } from './imaging';
+import { ctWindowBlocked, field } from './imaging';
 import {
   isCommandLike,
   isQuestion,
@@ -23,7 +30,115 @@ import {
 import { AgentActivity } from './AgentActivity';
 import { Composer } from './Composer';
 import { Finding, cases } from './Finding';
-import { Report } from './Report';
+import {
+  Report,
+  ZoopButton,
+  inReport,
+  insertIntoReport,
+  reportState,
+  toInsert,
+  useCommunicationSummary,
+  type InsertParams,
+} from './Report';
+
+type Origin = 'chip' | 'typed' | 'asr';
+type Thumb = { key: string; src: string; label: string; series: string; sop: string; frame: number };
+type ActionKind = 'report_insert' | 'hold_in_draft' | 'notify_referrer' | 'request_disclosure';
+type ProposedAction = {
+  id: string;
+  kind: ActionKind;
+  label: string;
+  text: string;
+  insert: InsertParams | null;
+};
+type Turn = {
+  id: string;
+  reply: string;
+  matches: string[];
+  refs: string[];
+  provenance: string;
+  badge: string;
+  thumbs: Thumb[];
+  actions: ProposedAction[];
+};
+type CineStatus = { playing?: boolean; current?: number; total?: number };
+
+const TURN_PATH = '/r/v1/pacs-agent/turn?stream=1';
+const TURN_TIMEOUT_MS = 27000;
+const ACTION_LABELS: Record<ActionKind, string> = {
+  report_insert: 'Zoop into Report',
+  hold_in_draft: 'Hold in draft',
+  notify_referrer: 'Notify ordering clinician',
+  request_disclosure: 'Request patient summary approval',
+};
+const IMAGE_TYPES = ['image/png', 'image/jpeg'];
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const list = (value: unknown): any[] => (Array.isArray(value) ? value : []);
+const firstText = (...values: unknown[]) =>
+  values.find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim();
+function parseVariant(value: unknown): string | null {
+  const v = typeof value === 'string' ? value.trim().toUpperCase() : '';
+  return v === '3A' || v === '3B' ? v : null;
+}
+/** Only PNG/JPEG tiles with plain base64 pixels and a verified frame reference are shown. */
+function thumbnails(items: unknown): Thumb[] {
+  return list(items).flatMap((t, i) => {
+    const frame = Number(t?.frame1 ?? t?.frame ?? 1);
+    const sop = firstText(t?.sop_instance_uid);
+    if (
+      !IMAGE_TYPES.includes(t?.media_type ?? 'image/png') ||
+      typeof t?.data_b64 !== 'string' ||
+      !BASE64.test(t.data_b64) ||
+      !sop ||
+      !Number.isInteger(frame) ||
+      frame < 1
+    )
+      return [];
+    const slice = Number.isFinite(Number(t.slice_index)) ? Number(t.slice_index) : frame;
+    return [
+      {
+        key: String(t.candidate_id ?? i),
+        src: 'data:' + (t.media_type ?? 'image/png') + ';base64,' + t.data_b64,
+        label:
+          firstText(t.label) ?? 'Candidate region at slice ' + slice + ', for radiologist review',
+        series: firstText(t.series_instance_uid) ?? '',
+        sop,
+        frame,
+      },
+    ];
+  });
+}
+function provenanceText(p: any) {
+  if (!p || typeof p !== 'object') return '';
+  const parts = [p.provider, p.model].filter((s) => typeof s === 'string' && s);
+  if (Number.isFinite(p.latency_ms)) parts.push(Math.round(p.latency_ms) + 'ms');
+  if (typeof p.service_tier === 'string' && p.service_tier) parts.push(p.service_tier);
+  return parts.join(' · ');
+}
+function proposedActions(items: unknown): ProposedAction[] {
+  return list(items).flatMap((a, i) => {
+    const kind = a?.kind as ActionKind;
+    if (typeof kind !== 'string' || !Object.prototype.hasOwnProperty.call(ACTION_LABELS, kind))
+      return [];
+    const insert = kind === 'report_insert' ? toInsert(a, a.section ?? 'findings') : null;
+    if (kind === 'report_insert' && !insert) return [];
+    return [
+      {
+        id: String(a.id ?? kind + ':' + i),
+        kind,
+        label: firstText(a.label) ?? ACTION_LABELS[kind],
+        text: firstText(a.text) ?? '',
+        insert,
+      },
+    ];
+  });
+}
+/** The assistant service is absent or unreachable, as opposed to declining or failing a turn. */
+function unreachable(e: unknown) {
+  return (
+    e instanceof TypeError || (e instanceof HttpError && [404, 502, 503, 504].includes(e.status))
+  );
+}
 
 const NO_MATCH_HINT =
   'Could not match that viewer action. Try Open R GSV, Lung window, Layout 1x2, or ask a clinical question.';
@@ -39,6 +154,11 @@ const ALLOWED_COMMANDS = [
   'openpacs.undo',
   'saveHangingProtocol',
   'previewHangingProtocol',
+  'openpacs.reportInsert',
+  'openpacs.captureKeyImage',
+  'createMeasurement',
+  'getMeasurements',
+  'getViewportState',
 ];
 // The interpreter may predate the optional series context; after one 422 send the base request only.
 let interpretAcceptsSeries = true;
@@ -113,6 +233,16 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   const { study, accession, modality, patient, description } = identity;
   const [hint, setHint] = useState(''),
     [choices, setChoices] = useState<{ query: string; options: SeriesInfo[] } | null>(null);
+  const [turn, setTurn] = useState<Turn | null>(null),
+    [step, setStep] = useState(''),
+    [degraded, setDegraded] = useState(false),
+    [route, setRoute] = useState(''),
+    [doneActions, setDoneActions] = useState<string[]>([]),
+    [cineOn, setCineOn] = useState(false);
+  const [variant, setVariant] = useState<string | null>(() =>
+    parseVariant(new URLSearchParams(location.search).get('variant'))
+  );
+  const summary = useCommunicationSummary(thread, tab === 'Assistant');
   const onError = useCallback(
     (e) => setError(e instanceof Error ? e.message : 'Request unavailable.'),
     []
@@ -186,6 +316,24 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     }
     return () => controller.abort();
   }, [accession, patient, bindThread, viewer, onError]);
+  useEffect(() => {
+    // /stage announces the Scenario 3 branch to the embedded viewer.
+    const onMessage = (e: MessageEvent) => {
+      if (e.source !== window.parent && e.source !== window.top && e.source !== window) return;
+      if (e.data?.type === 'hilum:scenario-variant') setVariant(parseVariant(e.data.variant));
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+  useEffect(() => {
+    setTurn(null);
+    setDoneActions([]);
+  }, [study]);
+  useEffect(() => {
+    if (!cineOn) return;
+    const timer = setInterval(update, 200);
+    return () => clearInterval(timer);
+  }, [cineOn]);
   /** Resolves true when the operation finished without an error or a hint for the user. */
   async function run(operation: () => Promise<any>): Promise<boolean> {
     if (inFlight.current) return false;
@@ -254,7 +402,12 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     return api('/r/v1/hanging/interpret', base);
   }
   async function runCommand(request, comparison = false) {
-    if (!ALLOWED_COMMANDS.includes(request.command)) throw Error('Unsupported display command.');
+    if (!ALLOWED_COMMANDS.includes(request?.command)) throw Error('Unsupported display command.');
+    if (request.command === 'openpacs.reportInsert') {
+      const insert = toInsert(request.params, request.params?.section);
+      if (!insert) throw Error('INVALID_PARAMS · Report insert needs a section and text.');
+      return insertIntoReport(viewer, insert);
+    }
     if (!comparison) return execute(request);
     const r = await viewer.execute(request);
     if (r.ok) return r.result;
@@ -264,53 +417,247 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     }
     throw Error(r.error.code + ' · ' + r.error.message);
   }
-  async function submit(raw: string) {
+  /** Deterministic routing: viewer shortcuts, and typed input only while the assistant is unreachable. */
+  async function deterministic(text: string, chip: boolean) {
+    if (!chip && isQuestion(text)) return chartQa(text);
+    const local = resolveViewerIntent(text, context());
+    if (local?.kind === 'command')
+      return runCommand(envelope(local.command, local.params), local.comparison);
+    if (local?.kind === 'choices') {
+      setChoices({ query: local.query, options: local.options });
+      return false;
+    }
+    if (local?.kind === 'hint') {
+      setHint(local.message);
+      return false;
+    }
+    if (!chip && !isCommandLike(text)) return chartQa(text);
+    let request;
+    try {
+      const r = await interpret(text);
+      if (r.pending && r.human_gate_required && r.command === 'saveHangingProtocol')
+        return runCommand(envelope('saveHangingProtocol', r.params));
+      if (r.ok === false || r.error) {
+        const err = r.error ?? { code: 'INVALID_PARAMS', message: 'Command declined.' };
+        if (/no matching viewer command/i.test(err.message ?? '')) {
+          if (isQuestion(text)) return chartQa(text);
+          setHint(NO_MATCH_HINT);
+          return false;
+        }
+        throw Error(err.code + ' · ' + err.message);
+      }
+      request = r.envelope ?? r;
+      if (!request.protocol && request.command)
+        request = envelope(request.command, request.params);
+    } catch (e) {
+      if (
+        !(
+          e instanceof TypeError ||
+          (e instanceof HttpError && [404, 502, 503, 504].includes(e.status)) ||
+          (e instanceof DOMException && e.name === 'TimeoutError')
+        )
+      )
+        throw e;
+      request = localCommand(text);
+    }
+    return runCommand(request);
+  }
+  /** A CT window asked for on US or MR: dispatch it so the viewer refuses it with INVALID_PARAMS. */
+  function blockedWindow(text: string) {
+    let request;
+    const local = resolveViewerIntent(text, context());
+    if (local?.kind === 'command' && local.command === 'setWindowPreset')
+      request = envelope(local.command, local.params);
+    else {
+      try {
+        const offline = localCommand(text);
+        if (offline.command === 'setWindowPreset') request = offline;
+      } catch {
+        // DETERMINISTIC_FALLBACK: not a window phrase, so there is nothing to pre-check.
+      }
+    }
+    if (!request) return null;
+    const paneModality =
+      im.state.viewports.find((v) => v.viewportId === im.state.activeViewportId)?.modality ??
+      modality;
+    return ctWindowBlocked(paneModality, request.params) ? request : null;
+  }
+  function viewerState() {
+    try {
+      const state: any = viewer.getViewportState();
+      const pane =
+        state.viewports.find((v) => v.viewport_id === state.activeViewportId) ?? state.viewports[0];
+      if (!pane) return null;
+      const out: Record<string, unknown> = { layout: state.layout };
+      if (pane.series_instance_uid) out.active_series_uid = pane.series_instance_uid;
+      if (pane.sop_instance_uid) out.sop_instance_uid = pane.sop_instance_uid;
+      if (Number.isInteger(pane.frame1)) out.frame1 = pane.frame1;
+      if (pane.slice_count) out.slice_count = pane.slice_count;
+      if (pane.voi)
+        out.window = {
+          width: Math.round(pane.voi.windowWidth),
+          center: Math.round(pane.voi.windowCenter),
+        };
+      return out;
+    } catch {
+      return null;
+    }
+  }
+  function viewerSeries() {
+    return seriesList(im.displays, study).map((s) => {
+      const images = im.displays
+        .filter((d) => field(d, 'SeriesInstanceUID') === s.series_instance_uid)
+        .flatMap((d) => (d?.instances?.length ? d.instances : (d?.images ?? [])));
+      return {
+        ...s,
+        num_instances: images.length,
+        num_frames: images.reduce((n, i) => n + (Number(i?.NumberOfFrames) || 1), 0),
+      };
+    });
+  }
+  function startCine(plan: object) {
+    const animate = (viewer as any).executeAnimated;
+    if (typeof animate !== 'function') {
+      setHint('Cine playback is unavailable in this viewer.');
+      return;
+    }
+    setCineOn(true);
+    Promise.resolve()
+      .then(() => animate.call(viewer, plan))
+      .then((r) => {
+        if (r?.ok === false && r.error) setError(r.error.code + ' · ' + r.error.message);
+      }, onError)
+      .finally(() => setCineOn(false));
+  }
+  function stopCine() {
+    (viewer as any).stopCine?.();
+    update();
+  }
+  async function agentTurn(text: string, origin: Origin) {
+    setAnswer(null);
+    setTurn(null);
+    setDoneActions([]);
+    setStep('Planning viewer action...');
+    const viewer_state = viewerState();
+    const payload = {
+      text,
+      origin,
+      ...(study ? { study_instance_uid: study } : {}),
+      ...(accession ? { accession } : {}),
+      ...(thread ? { thread_id: thread } : {}),
+      scenario_variant: variant,
+      ...(modality ? { current_modality: modality } : {}),
+      ...(viewer_state ? { viewer_state } : {}),
+      viewer_series: viewerSeries(),
+    };
+    let result: any;
+    try {
+      result = await streamPost(
+        TURN_PATH,
+        payload,
+        (event, data) => {
+          if (event !== 'step') return;
+          const next = firstText(typeof data === 'string' ? data : data?.step);
+          if (next) setStep(next);
+        },
+        TURN_TIMEOUT_MS
+      );
+    } catch (e) {
+      if (unreachable(e)) {
+        // Never turn a failed live LLM call into a silent local regex success; surface honest degraded state.
+        setDegraded(true);
+        setTurn({
+          id: crypto.randomUUID(),
+          reply: 'Assistant unavailable. Use the viewer shortcuts above while offline.',
+          matches: [],
+          refs: [],
+          provenance: '',
+          badge: CHAOS_OFFLINE_BADGE,
+          thumbs: [],
+          actions: [],
+        });
+        return true;
+      }
+      if (e instanceof DOMException && e.name === 'TimeoutError')
+        throw Error('The assistant took too long to respond. Try again or use a viewer shortcut.');
+      throw e;
+    } finally {
+      setStep('');
+    }
+    if (!result || typeof result !== 'object') throw Error('No assistant response returned.');
+    if (result.chaos_offline) setDegraded(true);
+    if (result.ok === false) {
+      const err = result.error ?? {};
+      throw Error(
+        (err.code ?? 'DECLINED') +
+          ' · ' +
+          (err.message ?? firstText(result.reply_text) ?? 'The assistant declined this request.')
+      );
+    }
+    setTurn({
+      id: crypto.randomUUID(),
+      reply: firstText(result.reply_text, result.answer) ?? '',
+      matches: list(result.record_matches).map(matchText).filter(Boolean),
+      refs: list(result.cited_refs).map(refLabel).filter(Boolean),
+      provenance: provenanceText(result.provenance),
+      badge: firstText(result.badge) ?? '',
+      thumbs: thumbnails(result.candidate_thumbnails),
+      actions: proposedActions(result.proposed_actions),
+    });
+    for (const cmd of list(result.commands)) {
+      const request = cmd?.protocol ? cmd : envelope(cmd?.command, cmd?.params ?? {});
+      if ((await runCommand(request, request.command === 'openpacs.loadComparison')) === false)
+        return false;
+    }
+    if (result.cine_plan && typeof result.cine_plan === 'object') startCine(result.cine_plan);
+    return true;
+  }
+  async function submit(raw: string, origin: Origin = 'typed') {
     return run(async () => {
       const text = raw.trim();
       if (!text) return false;
-      const chip = chips.includes(text);
-      if (!chip && isQuestion(text)) return chartQa(text);
-      const local = resolveViewerIntent(text, context());
-      if (local?.kind === 'command')
-        return runCommand(envelope(local.command, local.params), local.comparison);
-      if (local?.kind === 'choices') {
-        setChoices({ query: local.query, options: local.options });
-        return false;
+      setDegraded(false);
+      setRoute('');
+      if (origin === 'chip') {
+        setRoute('Instant shortcut');
+        // Question chips read the verified chart; every other chip is a local viewer shortcut.
+        return /\?\s*$/.test(text) ? chartQa(text) : deterministic(text, true);
       }
-      if (local?.kind === 'hint') {
-        setHint(local.message);
-        return false;
+      const blocked = blockedWindow(text);
+      if (blocked) return execute(blocked);
+      return agentTurn(text, origin);
+    });
+  }
+  function act(turnId: string, a: ProposedAction) {
+    void run(async () => {
+      if (a.kind === 'report_insert' && a.insert) await insertIntoReport(viewer, a.insert);
+      else if (a.kind === 'hold_in_draft') {
+        const report = reportState(viewer);
+        if (report.signed) throw Error('The report is already signed.');
+        report.heldInDraft = true;
+        viewer.notify();
+      } else {
+        if (!thread) throw Error('Send the finding first to open a clinician thread.');
+        await api('/v1/human/actions', {
+          thread_id: thread,
+          action: 'post',
+          type: 'question',
+          visibility: { scope: 'clinical_only' },
+          idempotency_key: 'pacs-action:' + turnId + ':' + a.id,
+          body: {
+            text: a.text || a.label,
+            context_items: [{ label: 'to:ordering_provider', fhir_refs: [] }],
+          },
+        });
       }
-      if (!chip && !isCommandLike(text)) return chartQa(text);
-      let request;
-      try {
-        const r = await interpret(text);
-        if (r.pending && r.human_gate_required && r.command === 'saveHangingProtocol')
-          return runCommand(envelope('saveHangingProtocol', r.params));
-        if (r.ok === false || r.error) {
-          const err = r.error ?? { code: 'INVALID_PARAMS', message: 'Command declined.' };
-          if (/no matching viewer command/i.test(err.message ?? '')) {
-            if (isQuestion(text)) return chartQa(text);
-            setHint(NO_MATCH_HINT);
-            return false;
-          }
-          throw Error(err.code + ' · ' + err.message);
-        }
-        request = r.envelope ?? r;
-        if (!request.protocol && request.command)
-          request = envelope(request.command, request.params);
-      } catch (e) {
-        if (
-          !(
-            e instanceof TypeError ||
-            (e instanceof HttpError && [404, 502, 503, 504].includes(e.status)) ||
-            (e instanceof DOMException && e.name === 'TimeoutError')
-          )
-        )
-          throw e;
-        request = localCommand(text);
-      }
-      return runCommand(request);
+      setDoneActions((done) => [...done, a.id]);
+    });
+  }
+  function jumpTo(t: Thumb) {
+    void run(async () => {
+      if (t.series && im.pane().seriesInstanceUID !== t.series)
+        await runCommand(envelope('selectSeries', { series_instance_uid: t.series }));
+      return runCommand(envelope('jumpToSlice', { sop_instance_uid: t.sop, frame: t.frame }));
     });
   }
   function pickSeries(option: SeriesInfo) {
@@ -324,6 +671,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   const currentKey = status.provider && status.model ? status.provider + '/' + status.model : '';
   const selectedKey = status.models.some((m) => m.key === currentKey) ? currentKey : '';
   const chips = shortcutChips(context());
+  const cine = (viewer as any).cineStatus as CineStatus | null | undefined;
   return (
     <aside data-testid="openpacs-sidebar" data-theme="pacs" aria-label="OpenPACS cockpit">
       <header>
@@ -429,11 +777,30 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         <h2>Viewer shortcuts</h2>
         <div className="chips">
           {chips.map((chip) => (
-            <button disabled={busy} key={chip} onClick={() => submit(chip)}>
+            <button disabled={busy} key={chip} onClick={() => submit(chip, 'chip')}>
               {chip}
             </button>
           ))}
         </div>
+        {(route || degraded) && (
+          <div className="route-state">
+            {degraded && <span className="badge offline">{CHAOS_OFFLINE_BADGE}</span>}
+            {route && <small>{route}</small>}
+          </div>
+        )}
+        {busy && step && (
+          <p className="step" aria-live="polite">
+            {step}
+          </p>
+        )}
+        {cineOn && cine?.playing && (
+          <div className="cine">
+            <span aria-live="off">
+              Playing cine (frame {cine.current}/{cine.total}) --{' '}
+            </span>
+            <button onClick={stopCine}>Stop</button>
+          </div>
+        )}
         {viewer.receipt && (
           <div className="receipt" role="status">
             ✓ {viewer.receipt.action} ·{' '}
@@ -484,9 +851,67 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
             )}
           </article>
         )}
+        {turn && (
+          <article className="agent-turn">
+            <h3>Assistant</h3>
+            {turn.badge && <span className="badge">{turn.badge}</span>}
+            {turn.reply && <p>{turn.reply}</p>}
+            {turn.provenance && <small className="provenance">{turn.provenance}</small>}
+            {(turn.matches.length > 0 || turn.refs.length > 0) && (
+              <details>
+                <summary>Record match</summary>
+                {turn.matches.map((text, i) => (
+                  <p key={i}>{text}</p>
+                ))}
+                {turn.refs.map((ref, i) => (
+                  <small key={i}>{ref}</small>
+                ))}
+              </details>
+            )}
+            {turn.thumbs.length > 0 && (
+              <details className="thumb-strip" open>
+                <summary>Candidate regions ({turn.thumbs.length})</summary>
+                <div className="thumbs">
+                  {turn.thumbs.map((t) => (
+                    <button
+                      key={t.key}
+                      disabled={busy}
+                      title={t.label}
+                      onClick={() => jumpTo(t)}
+                    >
+                      <img src={t.src} alt={t.label} />
+                      <small>{t.label}</small>
+                    </button>
+                  ))}
+                </div>
+              </details>
+            )}
+            {turn.actions.length > 0 && (
+              <div className="proposed-actions">
+                {turn.actions.map((a) => {
+                  const done =
+                    doneActions.includes(a.id) ||
+                    (a.kind === 'report_insert' && a.insert !== null && inReport(viewer, a.insert.text)) ||
+                    (a.kind === 'hold_in_draft' && Boolean(reportState(viewer).heldInDraft));
+                  return (
+                    <button key={a.id} disabled={busy || done} onClick={() => act(turn.id, a)}>
+                      {done ? a.label + ' · done' : a.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </article>
+        )}
+        {summary && thread && (
+          <div className="communication-summary">
+            <p>{summary.text}</p>
+            <ZoopButton viewer={viewer} insert={summary} run={run} busy={busy} />
+          </div>
+        )}
         <AgentActivity threadId={thread} />
         <Composer
-          submit={submit}
+          submit={(text) => submit(text, 'typed')}
           busy={busy}
           onError={onError}
           onHint={setHint}

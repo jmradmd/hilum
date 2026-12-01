@@ -42,22 +42,127 @@ export async function authHeaders(): Promise<Record<string, string>> {
   return token ? { Authorization: 'Bearer ' + token } : {};
 }
 
-export async function api(path: string, body?: unknown, signal?: AbortSignal) {
+async function failure(response: Response) {
+  const error = new HttpError(response.status);
+  const payload = await response.json().catch(() => null);
+  if (payload?.error?.code)
+    error.message = payload.error.code + ' · ' + (payload.error.message ?? 'Request declined.');
+  return error;
+}
+
+export type Method = 'GET' | 'POST' | 'PUT';
+export async function api(path: string, body?: unknown, signal?: AbortSignal, method?: Method) {
   const headers = await authHeaders();
   const response = await fetch(path, {
-    method: body === undefined ? 'GET' : 'POST',
+    method: method ?? (body === undefined ? 'GET' : 'POST'),
     signal: signal ?? AbortSignal.timeout(15000),
     headers: body === undefined ? headers : { ...headers, 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!response.ok) {
-    const failure = new HttpError(response.status);
-    const payload = await response.json().catch(() => null);
-    if (payload?.error?.code)
-      failure.message = payload.error.code + ' · ' + (payload.error.message ?? 'Request declined.');
-    throw failure;
-  }
+  if (!response.ok) throw await failure(response);
   return response.status === 204 ? {} : response.json();
+}
+export function apiPut(path: string, body: unknown, signal?: AbortSignal) {
+  return api(path, body, signal, 'PUT');
+}
+
+export type StreamEvent = (event: string, data: any) => void;
+function parseData(raw: string) {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}
+/**
+ * POST that accepts either a `text/event-stream` reply (`event: step` progress, then
+ * `event: result`) or a plain JSON reply. Multi-step vision passes outlive the 15 s default,
+ * so this carries its own longer deadline.
+ */
+export async function streamPost(
+  path: string,
+  body: unknown,
+  onEvent: StreamEvent,
+  timeoutMs = 27000,
+  signal?: AbortSignal
+): Promise<any> {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const anySignal = (AbortSignal as any).any as ((s: AbortSignal[]) => AbortSignal) | undefined;
+  const combined = signal && anySignal ? anySignal([deadline, signal]) : deadline;
+  const headers = await authHeaders();
+  const response = await fetch(path, {
+    method: 'POST',
+    signal: combined,
+    headers: {
+      ...headers,
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream, application/json',
+    },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw await failure(response);
+  const type = response.headers.get('Content-Type') ?? '';
+  if (!type.includes('text/event-stream')) {
+    const result = response.status === 204 ? {} : await response.json();
+    onEvent('result', result);
+    return result;
+  }
+  let result: any,
+    done = false,
+    buffer = '';
+  const dispatch = (block: string) => {
+    let event = 'message';
+    const data: string[] = [];
+    for (const line of block.split(/\r?\n/)) {
+      if (!line || line.startsWith(':')) continue;
+      const colon = line.indexOf(':');
+      const name = colon < 0 ? line : line.slice(0, colon);
+      const value = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '');
+      if (name === 'event') event = value;
+      else if (name === 'data') data.push(value);
+    }
+    if (!data.length) return;
+    const payload = parseData(data.join('\n'));
+    if (event === 'error') {
+      const err = payload?.error ?? payload;
+      throw Error(
+        (err?.code ?? 'STREAM_ERROR') + ' · ' + (err?.message ?? 'The assistant stopped early.')
+      );
+    }
+    onEvent(event, payload);
+    if (event === 'result') {
+      result = payload;
+      done = true;
+    }
+  };
+  const drain = (final = false) => {
+    const blocks = buffer.split(/\r?\n\r?\n/);
+    buffer = final ? '' : (blocks.pop() ?? '');
+    for (const block of blocks) if (block.trim()) dispatch(block);
+  };
+  const reader = response.body?.getReader();
+  if (!reader) {
+    buffer = await response.text();
+    drain(true);
+  } else {
+    const decoder = new TextDecoder();
+    try {
+      while (!done) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        drain();
+      }
+      if (!done) {
+        buffer += decoder.decode();
+        drain(true);
+      }
+    } finally {
+      void reader.cancel().catch(() => undefined);
+    }
+  }
+  if (!done) throw Error('STREAM_INCOMPLETE · The assistant ended without a result.');
+  return result;
 }
 
 export type ModelOption = { provider: string; model: string; key: string };
