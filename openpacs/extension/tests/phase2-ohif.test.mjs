@@ -1217,3 +1217,94 @@ test('B4-08b app-config.js: hilum:stage-resize verifies event.origin === hilumSt
     /event\.origin\s*===\s*hilumStageOrigin\(\)[\s\S]{0,120}hilum:stage-resize|hilum:stage-resize[\s\S]{0,120}event\.origin\s*===\s*hilumStageOrigin\(\)/
   );
 });
+
+test('Phase-4 A1 + 4.2 + 4.5 + 3A<->3B: Hilum Reading Partner, Composer at top of Assistant, Case B wording, and in-place threadId sync', async (t) => {
+  const { cases } = await import(new URL('Finding.tsx', src).href);
+  assert.equal(
+    cases['SYN-ACC-B001'].summary,
+    'Acute bilateral central pulmonary embolism; RV risk stratification advised'
+  );
+
+  const { doc, win } = makeDom(t, 'http://localhost:3000/openpacs?StudyInstanceUIDs=' + STUDY_A + '&embed=1');
+  const parentWin = { postMessage() {} };
+  Object.defineProperty(win, 'parent', { value: parentWin, configurable: true });
+  Object.defineProperty(win, 'top', { value: parentWin, configurable: true });
+  const { viewer } = makeViewer([displaySet(1)]);
+  let turnCount = 0;
+
+  setTestGlobal(t, 'fetch', async (url, opts) => {
+    const path = String(url);
+    if (path === '/v1/demo/mode') return Response.json({ mode: 'live' });
+    if (path === '/v1/demo/chaos') return Response.json({ llm_chaos_offline: false });
+    if (path === '/r/v1/models') return Response.json({ models: [] });
+    if (path === '/v1/dev/login') return Response.json({ token: 'demo-rad-token' });
+    if (path.startsWith('/v1/threads?accession=')) {
+      return Response.json({
+        threads: [
+          {
+            thread_id: 'tid-3a-initial',
+            accession: 'SYN-ACC-D002',
+            patient_ref: 'Patient/syn-patient-cased',
+            updated_at: '2026-12-01T08:00:00Z',
+          },
+        ],
+      });
+    }
+    if (path.startsWith('/r/v1/pacs-agent/turn') && opts?.method === 'POST') {
+      turnCount += 1;
+      const body =
+        'event: result\ndata: ' +
+        JSON.stringify({
+          ok: true,
+          reply_text: 'TURN_REPLY_' + turnCount,
+          cited_refs: [],
+          commands: [],
+          proposed_actions: [],
+          grounding_gate: 'UNLOCKED',
+        }) +
+        '\n\n';
+      return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } });
+    }
+    return Response.json({ messages: [], keys: [] });
+  });
+
+  const ui = mount(CockpitSidebar, { viewer }, doc);
+  try {
+    await t.waitFor(() => assert.equal(viewer.threadId, 'tid-3a-initial'));
+
+    // 1. Decision 4.5: Hilum Reading Partner in header pill (no legacy Powered by Hilum Protocol).
+    const pill = [...ui.container.descendants()].find(
+      (n) => n.getAttribute && n.getAttribute('class') === 'hilum-protocol-pill'
+    );
+    assert.ok(pill, 'Expected .hilum-protocol-pill');
+    assert.equal(pill.textContent.trim(), 'Hilum Reading Partner');
+
+    // 2. Part A1: Composer (#openpacs-input) precedes Viewer shortcuts (.chips) in #cockpit-page-0.
+    const page0 = [...ui.container.descendants()].find(
+      (n) => n.getAttribute && n.getAttribute('id') === 'cockpit-page-0'
+    );
+    assert.ok(page0, 'Expected #cockpit-page-0');
+    const nodes = [...page0.descendants()];
+    const composerIdx = nodes.findIndex((n) => n.getAttribute && n.getAttribute('id') === 'openpacs-input');
+    const chipsIdx = nodes.findIndex((n) => n.getAttribute && n.getAttribute('class') === 'chips');
+    assert.ok(composerIdx >= 0 && chipsIdx >= 0, 'Expected both #openpacs-input and .chips');
+    assert.ok(composerIdx < chipsIdx, 'Composer must render above Viewer shortcuts (.chips)');
+
+    // 3. Produce a turn under tid-3a-initial, then post hilum:scenario-variant with threadId tid-3b-clean.
+    const input = nodes[composerIdx];
+    flushSync(() => Simulate.change(input, { target: { value: 'Check liver observation' } }));
+    ui.click('Send');
+    await t.waitFor(() => assert.ok(ui.paragraphs().some((p) => p.includes('TURN_REPLY_1'))));
+
+    const switchMsg = Object.assign(new Event('message'), {
+      origin: 'http://localhost:3100',
+      source: parentWin,
+      data: { type: 'hilum:scenario-variant', variant: '3B', threadId: 'tid-3b-clean' },
+    });
+    flushSync(() => win.dispatchEvent(switchMsg));
+    await t.waitFor(() => assert.equal(viewer.threadId, 'tid-3b-clean'));
+    assert.equal(ui.paragraphs().some((p) => p.includes('TURN_REPLY_1')), false);
+  } finally {
+    ui.unmount();
+  }
+});

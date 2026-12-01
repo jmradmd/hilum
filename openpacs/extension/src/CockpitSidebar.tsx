@@ -4,6 +4,7 @@ import {
   REGULATORY_NOTICE,
   REPLAY_BADGE,
   CHAOS_OFFLINE_BADGE,
+  RADIOLOGIST_AGENT_NAME,
   formatRecordMatch,
 } from '../../apps/shared/clinical-strings';
 import { computeSubjectHash } from '../../../apps/shared/jcs';
@@ -456,11 +457,20 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     const onMessage = (e: MessageEvent) => {
       if (e.source !== window.parent && e.source !== window.top && e.source !== window) return;
       if (!parents.has(e.origin) && e.source !== window) return;
-      if (e.data?.type === 'hilum:scenario-variant') setVariant(parseVariant(e.data.variant));
+      if (e.data?.type === 'hilum:scenario-variant') {
+        setVariant(parseVariant(e.data.variant));
+        const nextThread = typeof e.data.threadId === 'string' ? e.data.threadId.trim() : '';
+        if (nextThread && nextThread !== viewer.threadId) {
+          bindThread(nextThread);
+          setTurn(null);
+          setAnswer(null);
+          setDoneActions([]);
+        }
+      }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, []);
+  }, [bindThread, viewer]);
   useEffect(() => {
     setTurn(null);
     setDoneActions([]);
@@ -909,16 +919,16 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
           </>
         )}
         <div className="model-state">
-          <span className="hilum-protocol-pill">Powered by Hilum Protocol</span>{' '}
+          <span className="hilum-protocol-pill">{RADIOLOGIST_AGENT_NAME}</span>{' '}
           {status.offline
             ? CHAOS_OFFLINE_BADGE
             : status.model
               ? 'AI draft · ' + status.model
               : 'Model unavailable'}
         </div>
-        <div className="actions">
-          <label>
-            Model
+        <div className="actions header-controls">
+          <label className="model-picker">
+            <span>Model</span>
             <select
               value={selectedKey}
               disabled={busy || !status.models.length}
@@ -998,7 +1008,15 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         id="cockpit-page-0"
         hidden={tab !== 'Assistant'}
       >
-        <h2>Viewer shortcuts</h2>
+        <Composer
+          submit={(text, origin) => submit(text, origin ?? 'typed')}
+          busy={busy}
+          onError={onError}
+          onHint={setHint}
+          modality={modality}
+          visible={tab === 'Assistant'}
+        />
+        <h2 className="section-label">Viewer shortcuts</h2>
         <div className="chips">
           {chips.map((chip) => (
             <button
@@ -1135,19 +1153,13 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         )}
         {summary && thread && (
           <div className="communication-summary">
-            <p>{summary.text}</p>
+            <p className="communication-preview" title={summary.text}>
+              {summary.text}
+            </p>
             <ZoopButton viewer={viewer} insert={summary} run={run} busy={busy} />
           </div>
         )}
         <AgentActivity threadId={thread} />
-        <Composer
-          submit={(text, origin) => submit(text, origin ?? 'typed')}
-          busy={busy}
-          onError={onError}
-          onHint={setHint}
-          modality={modality}
-          visible={tab === 'Assistant'}
-        />
       </div>
       <div
         role="tabpanel"
