@@ -919,9 +919,10 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
       ]));
       expect(warpD.status()).toBe(200);
       const reminderRowD = caseD.wire.locator('li').filter({ hasText: /Reminder · Simulated \+3 hours elapsed/ });
-      const callbackRespD = caseD.wire.locator('li').filter({ hasText: /555-0198/ });
+      const callbackRespD = caseD.wire.locator('li').filter({ has: page.getByTestId('callback-reminder-card') });
       await expect(reminderRowD).toHaveCount(1, LIVE_TIMEOUT);
       await expect(callbackRespD).toHaveCount(1, LIVE_TIMEOUT);
+      await expect(callbackRespD).toContainText('555-0198');
       await expectReplayWireRow(callbackRespD);
 
       parkedClinicalCase = null;
@@ -947,7 +948,8 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
       await expect(
         caseDAfterReload.wire.locator('li').filter({ hasText: /Reminder · Simulated \+3 hours elapsed/ }),
       ).toHaveCount(1, LIVE_TIMEOUT);
-      await expect(caseDAfterReload.wire.locator('li').filter({ hasText: /555-0198/ })).toHaveCount(1, LIVE_TIMEOUT);
+      await expect(caseDAfterReload.wire.getByTestId('callback-reminder-card')).toHaveCount(1, LIVE_TIMEOUT);
+      await expect(caseDAfterReload.wire.getByTestId('callback-reminder-card')).toContainText('555-0198');
 
       // Direct reload on a clinical-only deep link (?case=c) must fire 0 patient requests.
       parkedClinicalCase = 'c';
