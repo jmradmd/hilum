@@ -271,6 +271,8 @@ async def test_multislice_draft_and_signed_imaging_answer(service, relay, case, 
         mode = "live"
 
         async def complete(self, req):
+            prompt = json.loads(next(m.content for m in req.messages if m.role == "user"))
+            assert prompt["patient_first_name"] == {"B001": "Desmond", "C001": "Corinne", "D002": "Leonard"}[case]
             return LLMResponse(f"Series {series_number}.", [], "local", "test", 0, {})
 
     def qido(req):

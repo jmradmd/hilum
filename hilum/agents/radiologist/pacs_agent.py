@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from openpacs.hanging import get_canonical_preset, make_viewer_command
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from hilum.agents.runner import AgentRunner, DETERMINISTIC_FALLBACK, ToolRegistry
 from hilum.llm import EgressDeniedError, ImagePart, LLMProviderError, LLMRequest, Message, ReplayMissError, ToolSpec
@@ -78,10 +78,15 @@ class PacsRequest(Model):
 
 
 class VariantRequest(Model):
-    thread_id: UUID | None = None
+    thread_id: str | None = None
     accession: str
-    variant: Variant | None = None
+    variant: Variant | None = Field(default=None, validation_alias=AliasChoices("scenario_variant", "variant"))
     policy_preset: Literal["ACR", "NY", "TX"] = "ACR"
+
+    @field_validator("thread_id")
+    @classmethod
+    def normalize_thread(cls, value):
+        return str(UUID(value)) if value else None
 
 
 class Action(Model):
@@ -134,6 +139,13 @@ SYSTEM = (
     "Use the supplied catalog immediately for select_series or play_cine. For visual navigation inspect "
     "coarse candidate tiles, inspect dense around one coarse candidate, then jump by candidate ID. "
     "Use only registered tools. Never invent UIDs, slices, or a performed action. "
+    "When the radiologist states a finding and asks for outreach, call propose_finding_dispatch once "
+    "with their finding, proposed communication category (1 within minutes, 2 within hours, 3 within days), "
+    "and requested recipients. "
+    "notify_provider defaults to true. notify_patient defaults to false and may be true ONLY when the "
+    "radiologist explicitly asks to notify, message, or check in with the patient. For example, "
+    "'patient has a DVT, notify the provider' is provider only. 'Notify the provider and patient' requests both. "
+    "Describe the proposal as pending confirmation. "
     "For chart questions call query_patient_chart first, then return JSON with reply_text, cited_refs, "
     "proposed_actions where every entry in cited_refs and every action's source_refs is copied verbatim from "
     "allowed_source_refs (top-level keys of records, never nested requester or patient refs). "
@@ -153,7 +165,8 @@ class PacsTools(ToolRegistry):
     def __init__(self, sources, study, rows, req, modality, renderer, progress):
         super().__init__()
         self.sources, self.study, self.req = sources, study, req
-        self.uid, self.study_ref = identifiers(study)[0], ref_of(study)
+        self.uid, self.accession = identifiers(study)
+        self.study_ref = ref_of(study)
         self.rows = {r["uid"]: r for r in rows}
         self.active, self.modality = req.viewer_state.active_series_uid, modality
         self.renderer, self.progress = renderer, progress
@@ -201,6 +214,16 @@ class PacsTools(ToolRegistry):
                 ["rows", "cols"],
             ),
             ("query_patient_chart", {"question": string}, ["question"]),
+            (
+                "propose_finding_dispatch",
+                {
+                    "finding_summary": {"type": "string", "minLength": 1, "maxLength": 1000},
+                    "category": {"type": "integer", "enum": [1, 2, 3]},
+                    "notify_provider": {"type": "boolean", "default": True},
+                    "notify_patient": {"type": "boolean", "default": False},
+                },
+                ["finding_summary", "category"],
+            ),
             (
                 "propose_report_insert",
                 {
@@ -419,6 +442,25 @@ class PacsTools(ToolRegistry):
         self.stage_action(Action(**args, kind="report_insert", label="Insert into draft report"))
         return {"pending_confirmation": True, "fhir_refs": args["source_refs"]}
 
+    async def propose_finding_dispatch(self, args):
+        summary = sanitize_agent_prose(args["finding_summary"]).strip()
+        if not summary or any(a["kind"] == "dispatch_finding" for a in self.actions):
+            raise ValueError("A single finding summary is required")
+        proposal = {
+            "kind": "dispatch_finding",
+            "label": "Review & notify",
+            "text": summary,
+            "category": int(args["category"]),
+            "notify_provider": args.get("notify_provider", True),
+            "notify_patient": args.get("notify_patient", False),
+            "study_instance_uid": self.uid,
+            "accession": self.accession,
+            "source_refs": [f"ImagingStudy/{self.uid}"] if self.uid else [],
+            "human_confirmation_required": True,
+        }
+        self.actions.append({"id": str(uuid4()), **proposal})
+        return {"proposal": proposal, "fhir_refs": [self.study_ref]}
+
 
 async def pacs_turn(turns, req, progress, patient=None):
     turn_started = time.monotonic()
@@ -585,7 +627,7 @@ async def pacs_turn(turns, req, progress, patient=None):
         for action in answer.proposed_actions:
             if not any(a["kind"] == action.kind for a in tools.actions):
                 tools.stage_action(action)
-        refs.update(r for a in tools.actions for r in a["source_refs"])
+        refs.update(r for a in tools.actions if a["kind"] != "dispatch_finding" for r in a["source_refs"])
         if not refs <= tools.records.keys():
             raise ValueError("Unverified chart citation")
         draft.body["text"] = answer.reply_text
@@ -594,7 +636,9 @@ async def pacs_turn(turns, req, progress, patient=None):
         draft.body["text"] = "Candidate images are ready for radiologist review."
     draft.body["text"] = sanitize_agent_prose(draft.body["text"])
     draft.body["context_items"] = [{"fhir_refs": sorted(refs)}] + [
-        {"fhir_refs": a["source_refs"], "text": a["text"]} for a in tools.actions
+        # The dispatch card identifies the DICOM study. Sign its actual FHIR resource reference.
+        {"fhir_refs": [tools.study_ref] if a["kind"] == "dispatch_finding" else a["source_refs"], "text": a["text"]}
+        for a in tools.actions
     ]
     evidence = Evidence(
         {ref: (study if ref == ref_of(study) else tools.records[ref]) for ref in refs},

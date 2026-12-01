@@ -87,6 +87,22 @@ class Sources:
             else {}
         )
 
+    def patient_first_name(self, patient, accession):
+        def given(record):
+            names = record.get("name") or []
+            values = names[0].get("given") if names else None
+            return values[0].strip() if values and isinstance(values[0], str) else ""
+
+        if first := given(patient):
+            return first
+        ref = ref_of(patient)
+        if self.seed_allowed and accession and any(
+            r["resourceType"] == "ImagingStudy" and identifiers(r)[1] == accession and patient_of(r) == ref
+            for r in self.seed.values()
+        ):
+            return given(self.seed.get(ref, {})) or "the patient"
+        return "the patient"
+
     async def _get(self, url, *, strict=False, **kwargs):
         try:
             response = await self.http.get(url, **kwargs)

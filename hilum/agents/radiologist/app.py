@@ -223,6 +223,8 @@ def create_app(
             "service": "radiologist-agent",
             "contract_version": "1.1.0",
             "role": "radiologist",
+            "demo_mode": "replay" if state.models.mode == "replay" else "live",
+            "agent_runtime": os.getenv("AGENT_RUNTIME", "native"),
             "agent_id": state.turns.sender["participant_id"],
             "kid": state.turns.public["kid"],
         }

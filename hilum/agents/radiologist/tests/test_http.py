@@ -17,10 +17,17 @@ from .conftest import ACCESSION, SERIES, STUDY
 API = "/r/v1"
 
 
-def test_health_and_key_restart(tmp_path, service, relay):
+@pytest.mark.parametrize("runtime,mode", [(None, "live"), ("replay", "replay")])
+def test_health_and_key_restart(tmp_path, service, relay, monkeypatch, runtime, mode):
+    if runtime is None:
+        monkeypatch.delenv("AGENT_RUNTIME", raising=False)
+    else:
+        monkeypatch.setenv("AGENT_RUNTIME", runtime)
     with service() as client:
         assert client.get("/healthz").json() == {
             "role": "radiologist",
+            "demo_mode": mode,
+            "agent_runtime": runtime or "native",
             "service": "radiologist-agent",
             "ok": True,
             "kid": relay.rad.kid,
@@ -30,6 +37,23 @@ def test_health_and_key_restart(tmp_path, service, relay):
     path = tmp_path / "key.jwk"
     assert persistent_key(path).public_jwk() == persistent_key(path).public_jwk()
     assert path.stat().st_mode & 0o077 == 0
+
+
+def test_unstarted_variant_toggle_uses_only_accession(service, relay):
+    accession = "SYN-ACC-D002"
+    with service() as client:
+        variants = client.app.state.variants
+        for selector, variant, policy in [({}, "3A", "NY"), ({"thread_id": None}, "3B", "TX"),
+                                           ({"thread_id": ""}, "3A", "ACR")]:
+            response = client.post(
+                API + "/demo/scenario-variant",
+                headers={"Authorization": relay.token()},
+                json={"accession": accession, "scenario_variant": variant, "policy_preset": policy, **selector},
+            )
+            assert response.status_code == 200 and response.json()["thread_id"] is None
+            assert client.portal.call(variants.get, None, accession) == (variant, policy)
+            assert client.portal.call(variants.get, relay.tid, accession) is None
+        assert all(req.method == "GET" and req.url.path == "/v1/jwks" for req in relay.requests)
 
 
 def test_chart_grounded_and_scoped(service, relay):
