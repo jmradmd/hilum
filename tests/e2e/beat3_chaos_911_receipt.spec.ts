@@ -19,7 +19,6 @@ async function expectDobLockout(page: Page, mainPath: string) {
         scenario_id: CASE_A.scenario,
         accession: CASE_A.accession,
         category: 2,
-        study_instance_uid: '2.25.106828933299230927860245623211830043018',
         patient_ref: CASE_A.patientRef,
         participants: [
           { participant_id: env.radiologistParty, actor_type: 'human', role: 'radiologist' },
