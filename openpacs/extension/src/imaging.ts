@@ -11,6 +11,13 @@ export const presets = {
   stroke: [40, 40],
   subdural: [200, 80],
 };
+/** CT Hounsfield presets wash out ultrasound and MRI pixels, so both refuse them. */
+export function ctWindowBlocked(modality: string | null, p: { preset?: string }) {
+  if (['series_default', 'default'].includes(p.preset as string)) return '';
+  if (modality === 'US') return 'CT windows are unavailable on ultrasound';
+  if (modality === 'MR' && p.preset) return 'CT windows are unavailable on MRI';
+  return '';
+}
 export class CommandError extends Error {
   constructor(
     public code: string,
@@ -301,13 +308,8 @@ export class Imaging {
         return;
       }
     }
-    if (!['series_default', 'default'].includes(p.preset)) {
-      requireValue(
-        v.modality !== 'US',
-        'INVALID_PARAMS',
-        'CT HU window preset rejected on US modality'
-      );
-    }
+    const blocked = ctWindowBlocked(v.modality, p);
+    requireValue(!blocked, 'INVALID_PARAMS', blocked);
     const values = p.preset ? presets[p.preset] : [p.window_width, p.window_center];
     await this.window(v, values ? { windowWidth: values[0], windowCenter: values[1] } : null);
   }

@@ -86,7 +86,16 @@ function scheduleStageResize() {
   for (const delay of STAGE_RESIZE_DELAYS) stageTimers.push(setTimeout(runStageResizeTick, delay));
 }
 
+const EDITABLE = 'input,textarea,select,[contenteditable],[contenteditable="true"]';
+function isEditable(target: EventTarget | null) {
+  const el = target as Element | null;
+  return Boolean(el && typeof el.closest === 'function' && el.closest(EDITABLE));
+}
+
+/** Key the /stage host handles: Alt+1/2/3/0 for panes, Escape to leave focus. Typing is never taken. */
 function stageDigitKey(e: KeyboardEvent) {
+  if (isEditable(e.target)) return null;
+  if (e.key === 'Escape' && !e.altKey && !e.ctrlKey && !e.metaKey) return 'Escape';
   if (!e.altKey || e.ctrlKey || e.metaKey) return null;
   if (STAGE_KEYS.includes(e.key)) return e.key;
   if (STAGE_CODES.includes(e.code)) return e.code.slice(5);
@@ -148,7 +157,8 @@ function installStageSync(context) {
       if (!inFrame()) return;
       const key = stageDigitKey(e);
       if (!key) return;
-      e.preventDefault();
+      // Escape still closes OHIF menus and dialogs; it is only forwarded.
+      if (key !== 'Escape') e.preventDefault();
       w.parent.postMessage({ type: 'hilum:stage-key', key }, '*');
     });
     stageCleanups.push(() => {

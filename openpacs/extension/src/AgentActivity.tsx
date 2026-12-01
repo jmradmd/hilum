@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 import { authHeaders } from './api';
 
+function refText(ref: any): string {
+  const value = typeof ref === 'string' ? ref : (ref?.ref ?? ref?.reference ?? '');
+  return typeof value === 'string' ? value : '';
+}
+
 export function AgentActivity({ threadId }: { threadId: string }) {
   const [open, setOpen] = useState(false),
     [rows, setRows] = useState<any[]>([]),
@@ -41,24 +46,32 @@ export function AgentActivity({ threadId }: { threadId: string }) {
               .filter((l) => l.startsWith('data:'))
               .map((l) => l.slice(5).trimStart())
               .join('\n');
+            cursor =
+              lines
+                .find((l) => l.startsWith('id:'))
+                ?.slice(3)
+                .trim() ?? cursor;
             if (!data) continue;
-            const frame = JSON.parse(data),
-              records = frame.traces ?? frame.trace ?? frame;
+            let frame;
+            try {
+              frame = JSON.parse(data);
+            } catch {
+              continue; // Skip a malformed frame instead of dropping the stream.
+            }
+            if (!frame || typeof frame !== 'object') continue;
+            const records = frame.traces ?? frame.trace ?? frame;
             setRows((prev) =>
               [
                 ...new Map(
-                  [...prev, ...(Array.isArray(records) ? records : [records])].map((r) => [
+                  [...prev, ...(Array.isArray(records) ? records : [records])]
+                    .filter((r) => r && typeof r === 'object')
+                    .map((r) => [
                     r.trace_id ?? r.trace_hash ?? JSON.stringify(r),
                     r,
                   ])
                 ).values(),
               ].slice(-50)
             );
-            cursor =
-              lines
-                .find((l) => l.startsWith('id:'))
-                ?.slice(3)
-                .trim() ?? cursor;
           }
         }
       } catch (error) {
@@ -79,7 +92,9 @@ export function AgentActivity({ threadId }: { threadId: string }) {
         <div className="trace" key={r.trace_id ?? i}>
           <strong>{r.tool_name}</strong> {r.duration_ms != null && <span>{r.duration_ms} ms</span>}
           {r.grounding_gate && <p>Grounding gate · {String(r.grounding_gate)}</p>}
-          {r.cited_refs?.length > 0 && <p>{r.cited_refs.join(', ')}</p>}
+          {Array.isArray(r.cited_refs) && r.cited_refs.some(refText) && (
+            <p>{r.cited_refs.map(refText).filter(Boolean).join(', ')}</p>
+          )}
           {r.kid && <code>{r.kid}</code>}
         </div>
       ))}
