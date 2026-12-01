@@ -98,11 +98,17 @@ async def stream(ws, by_role):
             after, _ = await run_in_threadpool(role_page, None, identity)
         await ws.send_json({"type": "authenticated"})
         if not by_role:
-            tid, after = await run_in_threadpool(subscription, await ws.receive_json(), identity)
+            sub_frame = await asyncio.wait_for(ws.receive_json(), timeout)
+            tid, after = await run_in_threadpool(subscription, sub_frame, identity)
         # Listen for disconnects even when no new database rows arrive.
         disconnect = asyncio.create_task(ws.receive())
         try:
-            while not disconnect.done():
+            while True:
+                if disconnect.done():
+                    frame_msg = disconnect.result()
+                    if frame_msg.get("type") == "websocket.disconnect":
+                        break
+                    disconnect = asyncio.create_task(ws.receive())
                 crypto.session_claims(token, jwk)
                 if by_role:
                     after, events = await run_in_threadpool(role_page, after, identity)

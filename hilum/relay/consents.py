@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Request
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import audit, crypto, db, policy, views
 from .engine import Engine
@@ -16,17 +16,20 @@ from .errors import RelayError, require
 
 
 class Enrollment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     thread_id: UUID
     party_id: str = Field(min_length=1)
     dob: date
 
 
 class Redemption(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     token: str
     dob: date
 
 
 class Consent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     thread_id: UUID
     scope: list[str] | dict = Field(default_factory=list)
 

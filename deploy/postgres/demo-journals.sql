@@ -5,8 +5,13 @@ CREATE TABLE IF NOT EXISTS demo_milestones (
     simulated_elapsed_label TEXT NOT NULL,
     outcome_hint TEXT,
     reminder_message_id UUID NOT NULL,
+    cancelled_at TIMESTAMPTZ,
+    cancelled_by_message_id UUID,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE demo_milestones ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
+ALTER TABLE demo_milestones ADD COLUMN IF NOT EXISTS cancelled_by_message_id UUID;
 
 CREATE TABLE IF NOT EXISTS agent_near_misses (
     id UUID PRIMARY KEY,

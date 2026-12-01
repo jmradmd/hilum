@@ -460,8 +460,40 @@ class Engine:
             "Rendered instruction requires separate human approval",
         )
 
+    def awaiting_scheduling_readiness(self):
+        has_nav = any(
+            p.get("actor_type") == "agent" and policy.canonical_role(p.get("role", "")) == "care_navigator"
+            for p in self.t["participants_json"]
+        )
+        if not has_nav:
+            return False
+        return not self.c.execute(
+            """SELECT 1 FROM thread_messages
+               WHERE thread_id=%s AND type='proposal'
+                 AND sender_actor_type='agent' AND sender_role='care_navigator'
+                 AND envelope_json->'body'->>'proposal_type'='scheduling_readiness'
+               LIMIT 1""",
+            (self.tid,),
+        ).fetchone()
+
+    def cancel_pending_snooze(self, mid):
+        has_table = self.c.execute("SELECT to_regclass('demo_milestones') IS NOT NULL AS ok").fetchone()["ok"]
+        if not has_table:
+            return 0
+        cancelled = self.c.execute(
+            """UPDATE demo_milestones
+               SET cancelled_at=now(), cancelled_by_message_id=%s
+               WHERE thread_id=%s AND milestone_key='+5m_snooze' AND cancelled_at IS NULL
+               RETURNING id""",
+            (mid, self.tid),
+        ).fetchall()
+        if cancelled:
+            self.log("timer_superseded", message_id=mid, note="demo_snooze_cancelled:+5m_snooze")
+        return len(cancelled)
+
     def apply(self, obj, actor):
         kind, body, mid = obj["type"], obj["body"], obj["message_id"]
+        sender_role = policy.canonical_role(obj["sender"]["role"])
         patient_text = (
             " ".join(body[k] for k in ("text", "note", "reason", "summary") if isinstance(body.get(k), str))
             if actor == "patient_human"
@@ -487,6 +519,8 @@ class Engine:
             self.transition("delivery_confirmed")
         elif kind == "answer" and actor == "patient_human" and policy.red_flag(body):
             self.escalate_patient(mid)
+        elif kind == "answer" and actor == "clinical_human" and sender_role in policy.ACK_ROLES:
+            self.cancel_pending_snooze(mid)
         elif kind == "symptom_report" or matches:
             self.open_gate("symptom_ack", mid)
             if self.t["category"] == 1:
@@ -509,15 +543,29 @@ class Engine:
             self.subject_gate(kind, body["order_key"], subject_hash(body))
         elif kind == "approval_request":
             self.subject_gate(body["gate_type"], body["target_id"], body["subject_hash"])
+        elif kind == "proposal":
+            if body.get("proposal_type") == "referrer_response" and sender_role in policy.ACK_ROLES:
+                self.cancel_pending_snooze(mid)
+            elif (
+                body.get("proposal_type") == "scheduling_readiness"
+                and actor == "clinical_agent"
+                and sender_role == "care_navigator"
+                and self.t["category"] == 3
+                and self.t["state"] == "ACTIONED"
+            ):
+                self.transition("policy_closes_on_action")
+                self.stop_timers()
         elif kind == "status":
             if body["code"] == "acknowledged":
                 self.acknowledge(obj)
+                self.cancel_pending_snooze(mid)
             elif body["code"] == "delivery_failed":
                 self.transition("delivery_failed")
             elif body["code"] in {"order_signed", "appointment_booked"} and self.t["category"] == 3:
-                if self.transition("followup_observed"):
-                    self.transition("policy_closes_on_action")
+                if self.t["state"] == "ACTIONED" or self.transition("followup_observed"):
                     self.stop_timers()
+                    if body["code"] == "appointment_booked" or not self.awaiting_scheduling_readiness():
+                        self.transition("policy_closes_on_action")
         elif kind == "close":
             open_cat1 = self.c.execute(
                 """SELECT 1 FROM open_gates WHERE thread_id=%s AND status='OPEN'
