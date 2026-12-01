@@ -36,7 +36,12 @@ def b64url_decode(value: str) -> bytes:
 
 
 def _public_key(jwk: dict[str, Any]) -> Ed25519PublicKey:
-    if jwk.get("kty") != "OKP" or jwk.get("crv") != "Ed25519":
+    if (
+        jwk.get("kty") != "OKP"
+        or jwk.get("crv") != "Ed25519"
+        or jwk.get("alg") not in (None, "EdDSA")
+        or jwk.get("use") not in (None, "sig")
+    ):
         raise ValueError("Expected an Ed25519 OKP JWK")
     return Ed25519PublicKey.from_public_bytes(b64url_decode(jwk["x"]))
 

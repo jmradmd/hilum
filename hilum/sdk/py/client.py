@@ -1,6 +1,7 @@
 """Async HTTP and WebSocket client for the Hilum v1 relay."""
 
 import asyncio
+import inspect
 import json
 from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
@@ -73,7 +74,7 @@ class HilumClient:
         self._seq_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._sequences: dict[tuple[str, str], int] = {}
         self._http = httpx.AsyncClient(
-            base_url=base_url, transport=transport, timeout=timeout,
+            base_url=base_url, transport=transport, timeout=timeout, trust_env=False,
             headers={"Authorization": f"Bearer {token}"} if token is not None else {},
         )
 
@@ -252,7 +253,11 @@ class HilumClient:
         filtered = {key: value for key, value in params.items() if value is not None}
         query = urlencode(filtered)
         url = self._ws_base + path + (f"?{query}" if query else "")
-        async with connect(url, open_timeout=self._timeout) as socket:
+        connect_kwargs: dict[str, Any] = {"open_timeout": self._timeout}
+        params = inspect.signature(connect).parameters
+        if "proxy" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            connect_kwargs["proxy"] = None
+        async with connect(url, **connect_kwargs) as socket:
             async with asyncio.timeout(self._timeout):
                 await socket.send(json.dumps({"type": "auth", "token": self._token}))
                 if send_subscribe_frame and filtered:
