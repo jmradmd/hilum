@@ -1,6 +1,7 @@
 // AUTO-GENERATED FROM config/question-library/core.v1.yaml -- DO NOT EDIT MANUALLY
 export const CLINICAL_STRINGS = {
   "chaos_offline_badge": "AI offline — deterministic",
+  "communication_timeline_template": "Clinical communication summary ({date}): initial outreach to {recipient} at {initial_time}; {outcome_summary}; verification {verification_ref}.",
   "companion_banners": {
     "offline": "Assistant offline",
     "paused_emergency": "Assistant paused. Follow the emergency instructions above."
@@ -244,6 +245,7 @@ export const CLINICAL_STRINGS = {
   ],
   "synthetic_badge": "SYNTHETIC DATA",
   "treatment_deferral": "That's a clinician decision; here are the relevant facts.",
+  "verbal_consult_report_template": "Findings discussed directly with {recipient} ({role}) at {time} on {date}; verification {verification_ref}.",
   "version": "1.1.0"
 } as const;
 

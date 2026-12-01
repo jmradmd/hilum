@@ -22,7 +22,7 @@ x-agent: &agent
   LIVE_LLM_PROVIDER: ${LIVE_LLM_PROVIDER:-openai}
   LIVE_LLM_MODEL: ${LIVE_LLM_MODEL:-gpt-6.2-sol}
   LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-low}
-  LLM_SERVICE_TIER: ${LLM_SERVICE_TIER:-default}
+  LLM_SERVICE_TIER: ${LLM_SERVICE_TIER:-priority}
   LLM_CHAOS_OFFLINE: ${LLM_CHAOS_OFFLINE:-0}
   LOCAL_LLM_PROVIDER: ${LOCAL_LLM_PROVIDER:-ollama}
   OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
@@ -194,7 +194,7 @@ services:
       context: .
       dockerfile: hilum/agents/navigator/Dockerfile
     environment:
-      <<: *agent
+      <<: [*agent, *ehr]
       NAVIGATOR_STATE_DIR: ${NAVIGATOR_STATE_DIR:-/var/lib/hilum-navigator}
     volumes:
       - navigator-state:/var/lib/hilum-navigator
