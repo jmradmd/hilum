@@ -193,8 +193,35 @@ export function Composer({
           if (!locked && text.trim()) void send(text);
         }}
       />
-      <small>Enter to send · Shift+Enter for a new line</small>
-      <div className="actions">
+      <small className="composer-hint">Enter to send · Shift+Enter for a new line</small>
+      <div className="actions composer-primary">
+        <button
+          aria-label="Hold to talk"
+          aria-pressed={recording}
+          disabled={locked && !recording}
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            void start();
+          }}
+          onPointerUp={stop}
+          onPointerCancel={stop}
+          onKeyDown={(e) => {
+            if ([' ', 'Enter'].includes(e.key)) {
+              e.preventDefault();
+              void start();
+            }
+          }}
+          onKeyUp={(e) => {
+            if ([' ', 'Enter'].includes(e.key)) stop();
+          }}
+        >
+          {recording ? 'Listening…' : transcribing ? 'Transcribing…' : 'Hold to talk'}
+        </button>
+        <button className="primary" disabled={locked || !text.trim()} onClick={() => send(text)}>
+          Send
+        </button>
+      </div>
+      <div className="actions composer-voice">
         <button
           disabled={locked || recording}
           onClick={() => {
@@ -225,33 +252,6 @@ export function Composer({
             if (f) void voice(async () => new Blob([f], { type: 'audio/wav' }));
           }}
         />
-      </div>
-      <div className="actions">
-        <button
-          aria-label="Hold to talk"
-          aria-pressed={recording}
-          disabled={locked && !recording}
-          onPointerDown={(e) => {
-            e.currentTarget.setPointerCapture(e.pointerId);
-            void start();
-          }}
-          onPointerUp={stop}
-          onPointerCancel={stop}
-          onKeyDown={(e) => {
-            if ([' ', 'Enter'].includes(e.key)) {
-              e.preventDefault();
-              void start();
-            }
-          }}
-          onKeyUp={(e) => {
-            if ([' ', 'Enter'].includes(e.key)) stop();
-          }}
-        >
-          {recording ? 'Listening…' : transcribing ? 'Transcribing…' : 'Hold to talk'}
-        </button>
-        <button className="primary" disabled={locked || !text.trim()} onClick={() => send(text)}>
-          Send
-        </button>
       </div>
     </div>
   );

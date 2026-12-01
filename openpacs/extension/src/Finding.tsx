@@ -33,7 +33,7 @@ export const cases: Record<string, CaseConfig> = {
     scenario: 'critical.two-party',
     patient: 'SYN-MRN-000002',
     category: 1,
-    summary: 'Bilateral central pulmonary embolism with right ventricular strain',
+    summary: 'Acute bilateral central pulmonary embolism; RV risk stratification advised',
     letter: 'b',
   },
   'SYN-ACC-C001': {
