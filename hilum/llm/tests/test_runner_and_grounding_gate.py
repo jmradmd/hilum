@@ -10,10 +10,11 @@ from uuid import uuid4
 
 import pytest
 
-from hilum.agents.runner import AgentRunner, ClinicalGroundingGate, DETERMINISTIC_FALLBACK, ToolRegistry
+from hilum.agents.runner import (AgentRunner, ClinicalGroundingGate, DETERMINISTIC_FALLBACK,
+                                 MAX_AUTONOMOUS_A2A_HOPS, ToolRegistry, count_autonomous_hops)
 from hilum.agents.traces import AgentTraceRecorder, compute_tool_result_sha256, derive_trace_idempotency_key
-from hilum.llm import AgentTurnContext, LLMResponse, ToolCall, ToolSpec, UnsignedTurnDraft
-from hilum.llm.evidence import validator, verify_resource
+from hilum.llm import AgentTurnContext, ImagePart, LLMResponse, ToolCall, ToolSpec, UnsignedTurnDraft
+from hilum.llm.evidence import sanitize_agent_prose, validator, verify_resource
 from hilum.llm.jcs import canonicalize, sha256_jcs
 from hilum.llm.signatures import private_handle, sign_envelope, verify_envelope
 
@@ -109,6 +110,7 @@ async def test_runner_caps_deadlines_and_dedup():
     before = time.monotonic()
     draft = await runner.run_turn(ctx())
     assert before + 14 <= router.requests[0].deadline_monotonic <= time.monotonic() + 14
+    assert router.requests[0].timeout_s == 8
     assert router.requests[1].deadline_monotonic == router.requests[0].deadline_monotonic
     m = router.requests[1].messages[-1]
     assert (m.role, m.tool_call_id, m.name) == ("tool", "verbatim:1", SPEC.name)
@@ -118,8 +120,85 @@ async def test_runner_caps_deadlines_and_dedup():
     second = ctx(trigger_id=str(uuid4()), deadline_monotonic=time.monotonic() + 2)
     assert not (await runner.run_turn(second)).fallback
     assert len(router.requests) == 3 and router.requests[-1].deadline_monotonic == second.deadline_monotonic
+    assert second.deadline_monotonic - time.monotonic() <= router.requests[-1].timeout_s <= 2
     assert not (await runner.run_turn(ctx(role="radiologist"))).fallback
     assert (await runner.run_turn(ctx(peer_hops_used=2, trigger_id=str(uuid4())))).fallback_reason == "PEER_HOP_LIMIT"
+
+
+async def test_six_turn_pacs_budget_is_per_instance():
+    calls = [reply(calls=[ToolCall(str(i), SPEC.name, {})]) for i in range(5)]
+    router = Router(*calls, reply("C02"))
+    runner = AgentRunner(router, registry(), AgentTraceRecorder(None), max_turns=6,
+                         per_call_timeout_s=15.0, e2e_timeout_s=25.0)
+    start = time.monotonic()
+    draft = await runner.run_turn(ctx())
+    assert not draft.fallback and draft.body["text"] == "C02"
+    assert len(router.requests) == 6 and len(draft.trace_hashes) == 5
+    assert all(req.timeout_s == 15 for req in router.requests)
+    deadline = router.requests[0].deadline_monotonic
+    assert start + 25 <= deadline <= time.monotonic() + 25
+    assert all(req.deadline_monotonic == deadline for req in router.requests)
+    assert (AgentRunner.max_turns, AgentRunner.max_peer_hops,
+            AgentRunner.per_call_timeout_s, AgentRunner.e2e_timeout_s) == (3, 1, 8, 14)
+
+
+async def test_images_follow_all_tool_results_and_never_reach_receipts(monkeypatch):
+    tiles = [ImagePart("image/png", "Y29hcnNl", {"candidate_id": "C01", "frame1": 8}),
+             ImagePart("image/png", "ZGVuc2U=", {"candidate_id": "D02", "slice_index": 31})]
+    outputs = [{"count": 1}, {"fhir_refs": [FHIR]}, {"count": 2}]
+    handler = AsyncMock(side_effect=[outputs[0] | {"_images": tiles[:1]}, outputs[1],
+                                     outputs[2] | {"_images": tiles[1:]}])
+    calls = [ToolCall(str(i), SPEC.name, {}) for i in range(3)]
+    router = Router(reply(calls=calls), reply("D02"))
+    recorder = AgentTraceRecorder(None)
+    record = AsyncMock(wraps=recorder.record)
+    monkeypatch.setattr(recorder, "record", record)
+    draft = await AgentRunner(router, registry(handler), recorder).run_turn(ctx())
+    assert not draft.fallback and draft.cited_fhir_refs == [FHIR]
+    messages = router.requests[1].messages
+    assert [m.role for m in messages] == ["system", "user", "assistant", "tool", "tool", "tool", "user"]
+    for msg, call, output in zip(messages[3:6], calls, outputs, strict=True):
+        assert not msg.images and (msg.name, msg.tool_call_id) == (call.name, call.id)
+        assert msg.content == canonicalize(output).decode()
+    caption = messages[-1]
+    assert caption.images == tiles
+    assert caption.content.index("C01") < caption.content.index("D02")
+    assert all(str(n) in caption.content for n in (8, 31))
+    assert all(tile.data_b64 not in caption.content for tile in tiles)
+    assert [call.kwargs["result"] for call in record.await_args_list] == outputs
+    assert [r.tool_result_sha256 for r in await recorder.list_for_thread(ctx().thread_id)] == [
+        compute_tool_result_sha256(output) for output in outputs]
+
+
+async def test_invalid_images_do_not_expose_pixels_or_create_a_user_message():
+    router = Router(reply(calls=[ToolCall("invalid", SPEC.name, {})]), reply("done"))
+    recorder = AgentTraceRecorder(None)
+    handler = AsyncMock(return_value={"_images": [{"data_b64": "dGlsZQ=="}]})
+    await AgentRunner(router, registry(handler), recorder).run_turn(ctx())
+    msg = router.requests[1].messages[-1]
+    assert msg.role == "tool" and json.loads(msg.content) == {"error": "INVALID_TOOL_IMAGES"}
+    row, = await recorder.list_for_thread(ctx().thread_id)
+    assert row.status == "ERROR" and row.tool_result_sha256 == sha256_jcs({"error": "INVALID_TOOL_IMAGES"})
+
+
+@pytest.mark.parametrize("reset_actor", ["human", "system"])
+def test_autonomous_hops_follow_parents_until_a_reset(reset_actor):
+    def message(id_, parent, actor="agent"):
+        return {"message_id": id_, "in_reply_to": parent, "sender": {"actor_type": actor}}
+
+    messages = [message("a0", "previous", reset_actor), message("previous", None)]
+    messages.extend(message(f"a{i}", f"a{i-1}") for i in range(7, 0, -1))
+    messages.append(message("sibling", "a2"))
+    assert count_autonomous_hops(messages, None) == count_autonomous_hops(messages, "a0") == 0
+    assert count_autonomous_hops(messages, "sibling") == 3
+    assert count_autonomous_hops(messages, "a6") == MAX_AUTONOMOUS_A2A_HOPS == 6
+    assert count_autonomous_hops(messages, "a7") == 7
+
+
+@pytest.mark.parametrize("parent", ["missing", "self"])
+def test_incomplete_or_cyclic_ancestry_is_not_a_reset(parent):
+    with pytest.raises(ValueError, match="missing reply ancestor|cyclic reply ancestry"):
+        count_autonomous_hops([{"message_id": "self", "sender": {"actor_type": "agent"}, "in_reply_to": parent}], "self")
 
 
 async def test_inflight_duplicate_and_timeout():
@@ -199,6 +278,29 @@ async def test_gate_signs_real_executor_receipts_and_schema(use_peer):
     assert rows[-1].tool_name == "grounding_gate" and rows[-1].status == "UNLOCKED"
     assert all(r.message_id == envelope["message_id"] and r.kid == g.kid for r in rows)
     assert envelope["idempotency_key"] == derive_trace_idempotency_key([r.tool_result_sha256 for r in rows], TRIGGER)
+
+
+def test_prose_cleanup_preserves_real_fhir_ids_and_versions():
+    assert sanitize_agent_prose("Patient/Proxy \u2014 see Patient/syn-patient-casea and Appointment/slot.") == (
+        "patient or proxy, see Patient/syn-patient-casea and appointment slot.")
+    assert sanitize_agent_prose("Task/reminder-1/_history/2") == "Task/reminder-1/_history/2"
+
+
+@pytest.mark.parametrize(("kind", "field", "extra"), [
+    ("answer", "text", {"answered_by": "agent_proposed"}),
+    ("proposal", "summary", {"proposal_type": "followup", "details": {}}),
+    ("status", "note", {"code": "reminder"}),
+])
+async def test_gate_refetches_real_ref_and_signs_only_cleaned_prose(kind, field, extra):
+    ref = "Patient/syn-patient-casea"
+    text = f"Contact Patient/Proxy \u2014 see {ref}."
+    reader = AsyncMock(return_value={"resourceType": "Patient", "id": "syn-patient-casea"})
+    draft = turn_draft(message_type=kind, body={field: text, **extra}, cited_fhir_refs=[], cited_imaging_refs=[])
+    result = await sign(gate(AgentTraceRecorder(None), fhir_verifier=reader), draft)
+    reader.assert_awaited_once_with(ref)
+    assert draft.body[field] == text
+    assert result.unlocked and verify_envelope(result.signed_envelope, VECTORS[1]["public_jwk"])
+    assert result.signed_envelope["body"][field] == f"Contact patient or proxy, see {ref}."
 
 
 @pytest.mark.parametrize("failure", [

@@ -8,11 +8,11 @@ import httpx
 import pytest
 
 from hilum.llm import (
-    ChaosOfflineError, EgressDeniedError, LLMProviderError, LLMRequest, LLMRouter,
+    ChaosOfflineError, EgressDeniedError, ImagePart, LLMProviderError, LLMRequest, LLMResponse, LLMRouter,
     LLMTimeoutError, Message, ReplayMissError, ToolCall, ToolSpec,
 )
 from hilum.llm.egress import check_egress_allowed, parse_allowed_providers
-from hilum.llm.replay import request_sha256
+from hilum.llm.replay import ReplayStore, request_sha256
 from hilum.llm.untrusted import REPLAY_HMAC_DOMAIN_KEY, deterministic_replay_nonce, scrub_volatile_fields
 
 SPEC = ToolSpec("chart", "Lookup a synthetic record", {"type": "object"})
@@ -22,7 +22,9 @@ CALL_ID = "d5af8222-b303-4d7a-a66b-6692a878cf06"
 @pytest.fixture(autouse=True)
 def clean(monkeypatch):
     for key in ("OPENPACS_PHI_EGRESS_ALLOW", "LLM_CHAOS_OFFLINE", "HILUM_DB_URL",
-                "HILUM_REPLAY_RECORD", "LLM_BASE_URL", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+                "HILUM_REPLAY_RECORD", "LLM_BASE_URL", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+                "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "LIVE_LLM_PROVIDER", "LIVE_LLM_MODEL",
+                "LLM_SERVICE_TIER", "LLM_REASONING_EFFORT"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("APP_PROFILE", "test")
 
@@ -39,15 +41,18 @@ def test_fail_closed(monkeypatch):
         check_egress_allowed("ollama", set())
 
 
-@pytest.mark.parametrize(("provider", "google_alias"), [
-    ("ollama", False), ("mlx", False), ("vllm", False), ("openai", False),
-    ("anthropic", False), ("gemini", False), ("gemini", True),
+@pytest.mark.parametrize(("provider", "google_alias", "vision"), [
+    ("ollama", False, False), ("mlx", False, False), ("vllm", False, False), ("openai", False, False),
+    ("anthropic", False, False), ("gemini", False, False), ("gemini", True, False),
+    ("openai", False, True), ("anthropic", False, True), ("gemini", False, True),
 ])
-async def test_provider_tool_round_trip(provider, google_alias, monkeypatch):
+async def test_provider_tool_round_trip(provider, google_alias, vision, monkeypatch):
     monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", provider)
     monkeypatch.setenv("GOOGLE_API_KEY" if google_alias else "GEMINI_API_KEY", "test-only")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-only")
     captured = []
+    tile = ImagePart("image/jpeg", "dGlsZQ==", {"candidate_id": "D02"}, detail="high")
+    caption = "Candidate D02"
 
     def respond(req):
         payload = json.loads(req.content)
@@ -61,8 +66,11 @@ async def test_provider_tool_round_trip(provider, google_alias, monkeypatch):
                     "thoughtSignature": "opaque+/="}
             if not first:
                 assert payload["contents"][-2]["parts"] == [part]
-                assert payload["contents"][-1]["parts"] == [
-                    {"functionResponse": {"id": CALL_ID, "name": "chart", "response": {"value": 1}}}]
+                parts = [{"functionResponse": {"id": CALL_ID, "name": "chart", "response": {"value": 1}}}]
+                if vision:
+                    parts.extend([{"inlineData": {"mimeType": "image/jpeg", "data": tile.data_b64}},
+                                  {"text": caption}])
+                assert payload["contents"][-1] == {"role": "user", "parts": parts}
             data = {"modelVersion": "actual-version", "candidates": [
                 {"content": {"parts": [part if first else {"text": "done"}]}, "finishReason": "STOP"}]}
         elif provider == "anthropic":
@@ -72,18 +80,29 @@ async def test_provider_tool_round_trip(provider, google_alias, monkeypatch):
             part = {"type": "tool_use", "id": CALL_ID, "name": "chart", "input": {"n": 1}}
             if not first:
                 assert payload["messages"][-2]["content"] == [part]
-                assert payload["messages"][-1] == {"role": "user", "content": [
-                    {"type": "tool_result", "tool_use_id": CALL_ID, "content": '{"value":1}'}]}
+                blocks = [{"type": "tool_result", "tool_use_id": CALL_ID, "content": '{"value":1}'}]
+                if vision:
+                    blocks.extend([{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                                "data": tile.data_b64}},
+                                   {"type": "text", "text": caption}])
+                assert payload["messages"][-1] == {"role": "user", "content": blocks}
             data = {"model": "actual-version", "content": [part if first else {"type": "text", "text": "done"}]}
         else:
             if provider == "openai":
-                assert payload["reasoning_effort"] == "low" and payload["service_tier"] == "default"
+                assert payload["reasoning_effort"] == "low" and payload["service_tier"] == "priority"
             else:
                 assert "service_tier" not in payload and "reasoning_effort" not in payload
             part = {"id": CALL_ID, "type": "function", "function": {"name": "chart", "arguments": '{"n": 1}'}}
             if not first:
-                assert payload["messages"][-2]["tool_calls"] == [part]
-                assert payload["messages"][-1]["tool_call_id"] == CALL_ID
+                messages = payload["messages"]
+                if vision:
+                    assert messages[-1] == {"role": "user", "content": [
+                        {"type": "text", "text": caption},
+                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,dGlsZQ==", "detail": "high"}},
+                    ]}
+                    messages = messages[:-1]
+                assert messages[-2]["tool_calls"] == [part]
+                assert messages[-1] == {"role": "tool", "content": '{"value":1}', "tool_call_id": CALL_ID}
                 assert "tools" not in payload and "tool_choice" not in payload
             data = {"model": "actual-version", "choices": [
                 {"message": {"tool_calls": [part]} if first else {"content": "done"}}]}
@@ -95,9 +114,59 @@ async def test_provider_tool_round_trip(provider, google_alias, monkeypatch):
         req = LLMRequest([Message("system", "system"), Message("user", "lookup")], [SPEC])
         first = await router.complete(req)
         assert first.tool_calls == [ToolCall(CALL_ID, "chart", {"n": 1}, "opaque+/=" if provider == "gemini" else None)]
-        second = await router.complete(replace(req, messages=[*req.messages, Message("assistant", "", first.tool_calls),
-                                                 Message("tool", '{"value":1}', tool_call_id=CALL_ID)], tools=[]))
+        messages = [*req.messages, Message("assistant", "", first.tool_calls),
+                    Message("tool", '{"value":1}', tool_call_id=CALL_ID)]
+        if vision:
+            messages.append(Message("user", caption, images=[tile]))
+        second = await router.complete(replace(req, messages=messages, tools=[]))
         assert (second.text, second.provider, second.model) == ("done", provider, "actual-version")
+
+
+@pytest.mark.parametrize(("timeout_s", "deadline_s", "budget"), [(None, None, 8), (15, None, 15), (15, 3, 3)])
+async def test_request_budget_reaches_transport(timeout_s, deadline_s, budget, monkeypatch):
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai")
+    reads = []
+
+    def respond(req):
+        reads.append(req.extensions["timeout"]["read"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        router = LLMRouter(mode="live", http_client=client)
+        req = LLMRequest([Message("user", "lookup")])
+        if timeout_s is not None:
+            req = replace(req, timeout_s=timeout_s)
+        start = time.monotonic()
+        if deadline_s is not None:
+            req = replace(req, deadline_monotonic=start + deadline_s)
+        await router.complete(req)
+        (read_timeout,) = reads
+        assert budget - (time.monotonic() - start) <= read_timeout <= budget
+
+
+@pytest.mark.parametrize("second_status", [200, 400])
+async def test_priority_rejected_retries_once_on_default(second_status, monkeypatch):
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai")
+    payloads = []
+
+    def respond(req):
+        payloads.append(json.loads(req.content))
+        if len(payloads) == 1 or second_status == 400:
+            return httpx.Response(400, json={"error": {"param": "service_tier", "message": "tier unavailable"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}], "service_tier": "default"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        router = LLMRouter(mode="live", http_client=client)
+        req = LLMRequest([Message("user", "lookup")], [SPEC])
+        if second_status == 400:
+            with pytest.raises(LLMProviderError, match="HTTP 400"):
+                await router.complete(req)
+        else:
+            response = await router.complete(req)
+            assert response.text == "ok" and response.usage["service_tier"] == "default"
+    first, retry = payloads
+    assert first["service_tier"] == "priority"
+    assert retry == first | {"service_tier": "default"}
 
 
 async def test_deadline_chaos_egress_prevent_transport(monkeypatch):
@@ -182,10 +251,34 @@ async def test_record_replay_multiturn_and_tamper(tmp_path, monkeypatch):
         await replay.complete(req)
 
 
-async def test_recorder_updates_allocated_slot_and_preserves_manifest_assets(tmp_path, monkeypatch):
-    from hilum.llm.replay import ReplayStore
-    from hilum.llm.types import LLMResponse
+def test_replay_keys_and_cassettes_are_pixel_free(tmp_path):
+    msg = Message("user", "Inspect candidates")
+    req = LLMRequest([msg], cassette_name="tiles")
+    # Frozen pre-ImagePart digest, including the absence of an empty images array.
+    assert request_sha256(req) == "692a7e58c3a6a1f5c32cd543a87f4765254f87e502cbeb9a763e0c3a5f54bc14"
+    tile = ImagePart("image/png", "Y29hcnNl", {"candidate_id": "C01", "frame1": 8})
 
+    def with_tile(image):
+        return replace(req, messages=[replace(msg, images=[image])])
+
+    original = with_tile(tile)
+    new_pixels = with_tile(replace(tile, data_b64="ZGVuc2U="))
+    new_frame = with_tile(replace(tile, descriptor=tile.descriptor | {"frame1": 9}))
+    digest = request_sha256(original)
+    assert digest == request_sha256(new_pixels)
+    assert digest == request_sha256(with_tile(replace(tile, detail="high", media_type="image/jpeg")))
+    assert digest != request_sha256(new_frame) and digest != request_sha256(req)
+    store = ReplayStore(tmp_path)
+    response = LLMResponse("C01", [], "synthetic", "fixture", 0, {"parts": [{"data_b64": tile.data_b64}]})
+    store.record(original, response)
+    raw = (tmp_path / "cassettes/tiles.json").read_text()
+    assert tile.data_b64 not in raw and "data_b64" not in raw
+    assert store.replay(new_pixels).text == "C01"
+    with pytest.raises(ReplayMissError):
+        store.replay(new_frame)
+
+
+async def test_recorder_updates_allocated_slot_and_preserves_manifest_assets(tmp_path, monkeypatch):
     slot = {"status": "pending", "scenario": "hero.dvt-pe", "preset": "Medication",
             "expected_hops": 0, "path": "cassettes/hero.dvt-pe.medication.json", "sha256": None}
     manifest = {"version": "1.0.0", "wav": [{"path": "wav/example.wav"}], "cassettes": [slot]}
@@ -212,17 +305,14 @@ async def test_served_tier_and_model_are_provider_metadata(monkeypatch):
         await router.complete(LLMRequest([Message("user", "synthetic")]))
         selected = next(m for m in router.list_models() if m["selected"])
         assert selected["served_model"] == "served-version" and selected["service_tier"] == "default"
-        assert selected["requested_service_tier"] == "default"
+        assert selected["requested_service_tier"] == "priority"
 
 
-def test_default_live_model_is_gpt_6_2_sol_low_standard_and_auto_selects_sonnet_when_only_anthropic_key(monkeypatch):
-    for key in ("LIVE_LLM_PROVIDER", "LIVE_LLM_MODEL", "LLM_REASONING_EFFORT", "LLM_SERVICE_TIER",
-                "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
-        monkeypatch.delenv(key, raising=False)
+def test_default_live_model_is_gpt_6_2_sol_low_priority_and_auto_selects_sonnet_when_only_anthropic_key(monkeypatch):
     router = LLMRouter(mode="live")
     assert (router.provider, router.model) == ("openai", "gpt-6.2-sol")
     assert router.reasoning_effort == "low"
-    assert router.service_tier == "default"
+    assert router.service_tier == "priority"
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-synthetic")
     auto_ant = LLMRouter(mode="live")
