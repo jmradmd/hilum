@@ -209,5 +209,65 @@ The four-bucket mapping is our design framing. We cite only the paper's aggregat
 
 - Diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0 (baseline `v0.1.0` = `0d2ee56`: Postgres 16 + Orthanc + OHIF v3 + synthetic phantom; `main` is held at `v0.2.0` while V0.3 runs on `staging`).
 - Codebase footprint: ~39.7k source lines at `v0.2.0` (`<=40k LOC` cap; Python, TS/JS, SQL, CSS, HTML, shell, excluding the prebuilt viewer bundle), 100% live-wired with 0 anti-stub violations.
-- Verification: `v0.2.0` baseline passed 865+ automated checks (14/14 Playwright E2E, 129 cross-service pytest, 736+ unit/Spec-TDD pytest, 75 Node JS/TS checks); `staging` adds `/stage` `AgentWire` (`Rad <-> Tech`, `Rad <-> Provider`, `Provider <-> Scheduler`), multimodal WADO-RS navigation + Cornerstone `CinePlayer` 1-click `Undo`, Scenarios 1, 2 and 3A/3B, `22/22` Playwright E2E specs, `1,040+` Python checks and `96+` JS checks (`ui-lint.mjs` 0; gitleaks 0; 1,155 prepared DICOM instances audited with 0 burned-in PHI).
+- Verification: `v0.2.0` baseline passed 865+ automated checks (14/14 Playwright E2E, 129 cross-service pytest, 736+ unit/Spec-TDD pytest, 75 Node JS/TS checks); `staging` adds `/stage` `AgentWire` (`Rad <-> Tech`, `Rad <-> Provider`, `Provider <-> Scheduler`), multimodal WADO-RS navigation + Cornerstone `CinePlayer` 1-click `Undo`, Scenarios 1, 2 and 3A/3B, `22/22` Playwright E2E specs (both `live` and `AGENT_RUNTIME=replay`), `1,418` Python checks (`1,382` unit + `36` live, `0` skipped) and `157` JS/TS checks (`ui-lint.mjs` 0; gitleaks 0; 1,155 prepared DICOM instances audited with 0 burned-in PHI).
 - Live-testable in Q&A: `/stage` multi-agent coordination across Cases A to D; Case D Whisper ASR (`:8150`) 2x2 multiphasic liver MRI hanging (`SYN-ACC-D002`/`SYN-ACC-D001`) + 1-click Undo; Care Navigator & Technologist (`:8160`); WintEHR CDS Hooks + SMART; live SIIM R4/R5/DICOMweb (10 req/s or less, zero scanning); unsigned preliminary DICOM SR export (accepted numeric measurements can be decoded).
+
+---
+
+## Q13. Epic, Visage, Nuance and outside-clinic cross-vendor coordination: why not let one vendor handle it?
+
+**20-second answer**
+
+> "Epic will build a great agent for Epic. But Epic's agent won't natively coordinate with Visage, Nuance, an Orthanc archive, or the outside oncology clinic. That crossing is where communication breaks. Hilum is the open wire: DICOM to FHIR to Hilum, Apache 2.0, separate Ed25519 keys per role, and every system plugs in without locking in."
+
+**Proof**
+
+- One wire, separate Ed25519 keys per role (`:8100/v1/jwks`); roles register through `POST /v1/directory/agents`; frozen protocol `contract_version: "1.1.0"`.
+- Local-model path (`DEMO_MODE=local`: Ollama, vLLM, MLX) and PHI egress default `ollama,vllm,mlx` (allowlist with local-host checks; base URLs are operator configuration).
+- Apache-2.0 license (`LICENSE`); Orthanc and OHIF are open-source DICOM infrastructure; zero vendor lock-in.
+
+---
+
+## Q14. Communication and coordination only: does Hilum diagnose images?
+
+**20-second answer**
+
+> "Communication and coordination only. Agents gather context: priors, labs, allergies, patient location. They package options for a human. I read and diagnose. Clinicians sign orders. Nothing reaches a patient without clinician approval. WADO-RS vision navigation frames only 'Candidate region at slice N, for radiologist review.' Hilum never diagnoses images, signs orders, or releases disclosures without human clinical action."
+
+**Proof**
+
+- Agents hold no signing key; `AgentRuntime.run_turn()` returns `UnsignedTurnDraft` (`hilum/agents/runner.py`).
+- Patient disclosure requires a human `disclosure` approval bound to the exact text version; agents cannot finalize orders (`409 SUBJECT_CHANGED` on tampered text).
+- WADO-RS navigation labels candidate tiles strictly `"Candidate region at slice N, for radiologist review"` (bounded 25 s multimodal call; `max_turns=3`, `max_peer_hops=1`).
+- Not FDA-cleared -- research and evaluation use.
+
+---
+
+## Q15. Medicolegal rationale: why write a sentence into the signed report instead of relying on the audit chain?
+
+**20-second answer**
+
+> "Because the signed report is still the legal record. Standard of care and medicolegal review look for the communication line inside the report, not in an external audit chain or chat log. So one click writes a short, verified sentence from a frozen template: who, when, how, verification ID. Post-sign, it becomes a human-confirmed addendum. Never a pasted chat log."
+
+**Proof**
+
+- Report line rendered from frozen templates (`joint_commission_report_template`, `communication_timeline_template`, `verbal_consult_report_template`) and verified before insert.
+- Post-sign inserts become a human-confirmed `Addendum` (the `Zoop into Report` action).
+- `GET :8100/v1/audit/verify` walks the append-only SHA-256 chain: both paths are maintained (in-report sentence for medicolegal review, audit chain for cryptographic verification).
+- Joint Commission NPSG.02.03.01 (timely reporting of critical results) expects documentation in the medical record, not only in a messaging system.
+
+---
+
+## Q16. LMIC, rural and safety-net hospital adoption: who can actually afford this?
+
+**20-second answer**
+
+> "Zero licensing cost: Apache 2.0, free Orthanc, free OHIF. Commodity hardware with small local models through Ollama, vLLM or MLX. The 911 safety rail runs deterministically on the phone in under ten milliseconds, offline, no server round trip. And zero patient app install: the patient link is a URL and a QR code. Same wire, same safety rules, any budget."
+
+**Proof**
+
+- Apache-2.0 license (`LICENSE`); Orthanc and OHIF are open-source, free.
+- Local models: `OPENPACS_PHI_EGRESS_ALLOW` defaults to `ollama,vllm,mlx` with local-host checks; no cloud GPU or API key required.
+- 34-term normalized free-text red-flag screen, `<10 ms`, client-side, no server round trip; works with `LLM_CHAOS_OFFLINE=1` (AI off).
+- Patient link: URL + QR code at `:3200`, no native app install; `DEMO_SAFE_DIAL=1` intercepts `tel:` on stage only.
+- Codebase footprint: ~39.7k source lines (`<=40k LOC` cap), deployable on commodity infrastructure.
