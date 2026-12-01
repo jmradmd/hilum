@@ -425,13 +425,10 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
       viewer.removeEventListener('change', onChange);
     };
   }, [viewer, im]);
+  const prevStudy = useRef('');
   useEffect(() => {
     const controller = new AbortController();
     bindThread('');
-    setAnswer(null);
-    setError('');
-    setHint('');
-    setChoices(null);
     const subject = cases[accession];
     if (subject && patient === subject.patient) {
       const requested = new URLSearchParams(location.search).get('thread_id')?.trim() ?? '';
@@ -492,8 +489,16 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     return () => window.removeEventListener('message', onMessage);
   }, [bindThread, viewer]);
   useEffect(() => {
-    setTurn(null);
-    setDoneActions([]);
+    if (!study) return;
+    if (prevStudy.current && prevStudy.current !== study) {
+      setAnswer(null);
+      setError('');
+      setHint('');
+      setChoices(null);
+      setTurn(null);
+      setDoneActions([]);
+    }
+    prevStudy.current = study;
   }, [study]);
   useEffect(() => {
     if (!cineOn) return;
