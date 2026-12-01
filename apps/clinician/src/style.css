@@ -2203,10 +2203,15 @@ p code {
 .wire-interject {
   flex: 0 0 auto;
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 6px 8px;
   border-top: 1px solid #E2E8F0;
   background-color: #F8FAFC;
+}
+
+.wire-interject .wire-lanes {
+  flex: 1 0 100%;
 }
 
 .wire-interject input {
@@ -2411,12 +2416,18 @@ p code {
   cursor: not-allowed;
 }
 
-.callback-card,
-.scheduler-card dl {
+.callback-card {
   margin: 0;
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 3px 8px;
+}
+
+.scheduler-card dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 5px;
 }
 
 .callback-card,
@@ -2433,9 +2444,14 @@ p code {
   gap: 6px;
 }
 
-.callback-card > div,
-.scheduler-card dl > div {
+.callback-card > div {
   display: contents;
+}
+
+.scheduler-card dl > div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
 .callback-card dt,
@@ -2448,7 +2464,7 @@ p code {
 .scheduler-card dd {
   margin: 0;
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .callback-summary {

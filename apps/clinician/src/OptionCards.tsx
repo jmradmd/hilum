@@ -222,7 +222,7 @@ export function OptionCard({
               .map(([k, v]) => (
                 <div key={k}>
                   <dt>{humanKey(k)}</dt>
-                  <dd>{readable(String(v))}</dd>
+                  <dd>{readable(String(v).replace(/\b([a-z]+(?:_[a-z]+)+)\b/g, (s) => s.replaceAll("_", " ")))}</dd>
                 </div>
               ))}
           </dl>
