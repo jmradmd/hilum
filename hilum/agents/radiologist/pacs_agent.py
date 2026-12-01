@@ -455,7 +455,7 @@ class PacsTools(ToolRegistry):
             "notify_patient": args.get("notify_patient", False),
             "study_instance_uid": self.uid,
             "accession": self.accession,
-            "source_refs": [f"ImagingStudy/{self.uid}"] if self.uid else [],
+            "source_refs": [self.study_ref],
             "human_confirmation_required": True,
         }
         self.actions.append({"id": str(uuid4()), **proposal})
@@ -627,7 +627,7 @@ async def pacs_turn(turns, req, progress, patient=None):
         for action in answer.proposed_actions:
             if not any(a["kind"] == action.kind for a in tools.actions):
                 tools.stage_action(action)
-        refs.update(r for a in tools.actions if a["kind"] != "dispatch_finding" for r in a["source_refs"])
+        refs.update(r for a in tools.actions for r in a["source_refs"])
         if not refs <= tools.records.keys():
             raise ValueError("Unverified chart citation")
         draft.body["text"] = answer.reply_text
@@ -636,9 +636,7 @@ async def pacs_turn(turns, req, progress, patient=None):
         draft.body["text"] = "Candidate images are ready for radiologist review."
     draft.body["text"] = sanitize_agent_prose(draft.body["text"])
     draft.body["context_items"] = [{"fhir_refs": sorted(refs)}] + [
-        # The dispatch card identifies the DICOM study. Sign its actual FHIR resource reference.
-        {"fhir_refs": [tools.study_ref] if a["kind"] == "dispatch_finding" else a["source_refs"], "text": a["text"]}
-        for a in tools.actions
+        {"fhir_refs": a["source_refs"], "text": a["text"]} for a in tools.actions
     ]
     evidence = Evidence(
         {ref: (study if ref == ref_of(study) else tools.records[ref]) for ref in refs},

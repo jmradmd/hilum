@@ -218,13 +218,14 @@ def create_app(
 
     @app.get("/healthz")
     async def health():
+        mode = getattr(state.models, "mode", None)
         return {
             "ok": True,
             "service": "radiologist-agent",
             "contract_version": "1.1.0",
             "role": "radiologist",
-            "demo_mode": "replay" if state.models.mode == "replay" else "live",
-            "agent_runtime": os.getenv("AGENT_RUNTIME", "native"),
+            "demo_mode": "replay" if mode == "replay" else "live",
+            "agent_runtime": "replay" if mode == "replay" else (os.getenv("AGENT_RUNTIME", "").strip() or "native"),
             "agent_id": state.turns.sender["participant_id"],
             "kid": state.turns.public["kid"],
         }
@@ -484,7 +485,13 @@ def create_app(
 
     @app.get("/r/v1/models")
     async def models():
-        return {"models": state.models.list_models()}
+        mode = getattr(state.models, "mode", None)
+        return {
+            "models": state.models.list_models(),
+            "mode": mode,
+            "from_replay": mode == "replay",
+            "agent_runtime": "replay" if mode == "replay" else (os.getenv("AGENT_RUNTIME", "").strip() or "native"),
+        }
 
     @app.post("/r/v1/models/select")
     async def select(req: ModelSelection):

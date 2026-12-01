@@ -34,6 +34,10 @@ def test_health_and_key_restart(tmp_path, service, relay, monkeypatch, runtime, 
             "agent_id": "radiologist-agent",
             "contract_version": "1.1.0",
         }
+        models_body = client.get(API + "/models").json()
+        assert models_body["mode"] == mode
+        assert models_body["from_replay"] is (mode == "replay")
+        assert models_body["agent_runtime"] == (runtime or "native")
     path = tmp_path / "key.jwk"
     assert persistent_key(path).public_jwk() == persistent_key(path).public_jwk()
     assert path.stat().st_mode & 0o077 == 0

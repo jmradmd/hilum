@@ -94,7 +94,7 @@ def test_dispatch_proposal_requires_confirmation(service, relay, command, audien
     assert action == {
         "id": action["id"], "kind": "dispatch_finding", "label": "Review & notify", "text": "Acute DVT.",
         "category": 2, "notify_provider": True, "notify_patient": patient, "accession": ACCESSION,
-        "study_instance_uid": STUDY, "source_refs": [f"ImagingStudy/{STUDY}"], "human_confirmation_required": True,
+        "study_instance_uid": STUDY, "source_refs": ["ImagingStudy/syn-img-a001"], "human_confirmation_required": True,
     }
 
 
