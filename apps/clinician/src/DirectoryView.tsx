@@ -1,12 +1,14 @@
 import { useCallback, useState } from "react";
 import {
   api,
+  humanize,
   list,
   navigatorReadOffline,
   navigatorUnavailable,
   part,
   personas,
   reason,
+  withEmbed,
   type Participant,
   type Persona,
   type Thread,
@@ -350,7 +352,7 @@ function Arsenal({
         <h2>7-Family Healthcare Role Harness Arsenal</h2>
         {offline && (
           <p className="inset" role="status">
-            Care Navigator service (:8160) is offline · showing the built-in role families.
+            Navigation service unavailable · showing the built-in role families.
           </p>
         )}
         <div className="cards" data-testid="role-arsenal-grid">
@@ -358,7 +360,7 @@ function Arsenal({
             <article className="panel" key={family.id} data-testid="role-family" data-family={family.id}>
               <header>
                 <h3>{family.name}</h3>
-                <span className="metadata">{family.roles.join(" / ")}</span>
+                <span className="metadata">{family.roles.map((r) => humanize(r)).join(" / ")}</span>
               </header>
               <p>{family.scope}</p>
               <div className="chip-row">
@@ -422,7 +424,7 @@ function Arsenal({
         {launched && (
           <p className="complete" role="status">
             Care thread created.{" "}
-            <a className="link" href={"/?thread_id=" + part(launched)}>
+            <a className="link" href={withEmbed("/?thread_id=" + part(launched))}>
               Open launched case
             </a>
           </p>

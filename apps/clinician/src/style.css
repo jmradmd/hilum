@@ -452,17 +452,18 @@ h3 {
 
 .patient-line {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 2px 8px;
   min-width: 0;
 }
 
+/* Wraps instead of truncating, so age and sex stay visible in a 242px stage phone. */
 .patient-name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
   font-size: 17px;
   font-weight: 700;
   line-height: 1.25;
@@ -483,6 +484,38 @@ h3 {
   line-height: 1.35;
   color: #475569;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* Break only between the " · " separators, never inside an MRN or accession. */
+.nowrap {
+  white-space: nowrap;
+}
+
+.inbox-patient small,
+.workspace-stack h2 small {
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.inbox-earlier {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.inbox-earlier summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+/* Alert pills carry sentences; let them wrap instead of clipping inside a phone. */
+.category[role="alert"],
+.chip-row [role="alert"] {
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 
@@ -1288,7 +1321,8 @@ p code {
   background-color: rgb(255 255 255 / 0.08);
 }
 
-.stage-case-pill.is-active {
+.stage-case-pill.is-active,
+.stage-case-pill.is-active:hover:not(:disabled) {
   background-color: #FFFFFF;
   color: #0F172A;
 }
@@ -1300,8 +1334,22 @@ p code {
   }
 
   .stage-tag,
-  .stage-status {
+  .stage-status:not(.is-error) {
     display: none;
+  }
+
+  /* No room in the bar: errors drop below it as a toast so a failed switch is never silent. */
+  .stage-status.is-error {
+    position: fixed;
+    top: 42px;
+    left: 12px;
+    z-index: 10;
+    max-width: calc(100vw - 24px);
+    padding: 4px 10px;
+    border-radius: 8px;
+    background-color: #B91C1C;
+    color: #FFFFFF;
+    white-space: normal;
   }
 
   .stage-case-pill {
@@ -1371,7 +1419,7 @@ p code {
   color: #FFFFFF;
 }
 
-/* Flex layout. Panes hide with display: none only, so iframes stay mounted and never reload. */
+/* Flex layout. Panes stay mounted while hidden, so iframes never reload. */
 .stage-grid {
   flex: 1 1 auto;
   min-height: 0;
@@ -1392,6 +1440,19 @@ p code {
   display: none;
 }
 
+/* Never collapse PACS to 0px: OHIF's resizable panels clamp against a zero-width document and
+   keep the corrupted split after restore. Park it off-screen at a realistic size instead. */
+.stage-pane.pane-pacs.is-hidden {
+  display: flex;
+  position: fixed;
+  left: -200vw;
+  top: 0;
+  width: 780px;
+  height: 740px;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .layout-full .stage-workstation,
 .layout-pacs-one .stage-workstation {
   flex: 1 1 0%;
@@ -1406,6 +1467,18 @@ p code {
 .layout-pacs-one .stage-phone-col {
   flex: 0 0 clamp(300px, 28vw, 410px);
   min-width: 0;
+}
+
+/* Narrow stages: slimmer phones and gutters keep the PACS viewport usable (about 424px at 900px). */
+@media (max-width: 1100px) {
+  .stage-grid {
+    gap: 8px;
+    padding: 8px 10px;
+  }
+
+  .layout-full .stage-phone-col {
+    flex-basis: clamp(220px, 22vw, 380px);
+  }
 }
 
 .layout-pacs-only .stage-workstation {

@@ -7,13 +7,20 @@ import {
   verifyDetachedEd25519Jws,
 } from "../../shared";
 import {
+  ageSexOf,
   api,
   canReceive,
+  CATEGORY_LABEL,
+  clockUtc,
+  displayPatientName,
+  dobOf,
+  heroPatient,
+  humanize,
   isHero,
   keys,
   messages,
+  mrnOf,
   part,
-  patientName,
   providerPath,
   reason,
   threadPath,
@@ -26,11 +33,15 @@ import {
 import {
   act,
   eligibleDraft,
+  eligibleProposal,
+  guidelineOrderset,
   instructionId,
   instructionSubject,
+  ORDER_INTERVALS,
   sendInstruction,
   signOrder,
 } from "./approvals";
+import { OrderCard, orderState, readbackFor } from "./OrderCard";
 import { AgentTraceDrawer } from "./AgentTraceDrawer";
 import { readable } from "./evidence";
 import { PatientLink } from "./PatientLink";
@@ -46,7 +57,8 @@ const TABS: readonly [CaseTab, string][] = [
   ["assistant", "Assistant"],
   ["action", "Action"],
 ];
-const CATEGORY_LABEL = { 1: "Critical", 2: "Urgent", 3: "Follow-up" } as const;
+// Case D is a comparison study: follow-up is coordinated after receipt, not from an orderset.
+const COMPARISON_FOLLOWUP_ACCESSIONS = new Set(["SYN-ACC-D002"]);
 
 function VerifiedReceipt({
   id,
@@ -97,7 +109,7 @@ function VerifiedReceipt({
         cat: r.category,
         name: actorName,
         credential: actorCredential!,
-        role: actorRole,
+        role: humanize(actorRole),
         date: date.slice(0, 10),
         time: date.slice(11, 19) + " UTC",
         ack_id: ack,
@@ -138,11 +150,13 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
         !Array.isArray(thread.participants)
       )
         throw new Error("Case details unavailable.");
-      const latestOrder = events
-        .filter((m) => m.type === "order_draft" && m.body.order_key === "cta_pe")
-        .at(-1);
-      const orderHash = latestOrder ? await computeSubjectHash(latestOrder.body) : undefined;
-      return { thread, events, orderHash };
+      // Subject hash of the latest proposal for every order key on this thread.
+      const latest = new Map<string, (typeof events)[number]>();
+      for (const m of events)
+        if (m.type === "order_draft" && m.body.order_key) latest.set(m.body.order_key, m);
+      const orderHashes: Record<string, string> = {};
+      for (const [key, m] of latest) orderHashes[key] = await computeSubjectHash(m.body);
+      return { thread, events, orderHashes, orderHash: orderHashes.cta_pe };
     },
     [id, token],
   );
@@ -159,8 +173,11 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
     [error, setError] = useState("");
   const [received, setReceived] = useState<{ target: string; id: string }>();
   const [verified, setVerified] = useState("");
-  const [version, setVersion] = useState<string>();
-  const [readback, setReadback] = useState<Readback>();
+  const [signedOrders, setSignedOrders] = useState<
+    Record<string, { version?: string; readback?: Readback }>
+  >({});
+  const recordSigned = (key: string, r: { fhir_version_ref?: string; ehr_readback?: Readback }) =>
+    setSignedOrders((prev) => ({ ...prev, [key]: { version: r.fhir_version_ref, readback: r.ehr_readback } }));
   const [expectedInstruction, setExpectedInstruction] = useState("");
   useEffect(() => {
     void computeSubjectHash(instructionSubject).then(setExpectedInstruction, (e) => setError(reason(e)));
@@ -198,7 +215,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
       ? emergencyMessage.message_id
       : undefined;
   const prepare = useCallback(
-    async (episode: string, retry: boolean) => {
+    async (episode: string, retry: boolean, orderset = "pe") => {
       let requestId = prepareRequests.current.get(episode);
       if (requestId && !retry) return;
       if (!requestId) {
@@ -208,7 +225,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
       setPrepareError("");
       try {
         await api(providerPath(id) + "/draft-orders", token, {
-          orderset: "pe",
+          orderset,
           client_request_id: requestId,
         });
         feed.refresh();
@@ -222,7 +239,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
     if (prepareEpisode) void prepare(prepareEpisode, false);
   }, [prepareEpisode, prepare]);
   if (!feed.data) return <p role="status">{feed.error || "Loading case…"}</p>;
-  const { thread, events, orderHash } = feed.data;
+  const { thread, events, orderHash, orderHashes } = feed.data;
   const context = chart.data;
   const last = (type: string) => events.filter((m) => m.type === type).at(-1);
   const finding = last("finding"),
@@ -263,24 +280,23 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
       m.body.decision === "approved" &&
       m.body.subject_hash === expectedInstruction,
   );
-  const draft = since.filter((m) => m.type === "order_draft" && m.body.order_key === "cta_pe").at(-1);
-  const draftRef = draft?.body.fhir_draft_ref ?? "";
-  const orderTargets = ["cta_pe", draft?.message_id, draftRef, draftRef.split("/")[1]];
-  const orderGate = gates.find(
-    (g) => g.gate_type === "order_draft" && orderTargets.includes(g.target_id),
-  );
-  const signed =
-    !!draft &&
-    events
-      .slice(events.indexOf(draft) + 1)
-      .some(
-        (m) =>
-          m.type === "approval" &&
-          m.body.gate_type === "order_draft" &&
-          m.body.decision === "approved" &&
-          m.body.subject_hash === orderHash &&
-          orderTargets.includes(m.body.target_id),
-      );
+  const cta = orderState("cta_pe", since, events, gates, orderHash);
+  const { draft, draftRef, gate: orderGate, signed } = cta;
+  const consult = orderState("anticoagulation_consult", since, events, gates, orderHashes.anticoagulation_consult);
+  const guideline = hero ? undefined : guidelineOrderset(thread);
+  const guidelineOrders = (guideline?.orders ?? []).map((key) => ({
+    key,
+    state: orderState(key, events, events, gates, orderHashes[key]),
+  }));
+  const guidelineMissing = guidelineOrders.some((o) => !o.state.draft);
+  const comparisonFollowup = !hero && COMPARISON_FOLLOWUP_ACCESSIONS.has(thread.accession);
+  const hasOrders = pe || guidelineOrders.length > 0;
+  const signWith = (key: string, state: ReturnType<typeof orderState>) => () =>
+    void run("order", async () => {
+      const body = state.draft?.body;
+      if (!state.gate || !body || !eligibleProposal(body, key)) throw new Error("Versioned proposal unavailable.");
+      recordSigned(key, await signOrder(token, id, state.gate, body));
+    });
   const ackReady = Boolean(ackId && !needsAck);
   const confirmed = Boolean(ackReady && (!ackId || !verified || ackId === verified));
   const complete = active && ackReady && !gates.length && (!pe || (delivered && signed)) && !feed.error;
@@ -298,7 +314,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
     ),
   ];
   const timer = context?.timer_status
-    ? readable(context.timer_status)
+    ? readable(humanize(context.timer_status, true))
     : needsAck
       ? thread.state === "ESCALATED"
         ? "Escalation timer fired"
@@ -313,9 +329,18 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
         <p>{feed.error || "Waiting on radiology. Nothing for you to do yet."}</p>
       </section>
     );
-  const name = hero ? "Maribel Rivera" : patientName(context?.patient?.name);
-  const dob = hero ? "1958-03-14" : (context?.patient?.dob ?? "Unavailable");
-  const mrn = hero ? "SYN-MRN-000001" : (context?.patient?.mrn ?? "Unavailable");
+  // The hero chart is known locally, so its header never waits on the chart request.
+  const chartPatient = context?.patient ?? (hero ? heroPatient : undefined);
+  const name = displayPatientName(chartPatient, thread.patient_ref);
+  const dob = dobOf(chartPatient),
+    mrn = mrnOf(chartPatient),
+    ageSex = ageSexOf(chartPatient);
+  const demographics = [
+    readable(thread.accession),
+    dob && "DOB " + dob,
+    mrn && "MRN " + mrn,
+  ].filter((part): part is string => Boolean(part));
+  const due = clockUtc(context?.due_at);
   const ackEvent = ackId ? events.find((m) => m.message_id === ackId) : undefined;
   const ackedByMe =
     Boolean(ackId) &&
@@ -325,6 +350,24 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
     <button type="button" className="trace-trigger" onClick={() => setDrawer({ ref: "" })}>
       Agent activity &amp; verification
     </button>
+  );
+  const ctaVersion = signedOrders.cta_pe?.version;
+  const ctaReadback = readbackFor(draftRef, signedOrders.cta_pe?.readback, context?.ehr_readback);
+  const orderCard = (key: string, state: ReturnType<typeof orderState>, cautions: string[]) => (
+    <OrderCard
+      key={key}
+      orderKey={key}
+      state={state}
+      cautions={cautions}
+      interval={ORDER_INTERVALS[key]}
+      disabled={disabled}
+      ackReady={ackReady}
+      version={signedOrders[key]?.version}
+      readback={readbackFor(state.draftRef, signedOrders[key]?.readback, context?.ehr_readback)}
+      patient={thread.patient_ref}
+      sign={signWith(key, state)}
+      open={(ref) => setDrawer({ ref })}
+    />
   );
   const panel = (key: CaseTab) => ({
     role: "tabpanel",
@@ -349,7 +392,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
         <div className="patient-line">
           <h2 className="patient-name">
             {name}
-            {hero && <small> · 68F</small>}
+            {ageSex && <small> · {ageSex}</small>}
           </h2>
           {active && (
             <span className={"category cat" + cat}>
@@ -358,7 +401,12 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
           )}
         </div>
         <p className="demographics-line">
-          {thread.accession} · DOB {dob} · MRN {mrn}
+          {demographics.map((part, i) => (
+            <span key={part}>
+              {i > 0 && " · "}
+              <span className="nowrap">{part}</span>
+            </span>
+          ))}
         </p>
         {tab === "alert" && thread.participants.some((p) => p.role === "patient") && link && (
           <details className="qr-expander">
@@ -388,13 +436,19 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
           </div>
           <div {...panel("alert")}>
             <section className="panel finding-card">
-              <h3>{finding?.body.summary ? readable(finding.body.summary) : "Critical clinical alert"}</h3>
+              <h3>
+                {finding?.body.summary
+                  ? readable(finding.body.summary)
+                  : cat === 1
+                    ? "Critical clinical alert"
+                    : CATEGORY_LABEL[cat] + " finding"}
+              </h3>
               {emergency && symptoms.length > 0 && (
                 <p className="symptoms">Reported symptoms · {symptoms.join(", ")}</p>
               )}
               <p className="muted">
                 Escalation status · {timer}
-                {needsAck && context?.due_at && " · Due " + context.due_at}
+                {needsAck && due && " · Due " + due}
               </p>
             </section>
             <section className="panel receipt-card">
@@ -456,6 +510,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
             <Questions
               id={id}
               token={token}
+              accession={thread.accession}
               context={context}
               offline={offline || context?.llm_chaos_offline === true}
               onProvenance={onProvenance}
@@ -464,7 +519,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
             {traceButton}
           </div>
           <div {...panel("action")}>
-            {pe && !ackReady && (
+            {hasOrders && !ackReady && (
               <div className="inline-prompt" role="note">
                 <p>Acknowledge receipt before approving instructions or signing orders.</p>
                 <button type="button" className="link" onClick={() => setTab("alert")}>
@@ -522,26 +577,62 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
                         void run("order", async () => {
                           if (!orderGate || !draft || !eligibleDraft(draft.body))
                             throw new Error("Versioned proposal unavailable.");
-                          const r = await signOrder(token, id, orderGate, draft.body);
-                          setReadback(r.ehr_readback);
-                          setVersion(r.fhir_version_ref);
+                          recordSigned("cta_pe", await signOrder(token, id, orderGate, draft.body));
                         })
                       }
                     >
                       Sign order
                     </button>
                   )}
-                  {(signed || version || readback || context?.ehr_readback) && (
+                  {(signed || ctaVersion || ctaReadback) && (
                     <ReadbackCard
-                      version={version}
-                      value={context?.ehr_readback ?? readback}
+                      version={ctaVersion}
+                      value={ctaReadback}
                       draftRef={draftRef}
+                      display={draft?.body.display ? readable(draft.body.display) : "CTA Pulmonary Arteries"}
+                      signed={signed}
                       patient={thread.patient_ref}
                       open={(ref) => setDrawer({ ref })}
                     />
                   )}
                 </section>
+                {orderCard("anticoagulation_consult", consult, [ORDER_CAUTIONS.anticoagulation_consult])}
               </>
+            ) : guidelineOrders.length > 0 ? (
+              <>
+                {guidelineMissing && (
+                  <section className="panel approval-card" data-testid="guideline-orders">
+                    <h3>Guideline order drafts</h3>
+                    <p className="muted">
+                      Prepare the guideline order proposals for this finding. Each proposal needs its own
+                      signature after accountable receipt.
+                    </p>
+                    {prepareError && <p role="alert">{prepareError}</p>}
+                    <button
+                      className="primary block"
+                      disabled={!allowed || Boolean(processing || feed.error)}
+                      onClick={() => void prepare("orderset:" + guideline!.orderset, true, guideline!.orderset)}
+                    >
+                      Prepare guideline order drafts
+                    </button>
+                  </section>
+                )}
+                {guidelineOrders.map(({ key, state }) =>
+                  orderCard(key, state, (state.draft?.body.cautions ?? []).filter(Boolean)),
+                )}
+              </>
+            ) : comparisonFollowup ? (
+              <div className="inline-prompt" role="note" data-testid="comparison-followup-note">
+                <p>
+                  This is a comparison multiphasic liver MRI. Specialty follow-up is coordinated after
+                  receipt is acknowledged on the Alert tab, so there are no orders to sign here.
+                </p>
+                {!ackReady && (
+                  <button type="button" className="link" onClick={() => setTab("alert")}>
+                    Go to Alert
+                  </button>
+                )}
+              </div>
             ) : (
               <p className="muted">No pending orders or patient instructions for this case.</p>
             )}

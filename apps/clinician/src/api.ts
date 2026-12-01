@@ -76,6 +76,109 @@ export function patientName(raw: unknown): string {
   return "Patient";
 }
 
+type FhirIdentifier = {
+  system?: string;
+  value?: string;
+  type?: { coding?: { system?: string; code?: string }[]; text?: string };
+};
+export interface ChartPatient {
+  id?: string;
+  name?: unknown;
+  dob?: string;
+  birthDate?: string;
+  mrn?: string;
+  gender?: string;
+  identifier?: FhirIdentifier[];
+}
+// Synthetic demo roster only. Other synthetic charts keep their given name once the
+// SYNTHETIC-CASE* placeholder family name is removed.
+const DEMO_DISPLAY_NAMES: Record<string, string> = { "syn-patient-casea": "Maribel Rivera" };
+export const heroPatient: ChartPatient = {
+  id: "syn-patient-casea",
+  birthDate: "1958-03-14",
+  gender: "female",
+  identifier: [{ value: "SYN-MRN-000001", type: { coding: [{ code: "MR" }] } }],
+};
+function patientId(patient?: ChartPatient, patientRef?: string) {
+  return patient?.id ?? patientRef?.split("/")[1] ?? "";
+}
+export function displayPatientName(patient?: ChartPatient, patientRef?: string): string {
+  const known = DEMO_DISPLAY_NAMES[patientId(patient, patientRef)];
+  if (known) return known;
+  const raw = patient?.name === undefined ? "" : patientName(patient.name);
+  const clean = raw
+    .replace(/\bSYNTHETIC-CASE[A-Z0-9]*\b/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return clean || "Patient";
+}
+export function mrnOf(patient?: ChartPatient): string | undefined {
+  if (patient?.mrn) return patient.mrn;
+  const ids = (patient?.identifier ?? []).filter((i) => typeof i?.value === "string" && i.value);
+  return (
+    ids.find(
+      (i) => i.type?.coding?.some((c) => c.code === "MR") || /\bmrn\b|medical-record/i.test(i.system ?? ""),
+    )?.value ?? ids[0]?.value
+  );
+}
+export function dobOf(patient?: ChartPatient): string | undefined {
+  const value = patient?.dob ?? patient?.birthDate;
+  return value && /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : undefined;
+}
+export function ageSexOf(patient?: ChartPatient, now = new Date()): string {
+  const dob = dobOf(patient);
+  const sex = patient?.gender === "female" ? "F" : patient?.gender === "male" ? "M" : "";
+  if (!dob) return sex;
+  const [y, m, d] = dob.split("-").map(Number);
+  let age = now.getUTCFullYear() - y;
+  if (now.getUTCMonth() + 1 < m || (now.getUTCMonth() + 1 === m && now.getUTCDate() < d)) age--;
+  return age >= 0 && age < 150 ? `${age}${sex}` : sex;
+}
+export const CATEGORY_LABEL = { 1: "Critical", 2: "Urgent", 3: "Follow-up" } as const;
+// "ACTIVE" -> "Active", "ordering_provider" -> "ordering provider".
+export function humanize(value: string, capitalize = false): string {
+  const words = value.replaceAll("_", " ").trim();
+  const text = /^[A-Z0-9 ]+$/.test(words) ? words.toLowerCase() : words;
+  return capitalize ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}
+export function clockUtc(iso?: string): string | undefined {
+  if (!iso) return undefined;
+  const time = new Date(iso);
+  return Number.isNaN(time.getTime()) ? undefined : time.toISOString().slice(11, 16) + " UTC";
+}
+const ENDED_STATES = new Set(["CLOSED", "EXPIRED"]);
+export const isOpenThread = (t: Pick<Thread, "state">) => !ENDED_STATES.has(t.state);
+// One card per accession: the newest open episode leads, every older or expired
+// episode for that accession is collapsed under "Earlier episodes".
+export function dedupeThreads<T extends Pick<Thread, "accession" | "state" | "updated_at" | "thread_id">>(
+  threads: T[],
+) {
+  const groups = new Map<string, T[]>();
+  for (const t of threads) groups.set(t.accession, [...(groups.get(t.accession) ?? []), t]);
+  const lead = new Set<string>();
+  for (const group of groups.values()) {
+    const newest = [...group].sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""));
+    lead.add((newest.find(isOpenThread) ?? newest[0]).thread_id);
+  }
+  return {
+    primary: threads.filter((t) => lead.has(t.thread_id)),
+    earlier: threads
+      .filter((t) => !lead.has(t.thread_id))
+      .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? "")),
+  };
+}
+// Synthetic Cases B-D map to the patient portal's ?case= key; Case A is the default portal.
+export function caseKeyOf(patientRef?: string): "b" | "c" | "d" | undefined {
+  const key = patientRef?.match(/\/syn-patient-case([bcd])$/)?.[1];
+  return key === "b" || key === "c" || key === "d" ? key : undefined;
+}
+// Internal links keep the stage embed flag so a pane never loads the full-bezel shell.
+export function withEmbed(url: string, embedded?: boolean): string {
+  const on = embedded ?? new URLSearchParams(window.location.search).get("embed") === "1";
+  if (!on || /[?&]embed=1\b/.test(url)) return url;
+  return url + (url.includes("?") ? "&" : "?") + "embed=1";
+}
+
 export class RequestFailure extends Error {
   constructor(
     public status: number,
@@ -198,7 +301,7 @@ export interface EhrOrder {
   subject?: { reference: string };
 }
 export interface Context {
-  patient?: { name?: unknown; dob?: string; mrn?: string };
+  patient?: ChartPatient;
   enrollment_token?: string;
   patient_link?: string;
   llm_chaos_offline?: boolean;

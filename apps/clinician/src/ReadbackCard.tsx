@@ -2,16 +2,31 @@ import { useEffect, useState } from "react";
 import { config, type EhrOrder, type Readback } from "./api";
 import { readable } from "./evidence";
 
+// HAPI stores basedOn as the logical reference, so ".../_history/1" and the bare id both match.
+export function basedOnDraft(order: Pick<EhrOrder, "basedOn"> | undefined, draftRef: string) {
+  const logical = draftRef.split("/_history/")[0];
+  return Boolean(
+    draftRef &&
+      order?.basedOn?.some(
+        (b) => b.reference === draftRef || b.reference.split("/_history/")[0] === logical,
+      ),
+  );
+}
+
 export function ReadbackCard({
   value,
   version,
   draftRef,
+  display,
+  signed = false,
   patient,
   open,
 }: {
   value?: Readback;
   version?: string;
   draftRef: string;
+  display: string;
+  signed?: boolean;
   patient: string;
   open: (ref: string) => void;
 }) {
@@ -22,14 +37,29 @@ export function ReadbackCard({
   const localDemo =
     ["demo", "test"].includes(config.APP_PROFILE) &&
     ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  const logicalDraft = draftRef.split("/_history/")[0];
   // A version-only receipt can be resolved against the documented same-host demo HAPI.
+  // Without a receipt (for example after a reload), search for the active order based on this draft.
   // Browser credentials and the clinical session token stay on their own origins.
-  const localUrl = localDemo && ref && !value ? "http://127.0.0.1:8888/fhir/" + version : "";
+  const hapi = "http://127.0.0.1:8888/fhir/";
+  const localUrl =
+    !localDemo || value
+      ? ""
+      : ref
+        ? hapi + version
+        : signed && /^[A-Za-z]+\/[\w.-]+$/.test(logicalDraft)
+          ? hapi +
+            logicalDraft.split("/")[0] +
+            "?based-on=" +
+            encodeURIComponent(logicalDraft) +
+            "&status=active&_sort=-_lastUpdated&_count=1"
+          : "";
   useEffect(() => {
     setLocal(undefined);
     setFailed(false);
     if (!localUrl) return;
     const ctl = new AbortController();
+    let timer: number | undefined;
     async function read() {
       const res = await fetch(localUrl, {
         signal: ctl.signal,
@@ -40,13 +70,20 @@ export function ReadbackCard({
         headers: { Accept: "application/fhir+json" },
       });
       if (!res.ok) throw new Error("Readback unavailable.");
-      const resource: EhrOrder = await res.json();
-      if (!ctl.signal.aborted) setLocal({ source: "WintEHR HAPI R4", resource });
+      const payload: EhrOrder & { entry?: { resource?: EhrOrder }[] } = await res.json();
+      const resource = Array.isArray(payload.entry) ? payload.entry[0]?.resource : payload;
+      if (ctl.signal.aborted) return;
+      // Activation can land a moment after the approval; poll briefly until it appears.
+      if (!resource) timer = window.setTimeout(() => setRetry((n) => n + 1), 3000);
+      else setLocal({ source: "WintEHR HAPI R4", resource });
     }
     void read().catch(() => {
       if (!ctl.signal.aborted) setFailed(true);
     });
-    return () => ctl.abort();
+    return () => {
+      ctl.abort();
+      window.clearTimeout(timer);
+    };
   }, [localUrl, retry]);
   const record = value ?? local,
     r = record?.resource ?? record?.order,
@@ -57,9 +94,9 @@ export function ReadbackCard({
     r?.status === "active" &&
     r.intent === "order" &&
     r.meta?.versionId &&
-    (!version || (r.id === ref?.[1] && r.meta.versionId === ref?.[2])) &&
+    (!ref || (r.id === ref[1] && r.meta.versionId === ref[2])) &&
     r.subject?.reference === patient &&
-    r.basedOn?.some((b) => b.reference === draftRef);
+    basedOnDraft(r, draftRef);
   if (!r || !matches || !source)
     return (
       <section className="readback">
@@ -80,14 +117,16 @@ export function ReadbackCard({
       <dl>
         <dt>Source</dt>
         <dd>{readable(source)}</dd>
-        <dt>Active order ID</dt>
+        <dt>Active order</dt>
+        <dd>{readable(display)}</dd>
+        <dt>Order ID</dt>
         <dd>{readable(r.id)}</dd>
         <dt>Version</dt>
         <dd>{r.meta.versionId}</dd>
         <dt>Based on</dt>
         <dd>
           <button className="link" data-fhir-ref={draftRef} onClick={() => open(draftRef)}>
-            View original CTA proposal
+            View original proposal
           </button>
         </dd>
       </dl>

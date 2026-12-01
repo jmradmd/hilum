@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   acceptHandoff,
+  ageSexOf,
   api,
+  displayPatientName,
+  humanize,
   list,
   messages,
   milestoneActions,
@@ -9,6 +12,8 @@ import {
   part,
   postMilestone,
   reason,
+  withEmbed,
+  type ChartPatient,
   type Milestone,
   type Persona,
   type Thread,
@@ -74,7 +79,7 @@ export async function loadQueue(token: string, signal: AbortSignal) {
   const threads = inbox.status === "fulfilled" ? list<Thread>(inbox.value, "threads") : [];
   if (queue.status === "rejected") {
     if (inbox.status === "rejected") {
-      throw new Error("Care Navigator service (:8160) is offline. Inbox unavailable: " + reason(inbox.reason));
+      throw new Error("Navigation service unavailable. Inbox unavailable: " + reason(inbox.reason));
     }
     return { offline: true, warning: "", cases: threads.filter((t) => t.state !== "CLOSED") };
   }
@@ -90,14 +95,25 @@ export async function loadQueue(token: string, signal: AbortSignal) {
   };
 }
 
+// Patient demographics come from the provider inbox; navigation keeps working without them.
+async function loadPatients(token: string, signal: AbortSignal) {
+  const rows = list<{ thread_id: string; patient?: ChartPatient }>(
+    await api<unknown>("/pr/v1/inbox", token, undefined, signal),
+    "threads",
+  );
+  return new Map(rows.filter((r) => r.patient).map((r) => [r.thread_id, r.patient!]));
+}
+
 function CaseCard({
   item,
+  patient,
   token,
   offline,
   operatorAllowed,
   refresh,
 }: {
   item: QueueItem;
+  patient?: ChartPatient;
   token: string;
   offline: boolean;
   operatorAllowed: boolean;
@@ -141,6 +157,7 @@ function CaseCard({
     (item.handoff_accepted ?? (handoff?.body.status === "accepted" || item.status === "handoff_accepted")) ||
     acceptedFor === handoffId;
   const checklist = normalizeChecklist(item.checklist, latestDetails);
+  const ageSex = ageSexOf(patient);
 
   async function record(code: Milestone | "handoff") {
     if (busy || offline || !operatorAllowed) return;
@@ -157,7 +174,7 @@ function CaseCard({
         setNotice(
           code === "exam_completed" && emitted
             ? "Scan complete notice sent (555-0100)"
-            : "Milestone recorded: " + code.replaceAll("_", " "),
+            : "Recorded: " + humanize(code),
         );
       }
     } catch (e) {
@@ -171,15 +188,21 @@ function CaseCard({
   return (
     <article className="panel" data-testid="navigator-case-card">
       <header className="spread">
-        <h2>{readable(item.accession ?? id)}</h2>
-        <a className="link" href={"/?thread_id=" + part(id)}>
+        <div>
+          <h2>
+            {displayPatientName(patient, item.patient_ref)}
+            {ageSex && <small> · {ageSex}</small>}
+          </h2>
+          {item.accession && <p className="metadata">{readable(item.accession)}</p>}
+        </div>
+        <a className="link" href={withEmbed("/?thread_id=" + part(id))}>
           View case
         </a>
       </header>
       <div className="chip-row">
         {item.category && <span className={"category cat" + item.category}>Category {item.category}</span>}
         <span className="pill" data-testid="nav-milestone">
-          {status ? readable(status.replaceAll("_", " ")) : "No milestone recorded"}
+          {status ? readable(humanize(status, true)) : "No milestone recorded"}
         </span>
         {(raised || seenFlag) && (
           <strong className="category critical" role="alert" data-testid="nav-red-flag">
@@ -190,7 +213,7 @@ function CaseCard({
       {summary && <p>{readable(summary)}</p>}
       <div className="cards">
         <section className="inset" data-testid="nav-barriers">
-          <h3>Patient Advocate care barriers</h3>
+          <h3>Care barriers</h3>
           <p className="metadata">Clinician-only proposals</p>
           {barriers.length ? (
             <ul>
@@ -264,13 +287,15 @@ export function NavigatorView({
   const operatorAllowed = !persona || ["care_navigator", "technologist"].includes(persona.role);
   const load = useCallback((signal: AbortSignal) => loadQueue(token, signal), [token]);
   const { data, error, refresh } = useFeed(load, 7000);
+  const loadNames = useCallback((signal: AbortSignal) => loadPatients(token, signal), [token]);
+  const patients = useFeed(loadNames, 30000).data;
   return (
     <div className="workspace-stack">
       <section className="inset" aria-label="Scope and safety" data-testid="scope-banner">
         <h2>Scope &amp; Safety</h2>
         <p>
           Care Navigators and Radiology Technologists coordinate scheduling, patient barriers and exam
-          milestones (<code>may_acknowledge: false</code>). They never close a Category 1 or Category 2
+          milestones. They never close a Category 1 or Category 2
           clinician accountability gate. Accountable receipt requires a named ordering or covering MD, DO, PA
           or NP.
         </p>
@@ -296,7 +321,7 @@ export function NavigatorView({
         <>
           {data.offline && (
             <p className="inset" role="status">
-              Care Navigator service (:8160) is offline · showing active clinical cases from inbox.
+              Navigation service unavailable · showing active clinical cases from the inbox.
             </p>
           )}
           {data.warning && <p role="status">{readable(data.warning)}</p>}
@@ -305,6 +330,7 @@ export function NavigatorView({
             <CaseCard
               key={item.thread_id}
               item={item}
+              patient={patients?.get(item.thread_id)}
               token={token}
               offline={data.offline}
               operatorAllowed={operatorAllowed}

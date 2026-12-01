@@ -1,16 +1,26 @@
 import { useCallback, useEffect, useState } from "react";
 import { CHAOS_OFFLINE_BADGE, RegulatoryBar } from "../../shared";
 import {
+  ageSexOf,
   api,
   canReceive,
+  CATEGORY_LABEL,
+  clockUtc,
   config,
   createHero,
+  dedupeThreads,
+  displayPatientName,
   heroAccession,
+  heroPatient,
+  humanize,
   isHero,
+  isOpenThread,
   list,
   part,
   personas,
   reason,
+  withEmbed,
+  type ChartPatient,
   type Persona,
   type Thread,
 } from "./api";
@@ -33,6 +43,32 @@ const SHORT_PERSONA_LABELS: Record<string, string> = {
 
 function shortPersonaLabel(p: Persona) {
   return SHORT_PERSONA_LABELS[p.participant_id] ?? p.name;
+}
+
+type InboxRow = { thread_id: string; patient?: ChartPatient };
+
+function InboxCard({ thread, patient, open }: { thread: Thread; patient?: ChartPatient; open: () => void }) {
+  const chart = patient ?? (isHero(thread) ? heroPatient : undefined);
+  const ageSex = ageSexOf(chart);
+  const time = clockUtc(thread.updated_at);
+  return (
+    <div role="listitem">
+      <button type="button" className="inbox-card" onClick={open}>
+        <span className="inbox-card-top">
+          <strong className="inbox-patient">
+            {displayPatientName(chart, thread.patient_ref)}
+            {ageSex && <small> · {ageSex}</small>}
+          </strong>
+          <span className={"category cat" + thread.category}>Cat {thread.category}</span>
+        </span>
+        <span className="inbox-card-meta">
+          {[readable(thread.accession), CATEGORY_LABEL[thread.category], isOpenThread(thread) ? "" : humanize(thread.state, true), time]
+            .filter(Boolean)
+            .join(" · ")}
+        </span>
+      </button>
+    </div>
+  );
 }
 
 function Inbox({
@@ -73,11 +109,12 @@ function Inbox({
       if (threads.status === "rejected") throw threads.reason;
       const all = list<Thread>(threads.value, "threads");
       const rows =
-        inbox.status === "fulfilled"
-          ? list<{ thread_id: string }>(inbox.value, "threads", "inbox", "items")
-          : [];
+        inbox.status === "fulfilled" ? list<InboxRow>(inbox.value, "threads", "inbox", "items") : [];
       const ranks = new Map(rows.map((r, i) => [r.thread_id, i]));
-      return all
+      // Keep the chart patient the provider inbox already resolved for each thread.
+      const patients = new Map<string, ChartPatient>();
+      for (const r of rows) if (r.patient && typeof r.patient === "object") patients.set(r.thread_id, r.patient);
+      const sorted = all
         .filter((t) => !accession || t.accession === accession)
         .sort(
           (a, b) =>
@@ -85,21 +122,25 @@ function Inbox({
             (ranks.get(a.thread_id) ?? Infinity) - (ranks.get(b.thread_id) ?? Infinity) ||
             b.updated_at.localeCompare(a.updated_at),
         );
+      return { threads: sorted, patients };
     },
     [accession, token],
   );
   const feed = useFeed(load);
-  const threads = feed.data ?? [];
+  const threads = feed.data?.threads ?? [];
+  const patients = feed.data?.patients;
+  // One card per accession; older or expired episodes collapse below the active list.
+  const { primary, earlier } = dedupeThreads(threads);
   const chosen = threads.find((t) => t.thread_id === selected);
   const activeId = accession
     ? (chosen ?? threads[0])?.thread_id
     : detail
-      ? selected || (threads.find(isHero) ?? threads[0])?.thread_id
+      ? selected || (primary.find(isHero) ?? primary[0])?.thread_id
       : undefined;
+  const actionable = primary.filter(isOpenThread).length;
   useEffect(() => {
-    const actionable = threads.filter((t) => t.state !== "CLOSED").length;
     onUnreadCount(actionable);
-  }, [threads, onUnreadCount]);
+  }, [actionable, onUnreadCount]);
   async function openCase() {
     setCreating(true);
     setErr("");
@@ -153,7 +194,7 @@ function Inbox({
       <>
         <form className="lookup" action="/">
           {embedded && <input type="hidden" name="embed" value="1" />}
-          <label htmlFor="accession">Accession {readable(accession)}</label>
+          <label htmlFor="accession">Accession number</label>
           <div className="lookup-row">
             <input name="accession" id="accession" required defaultValue={accession} />
             <button className="primary">Look up</button>
@@ -164,7 +205,14 @@ function Inbox({
               <select aria-label="Case" value={activeId} onChange={(e) => select(e.target.value)}>
                 {threads.map((t) => (
                   <option key={t.thread_id} value={t.thread_id}>
-                    {`${t.accession} · Cat ${t.category} · #${t.thread_id.slice(0, 6)}`}
+                    {[
+                      displayPatientName(patients?.get(t.thread_id) ?? (isHero(t) ? heroPatient : undefined), t.patient_ref),
+                      `Cat ${t.category} ${CATEGORY_LABEL[t.category]}`,
+                      humanize(t.state, true),
+                      clockUtc(t.updated_at),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </option>
                 ))}
               </select>
@@ -206,23 +254,22 @@ function Inbox({
           <p>Waiting on radiology. Nothing for you to do yet.</p>
         </section>
       )}
-      {threads.length > 0 && (
+      {primary.length > 0 && (
         <div className="inbox-list" role="list" aria-label="Active clinical messages">
-          {threads.map((t) => (
-            <div role="listitem" key={t.thread_id}>
-              <button type="button" className="inbox-card" onClick={() => open(t.thread_id)}>
-                <span className="inbox-card-top">
-                  <strong className="inbox-patient">{isHero(t) ? "Maribel Rivera" : t.accession}</strong>
-                  <span className={"category cat" + t.category}>Cat {t.category}</span>
-                </span>
-                <span className="inbox-card-meta">
-                  {t.accession} · Synthetic
-                  {t.updated_at ? " · " + t.updated_at.slice(11, 16) + " UTC" : ""}
-                </span>
-              </button>
-            </div>
+          {primary.map((t) => (
+            <InboxCard key={t.thread_id} thread={t} patient={patients?.get(t.thread_id)} open={() => open(t.thread_id)} />
           ))}
         </div>
+      )}
+      {earlier.length > 0 && (
+        <details className="inbox-earlier">
+          <summary>Earlier episodes ({earlier.length})</summary>
+          <div className="inbox-list" role="list" aria-label="Earlier episodes">
+            {earlier.map((t) => (
+              <InboxCard key={t.thread_id} thread={t} patient={patients?.get(t.thread_id)} open={() => open(t.thread_id)} />
+            ))}
+          </div>
+        </details>
       )}
     </>
   );
@@ -314,15 +361,11 @@ function Session({
         : lookup
           ? "Accession Lookup"
           : "Clinical Inbox";
-  const withEmbed = (url: string) => {
-    if (!embedded) return url;
-    return url.includes("?") ? `${url}&embed=1` : `${url}?embed=1`;
-  };
   const nav: [string, string, string, string][] = [
-    ["Inbox", withEmbed("/"), "inbox", "Clinical Inbox"],
-    ["Lookup", withEmbed("/?accession=" + heroAccession), "lookup", "Accession Lookup"],
-    ["Navigator", withEmbed("/?view=navigator"), "navigator", "Navigator"],
-    ["Agents", withEmbed("/?view=directory"), "agents", "Agent Directory"],
+    ["Inbox", withEmbed("/", embedded), "inbox", "Clinical Inbox"],
+    ["Lookup", withEmbed("/?accession=" + heroAccession, embedded), "lookup", "Accession Lookup"],
+    ["Navigator", withEmbed("/?view=navigator", embedded), "navigator", "Navigator"],
+    ["Agents", withEmbed("/?view=directory", embedded), "agents", "Agent Directory"],
   ];
   const modeLoad = useCallback(
     async (signal: AbortSignal) => {
