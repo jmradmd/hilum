@@ -10,7 +10,15 @@ import {
   type Snapshot,
 } from './imaging';
 import { capture, comparison, compile, currentStudy } from './hanging';
-import { communication, verifiedCommunicationTimeline } from './jcsVerify';
+import {
+  COMMUNICATION_TIMELINE_TEMPLATE,
+  communication,
+  verifiedCommunicationTimeline,
+} from './jcsVerify';
+
+const TIMELINE_PREFIX = COMMUNICATION_TIMELINE_TEMPLATE.split('{')[0];
+const isTimelineSummary = (line: string) =>
+  TIMELINE_PREFIX.trim().length > 0 && line.startsWith(TIMELINE_PREFIX);
 
 export const envelope = (command: string, params: object = {}) => ({
   contract_version: '1.1.0',
@@ -844,6 +852,15 @@ export class Viewer extends EventTarget {
             result = { status: 'amended', signed: true, section: 'addendum' };
           } else {
             if (p.section === 'communication') {
+              if (isTimelineSummary(text)) {
+                // A newer verified timeline supersedes earlier summaries, so no stale outcome stays.
+                const stale = (line: string) => line !== text && isTimelineSummary(line);
+                report.communicationEntries = report.communicationEntries.filter((l) => !stale(l));
+                report.communication = String(report.communication ?? '')
+                  .split('\n')
+                  .filter((l) => !stale(l))
+                  .join('\n');
+              }
               if (!report.communicationEntries.includes(text))
                 report.communicationEntries = [...report.communicationEntries, text];
               report.communication = append(report.communication);

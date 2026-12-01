@@ -329,3 +329,35 @@ export async function verifiedCommunicationTimeline(
   if (!text) throw Error('No verified communication to document.');
   return { text, timeline, verbalConsult, refs: events.map((e) => e.message_id), events };
 }
+
+/**
+ * True when the thread carries a human `report_signed` status envelope whose detached Ed25519
+ * signature verifies against the identity key. Anything unverifiable reads as unsigned.
+ */
+export async function verifiedReportSigned(threadId: string, signal?: AbortSignal) {
+  if (!threadId) return false;
+  const path = '/v1/threads/' + encodeURIComponent(threadId);
+  const [backlog, keys] = await Promise.all([
+    api(path + '/messages', undefined, signal),
+    api('/v1/jwks', undefined, signal),
+  ]);
+  const rows = Array.isArray(backlog) ? backlog : (backlog?.messages ?? []);
+  const registry = (Array.isArray(keys?.keys) ? keys.keys : []).filter(
+    (k) => k && !k.revoked_at && !k.d
+  );
+  const identityKeyId = window.config?.openpacs?.identityKeyId ?? registry[0]?.kid;
+  const identity = registry.filter((k) => k.kid === identityKeyId);
+  if (identity.length !== 1) return false;
+  for (const m of rows.map((row) => row?.envelope ?? row))
+    if (
+      m?.thread_id === threadId &&
+      m.type === 'status' &&
+      m.body?.code === 'report_signed' &&
+      m.sender?.actor_type === 'human' &&
+      m.authn &&
+      m.signature?.kid === identityKeyId &&
+      (await verifyDetached(m, identity[0]))
+    )
+      return true;
+  return false;
+}

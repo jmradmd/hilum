@@ -485,14 +485,20 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   function viewerState() {
     try {
       const state: any = viewer.getViewportState();
+      const paneStudy = (v: any) => v?.image?.study_instance_uid ?? v?.studyInstanceUID;
+      const active = state.viewports.find((v) => v.viewport_id === state.activeViewportId);
+      // Comparison layouts can hold a prior study; describe a pane that shows the current one.
       const pane =
-        state.viewports.find((v) => v.viewport_id === state.activeViewportId) ?? state.viewports[0];
+        (study && paneStudy(active) !== study
+          ? state.viewports.find((v) => paneStudy(v) === study)
+          : undefined) ??
+        active ??
+        state.viewports[0];
       if (!pane) return null;
       const out: Record<string, unknown> = { layout: state.layout };
       if (pane.series_instance_uid) out.active_series_uid = pane.series_instance_uid;
       if (pane.sop_instance_uid) out.sop_instance_uid = pane.sop_instance_uid;
       if (Number.isInteger(pane.frame1)) out.frame1 = pane.frame1;
-      if (pane.slice_count) out.slice_count = pane.slice_count;
       if (pane.voi)
         out.window = {
           width: Math.round(pane.voi.windowWidth),
@@ -508,11 +514,14 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
       const images = im.displays
         .filter((d) => field(d, 'SeriesInstanceUID') === s.series_instance_uid)
         .flatMap((d) => (d?.instances?.length ? d.instances : (d?.images ?? [])));
-      return {
-        ...s,
-        num_instances: images.length,
-        num_frames: images.reduce((n, i) => n + (Number(i?.NumberOfFrames) || 1), 0),
-      };
+      // The agent requires counts of at least 1, so unknown counts are omitted.
+      return images.length > 0
+        ? {
+            ...s,
+            num_instances: images.length,
+            num_frames: images.reduce((n, i) => n + (Number(i?.NumberOfFrames) || 1), 0),
+          }
+        : s;
     });
   }
   function startCine(plan: object) {
@@ -585,7 +594,20 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
       setStep('');
     }
     if (!result || typeof result !== 'object') throw Error('No assistant response returned.');
-    if (result.chaos_offline) setDegraded(true);
+    if (result.chaos_offline) {
+      setDegraded(true);
+      setTurn({
+        id: crypto.randomUUID(),
+        reply: 'Assistant unavailable. Use the viewer shortcuts above while offline.',
+        matches: [],
+        refs: [],
+        provenance: '',
+        badge: CHAOS_OFFLINE_BADGE,
+        thumbs: [],
+        actions: [],
+      });
+      return true;
+    }
     if (result.ok === false) {
       const err = result.error ?? {};
       throw Error(
@@ -854,7 +876,9 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         {turn && (
           <article className="agent-turn">
             <h3>Assistant</h3>
-            {turn.badge && <span className="badge">{turn.badge}</span>}
+            {turn.badge && (
+              <span className="badge">{turn.badge === 'REPLAY' ? REPLAY_BADGE : turn.badge}</span>
+            )}
             {turn.reply && <p>{turn.reply}</p>}
             {turn.provenance && <small className="provenance">{turn.provenance}</small>}
             {(turn.matches.length > 0 || turn.refs.length > 0) && (
@@ -911,7 +935,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         )}
         <AgentActivity threadId={thread} />
         <Composer
-          submit={(text) => submit(text, 'typed')}
+          submit={(text, origin) => submit(text, origin ?? 'typed')}
           busy={busy}
           onError={onError}
           onHint={setHint}
