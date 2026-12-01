@@ -14,8 +14,8 @@ from hilum.llm.jcs import sha256_jcs
 from hilum.sdk.py import generate_nonce, verify_envelope_or_raise
 
 from .chart import Chart, MED_REFS, TKA, _iso_date, study_accessions
-from .relay import SENDER, current_turn, draft_for
-from .settings import COPY, ProviderError
+from .relay import SENDER, current_turn, draft_for, variant_label
+from .settings import COPY, ORDERSETS, ProviderError
 
 _CHART_STOPWORDS = {
     "a", "an", "the", "what", "s", "was", "were", "is", "are", "on", "of", "and", "or", "in", "to",
@@ -97,7 +97,7 @@ def classify(question):
         r"summarize|overview|background|vitals|bp|blood\s+pressure|heart\s+rate|spo2|cirrhosis|hepatic|"
         r"liver|afp|fetoprotein|meld|bilirubin|tbili|albumin|inr|platelet\w*|troponin|bnp|probnp|"
         r"lipase|lactate|adrenal|metanephrin\w*|aldosterone|cortisol|potassium|sodium|ctpa|mri|"
-        r"condition\w*|diagnos\w*|indication)\b",
+        r"condition\w*|diagnos\w*|indication|outside (?:oncology|reports?|records?)|callback (?:number|line))\b",
         question,
         re.I,
     ):
@@ -108,6 +108,33 @@ def classify(question):
 def _clean_prose(text: str) -> str:
     # Clinical surfaces disallow unauthorized em-dashes; normalize cleanly to ASCII punctuation.
     return re.sub(r"\s*\u2014\s*", ", ", (text or "").strip())
+
+
+def protocol_key(message):
+    """Only a concrete, addressed protocol selection is actionable, not a menu of alternatives."""
+    body = message["body"]
+    context = body.get("context_items", [])
+    if not context or context[0].get("label") != "to:ordering_provider":
+        return None
+    details = body.get("details", {})
+    choices = ORDERSETS["adrenal_incidentaloma"]["protocol_choices"]
+    if isinstance(details, dict) and details.get("recommended_order_key"):
+        return details["recommended_order_key"]
+    if isinstance(details, dict) and (chosen := details.get("chosen_protocol") or details.get("order_key")):
+        return next((o["order_key"] for o in choices if chosen == o["display"]), chosen)
+    for item in context:
+        label = item.get("label", "")
+        if label.startswith("recommended_order_key:"):
+            return label.partition(":")[2]
+        if label == "recommended_order_key":
+            return item.get("text")
+    if message["type"] == "answer":
+        text = body.get("text", "").strip()
+        keys = [o["order_key"] for o in choices if text == o["display"] or
+                re.search(r"\b" + re.escape(o["order_key"]) + r"\b", text)]
+        if len(keys) == 1:
+            return keys[0]
+    return None
 
 
 def _usable_llm_prose(draft) -> str | None:
@@ -191,10 +218,17 @@ class Ask:
                 raise ChaosOfflineError("LLM_CHAOS_OFFLINE")
             messages = await turn.messages()
             for msg in messages:
-                if (msg["type"] == "answer" and msg.get("in_reply_to") == self.trigger
+                protocol = turn.thread.get("accession") == "SYN-ACC-C001" and protocol_key(msg)
+                if ((msg["type"] == "answer" or (msg["type"] == "proposal" and protocol))
+                        and msg.get("in_reply_to") == self.trigger
                         and msg["sender"]["participant_id"] == peer["participant_id"]):
                     await turn.peer_key(msg)
                     refs = citation_lists(msg["body"])
+                    if protocol and refs["fhir_refs"]:
+                        self.peer_result = {**refs, "peer_answer_envelope": msg}
+                        return self.peer_result
+                    if msg["type"] == "proposal":
+                        raise ProviderError(503, "GROUNDING_REFUSED", "No verified protocol citation")
                     # The frozen protocol also permits a text-only UID backed by a signed executor receipt.
                     if not refs["imaging_refs"]:
                         rows = await turn.service.traces.list_for_thread(turn.id)
@@ -252,9 +286,11 @@ class Ask:
         already_called = self.peer_result is not None
         result = self.peer_result if already_called else await self.tools.call(ToolCall(self.trigger, "ask_radiologist_agent", {}))
         peer = result["peer_answer_envelope"]
-        draft = draft_for("answer", peer["body"].copy(), self.trigger)
+        protocol = protocol_key(peer)
+        text = peer["body"]["summary" if peer["type"] == "proposal" else "text"]
+        draft = draft_for("answer", dict(text=text, answered_by="agent_proposed"), self.trigger)
         draft.cited_fhir_refs, draft.cited_imaging_refs = result["fhir_refs"], result["imaging_refs"]
-        draft.peer_answer_envelope = peer
+        draft.peer_answer_envelope = None if protocol else peer
         refs = [*draft.cited_fhir_refs, *draft.cited_imaging_refs]
         rows = await turn.service.traces.list_for_thread(turn.id)
         draft.trace_hashes = [
@@ -266,7 +302,7 @@ class Ask:
             await turn.record(draft, "ask_radiologist_agent", result, refs)
         # Verify privately. The radiologist has already posted the thread's single answer.
         await turn.sign(draft, publish=False)
-        return self.response(peer["body"]["text"], [r if isinstance(r, str) else r["sop_instance_uid"] for r in refs])
+        return self.response(text, [r if isinstance(r, str) else r["sop_instance_uid"] for r in refs])
 
     async def run(self):
         service = self.turn.service
@@ -530,7 +566,8 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
         raise ProviderError(403, "NOT_PERMITTED", "Signed patient context does not match request")
     thread_id = question_envelope["thread_id"]
     trigger_id = question_envelope["message_id"]
-    turn = service.turn(None, {"thread_id": thread_id, "patient_ref": patient_ref})
+    turn = await service.scoped_turn(None, {"thread_id": thread_id, "patient_ref": patient_ref},
+                                     request_variant=variant_label(question_envelope["body"]))
     chart: Chart = turn.chart
     token = current_turn.set(turn)
     try:
@@ -566,9 +603,13 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
                 det_text = COPY["treatment_deferral"] + " " + det_text
         record_matches = _format_record_matches(selected)
         offline = await service.traces.is_chaos_offline()
+        addressed_protocol = accession == "SYN-ACC-C001" and any(
+            item.get("label") == "to:ordering_provider" or item.get("label", "").startswith("topic:")
+            for item in question_envelope["body"].get("context_items", []))
+        coordination = (addressed_protocol or chart.scenario_variant in {"3A", "3B"}) and service.router.mode != "replay"
 
         llm_prose = None
-        if not offline and kind != "decision" and getattr(service.router, "mode", None) in {"live", "local"}:
+        if not offline and (kind != "decision" or coordination) and service.router.mode in {"live", "local"}:
             if kind == "general":
                 sys_prompt = ("Answer this general clinical reference question in 2 to 3 concise plain sentences. "
                               "Do not refer to a patient, chart, treatment order or FHIR record. Do not use markdown.")
@@ -609,9 +650,13 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
                     model_used, provider_used = reply.model, reply.provider
             except ChaosOfflineError:
                 offline = True
-            except (EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError):
+            except (EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError) as exc:
+                if coordination:
+                    raise ProviderError(503, "LLM_UNAVAILABLE", "Chart consultation unavailable") from exc
                 llm_prose = None
 
+        if coordination and not offline and llm_prose is None:
+            raise ProviderError(503, "LLM_UNAVAILABLE", "No publishable chart consultation")
         final_text = llm_prose or det_text
         model_name = model_used if llm_prose else "deterministic"
         provider_name = provider_used if llm_prose else "hilum"
@@ -645,7 +690,7 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
         )
         if not gate_res.unlocked and not offline:
             offline = await service.traces.is_chaos_offline()
-        if not gate_res.unlocked and not offline and llm_prose and det_text:
+        if not gate_res.unlocked and not offline and not coordination and llm_prose and det_text:
             final_text = det_text
             fallback_draft = draft_for("answer", {"text": final_text, "answered_by": "agent_proposed"}, trigger_id)
             fallback_draft.model, fallback_draft.provider = "deterministic", "hilum"

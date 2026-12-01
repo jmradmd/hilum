@@ -50,6 +50,12 @@ def draft_for(kind, body, trigger=None):
                              "deterministic", "", "native")
 
 
+def variant_label(body):
+    labels = {item.get("label") for item in body.get("context_items", [])} & {"variant:3A", "variant:3B"}
+    require(len(labels) <= 1, "Conflicting scenario variants")
+    return labels.pop()[8:] if labels else None
+
+
 def demo_key(directory, *, db_url=None):
     # Prefer a private per-service volume over shared relay_meta so private keys stay isolated.
     if directory:
@@ -79,7 +85,8 @@ class Service:
         self.traces = AgentTraceRecorder(db_url)
         self.store = Store(db_url)
         self.orders = Orders(self.store)
-        self.router = router or LLMRouter(chaos_check=self.traces.is_chaos_offline)
+        self.router = router or LLMRouter(mode="replay" if os.getenv("AGENT_RUNTIME") == "replay" else None,
+                                          chaos_check=self.traces.is_chaos_offline)
         self.registration_lock = asyncio.Lock()
         self.registered = False
         # Production deployments provision the registered private JWK through a secret mount.
@@ -144,10 +151,22 @@ class Service:
         except (TypeError, KeyError, ValueError, InvalidSignature) as exc:
             raise forbidden() from exc
 
-    def turn(self, relay, thread, identity=None):
+    def turn(self, relay, thread, identity=None, *, scenario_variant=None):
         chart = Chart(self.http, self.fhir_base, thread["patient_ref"], self.demo and not self.db_url,
-                      self.orders.proposals)
+                      self.orders.proposals, scenario_variant if self.demo else None)
         return Turn(self, relay, thread, chart, identity)
+
+    async def scoped_turn(self, relay, thread, identity=None, *, request_variant=None):
+        variant = None
+        if self.demo and thread["patient_ref"] == "Patient/syn-patient-cased":
+            variant = (request_variant or await self.store.variant(thread["thread_id"])
+                       or thread.get("scenario_variant") or variant_label(thread))
+            if not variant and relay:
+                messages = (await relay.list_messages(thread["thread_id"]))["messages"]
+                variant = next((v for entry in reversed(messages) if
+                                entry["envelope"]["visibility"] == AUDIENCE and
+                                (v := variant_label(entry["envelope"]["body"]))), None)
+        return self.turn(relay, thread, identity, scenario_variant=variant)
 
 
 class Turn:
@@ -252,7 +271,7 @@ class Turn:
                   and sender["role"] in INSTITUTION["accountable_roles"]):
             raise forbidden()
 
-    def verify_order_draft(self, envelope):
+    def verify_provider_message(self, envelope):
         require(envelope["sender"] == SENDER and envelope["thread_id"] == self.id
-                and envelope["visibility"] == AUDIENCE, "Order is outside the provider lane")
+                and envelope["visibility"] == AUDIENCE, "Message is outside the provider lane")
         verify_envelope_or_raise(envelope, self.service.public_key)

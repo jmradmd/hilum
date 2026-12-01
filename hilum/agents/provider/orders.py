@@ -88,11 +88,19 @@ class Orders:
         check_resource(observed, resource)
         return version_ref(observed)
 
-    async def stage(self, turn, name):
+    async def stage(self, turn, name, only=None, *, evidence_refs=()):
         thread, chart = turn.thread, turn.chart
         if SCENARIOS.get(thread["accession"]) != (thread["scenario_id"], name):
             raise ProviderError(409, "ORDERSET_MISMATCH", "Orderset does not match this scenario")
         spec = ORDERSETS[name]
+        selected = spec["orders"]
+        if only is not None:
+            choices = {o["order_key"]: o for o in [*selected, *spec.get("protocol_choices", [])]}
+            if not only or any(key not in choices for key in only):
+                raise ProviderError(422, "UNKNOWN_ORDER_KEY", "Select an order from this orderset")
+            selected = [choices[key] for key in dict.fromkeys(only)]
+        for ref in evidence_refs:
+            await chart.read(ref)
         claims = {row["claim_id"]: row for row in await chart.claims() if row["status"] == "verified"}
         if "a-contrast-allergy" in claims:
             allergy = claims["a-contrast-allergy"]["fields"]
@@ -102,7 +110,7 @@ class Orders:
                 del claims["a-contrast-allergy"]
         backlog = await turn.messages()
         drafts = []
-        for order in spec["orders"]:
+        for order in selected:
             key = order["order_key"]
             required = order.get("prerequisite_claims", [])
             if any(k not in claims for k in required):
@@ -123,12 +131,12 @@ class Orders:
             if not latest or latest["body"] != body:
                 if "a-no-anticoagulant" in required and (await chart.absence())[0] != "absent":
                     raise ProviderError(409, "PREREQUISITE_UNVERIFIED", "Medication search changed")
-                evidence = list(dict.fromkeys(r for k in required for r in claims[k]["fhir_refs"]))
+                evidence = list(dict.fromkeys([*evidence_refs, *(r for k in required for r in claims[k]["fhir_refs"])]))
                 await turn.publish("order_draft", body, refs=evidence, tool="stage_order",
                                    result={"fhir_draft_ref": ref, "prerequisites": [claims[k] for k in required]})
             drafts.append(body)
         approval = None
-        if "instruction" in spec:
+        if only is None and "instruction" in spec:
             item = spec["instruction"]["item_id"]
             slots = dict(nearest_er_name=ER["name"], nearest_er_address=ER["address"])
             summary = COPY["items"][item]["instruction"].format(**slots)
@@ -139,7 +147,7 @@ class Orders:
                 await turn.publish("approval_request", approval, tool="render_instruction", result=instruction)
         return dict(thread_id=turn.id, orderset=name, order_drafts=drafts, instruction_approval_request=approval)
 
-    async def activate(self, turn, approval_id, target, digest):
+    async def activate(self, turn, approval_id, target, digest, *, before_receipt=None):
         async with self.store.locked(turn.id, "orders") as conn:
             backlog = await turn.messages()
             approval = next((m for m in backlog if m["message_id"] == approval_id), None)
@@ -151,7 +159,7 @@ class Orders:
                            and m["body"]["order_key"] == target), None)
             if not latest or sha256_jcs(latest["body"]) != digest:
                 raise changed()
-            turn.verify_order_draft(latest)
+            turn.verify_provider_message(latest)
             body = latest["body"]
             if not (
                 approval["thread_id"] == turn.id
@@ -185,6 +193,8 @@ class Orders:
                 readback = await turn.chart.read(ref.split("/_history/")[0], authoritative=True)
                 require(version_ref(readback) == ref, "Active order version changed on readback")
                 check_resource(readback, active)
+            if before_receipt:
+                await before_receipt(approval, body, ref)
             if conn:
                 await conn.execute("""INSERT INTO provider_order_activations VALUES (%s,%s,%s,%s,%s)
                     ON CONFLICT DO NOTHING""", (turn.id, approval_id, target, digest, ref))

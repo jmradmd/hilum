@@ -21,6 +21,7 @@ from hilum.agents.runner import DETERMINISTIC_FALLBACK
 from hilum.llm import ReplayMissError
 from hilum.llm.jcs import canonicalize
 from .ask import Ask, a2a_chart_qa
+from .followup import PRESETS, activate_order, coordinate, incidental, react
 from .relay import SENDER, Service, current_turn
 from .settings import ER, ProviderError, forbidden
 
@@ -45,6 +46,7 @@ class A2AChartQARequest(BaseModel):
 class DraftRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     orderset: Literal["pe", "critical_pe", "adrenal_incidentaloma"]
+    only: list[str] | None = Field(default=None)
     client_request_id: str | None = Field(default=None, min_length=1, max_length=256)
 
 
@@ -53,6 +55,28 @@ class ActivateRequest(BaseModel):
     approval_id: UUID
     target_id: str | None = None
     subject_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class VariantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    thread_id: UUID
+    scenario_variant: Literal["3A", "3B"]
+
+
+class ConsultRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    topic: Literal["adrenal", "pancreatic_cyst"] = "adrenal"
+
+
+class SchedulingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    policy_preset: Literal["ACR", "NY", "TX"] = PRESETS["default_preset"]
+    approval_id: UUID | None = None
+
+
+class ReferrerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["aware_no_call", "available_now", "callback_window"]
 
 
 async def authorized(request: Request):
@@ -66,14 +90,19 @@ async def authorized(request: Request):
         yield relay, identity
 
 
-async def clinical_turn(request: Request, id: UUID, auth=Depends(authorized)):
-    relay, identity = auth
+async def member_thread(relay, identity, id):
     thread = await relay.get_thread(str(id))
     if thread["thread_id"] != str(id) or not any(
         all(identity[k] == p[k] for k in SENDER) for p in thread["participants"]
     ):
         raise forbidden()
-    turn = request.app.state.provider.turn(relay, thread, identity)
+    return thread
+
+
+async def clinical_turn(request: Request, id: UUID, auth=Depends(authorized)):
+    relay, identity = auth
+    thread = await member_thread(relay, identity, id)
+    turn = await request.app.state.provider.scoped_turn(relay, thread, identity)
     token = current_turn.set(turn)
     try:
         yield turn
@@ -81,16 +110,31 @@ async def clinical_turn(request: Request, id: UUID, auth=Depends(authorized)):
         current_turn.reset(token)
 
 
+def provider_trigger(message):
+    kind, body = message.get("type"), message.get("body", {})
+    if kind == "approval":
+        return body.get("decision") == "approved" and body.get("gate_type") == "order_draft"
+    if kind == "status":
+        return body.get("code") in {"report_signed", "reminder"}
+    return kind in {"proposal", "answer"} and message["sender"] != SENDER
+
+
 async def activate_event(service, relay, thread, message):
-    if (message.get("type") == "approval" and message["body"]["decision"] == "approved"
-            and message["body"]["gate_type"] == "order_draft"):
-        turn = service.turn(relay, thread)
-        await service.orders.activate(turn, message["message_id"], message["body"]["target_id"],
-                                      message["body"]["subject_hash"])
+    if not provider_trigger(message):
+        return
+    turn = await service.scoped_turn(relay, thread)
+    token = current_turn.set(turn)
+    try:
+        if message["type"] == "approval":
+            return await activate_order(turn, message["message_id"], message["body"]["target_id"],
+                                        message["body"]["subject_hash"])
+        return await react(turn, message)
+    finally:
+        current_turn.reset(token)
 
 
 async def listen(service):
-    """Reconcile already committed approvals at each WS authentication, including after disconnection."""
+    """Reconcile committed triggers on reconnect, then consume new role events."""
     while True:
         try:
             await service.register()
@@ -102,8 +146,14 @@ async def listen(service):
                             backlog = (await relay.list_messages(thread["thread_id"]))["messages"]
                             for entry in backlog:
                                 await handle_event(service, relay, thread, entry["envelope"])
-                    elif event.get("envelope", {}).get("type") == "approval":
-                        thread = await relay.get_thread(event["thread_id"])
+                    elif provider_trigger(event.get("envelope", {})):
+                        try:
+                            thread = await relay.get_thread(event["thread_id"])
+                        except httpx.HTTPStatusError as exc:
+                            if exc.response.status_code != 403:
+                                raise
+                            log.info("Provider is not enrolled in role-feed thread %s", event["thread_id"])
+                            continue
                         await handle_event(service, relay, thread, event["envelope"])
         except (WebSocketException, OSError, httpx.HTTPError, psycopg.Error, ValueError) as exc:
             log.warning("Provider role subscription unavailable (%s)", type(exc).__name__)
@@ -114,13 +164,15 @@ async def handle_event(service, relay, thread, message):
     try:
         await activate_event(service, relay, thread, message)
     except ProviderError as exc:
-        log.warning("Order activation declined for %s (%s)", message["message_id"], exc.code)
+        log.warning("Provider action declined for %s (%s)", message["message_id"], exc.code)
     except ValueError:
-        log.warning("Unverifiable order approval %s", message["message_id"])
+        log.warning("Unverifiable provider trigger %s", message["message_id"])
+    except ReplayMissError:
+        log.warning("Missing replay exchange for provider trigger %s", message["message_id"])
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code >= 500:
             raise
-        log.warning("Order approval %s rejected upstream (%d)", message["message_id"], exc.response.status_code)
+        log.warning("Provider trigger %s rejected upstream (%d)", message["message_id"], exc.response.status_code)
 
 
 async def summaries(service, thread):
@@ -254,11 +306,52 @@ def create_app(*, service=None):
     async def draft_orders(body: DraftRequest, turn=Depends(clinical_turn)):
         async with service.store.locked(turn.id, "orders"):
             await turn.chart.open()
-            return await service.orders.stage(turn, body.orderset)
+            return await service.orders.stage(turn, body.orderset, only=body.only)
 
     @app.post(PREFIX + "/orders/activate")
     async def activate(body: ActivateRequest, turn=Depends(clinical_turn)):
-        return await service.orders.activate(turn, str(body.approval_id), body.target_id, body.subject_hash)
+        return await activate_order(turn, str(body.approval_id), body.target_id, body.subject_hash)
+
+    @app.post("/pr/v1/demo/scenario-variant")
+    async def scenario_variant(body: VariantRequest, auth=Depends(authorized)):
+        if not service.demo:
+            raise ProviderError(404, "NOT_FOUND", "Demo endpoint unavailable")
+        thread = await member_thread(*auth, body.thread_id)
+        if thread["patient_ref"] != "Patient/syn-patient-cased":
+            raise ProviderError(409, "VARIANT_MISMATCH", "Scenario variants require Case D")
+        variant = await service.store.variant(thread["thread_id"], body.scenario_variant)
+        return {"thread_id": thread["thread_id"], "scenario_variant": variant}
+
+    @app.post(PREFIX + "/incidental-review")
+    async def incidental_review(turn=Depends(clinical_turn)):
+        trigger = next((m for m in reversed(await turn.messages()) if m["type"] == "status"
+                        and m["body"]["code"] == "report_signed"), None)
+        return await coordinate(turn, "incidental_provider", message=trigger)
+
+    @app.post(PREFIX + "/consult-radiology")
+    async def consult_radiology(body: ConsultRequest | None = None, turn=Depends(clinical_turn)):
+        return await coordinate(turn, "consult_radiology", topic=(body or ConsultRequest()).topic)
+
+    @app.post(PREFIX + "/request-scheduling")
+    async def request_scheduling(body: SchedulingRequest | None = None, turn=Depends(clinical_turn)):
+        request = body or SchedulingRequest()
+        if not incidental(turn.thread):
+            raise ProviderError(409, "SCENARIO_MISMATCH", "Not the incidental follow-up thread")
+        approval = next((m for m in reversed(await turn.messages()) if m["type"] == "approval" and
+                         m["body"]["decision"] == "approved" and m["body"]["gate_type"] == "order_draft" and
+                         (not request.approval_id or m["message_id"] == str(request.approval_id))), None)
+        if not approval:
+            raise ProviderError(409, "APPROVAL_REQUIRED", "Scheduling requires an approved order version")
+        if turn.thread["state"] == "CLOSED":
+            raise ProviderError(409, "THREAD_CLOSED", "The communication thread is closed")
+        return await activate_order(turn, approval["message_id"], approval["body"]["target_id"],
+                                    approval["body"]["subject_hash"], request.policy_preset)
+
+    @app.post(PREFIX + "/referrer-response")
+    async def referrer_response(body: ReferrerRequest, turn=Depends(clinical_turn)):
+        if turn.identity["role"] not in {"ordering_provider", "covering_provider"}:
+            raise forbidden()
+        return await coordinate(turn, "referrer_response", mode=body.mode)
 
     @app.get(PREFIX + "/traces")
     async def traces(stream: int = Query(0, ge=0, le=1), turn=Depends(clinical_turn)):

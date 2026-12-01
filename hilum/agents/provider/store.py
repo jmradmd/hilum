@@ -15,7 +15,9 @@ CREATE INDEX IF NOT EXISTS provider_activation_subject
     ON provider_order_activations(thread_id,target_id,subject_hash);
 CREATE TABLE IF NOT EXISTS provider_ask_responses (
     thread_id uuid NOT NULL, client_request_id text NOT NULL, response jsonb NOT NULL,
-    PRIMARY KEY(thread_id,client_request_id))
+    PRIMARY KEY(thread_id,client_request_id));
+CREATE TABLE IF NOT EXISTS provider_scenario_variants (
+    thread_id uuid PRIMARY KEY, variant text NOT NULL CHECK (variant IN ('3A', '3B')))
 """
 
 
@@ -24,6 +26,7 @@ class Store:
         self.db_url = db_url
         self.locks = defaultdict(asyncio.Lock)
         self.responses = {}
+        self.variants = {}
         self.ready = False
 
     @asynccontextmanager
@@ -41,6 +44,20 @@ class Store:
                 await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,8120))",
                                    (f"{thread}/{operation}",))
                 yield conn
+
+    async def variant(self, thread, select=None):
+        async with self.locked(thread, "variant") as conn:
+            if conn is None:
+                if select:
+                    self.variants[thread] = select
+                return self.variants.get(thread)
+            if select:
+                await conn.execute("""INSERT INTO provider_scenario_variants VALUES (%s,%s)
+                    ON CONFLICT (thread_id) DO UPDATE SET variant=EXCLUDED.variant""", (thread, select))
+                return select
+            cursor = await conn.execute("SELECT variant FROM provider_scenario_variants WHERE thread_id=%s", (thread,))
+            row = await cursor.fetchone()
+            return row[0] if row else None
 
     async def ask(self, thread, request_id, run):
         key = thread, request_id
