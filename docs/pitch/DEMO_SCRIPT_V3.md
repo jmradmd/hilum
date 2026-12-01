@@ -1,0 +1,183 @@
+# Demo Script V3: 5:00 Live Run-of-Show + 2:00 Judge Q&A
+
+| | |
+| :--- | :--- |
+| Speaker | Jake Mandel, MD |
+| Venue | RSNA Chicago, Microsoft Teams screen share |
+| Surface | One Chrome window `RSNA Demo`, `:3100/stage` at >= 1600 x 960 (OpenPACS left, AgentWire center, Clinician + Patient phones right) |
+| Hard stop | 4:55 scripted + 0:05 buffer = 5:00. Q&A 2:00 follows. |
+| Slides | `docs/pitch/SLIDES_OUTLINE_V3.md` (0:00 to 0:55) |
+| Cases | `Case A · Maribel` (US DVT), `Case B · Desmond` (CTPA, ED), `Case C · Corinne` (CT, adrenal incidental), `Case D · Leonard` (liver MRI, 3A / 3B) |
+
+> Not FDA-cleared — research and evaluation use. Every chart, image and phone shown is SYNTHETIC DATA.
+
+**Rules on stage**
+
+1. Agent-to-agent messages are live and unscripted. Wording changes every run. **Never read agent text aloud as if it were scripted.** Say the clinical meaning; let the screen show the words.
+2. OptionCard labels are model-written. Click by meaning (the option shown in the DO column), not by exact text.
+3. Quoted UI labels below (`Sign report`, `Hold in draft`, `Zoop into Report`, `Between Studies`) are fixed controls. Model output is not.
+4. Any step stalled > 3 s: keep talking over it. Stalled > 10 s: go to the Fallback Card (Section 5). Never debug live.
+5. Spoken lines never use: Copilot, relay, packet, staged, grounded, or raw FHIR resource names.
+
+---
+
+## 1. Pre-flight (T-30 min to T-0)
+
+### 1.1 Stack and gates (integration owner, staging host)
+
+- [ ] Wave D rebuild done: `relay`, `radiologist-agent`, `provider-agent`, `navigator-agent`, `clinician-app`, `viewer` recreated from current `staging`. Role sockets registered for `radiologist-agent`, `provider-agent`, `navigator-agent`, `technologist-agent`.
+- [ ] Gates green on the demo commit: `node scripts/ui-lint.mjs` (0), `python3 config/generate_clinical_strings.py --check`, `python3 scripts/check_anti_stub.py`, pytest, Playwright `beat1` to `beat4`, gitleaks.
+- [ ] Live model confirmed: `curl -s :8110/r/v1/models` shows the intended `selected: true` row (`gpt-6.2-sol`, effort `low`, tier `priority`; or `claude-sonnet-4-6` if the morning flip was not made). Sol falls back automatically to `gpt-6.1-terra`, then `claude-sonnet-4-6`, inside the same turn budget, so the badge shows the model actually served. Say what the badge says.
+- [ ] `APP_PROFILE=demo`, `DEMO_SAFE_DIAL=1`, `DEMO_MODE=live`, `LLM_CHAOS_OFFLINE=0`.
+- [ ] Replay fallback rehearsed today: `DEMO_MODE=replay` (or `AGENT_RUNTIME=replay`, which forces the same replay mode) + agent recreate in < 15 s, badge reads `REPLAY`, all four beats pass on cassettes.
+- [ ] Time-warp alive: `GET :8100/v1/demo/time-warp/<thread_id>` returns 200 (404 means the relay predates Wave A or the profile is not `demo`).
+- [ ] `:8100/v1/audit/verify` returns `"ok": true`. `:8100/v1/jwks` lists relay, radiologist, ordering-provider, care-navigator and technologist keys.
+
+### 1.2 Thread state
+
+- [ ] Fresh threads for all four cases. Stage case pill on `Case A · Maribel` at curtain.
+- [ ] `Case A`: Cat 2 DVT finding already sent and acknowledged-pending, so the patient check-in is live on `:3200` ("Start Urgent Symptom Check" visible on the portal home).
+- [ ] `Case B`: no finding sent yet (the proactive technologist check fires on send).
+- [ ] Vision prompt `find the pulmonary artery bifurcation` on `Case B` rehearsed 3 times live, landing correctly each time. Wave D certifies the liver prompts (`scroll to the liver`, `find the focal liver observation`), not this one. If it is not reliable, cut the 1:16 to 1:31 vision step and give the time to the AgentWire exchange. Never swap in an unrehearsed prompt.
+- [ ] `Case C`: report in Draft. Header pill `Reading Study`. Counter reads `Cases read: 39`. Patient pane shows `Patient Portal Idle -- Clinical team coordinating first`.
+- [ ] `Case D`: sub-pill on `3A: Known Outside Mets`. Report in Draft.
+- [ ] Expect real wall-clock timers on Cat 1 threads (escalation at 60 s, chain exhausted near 3 min). `Deterministic policy` rows in AgentWire are normal; do not comment on them.
+
+### 1.3 Screen and Teams
+
+- Share **Window > RSNA Demo** only. Computer sound off. Do Not Disturb on. Dock hidden.
+- AgentWire column open as the 2nd column. Confirm the OpenPACS iframe is >= 660 px wide and the OpenPACS sidebar is visible (narrower windows collapse the sidebar).
+- AgentWire lane pill on `All`.
+- One tab away: slides, `:8100/v1/audit/verify`, `:8100/v1/jwks`, uncut backup clip of this build.
+
+---
+
+## 2. Opener (0:00 to 0:55)
+
+Run `SLIDES_OUTLINE_V3.md` Slides 1 to 5 verbatim. On Slide 5's last word, switch to the `:3100/stage` tab.
+
+---
+
+## 3. Live run-of-show (0:55 to 4:55)
+
+### Beat 1 (0:55 to 2:15): Live multimodal agentic PACS + acute loop
+
+| Time | SAY | DO (click-by-click) | Expect on screen |
+| :--- | :--- | :--- | :--- |
+| 0:55 | "Maribel. Synthetic, 68, five days after a knee replacement. Outpatient leg ultrasound." | Case pill `Case A · Maribel`. Click the OpenPACS sidebar text box. | Dark PACS canvas, compression clip loaded. |
+| 1:00 | "I just talk to the viewer." | Type `open the right great saphenous vein`, click `Send`. | Step line "Planning viewer action...", then Series 2 `R great saphenous junction, compression` loads. Served model + latency badge. |
+| 1:06 | "Now scroll it for me." | Type `go and scroll through that series`, click `Send`. | Cine plays at ~19 fps: "Playing cine (frame X/100) -- Stop". |
+| 1:12 | "Real cine. One click undoes the whole thing." | When cine ends, click `Undo` once. | Exact pre-scroll frame and window restored. |
+| 1:16 | "Desmond. CT angiogram in the ED." | Case pill `Case B · Desmond`. Type `find the pulmonary artery bifurcation`, click `Send`. | "Sampling 8 slices...", then "Refining slices around candidate C0x...". 56 px tile strip. Viewer jumps; label `Candidate region at slice N, for radiologist review`. |
+| 1:22 | "It actually looks at pixels: a coarse pass, a fine pass, then a jump to a verified slice. Navigation only. I do the reading." | Hands off. | Tile strip visible. |
+| 1:31 | "I send the critical finding. Before anyone picks up a phone, my agent asks the technologist's agent one question: is he still here?" | Sidebar `Send finding` > Category 1 > send. AgentWire lane pill `Rad <-> Tech`. | Live exchange appears in AgentWire. Technologist-agent answers from the chart: still in ED CT Bay 2, IV in place. Verified lock on each message. |
+| 1:44 | "Still in CT Bay 2. Live, unscripted, signed, and checked against his chart." | Lane pill back to `All`. | Rad-agent options include holding him in the bay while paging the covering ED physician. |
+| 1:49 | "Ten minutes, no acknowledgment." | TimeWarpBar `+10m`. | Escalation card with 3 OptionCards: wait 5 more minutes / escalate to covering provider / institution-approved check-in. |
+| 1:53 | "Three clarified options. One click." | Click the **escalate to covering provider** option. | Handoff approval request posts; AgentWire logs the human answer. |
+| 1:57 | "Back to Maribel, at home. She reports chest pain." | Case pill `Case A · Maribel`. On `:3200` tap `Start Urgent Symptom Check` > `Chest pain` > submit. | "Call 911 now" in under 10 ms. "Your care team has been alerted." Assistant paused. |
+| 2:04 | "Call 911. Under ten milliseconds, on the phone. No model anywhere in that path." | Hands off. | Cat 1 escalation on the clinician phone. |
+| 2:08 | "And the note I'd normally spend minutes writing." | OpenPACS `Report` tab > `Zoop into Report`. | Verified, timestamped communication line inserted into the report (outreach, response, 911 instruction issued). Not a chat log. |
+| 2:13 | "Verified against the signed record. One click." | Hands off. | |
+
+### Beat 2 (2:15 to 3:40): Incidentals, `Case C · Corinne` (the killer feature)
+
+| Time | SAY | DO (click-by-click) | Expect on screen |
+| :--- | :--- | :--- | :--- |
+| 2:15 | "Corinne. CT for something else. Indeterminate right adrenal nodule: exactly the finding that gets lost." | Case pill `Case C · Corinne`. | Patient pane: `Patient Portal Idle -- Clinical team coordinating first`. Pill `Reading Study`. |
+| 2:22 | "I sign. Her doctor gets a follow-up card without opening my report." | Report tab > `Sign report`. | Report `Signed`. Clinician phone: incidental follow-up card (48 h awareness target). |
+| 2:29 | "She isn't sure which exam. Normally that's a page and phone tag. Instead, one tap." | Clinician phone: tap **Not sure which protocol -- check with Radiology**. | AgentWire lane `Rad <-> Provider` lights up. |
+| 2:36 | "The agents work it out in the background: iohexol allergy, eGFR 54, mild claustrophobia but she tolerated MRI in 2024, maternal family history, no genetic testing yet. Every fact cited to her chart." | Hands off. Point at the cited chart chips as they arrive. | Live provider-agent to radiologist-agent exchange with chart citations. Background-exchange counter increments. No popup on PACS. |
+| 2:54 | "Meanwhile I keep reading. Nothing interrupts me." | Click `+1 case` once, then `Between Studies`. | `Cases read: 40 \| {M} background exchanges handled without phone interruption`. Banner: "While you read 40 cases, your agent completed {M} exchanges -- 1 click needed". |
+| 3:02 | "Forty cases, zero phone calls. Read the number on screen for exchanges." *(say the actual `{M}`)* | Hands off. | Protocol card: 3 bullets + 3 buttons. |
+| 3:07 | "Three bullets, three buttons. Non-contrast chemical-shift MRI, open bore. Two seconds." | Click the **chemical-shift adrenal MRI without contrast** option. | Rad choice posts as a human answer. |
+| 3:14 | "Back to her doctor: one click signs that exact order." | Clinician phone: `Sign Order`. | Signed order for the chosen protocol only (no extra orders). |
+| 3:20 | "The scheduler's agent is already on it: an open-bore slot pre-offered, prior auth prepped for staff sign-off." | Lane pill `Provider <-> Scheduler`. | Scheduling and prior-auth readiness card from `navigator-agent`: open-bore MRI slot, prior-auth readiness for staff sign-off. |
+| 3:30 | "And a roadmap: consolidating same-day follow-ups into fewer visits. Each hospital picks its policy: ACR default, New York, or Texas. The patient portal stays quiet until the clinical team is ready." | Point at `Future Optimization Roadmap: Same-Day FOV Exam Consolidation` and the ACR / NY / TX preset selector. Lane pill `All`. | Preset selector labeled as institutional policy presets. Patient pane still idle. |
+
+### Beat 3 (3:40 to 4:55): Cancer, `Case D · Leonard` (3A vs 3B)
+
+| Time | SAY | DO (click-by-click) | Expect on screen |
+| :--- | :--- | :--- | :--- |
+| 3:40 | "Leonard. Liver MRI, hepatic lesions. First question every radiologist asks: does he already have cancer?" | Case pill `Case D · Leonard`, sub-pill `3A: Known Outside Mets`. Type `Does this patient have any history of cancer or outside oncology reports?`, `Send`. | PACS Assistant answers from the outside oncology report with citations. |
+| 3:50 | "Outside oncology report: known metastatic disease, stable baseline liver lesions, already discussed with him. No panic call." | Hands off. | 1-click actions: insert outside comparison / notify oncologist if progression / patient-friendly summary. |
+| 3:57 | "One click drafts a plain-language summary. His clinician approves it before he sees a word." | Click the **patient-friendly summary** action. Clinician phone: approve. | Disclosure approval (bound to the exact text version). Clinician view: `Approved for patient portal / visit release`. |
+| 4:06 | "Same images. Now flip it: no cancer history." | Sub-pill `3B: New First-Time Cancer`. Re-send the same question. | Answer: no prior malignancy diagnosis; prior study had an indeterminate hepatic observation under surveillance. |
+| 4:13 | "A first cancer should never land raw in the portal. Hold in draft while we reach his doctor." | Click `Hold in draft`. | Neutral badge `Held in draft -- awaiting clinician contact`. Cat 2 thread opens. |
+| 4:19 | "Three hours, a stack of cases later." | TimeWarpBar `+3h` with outcome **Callback window**. | Callback Reminder Card: Dr. Elena Rostova, MD · 555-0198 · Leonard · SYN-MRN-000004 · 1:00-3:00 PM CT · 2-line clinical summary. |
+| 4:24 | "His doctor wants a callback between one and three. Everything on one card: name, direct line, MRN, window, two-line summary." | Hands off. | |
+| 4:33 | "End of day, I sign. I talked to him in the hallway and forgot to document it." | Report tab > `Sign report`. TimeWarpBar `+24h`. | Next-day prompt: first-time malignancy signed with no logged clinician outreach. |
+| 4:41 | "The safety net catches it. One click." | Click **He came by the reading room / we spoke verbally**, then `Zoop into Report`. | Verified human result-communicated entry. Report `Addendum`: findings discussed directly with the ordering clinician, timestamp, verification ID. |
+| 4:48 | "Agents gather context. Humans decide. Open, signed, any vendor. Thank you." | Hands off. Return to `All` lane. | Stop by 4:55. |
+
+**0:05 buffer (4:55 to 5:00):** silence, or "Happy to take questions."
+
+---
+
+## 4. Spoken word budget
+
+| Segment | Window | Seconds | Spoken words (approx.) |
+| :--- | :--- | ---: | ---: |
+| Opener | 0:00 to 0:55 | 55 | 140 |
+| Beat 1 | 0:55 to 2:15 | 80 | 144 |
+| Beat 2 | 2:15 to 3:40 | 85 | 163 |
+| Beat 3 | 3:40 to 4:55 | 75 | 135 |
+
+Each beat leaves 20 to 30 s of silence for live model latency. If rehearsal latency eats the silence, cut in this order: Beat 1 1:22 line; Beat 2 3:30 roadmap line; Beat 3 3:57 summary-approval step (mention it in Q&A instead).
+
+---
+
+## 5. Fallback Card
+
+| Tier | Trigger | Action | Say |
+| :--- | :--- | :--- | :--- |
+| 1. Wait | A live agent turn is quiet for 3 to 10 s | Keep talking over it with the next SAY line. | "The agents are checking the chart." |
+| 2. Replay swap | Model or venue network stalls > 10 s | Integration owner sets `DEMO_MODE=replay` (or `AGENT_RUNTIME=replay`) and recreates the agent containers (< 15 s). Badge reads `REPLAY`. Signing, audit chain, chart checks, timers and the 911 rail stay live. | "Same wire, recorded agent turns from this build. The model is swappable." |
+| 3. Uncut clip | Teams, stack or browser failure | Switch to the backup clip tab, seek to the current beat, keep the same SAY lines. | "Here's the uncut run from this build." |
+
+**Specific recoveries**
+
+| Symptom | Fix |
+| :--- | :--- |
+| Vision jump fails or returns degraded | Say "Navigation only, and it fails honestly." Move to the Cat 1 send. Never fake a jump. |
+| OpenPACS sidebar collapsed | Window is too narrow for AgentWire as a column. Close AgentWire to the drawer (unread badge stays visible), keep going. |
+| `+10m` / `+3h` / `+24h` returns nothing | Click once only (no dedupe: a double click sends two reminders). If 404, skip the time-warp step and describe it. |
+| Patient pane shows a DOB prompt on Case A | Enter `1958-03-14`. |
+| Beat 2 counter shows a different `{M}` | Say the number on screen. Never say "10" unless the screen says 10. |
+| Navigator card missing after `Sign Order` | Say "the scheduler's agent picks it up from the signed order" and move to Beat 3. |
+
+---
+
+## 6. Judge Q&A cheat-sheet (2:00)
+
+Answer in about 25 s each (55 to 70 words). Use proof bullets only on follow-up.
+
+**Bridge line (anything off-topic):** "Short answer: the hospital owns the rules, and the wire enforces them. I can show you the endpoint."
+
+### Q1. "Why won't Epic or Visage just crush this?"
+
+> "Epic will build a great agent for Epic. But one patient's care crosses Visage, Nuance, an Orthanc archive at a partner site, and the outside oncologist. No single vendor's agent coordinates all of that natively. Hilum is the neutral wire, Apache 2.0, like DICOM and FHIR. It runs on free Orthanc and OHIF with small local models, so a district hospital gets the same safety rails as an academic center."
+
+- Proof: one wire, separate Ed25519 keys per role (`:8100/v1/jwks`); roles register through `POST /v1/directory/agents`; frozen protocol `contract_version: "1.1.0"`.
+- Proof: local-model path (`DEMO_MODE=local`: Ollama, vLLM, MLX) and PHI egress default `ollama,vllm,mlx`.
+
+### Q2. "If every message is Ed25519-signed, why still 'Zoop' text into the report?"
+
+> "Because the signed report is still the legal record. Standard of care and medicolegal review look for the communication line in the report, not in a cryptographic audit chain. So we do both: every message is signed and audit-chained, and one click writes a short, verified line into the report. Who, when, how, verification ID. Never a chat log. As agent signatures mature through regulatory pathways, that line can shrink."
+
+- Proof: report line is rendered from frozen templates (`joint_commission_report_template`, `communication_timeline_template`, `verbal_consult_report_template`) and verified before insert; post-sign inserts become a human-confirmed `Addendum`.
+- Proof: `GET :8100/v1/audit/verify` walks the append-only SHA-256 chain.
+
+### Q3. "Does the AI diagnose anything?"
+
+> "No. Communication and coordination only. Agents gather context: priors, labs, allergies, where the patient is. Then they package two or three options for a human. I read and diagnose. Clinicians sign orders. Nothing reaches a patient without clinician approval. The 911 rail is deterministic: under ten milliseconds, on the phone, no model in the path, and it works with AI switched off. Vision only navigates: 'candidate region, for radiologist review.'"
+
+- Proof: agents hold no signing key; a deterministic gate re-fetches every cited record and fails closed before signing.
+- Proof: patient disclosure requires a human `disclosure` approval bound to the exact text version; agents cannot finalize orders.
+- Not FDA-cleared — research and evaluation use.
+
+### Q4. "What if conference Wi-Fi or the model API dies mid-demo?"
+
+> "Two layers. First, if a model stalls, the agent falls back to a backup model, then another vendor's, automatically. Second, one switch to replay: in under fifteen seconds the agent turns come from recorded cassettes of this exact build, and the badge says REPLAY, so nobody is misled. Everything safety-critical stays live: signing, the audit chain, chart verification, timers, and the 911 rail, which never needed a model in the first place."
+
+- Proof: either `DEMO_MODE=replay` or `AGENT_RUNTIME=replay` puts the LLM router in replay mode (`AGENT_RUNTIME=replay` wins over `DEMO_MODE`). Before replay is even needed, a stalled `gpt-6.2-sol` call already falls back to `gpt-6.1-terra`, then `claude-sonnet-4-6`, within the same turn budget.
+- Proof: `LLM_CHAOS_OFFLINE=1` shows the honest `AI offline — deterministic` badge; it never fakes a model answer.
