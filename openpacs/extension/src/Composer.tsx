@@ -30,7 +30,7 @@ export function Composer({
   modality,
   visible,
 }: {
-  submit: (text: string) => Promise<boolean>;
+  submit: (text: string, origin?: 'typed' | 'asr') => Promise<boolean>;
   busy: boolean;
   onError: (e: unknown) => void;
   onHint: (text: string) => void;
@@ -51,8 +51,8 @@ export function Composer({
   const limit = useRef<ReturnType<typeof setTimeout>>();
   const locked = busy || transcribing;
 
-  async function send(value: string) {
-    if (await refs.current.submit(value)) {
+  async function send(value: string, origin: 'typed' | 'asr' = 'typed') {
+    if (await refs.current.submit(value, origin)) {
       if (alive.current) setText('');
     }
   }
@@ -78,7 +78,7 @@ export function Composer({
     if (!heard?.trim()) throw new VoiceError('No speech detected. Try again closer to the microphone.');
     if (alive.current) {
       setText(heard);
-      await send(heard);
+      await send(heard, 'asr');
     }
   }
   /** Keep every voice path single-flight with a visible transcribing state. */

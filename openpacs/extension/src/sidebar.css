@@ -278,3 +278,73 @@
 [data-theme='pacs'] .composer {
   margin-top: auto;
 }
+[data-theme='pacs'] .route-state,
+[data-theme='pacs'] .report-state,
+[data-theme='pacs'] .cine,
+[data-theme='pacs'] .proposed-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+[data-theme='pacs'] .route-state small,
+[data-theme='pacs'] .provenance {
+  color: #94a3b8;
+}
+[data-theme='pacs'] .provenance {
+  display: block;
+  font-size: 11px;
+}
+[data-theme='pacs'] .step {
+  color: #bfdbfe;
+}
+[data-theme='pacs'] .cine {
+  color: #bfdbfe;
+}
+[data-theme='pacs'] .cine button {
+  border: 0;
+  background: transparent;
+  text-decoration: underline;
+  color: inherit;
+  padding: 0;
+}
+[data-theme='pacs'] .badge.offline,
+[data-theme='pacs'] .badge.held {
+  color: #fde68a;
+  border-color: #b45309;
+}
+[data-theme='pacs'] .badge.signed {
+  color: #bbf7d0;
+  border-color: #15803d;
+}
+[data-theme='pacs'] .badge.draft {
+  color: #cbd5e1;
+}
+[data-theme='pacs'] .thumb-strip .thumbs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 6px 0;
+}
+[data-theme='pacs'] .thumb-strip button {
+  flex: 0 0 auto;
+  max-width: 96px;
+  padding: 4px;
+  text-align: left;
+}
+[data-theme='pacs'] .thumb-strip img {
+  max-height: 56px;
+  max-width: 100%;
+  margin-bottom: 4px;
+}
+[data-theme='pacs'] .thumb-strip small {
+  display: block;
+  font-size: 10px;
+  line-height: 1.25;
+  white-space: normal;
+}
+[data-theme='pacs'] .communication-summary {
+  border-top: 1px solid #334155;
+  margin-top: 12px;
+}

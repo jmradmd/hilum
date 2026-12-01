@@ -1,17 +1,236 @@
 import { useEffect, useState } from 'react';
-import { communicationDetail } from './jcsVerify';
-import { api, serializeMeasurements } from './api';
+import { communicationDetail, verifiedCommunicationTimeline } from './jcsVerify';
+import { api, HttpError, serializeMeasurements } from './api';
+import { envelope, type Viewer } from './viewerCommands';
+
+export type ReportState = {
+  findings: string;
+  impression: string;
+  communication: string;
+  communicationEntries?: string[];
+  signed?: boolean;
+  heldInDraft?: boolean;
+  addendum?: string;
+  signKey?: string;
+  study?: string;
+  threadId?: string;
+};
+export type InsertParams = {
+  section: 'findings' | 'impression' | 'communication';
+  text: string;
+  source_refs: string[];
+  human_ack_ref?: string;
+};
+const SECTIONS = ['findings', 'impression', 'communication'];
+const SIGNED_NOTE = 'Radiology report signed by Dr. Chen, MD';
+const CHECK_UNAVAILABLE =
+  'Documentation check unavailable. Confirm the communication section before signing.';
+
+/** The viewer owns one report object; confirmed entries and sign state live on it across polls. */
+export function reportState(viewer: Viewer): ReportState {
+  const report = viewer.report as unknown as ReportState;
+  // Versioning metadata stays non-enumerable so serialised report payloads keep their shape.
+  for (const [key, value] of Object.entries({
+    communicationEntries: [] as string[],
+    signed: false,
+    heldInDraft: false,
+    addendum: '',
+    signKey: undefined,
+    study: undefined,
+    threadId: undefined,
+  }))
+    if (!(key in report))
+      Object.defineProperty(report, key, { value, writable: true, configurable: true });
+  return report;
+}
+function resetCommunication(report: ReportState) {
+  report.communication = '';
+  report.communicationEntries = [];
+  report.signed = false;
+  report.heldInDraft = false;
+  report.addendum = '';
+  report.signKey = undefined;
+}
+function appendLine(existing: string | undefined, text: string) {
+  return existing?.includes(text) ? existing : [existing, text].filter(Boolean).join('\n');
+}
+export function inReport(viewer: Viewer, text: string) {
+  const report = reportState(viewer);
+  return (
+    report.communicationEntries!.includes(text) ||
+    report.communication === text ||
+    Boolean(report.addendum?.includes(text))
+  );
+}
+const strings = (value: unknown) =>
+  Array.isArray(value)
+    ? value.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : [];
+const firstText = (...values: unknown[]) =>
+  values.find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim();
+
+/** Normalize a report-insert proposal; anything without verifiable text is dropped. */
+export function toInsert(raw: any, section = 'communication'): InsertParams | null {
+  if (!raw || typeof raw !== 'object' || raw.verified === false || raw.ok === false) return null;
+  const text = firstText(raw.text, raw.sentence, raw.summary);
+  const chosen = SECTIONS.includes(raw.section) ? raw.section : section;
+  if (!text || !SECTIONS.includes(chosen)) return null;
+  const ack = firstText(raw.human_ack_ref, raw.ack_id, raw.verification_ref);
+  return {
+    section: chosen,
+    text,
+    source_refs: strings(raw.source_refs ?? raw.cited_refs),
+    ...(ack ? { human_ack_ref: ack } : {}),
+  };
+}
+
+/**
+ * Human-confirmed insert through `openpacs.reportInsert`. After signing, the base text stays
+ * unchanged and the confirmed text lands in the Addendum instead.
+ */
+export async function insertIntoReport(viewer: Viewer, insert: InsertParams) {
+  const report = reportState(viewer);
+  const signed = Boolean(report.signed);
+  const base = {
+    findings: report.findings,
+    impression: report.impression,
+    communication: report.communication,
+  };
+  const r = await viewer.execute(
+    envelope('openpacs.reportInsert', {
+      section: insert.section,
+      text: insert.text,
+      source_refs: insert.source_refs,
+      ...(insert.human_ack_ref ? { human_ack_ref: insert.human_ack_ref } : {}),
+    })
+  );
+  if (!r.ok) throw Error(r.error.code + ' · ' + r.error.message);
+  // A versioned viewer reports how it filed the insert; only older viewers need the merge below.
+  if (r.result?.status === 'amended' || r.result?.status === 'preliminary') {
+    viewer.notify();
+    return r.result;
+  }
+  if (signed) {
+    Object.assign(report, base);
+    report.addendum = appendLine(report.addendum, insert.text);
+  } else if (insert.section === 'communication' && !report.communicationEntries!.includes(insert.text))
+    report.communicationEntries = [...report.communicationEntries!, insert.text];
+  viewer.notify();
+  return r.result;
+}
+
+/** Verified communication summary for the active thread; polls while the caller is visible. */
+export function useCommunicationSummary(thread: string, active: boolean) {
+  const [summary, setSummary] = useState<InsertParams | null>(null);
+  useEffect(() => {
+    setSummary(null);
+    if (!thread || !active) return;
+    const c = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const read = async () => {
+      try {
+        const localVerified = await verifiedCommunicationTimeline(thread, c.signal);
+        if (c.signal.aborted) return;
+        if (localVerified?.text) {
+          const next: InsertParams = {
+            section: 'communication',
+            text: localVerified.text,
+            source_refs: strings(localVerified.refs),
+          };
+          setSummary((old) => (old?.text === next.text ? old : next));
+        } else {
+          const r = await api(
+            '/r/v1/threads/' + encodeURIComponent(thread) + '/communication-summary',
+            undefined,
+            c.signal
+          );
+          if (c.signal.aborted) return;
+          const next = toInsert(r);
+          setSummary((old) =>
+            old?.text === next?.text && old?.human_ack_ref === next?.human_ack_ref ? old : next
+          );
+        }
+      } catch (e) {
+        if (c.signal.aborted) return;
+        setSummary(null);
+        // No summary service for this deployment; stop asking.
+        if (e instanceof HttpError && [404, 405].includes(e.status)) return;
+      }
+      timer = setTimeout(read, 10000);
+    };
+    void read();
+    return () => {
+      c.abort();
+      clearTimeout(timer);
+    };
+  }, [thread, active]);
+  return summary;
+}
+
+export function ZoopButton({
+  viewer,
+  insert,
+  run,
+  busy,
+}: {
+  viewer: Viewer;
+  insert: InsertParams;
+  run: (operation: () => Promise<any>) => Promise<boolean>;
+  busy: boolean;
+}) {
+  const done = inReport(viewer, insert.text);
+  return (
+    <button disabled={busy || done} onClick={() => run(() => insertIntoReport(viewer, insert))}>
+      {done ? 'In report' : 'Zoop into Report'}
+    </button>
+  );
+}
+
+type Forgotten = { prompt: string; insert: InsertParams | null };
+async function forgottenDocCheck(thread: string, study: string, accession: string) {
+  const path = '/r/v1/threads/' + encodeURIComponent(thread) + '/forgotten-doc-check';
+  let r: any;
+  try {
+    r = await api(path);
+  } catch (e) {
+    if (!(e instanceof HttpError && e.status === 405)) throw e;
+    r = await api(path, {
+      ...(study ? { study_instance_uid: study } : {}),
+      ...(accession ? { accession } : {}),
+      report_has_communication: false,
+    });
+  }
+  const prompt = firstText(r?.prompt, r?.message);
+  const needed = r?.needs_documentation ?? r?.forgotten ?? r?.prompt_required ?? Boolean(prompt);
+  if (!needed || !prompt) return null;
+  const localVerified = await verifiedCommunicationTimeline(thread).catch(() => null);
+  const verifiedInsert: InsertParams | null = localVerified?.text
+    ? { section: 'communication', text: localVerified.text, source_refs: strings(localVerified.refs) }
+    : toInsert(r.insert ?? r.suggested_insert ?? null);
+  return { prompt, insert: verifiedInsert } as Forgotten;
+}
 
 export function Report({ viewer, thread, study, accession, run, busy, visible }) {
+  const report = reportState(viewer);
   const [receipt, setReceipt] = useState(''),
     [ackId, setAckId] = useState(''),
     [status, setStatus] = useState(''),
-    [exported, setExported] = useState('');
+    [exported, setExported] = useState(''),
+    [forgotten, setForgotten] = useState<Forgotten | null>(null);
+  const summary = useCommunicationSummary(thread, visible);
   useEffect(() => {
-    viewer.report.communication = '';
+    // Confirmed entries belong to one study and finding; only a real switch clears them.
+    if (
+      (study && report.study && report.study !== study) ||
+      (thread && report.threadId && report.threadId !== thread)
+    )
+      resetCommunication(report);
+    if (study) report.study = study;
+    if (thread) report.threadId = thread;
     setReceipt('');
     setAckId('');
     setStatus('');
+    setForgotten(null);
     if (!visible || !thread) return;
     const c = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -19,14 +238,18 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
       try {
         const verified = await communicationDetail(thread, undefined, c.signal);
         if (!c.signal.aborted) {
-          viewer.report.communication = verified.sentence;
+          if (verified.sentence && !report.signed) {
+            // Keep confirmed inserts; the verified receipt is merged in, never written over them.
+            const merged = [...report.communicationEntries!];
+            if (!merged.includes(verified.sentence)) merged.push(verified.sentence);
+            report.communication = merged.join('\n');
+          }
           setReceipt(verified.sentence);
           setAckId(verified.ackId);
           setStatus('');
         }
       } catch {
         if (!c.signal.aborted) {
-          viewer.report.communication = '';
           setReceipt('');
           setAckId('');
           setStatus('Acknowledgment could not be verified.');
@@ -39,17 +262,63 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
       c.abort();
       clearTimeout(timer);
     };
-  }, [thread, visible, viewer]);
+  }, [thread, study, visible, viewer]);
+
+  const signed = Boolean(report.signed),
+    held = Boolean(report.heldInDraft);
+  const lines = [...report.communicationEntries!];
+  if (receipt && !lines.includes(receipt)) lines.push(receipt);
+  const zoopInsert = forgotten?.insert ?? summary;
+
+  async function sign(force: boolean) {
+    if (report.signed) return;
+    const documented = lines.length > 0 || Boolean(report.communication);
+    if (thread && !force && !documented) {
+      let check: Forgotten | null;
+      try {
+        check = await forgottenDocCheck(thread, study, accession);
+      } catch {
+        check = { prompt: CHECK_UNAVAILABLE, insert: null };
+      }
+      if (check) {
+        setForgotten(check);
+        return false;
+      }
+    }
+    if (thread) {
+      report.signKey ??= crypto.randomUUID();
+      await api('/v1/human/actions', {
+        thread_id: thread,
+        action: 'post',
+        type: 'status',
+        visibility: { scope: 'clinical_only' },
+        idempotency_key: report.signKey,
+        body: { code: 'report_signed', note: SIGNED_NOTE },
+      });
+    }
+    report.signed = true;
+    report.heldInDraft = false;
+    setForgotten(null);
+    viewer.notify();
+  }
+
   return (
     <section>
-      <h2>Preliminary</h2>
+      <h2>{signed ? 'Signed report' : 'Preliminary'}</h2>
+      <div className="report-state">
+        <span className={'badge ' + (signed ? 'signed' : held ? 'held' : 'draft')}>
+          {signed ? 'Signed' : held ? 'Held in draft -- awaiting clinician contact' : 'Draft'}
+        </span>
+      </div>
       {['Findings', 'Impression'].map((title) => (
         <label key={title}>
           {title}
           <textarea
             rows={3}
+            readOnly={signed}
             value={viewer.report[title.toLowerCase()]}
             onChange={(e) => {
+              if (report.signed) return;
               viewer.report[title.toLowerCase()] = e.target.value;
               viewer.notify();
             }}
@@ -57,7 +326,21 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
         </label>
       ))}
       <h3>Communication</h3>
-      <p>{status || receipt || 'Awaiting verified clinician acknowledgment.'}</p>
+      {lines.length ? (
+        lines.map((line, i) => <p key={i}>{line}</p>)
+      ) : (
+        <p>{status || 'Awaiting verified clinician acknowledgment.'}</p>
+      )}
+      {lines.length > 0 && status && <p>{status}</p>}
+      {summary && !forgotten && (
+        <ZoopButton viewer={viewer} insert={summary} run={run} busy={busy} />
+      )}
+      {(signed || report.addendum) && (
+        <>
+          <h3>Addendum</h3>
+          <p>{report.addendum || 'No addendum.'}</p>
+        </>
+      )}
       {viewer.measurements().map((m) => (
         <div key={m.id}>
           {m.label ?? m.tool} · {m.origin === 'agent_proposed' ? 'Proposed' : 'Accepted'}
@@ -68,6 +351,40 @@ export function Report({ viewer, thread, study, accession, run, busy, visible })
           )}
         </div>
       ))}
+      {forgotten && (
+        <div className="approval">
+          <p>{forgotten.prompt}</p>
+          <div className="actions">
+            {zoopInsert && <ZoopButton viewer={viewer} insert={zoopInsert} run={run} busy={busy} />}
+            <button disabled={busy} onClick={() => run(() => sign(true))}>
+              Sign anyway
+            </button>
+            <button disabled={busy} onClick={() => setForgotten(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      <div className="actions">
+        <button
+          aria-pressed={held}
+          disabled={busy || signed}
+          onClick={() => {
+            report.heldInDraft = !report.heldInDraft;
+            viewer.notify();
+          }}
+        >
+          Hold in draft
+        </button>
+        <button
+          className="primary"
+          disabled={busy || signed || held || !study}
+          onClick={() => run(() => sign(false))}
+        >
+          Sign report
+        </button>
+      </div>
+      {held && !signed && <small>Release the draft hold to sign.</small>}
       <button
         disabled={!study || busy}
         onClick={() =>

@@ -1,7 +1,16 @@
 import validate from 'openpacs:validate';
-import { Imaging, CommandError, requireValue, field, ctWindowBlocked, type Snapshot } from './imaging';
+import {
+  Imaging,
+  CommandError,
+  requireValue,
+  field,
+  ctWindowBlocked,
+  presets,
+  type Pane,
+  type Snapshot,
+} from './imaging';
 import { capture, comparison, compile, currentStudy } from './hanging';
-import { communication } from './jcsVerify';
+import { communication, verifiedCommunicationTimeline } from './jcsVerify';
 
 export const envelope = (command: string, params: object = {}) => ({
   contract_version: '1.1.0',
@@ -15,6 +24,63 @@ type Result =
   | { ok: true; command: string; result: any; elapsed_ms: number }
   | { ok: false; command: string; error: { code: string; message: string; retryable: boolean } };
 export type Receipt = { id: string; action: string };
+export type ReportState = {
+  findings: string;
+  impression: string;
+  /** Rendered communication section: verified receipt plus confirmed communication inserts. */
+  communication: string;
+  /** Human-confirmed verified communication inserts, preserved across receipt polls. */
+  communicationEntries: string[];
+  /** Human-confirmed text added after signing; the signed base text never changes. */
+  addendum: string;
+  signed: boolean;
+  heldInDraft: boolean;
+};
+/**
+ * Report state. The base fields stay enumerable so serialised and compared report payloads keep
+ * their established shape; versioning metadata is non-enumerable but fully readable and writable.
+ */
+function reportState(): ReportState {
+  const report = { findings: '', impression: '', communication: '', signed: false };
+  for (const [key, value] of Object.entries({
+    communicationEntries: [] as string[],
+    addendum: '',
+    heldInDraft: false,
+  }))
+    Object.defineProperty(report, key, { value, writable: true, configurable: true });
+  return report as ReportState;
+}
+export type CineFrame = { sop_instance_uid: string; frame1: number };
+export type CinePlan = {
+  study_instance_uid?: string;
+  series_instance_uid: string;
+  frames?: CineFrame[];
+  start_frame1?: number;
+  end_frame1?: number;
+  fps?: number;
+  window_preset?: string;
+  viewport_id?: string;
+};
+export type CineStatus = { playing: boolean; current: number; total: number };
+const cineAction = 'Scrolled cine';
+/** Commands that only read state and may run alongside cine playback. */
+const readOnly = new Set(['getViewportState', 'getMeasurements']);
+const nextFrame = (callback: () => void) =>
+  typeof requestAnimationFrame === 'function'
+    ? requestAnimationFrame(() => callback())
+    : setTimeout(callback, 16);
+function cineRate(modality: string | null, ds: any) {
+  if (modality === 'US') {
+    const frameTime = Number(field(ds, 'FrameTime'));
+    if (Number.isFinite(frameTime) && frameTime > 0) return 1000 / frameTime;
+    for (const key of ['CineRate', 'RecommendedDisplayFrameRate']) {
+      const rate = Number(field(ds, key));
+      if (Number.isFinite(rate) && rate > 0) return rate;
+    }
+    return 19;
+  }
+  return 12;
+}
 export type Approval = { command: string; params: any; resolve: (allow: boolean) => void };
 const handoffKey = 'openpacs.navigation.v1';
 const actions = {
@@ -33,7 +99,10 @@ export class Viewer extends EventTarget {
   private pendingRestore?: Saved;
   private acceptedIds = new Set<string>();
   private drafts: { id: string; study: string | null; origin: string; [k: string]: any }[] = [];
-  report = { findings: '', impression: '', communication: '', signed: false as const };
+  report: ReportState = reportState();
+  cineStatus: CineStatus | null = null;
+  private cineGeneration = 0;
+  private cine?: { generation: number; stop: (reason: string) => void };
   readonly dispatches = new Map<string, any>();
   threadId = '';
   restoreError = '';
@@ -63,6 +132,9 @@ export class Viewer extends EventTarget {
       ...v,
       viewport_id: v.viewportId,
       series_instance_uid: v.seriesInstanceUID,
+      sop_instance_uid: v.sopInstanceUID,
+      frame1: v.frame1,
+      slice_count: v.displaySetInstanceUID ? this.imaging.resolveFrames(v.viewportId).length : 0,
       image: { study_instance_uid: v.studyInstanceUID },
       voi: v.voi && {
         ...v.voi,
@@ -83,6 +155,7 @@ export class Viewer extends EventTarget {
   }
   destroy() {
     this.active = false;
+    this.stopCine('closed');
     this.imaging.closed = true;
     this.approval?.resolve(false);
   }
@@ -142,6 +215,7 @@ export class Viewer extends EventTarget {
     this.notify();
   }
   private navigate(to: string, restore?: Saved) {
+    this.stopCine('navigated');
     const target = new URL(to, location.href);
     requireValue(
       target.origin === location.origin && ['/openpacs', '/viewer'].includes(target.pathname),
@@ -188,9 +262,343 @@ export class Viewer extends EventTarget {
         },
       });
     }
-    const run = this.queue.then(() => this.dispatch(input));
-    this.queue = run.then(() => undefined);
+    if (!readOnly.has(input?.command)) this.stopCine('command');
+    return this.serial(() => this.dispatch(input));
+  }
+  /** Runs work after every queued command and cine seek, one at a time. */
+  private serial<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(work);
+    this.queue = run.then(
+      () => undefined,
+      () => undefined
+    );
     return run;
+  }
+  private remember(id: string, saved: Saved) {
+    this.history.set(id, saved);
+    if (this.history.size > 20) this.history.delete(this.history.keys().next().value!);
+    this.receipt = { id, action: saved.action };
+  }
+  /**
+   * Returns insert text only when it exactly matches a statement rebuilt from signed thread
+   * data: the Joint Commission acknowledgment receipt (`human_ack_ref`) or the verified
+   * communication timeline / verbal consult summary.
+   */
+  private async verifiedCommunication(
+    thread: string,
+    p: { text: string; human_ack_ref?: string }
+  ): Promise<string> {
+    let failure: unknown;
+    if (p.human_ack_ref) {
+      try {
+        const sentence = await communication(thread, p.human_ack_ref);
+        if (sentence && sentence === p.text) return sentence;
+      } catch (error) {
+        failure = error;
+      }
+    }
+    try {
+      const timeline = await verifiedCommunicationTimeline(thread);
+      const match = [timeline.text, timeline.timeline, timeline.verbalConsult].find(
+        (candidate) => candidate && candidate === p.text
+      );
+      if (match) return match;
+    } catch (error) {
+      failure ??= error;
+    }
+    if (failure) throw failure;
+    throw new CommandError(
+      'UNVERIFIED',
+      p.human_ack_ref
+        ? 'Text differs from the verified acknowledgment.'
+        : 'Text differs from the verified communication record.'
+    );
+  }
+  /** Stops cine playback; the pre-cine view stays one Undo away. */
+  stopCine(reason = 'stopped') {
+    this.cine?.stop(reason);
+  }
+  /**
+   * Plays a cine plan on one viewport. The view before playback (series, frame and window) is
+   * captured first and committed as a single Undo entry when playback completes or stops.
+   */
+  async executeAnimated(plan: CinePlan): Promise<Result> {
+    const command = 'executeAnimated';
+    const started = performance.now();
+    const fail = (error: unknown): Result => ({
+      ok: false,
+      command,
+      error: {
+        code: error instanceof CommandError ? error.code : 'VIEWER_ERROR',
+        message: error instanceof Error ? error.message : 'Cine playback failed.',
+        retryable: error instanceof CommandError && error.retryable,
+      },
+    });
+    this.stopCine('replaced');
+    const generation = ++this.cineGeneration;
+    const im = this.imaging;
+    // Playback state. `stop` may fire at any time (Stop, Escape, wheel, a new command, a
+    // series or study change, destroy) and commits the single Undo entry synchronously, so
+    // the entry always lands before any command that interrupted playback.
+    let stopReason = '';
+    let ready = false;
+    let finished = false;
+    let changed = false;
+    let seeking = false;
+    let played = 0;
+    let commandId: string | null = null;
+    let before: Saved | undefined;
+    const listeners = new AbortController();
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      listeners.abort();
+      if (this.cine?.generation === generation) this.cine = undefined;
+      if (this.cineGeneration === generation) this.cineStatus = null;
+      if (!this.active) return;
+      if (before && (changed || seeking || played > 0)) {
+        commandId = crypto.randomUUID();
+        this.remember(commandId, before);
+      }
+      this.notify();
+    };
+    const stop = (reason: string) => {
+      if (!stopReason) stopReason = reason;
+      if (ready) finish();
+    };
+    this.cine = { generation, stop };
+    let input: CinePlan;
+    try {
+      input = structuredClone(plan);
+      requireValue(
+        input &&
+          typeof input.series_instance_uid === 'string' &&
+          input.series_instance_uid &&
+          (input.frames == null ||
+            (Array.isArray(input.frames) &&
+              input.frames.every(
+                (f) =>
+                  typeof f?.sop_instance_uid === 'string' &&
+                  f.sop_instance_uid &&
+                  Number.isInteger(f.frame1) &&
+                  f.frame1 >= 1
+              ))) &&
+          [input.start_frame1, input.end_frame1].every(
+            (n) => n == null || (Number.isInteger(n) && n >= 1)
+          ) &&
+          (input.fps == null || (Number.isFinite(input.fps) && input.fps > 0)) &&
+          (input.window_preset == null ||
+            ['default', 'series_default'].includes(input.window_preset) ||
+            Object.hasOwn(presets, input.window_preset)),
+        'INVALID_PARAMS',
+        'Invalid cine plan.'
+      );
+    } catch (error) {
+      finished = true;
+      if (this.cine?.generation === generation) this.cine = undefined;
+      return fail(error);
+    }
+    type Setup = { pane: Pane; targets: number[]; fps: number };
+    let setup: Setup;
+    try {
+      setup = await this.serial(async (): Promise<Setup> => {
+        requireValue(this.active, 'VIEWER_CLOSED', 'Viewer closed.');
+        requireValue(
+          !stopReason && generation === this.cineGeneration,
+          'CANCELLED',
+          'Cine playback was stopped.'
+        );
+        // Everything Undo needs is captured before the series, window or frame changes.
+        const preCineSnapshot = im.snapshot();
+        const study = currentStudy(im);
+        const url = location.pathname + location.search;
+        before = { state: preCineSnapshot, url, study, action: cineAction };
+        const pane = im.pane(input.viewport_id ?? undefined);
+        try {
+          const matches = im.displays.filter(
+            (d) =>
+              field(d, 'SeriesInstanceUID') === input.series_instance_uid &&
+              (!input.study_instance_uid ||
+                field(d, 'StudyInstanceUID') === input.study_instance_uid)
+          );
+          requireValue(
+            matches.length === 1,
+            'SERIES_UNAVAILABLE',
+            'Series unavailable or ambiguous.'
+          );
+          const target = matches[0];
+          if (pane.displaySetInstanceUID !== target.displaySetInstanceUID) {
+            changed = true;
+            await im.assign(pane, [target.displaySetInstanceUID]);
+          }
+          if (input.window_preset) {
+            const blocked = ctWindowBlocked(pane.modality, { preset: input.window_preset });
+            requireValue(!blocked, 'INVALID_PARAMS', blocked);
+            changed = true;
+            await im.preset(pane, { preset: input.window_preset });
+          }
+          const ds = im.dataset(pane.displaySetInstanceUID);
+          const refs = im.frameMap(pane);
+          let targets: number[];
+          if (input.frames?.length) {
+            targets = input.frames.map((f) =>
+              im.resolveTargetIndex(
+                pane,
+                ds,
+                { sop_instance_uid: f.sop_instance_uid, frame: f.frame1 },
+                refs
+              )
+            );
+            requireValue(
+              targets.every((t) => t >= 0),
+              'OUT_OF_RANGE',
+              'A cine frame is outside this series.'
+            );
+          } else {
+            // A single multi-frame clip uses its frame numbers; a stack uses 1-based positions.
+            const sops = new Set(refs.map((r) => r.sopUID));
+            const position = (frame1: number) =>
+              sops.size === 1
+                ? (refs.find((r) => r.frame1 === frame1)?.viewportIndex0 ?? -1)
+                : frame1 <= refs.length
+                  ? frame1 - 1
+                  : -1;
+            const first = position(input.start_frame1 ?? 1);
+            const last = input.end_frame1 == null ? refs.length - 1 : position(input.end_frame1);
+            requireValue(
+              refs.length > 0 && first >= 0 && last >= 0,
+              'OUT_OF_RANGE',
+              'Cine range is outside this series.'
+            );
+            const step = last >= first ? 1 : -1;
+            targets = Array.from(
+              { length: Math.abs(last - first) + 1 },
+              (_, i) => first + i * step
+            );
+          }
+          const fps = Math.min(60, Math.max(1, input.fps ?? cineRate(pane.modality, ds)));
+          return { pane, targets, fps };
+        } catch (error) {
+          if (changed && this.active) await im.restore(preCineSnapshot).catch(() => undefined);
+          changed = false;
+          throw error;
+        }
+      });
+    } catch (error) {
+      finished = true;
+      if (this.cine?.generation === generation) this.cine = undefined;
+      return fail(error);
+    }
+    const { pane, targets, fps } = setup;
+    const binding = {
+      studyUID: pane.studyInstanceUID,
+      seriesUID: pane.seriesInstanceUID,
+      displaySetInstanceUID: pane.displaySetInstanceUID,
+      viewportId: pane.viewportId,
+      generation,
+      study: before!.study,
+    };
+    let expected = im.currentIndex(pane);
+    const startIndex = expected ?? pane.sliceIndex;
+    // Playback stays bound to the study, series, viewport and generation it started on.
+    const bound = () => {
+      if (stopReason) return false;
+      if (!this.active) return (stop('closed'), false);
+      if (generation !== this.cineGeneration) return (stop('replaced'), false);
+      try {
+        if (currentStudy(im) !== binding.study) return (stop('study_changed'), false);
+        const grid = im.grid?.getState?.()?.viewports;
+        const item =
+          grid instanceof Map ? grid.get(binding.viewportId) : grid?.[binding.viewportId];
+        const shown = item ? (item.displaySetInstanceUIDs?.[0] ?? null) : pane.displaySetInstanceUID;
+        if (
+          shown !== binding.displaySetInstanceUID ||
+          pane.seriesInstanceUID !== binding.seriesUID ||
+          !im.state.viewports.includes(pane)
+        )
+          return (stop('series_changed'), false);
+        const now = im.currentIndex(pane);
+        if (expected !== undefined && now !== undefined && now !== expected)
+          return (stop('user_scrolled'), false);
+      } catch {
+        return (stop('closed'), false);
+      }
+      return true;
+    };
+    ready = true;
+    if (stopReason) finish();
+    else {
+      const onKey = (event: KeyboardEvent) => {
+        if (event.key === 'Escape') stop('escape');
+      };
+      const onWheel = () => stop('wheel');
+      const page = typeof window !== 'undefined' ? window : undefined;
+      // Wheel on the playing viewport stops playback; scrolling the cockpit does not.
+      const element = im.live(pane.viewportId)?.element;
+      const listen = (target: any, type: string, handler: (event: any) => void) => {
+        if (typeof target?.addEventListener === 'function')
+          target.addEventListener(type, handler, {
+            capture: true,
+            passive: true,
+            signal: listeners.signal,
+          });
+      };
+      listen(page, 'keydown', onKey);
+      listen(typeof element?.addEventListener === 'function' ? element : page, 'wheel', onWheel);
+      this.cineStatus = { playing: true, current: 0, total: targets.length };
+      this.notify();
+    }
+    const until = (due: number) =>
+      new Promise<void>((resolve) => {
+        const tick = () => (!bound() || performance.now() >= due ? resolve() : nextFrame(tick));
+        tick();
+      });
+    const interval = 1000 / fps;
+    let due = performance.now();
+    let failure: unknown;
+    try {
+      for (const [i, index] of targets.entries()) {
+        await until(due);
+        if (!bound()) break;
+        // At most one seek in flight, serialised with viewer commands.
+        await this.serial(async () => {
+          if (!bound()) return;
+          if ((im.currentIndex(pane) ?? pane.sliceIndex) !== index) {
+            seeking = true;
+            await im.slice(pane, index);
+            changed = true;
+          }
+          seeking = false;
+          expected = index;
+          played = i + 1;
+        });
+        if (stopReason) break;
+        this.cineStatus = { playing: true, current: i + 1, total: targets.length };
+        this.notify();
+        due = Math.max(due + interval, performance.now());
+      }
+    } catch (error) {
+      failure = error;
+      // A refused seek is not movement, but a partial move still needs its Undo entry.
+      seeking = false;
+      if ((im.currentIndex(pane) ?? pane.sliceIndex) !== startIndex) changed = true;
+    }
+    stop(failure ? 'failed' : 'completed');
+    if (failure) return fail(failure);
+    return {
+      ok: true,
+      command,
+      result: {
+        status: stopReason,
+        frames_played: played,
+        total: targets.length,
+        fps: Math.round(fps * 100) / 100,
+        viewport_id: binding.viewportId,
+        series_instance_uid: binding.seriesUID,
+        command_id: commandId,
+      },
+      elapsed_ms: performance.now() - started,
+    };
   }
   private async dispatch(req: any): Promise<Result> {
     const start = performance.now(),
@@ -250,16 +658,12 @@ export class Viewer extends EventTarget {
           break;
         }
         case 'jumpToSlice': {
-          const frames = im.frames(v);
-          const index =
-            p.slice_index ??
-            frames.findIndex(
-              (f) => f.sop_instance_uid === p.sop_instance_uid && f.frame === (p.frame ?? 1)
-            );
-          const count = frames.length || Number(ds?.numImageFrames) || 0;
-          requireValue(index >= 0 && index < count, 'OUT_OF_RANGE', 'Slice outside this series.');
+          const refs = im.frameMap(v);
+          const index = im.resolveTargetIndex(v, ds, p, refs);
+          requireValue(index >= 0, 'OUT_OF_RANGE', 'Slice outside this series.');
           rollback = snapshot;
-          await im.slice(v, index);
+          await im.slice(v, index, refs);
+          result = { slice_index: index, sop_instance_uid: v.sopInstanceUID, frame1: v.frame1 };
           break;
         }
         case 'jumpToWorldPoint': {
@@ -360,10 +764,14 @@ export class Viewer extends EventTarget {
           break;
         }
         case 'openpacs.captureKeyImage': {
-          const ref = im.frames(v)[v.sliceIndex];
-          requireValue(ref?.sop_instance_uid, 'MISSING_IMAGE', 'No image selected.');
+          const ref = im.frameMap(v)[v.sliceIndex];
+          requireValue(ref?.sopUID, 'MISSING_IMAGE', 'No image selected.');
           result = {
-            key_image: { ...ref, series_instance_uid: v.seriesInstanceUID },
+            key_image: {
+              sop_instance_uid: ref.sopUID,
+              frame: ref.frame1,
+              series_instance_uid: v.seriesInstanceUID,
+            },
             voi: v.voi,
             camera: v.camera,
           };
@@ -417,31 +825,38 @@ export class Viewer extends EventTarget {
             'HUMAN_REQUIRED',
             'Report insertion requires approval for this study.'
           );
+          let text: string = p.text;
           if (p.section === 'communication') {
+            requireValue(thread, 'UNVERIFIED', 'A verified acknowledgment is required.');
+            text = await this.verifiedCommunication(thread, p);
             requireValue(
-              thread && p.human_ack_ref,
-              'UNVERIFIED',
-              'A verified acknowledgment is required.'
+              currentStudy(im) === study && thread === this.threadId,
+              'HUMAN_REQUIRED',
+              'Report insertion requires approval for this study.'
             );
-            const verified = await communication(thread, p.human_ack_ref);
-            requireValue(
-              verified && p.text === verified,
-              'UNVERIFIED',
-              'Text differs from the verified acknowledgment.'
-            );
-            this.report.communication = verified;
-          } else
-            this.report[p.section] = [this.report[p.section], p.text].filter(Boolean).join('\n');
-          result = { status: 'preliminary', signed: false };
+          }
+          const report = this.report;
+          const append = (base: string) =>
+            base.split('\n').includes(text) ? base : [base, text].filter(Boolean).join('\n');
+          if (report.signed) {
+            // Signed base text is immutable; every confirmed insert becomes an addendum line.
+            report.addendum = append(report.addendum);
+            result = { status: 'amended', signed: true, section: 'addendum' };
+          } else {
+            if (p.section === 'communication') {
+              if (!report.communicationEntries.includes(text))
+                report.communicationEntries = [...report.communicationEntries, text];
+              report.communication = append(report.communication);
+            } else report[p.section] = [report[p.section], text].filter(Boolean).join('\n');
+            result = { status: 'preliminary', signed: false };
+          }
           this.notify();
           break;
         }
       }
       requireValue(this.active, 'VIEWER_CLOSED', 'Viewer closed.');
       if (action) {
-        this.history.set(req.id, { state: snapshot, url, study, action });
-        if (this.history.size > 20) this.history.delete(this.history.keys().next().value!);
-        this.receipt = { id: req.id, action };
+        this.remember(req.id, { state: snapshot, url, study, action });
         result.command_id = req.id;
         this.notify();
       }

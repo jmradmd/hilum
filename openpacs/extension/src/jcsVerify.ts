@@ -1,5 +1,7 @@
 import {
+  CLINICAL_STRINGS,
   JOINT_COMMISSION_REPORT_TEMPLATE,
+  formatClinicalString,
   formatCommunicationReceipt,
 } from '../../apps/shared/clinical-strings';
 import { api } from './api';
@@ -149,4 +151,181 @@ export async function communicationDetail(
 }
 export async function communication(threadId: string, requiredId?: string, signal?: AbortSignal) {
   return (await communicationDetail(threadId, requiredId, signal)).sentence;
+}
+
+export const COMMUNICATION_TIMELINE_TEMPLATE = CLINICAL_STRINGS.communication_timeline_template;
+export const VERBAL_CONSULT_REPORT_TEMPLATE = CLINICAL_STRINGS.verbal_consult_report_template;
+export type CommunicationEvent = {
+  kind: 'outreach' | 'reminder' | 'escalated' | 'safety_net' | 'acknowledged' | 'result_communicated';
+  message_id: string;
+  at: string;
+  minutes_after_outreach: number | null;
+  role: string;
+  actor: string;
+};
+export type CommunicationTimeline = {
+  /** Preferred report text: the timeline summary, the verbal consult line, or both. */
+  text: string;
+  timeline: string;
+  verbalConsult: string;
+  /** Message IDs of every signed envelope the summary was built from. */
+  refs: string[];
+  events: CommunicationEvent[];
+};
+const clinicianRoles = ['ordering_provider', 'covering_provider'];
+const timelineStatus = ['acknowledged', 'result_communicated', 'reminder', 'escalated'];
+const roleText = (role: string) => String(role || 'clinician').replaceAll('_', ' ');
+function stamp(value: unknown) {
+  const at = new Date(String(value ?? ''));
+  if (Number.isNaN(at.getTime())) throw Error('Communication record has an invalid timestamp.');
+  const iso = at.toISOString();
+  return { ms: at.getTime(), iso, time: iso.slice(11, 16) + ' UTC', date: iso.slice(0, 10) };
+}
+function delay(minutes: number) {
+  if (minutes < 120) return '+' + minutes + ' min';
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return '+' + hours + ' h ' + (minutes % 60) + ' min';
+  return '+' + Math.floor(hours / 24) + ' d ' + (hours % 24) + ' h';
+}
+/**
+ * Builds the report communication summary from signed thread envelopes only (never from chat
+ * text). Every finding, acknowledgment, read-back, reminder, escalation and safety-net envelope
+ * must carry a valid detached Ed25519 signature from a current registry key, and human
+ * envelopes must be signed by the identity key, or the whole summary is refused.
+ */
+export async function verifiedCommunicationTimeline(
+  threadId: string,
+  signal?: AbortSignal
+): Promise<CommunicationTimeline> {
+  if (!threadId) throw Error('No active finding.');
+  const path = '/v1/threads/' + encodeURIComponent(threadId);
+  const [backlog, thread, keys] = await Promise.all([
+    api(path + '/messages', undefined, signal),
+    api(path, undefined, signal),
+    api('/v1/jwks', undefined, signal),
+  ]);
+  if (thread?.thread_id !== threadId) throw Error('Active finding changed.');
+  const rows = Array.isArray(backlog) ? backlog : (backlog?.messages ?? []);
+  const relevant = rows
+    .map((row) => row?.envelope ?? row)
+    .filter(
+      (m) =>
+        m?.thread_id === threadId &&
+        (m.type === 'finding' ||
+          m.type === 'safety_net' ||
+          (m.type === 'status' && timelineStatus.includes(m.body?.code)))
+    );
+  const registry = (Array.isArray(keys?.keys) ? keys.keys : []).filter(
+    (k) => k && !k.revoked_at && !k.d
+  );
+  const identityKeyId = window.config?.openpacs?.identityKeyId ?? registry[0]?.kid;
+  for (const m of relevant) {
+    const kid = m.signature?.kid;
+    const eligible = registry.filter(
+      (k) => k.kid === kid && (m.sender?.actor_type !== 'human' || k.kid === identityKeyId)
+    );
+    if (
+      typeof m.message_id !== 'string' ||
+      !m.message_id ||
+      eligible.length !== 1 ||
+      !(await verifyDetached(m, eligible[0]))
+    )
+      throw Error('Communication record could not be verified.');
+  }
+  const ordered = relevant
+    .map((m) => ({ m, at: stamp(m.created_at) }))
+    .sort(
+      (a, b) =>
+        (Number.isInteger(a.m.sequence) && Number.isInteger(b.m.sequence)
+          ? a.m.sequence - b.m.sequence
+          : 0) || a.at.ms - b.at.ms
+    );
+  const outreach = ordered.find(({ m }) => m.type === 'finding');
+  const minutes = (ms: number) =>
+    outreach ? Math.max(0, Math.round((ms - outreach.at.ms) / 60000)) : null;
+  const events: CommunicationEvent[] = [];
+  for (const { m, at } of ordered) {
+    const code = m.type === 'status' ? m.body.code : m.type;
+    const human = m.sender?.actor_type === 'human' && !!m.authn;
+    let kind: CommunicationEvent['kind'] | undefined;
+    let actor = '';
+    if (m === outreach?.m) kind = 'outreach';
+    else if (code === 'acknowledged') {
+      // Only clinician acknowledgments count; radiologist review notes are not contact.
+      if (
+        human &&
+        clinicianRoles.includes(m.sender.role) &&
+        !/^rad_noted:/i.test(m.body?.note ?? '') &&
+        String(m.body?.actor_display ?? '').trim()
+      ) {
+        kind = 'acknowledged';
+        actor = [String(m.body.actor_display).trim(), m.body.actor_credential]
+          .filter(Boolean)
+          .join(', ');
+      }
+    } else if (code === 'result_communicated') {
+      if (human) kind = 'result_communicated';
+    } else if (code === 'reminder' || code === 'escalated' || code === 'safety_net') {
+      kind = code;
+    }
+    if (!kind) continue;
+    events.push({
+      kind,
+      message_id: m.message_id,
+      at: at.iso,
+      minutes_after_outreach: minutes(at.ms),
+      role: String(m.sender?.role ?? ''),
+      actor,
+    });
+  }
+  const when = (e: CommunicationEvent) =>
+    stamp(e.at).time +
+    (e.minutes_after_outreach !== null ? ' (' + delay(e.minutes_after_outreach) + ')' : '');
+  const acks = events.filter((e) => e.kind === 'acknowledged');
+  const latestAck = acks.at(-1);
+  let timeline = '';
+  if (outreach) {
+    const after = events.filter((e) => e.kind !== 'outreach');
+    const reminders = after.filter((e) => e.kind === 'reminder');
+    const parts: string[] = [];
+    if (reminders.length === 1) parts.push('reminder sent at ' + when(reminders[0]));
+    else if (reminders.length > 1)
+      parts.push(reminders.length + ' reminders sent, last at ' + when(reminders.at(-1)!));
+    // Chronological; reminders are summarised above and only the latest acknowledgment counts.
+    for (const e of after) {
+      if (e.kind === 'escalated') parts.push('escalated at ' + when(e));
+      else if (e.kind === 'safety_net')
+        parts.push('emergency safety instruction issued at ' + when(e));
+      else if (e.kind === 'result_communicated')
+        parts.push('direct discussion documented by the radiologist at ' + when(e));
+      else if (e === latestAck)
+        parts.push('acknowledged by ' + e.actor + ' (' + roleText(e.role) + ') at ' + when(e));
+    }
+    if (!latestAck && !after.some((e) => e.kind === 'result_communicated'))
+      parts.push('acknowledgment pending');
+    const first = events[0];
+    timeline = formatClinicalString(COMMUNICATION_TIMELINE_TEMPLATE, {
+      date: stamp(first.at).date,
+      recipient: 'the ordering clinician',
+      initial_time: stamp(first.at).time,
+      outcome_summary: parts.join('; '),
+      verification_ref: 'thread ' + threadId + ', message ' + (events.at(-1)?.message_id ?? first.message_id),
+    });
+  }
+  const consult = events.filter((e) => e.kind === 'result_communicated').at(-1);
+  let verbalConsult = '';
+  if (consult) {
+    const at = stamp(consult.at);
+    // Name the clinician only when a verified acknowledgment identifies them.
+    verbalConsult = formatClinicalString(VERBAL_CONSULT_REPORT_TEMPLATE, {
+      recipient: latestAck ? latestAck.actor : 'the clinician named in the radiologist read-back',
+      role: latestAck ? roleText(latestAck.role) : 'radiologist attested',
+      time: at.time,
+      date: at.date,
+      verification_ref: consult.message_id,
+    });
+  }
+  const text = [timeline, verbalConsult].filter(Boolean).join(' ');
+  if (!text) throw Error('No verified communication to document.');
+  return { text, timeline, verbalConsult, refs: events.map((e) => e.message_id), events };
 }
