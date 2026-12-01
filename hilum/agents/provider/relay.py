@@ -211,8 +211,8 @@ class Turn:
                     await self.relay.send_signed_envelope(self.id, signed)
             return signed
 
-    async def publish(self, kind, body, *, refs=(), tool, result):
-        draft = draft_for(kind, body)
+    async def publish(self, kind, body, *, refs=(), tool, result, trigger=None):
+        draft = draft_for(kind, body, trigger)
         draft.cited_fhir_refs.extend(refs)
         await self.record(draft, tool, result, refs)
         return await self.sign(draft)

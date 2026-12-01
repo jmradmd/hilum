@@ -203,15 +203,18 @@ class Ask:
             return self.peer_result
         turn = self.turn
         peer = await turn.discover()
-        previous = [m for m in await turn.messages() if m["type"] == "question" and m["sender"] == SENDER
+        history = await turn.messages()
+        previous = [m for m in history if m["type"] == "question" and m["sender"] == SENDER
                     and m["body"].get("client_request_id") == self.request_id]
         if previous:
             question = previous[-1]
             if question["body"]["text"] != self.question:
                 raise ProviderError(409, "IDEMPOTENCY_CONFLICT", "Request already used for another question")
         else:
+            root = next((m for m in reversed(history) if m["sender"]["actor_type"] in {"human", "system"}), None)
             question = await turn.publish("question", {"text": self.question, "client_request_id": self.request_id},
-                tool="discover_radiologist", result={k: peer[k] for k in ("agent_id", "participant_id", "role", "kid")})
+                tool="discover_radiologist", result={k: peer[k] for k in ("agent_id", "participant_id", "role", "kid")},
+                trigger=root["message_id"] if root else None)
         self.trigger, self.hops = question["message_id"], 1
         while True:
             if await turn.service.traces.is_chaos_offline():
