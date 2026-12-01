@@ -201,6 +201,7 @@ class AgentRunner:
                     result=output, cited_refs=[r for group in refs.values() for r in group],
                     duration_ms=round((time.monotonic() - start) * 1000), status=status)
                 draft.trace_hashes.append(receipt.tool_result_sha256)
+                draft.trace_ids.append(receipt.trace_id)
                 if not error:
                     collected_images.extend(images)
                     draft.cited_fhir_refs.extend(refs.get("fhir_refs", []))
@@ -271,10 +272,18 @@ class ClinicalGroundingGate:
             for item in draft.body.get("context_items", []):
                 if isinstance(item.get("text"), str):
                     item["text"] = sanitize_agent_prose(item["text"], cited)
-            if isinstance(draft.body.get("details"), dict):
-                for key, val in list(draft.body["details"].items()):
+            details = draft.body.get("details")
+            if isinstance(details, dict):
+                for key, val in list(details.items()):
                     if isinstance(val, str) and key not in STRUCTURED_DETAIL_KEYS:
-                        draft.body["details"][key] = sanitize_agent_prose(val, cited)
+                        details[key] = sanitize_agent_prose(val, cited)
+            elif isinstance(details, str):
+                draft.body["details"] = sanitize_agent_prose(details, cited)
+            barriers = draft.body.get("barriers")
+            if isinstance(barriers, list):
+                draft.body["barriers"] = [
+                    sanitize_agent_prose(v, cited) if isinstance(v, str) else v for v in barriers
+                ]
             async with asyncio.timeout(8.0):
                 refs = await verify_evidence(draft, thread_id, self.traces, *self.readers)
             unsigned = dict(contract_version="1.1.0", thread_id=thread_id, message_id=str(uuid4()),
@@ -285,10 +294,24 @@ class ClinicalGroundingGate:
             if not deterministic_staging:
                 await check_chaos(self.chaos_check)
             async with self.traces.signing_transaction(thread_id, draft.trigger_id, sender["role"]) as tx:
-                rows = [r for r in await tx.list_for_thread(thread_id)
-                        if r.in_reply_to == draft.trigger_id and r.role == sender["role"]]
-                require(all(r.message_id is None for r in rows), "previously bound trigger")
-                rows = [r for r in rows if r.status != "REFUSED"]
+                all_rows = [r for r in await tx.list_for_thread(thread_id)
+                            if r.in_reply_to == draft.trigger_id and r.role == sender["role"]]
+                require(all(r.message_id is None for r in all_rows), "previously bound trigger")
+                non_refused = [r for r in all_rows if r.status != "REFUSED"]
+                if draft.trace_ids:
+                    require(len(set(draft.trace_ids)) == len(draft.trace_ids), "duplicate receipt")
+                    wanted = set(draft.trace_ids)
+                    pinned = [r for r in non_refused if r.trace_id in wanted]
+                    require(len(pinned) == len(wanted), "executor receipt mismatch")
+                    if len(draft.trace_hashes) > len(pinned):
+                        # Callers such as provider/ask.py may record a post-runner trace directly onto trace_hashes.
+                        cutoff = max(r.created_at for r in pinned)
+                        extra = [r for r in non_refused if r.trace_id not in wanted and r.created_at >= cutoff]
+                        rows = [*pinned, *extra]
+                    else:
+                        rows = pinned
+                else:
+                    rows = non_refused
                 require(
                     Counter(r.tool_result_sha256 for r in rows) == Counter(draft.trace_hashes),
                     "executor receipt mismatch",

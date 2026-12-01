@@ -474,3 +474,175 @@ def test_replay_record_rejects_serialized_pixel_sentinels_without_publishing(tmp
     ok = LLMResponse("Reviewed series 2, candidate C04 ready for radiologist confirmation.", [], "openai", "gpt-6.2-sol", 15, {})
     store.record(req, ok)
     assert store.replay(req).text == ok.text
+
+
+def test_b4_04_env_example_defaults_patient_bind_loopback_and_pin_slot():
+    env_example = (Path(__file__).resolve().parents[3] / ".env.example").read_text(encoding="utf-8")
+    lines = {line.split("=", 1)[0]: line.split("=", 1)[1] for line in env_example.splitlines() if "=" in line and not line.startswith("#")}
+    assert lines.get("PATIENT_BIND") == "127.0.0.1"
+    assert "PATIENT_DEMO_PIN" in lines and lines["PATIENT_DEMO_PIN"] == ""
+
+
+async def test_b4_05_complete_fhir_r4_resource_types_fail_closed():
+    gate = _make_gate(AgentTraceRecorder(None))
+    for bad_ref in (
+        "FamilyMemberHistory/syn-history",
+        "AdverseEvent/syn-ae-1",
+        "DetectedIssue/syn-di-1",
+        "PlanDefinition/syn-pd-1",
+        "ClinicalImpression/syn-ci-1",
+        "Flag/syn-flag-1",
+    ):
+        res = await _sign_proposal(
+            gate,
+            {"prompt_kind": "scheduler_slot_preauth", "option_a": f"Reviewed {bad_ref}."},
+        )
+        assert not res.unlocked, f"Expected unverified R4 ref {bad_ref} to fail closed"
+
+
+async def test_b4_05_string_proposal_details_and_barriers_verified_and_sanitized():
+    gate = _make_gate(AgentTraceRecorder(None))
+
+    async def sign_body(extra):
+        tid, trig = str(uuid4()), str(uuid4())
+        draft = UnsignedTurnDraft(
+            message_type="proposal",
+            body={
+                "proposal_type": "unreachable_patient_ladder",
+                "summary": "Prepared staff outreach summary.",
+                "context_items": [{"label": "to:ordering_provider", "fhir_refs": ["Patient/syn-patient-casec"]}],
+                **extra,
+            },
+            visibility={"scope": "clinical_only"},
+            cited_fhir_refs=["Patient/syn-patient-casec"],
+            cited_imaging_refs=[],
+            cited_guideline_refs=[],
+            peer_answer_envelope=None,
+            trace_hashes=[],
+            trigger_id=trig,
+            model="gpt-6.2-sol",
+            provider="openai",
+            runtime="native",
+        )
+        return await gate.verify_and_sign(
+            draft,
+            thread_id=tid,
+            sender={"participant_id": "provider-agent", "actor_type": "agent", "role": "ordering_provider"},
+            authn={
+                "issuer": "hilum-provider",
+                "subject_sha256": "0" * 64,
+                "auth_time": "2026-12-01T00:00:00Z",
+                "method": "dev_jwt",
+            },
+            sequence=1,
+            nonce=generate_nonce(),
+        )
+
+    # String proposal.body.details must fail closed on fabricated FHIR ref, UID, or unverified anticoag absence.
+    assert not (await sign_body({"details": "See Patient/fake-999 for history."})).unlocked
+    assert not (await sign_body({"details": "Inspect series 2.25.99999999999999."})).unlocked
+    assert not (await sign_body({"details": "Patient has no active anticoagulant."})).unlocked
+
+    # proposal.body.barriers (list[str]) must fail closed on the same unverified claims.
+    assert not (await sign_body({"details": {}, "barriers": ["Patient/fake-888 cannot travel"]})).unlocked
+    assert not (await sign_body({"details": {}, "barriers": ["Review clip 2.25.88888888888888"]})).unlocked
+    assert not (await sign_body({"details": {}, "barriers": ["Patient is off anticoagulant"]})).unlocked
+
+    # Benign prose-slash and em-dash in string details and barriers are sanitized cleanly and unlock.
+    ok_str = await sign_body({"details": "Coordinate Patient/Proxy \u2014 Appointment/slot"})
+    assert ok_str.unlocked
+    assert ok_str.signed_envelope["body"]["details"] == "Coordinate patient or proxy, appointment slot"
+
+    ok_bar = await sign_body({"details": {}, "barriers": ["Transport \u2014 confirm Patient/Proxy pickup"]})
+    assert ok_bar.unlocked
+    assert ok_bar.signed_envelope["body"]["barriers"] == ["Transport, confirm patient or proxy pickup"]
+
+
+async def test_b4_05_mid_tool_timeout_retry_unlocks_via_draft_trace_ids_and_blocks_double_sign():
+    state = {"attempt": 0}
+
+    class TimeoutAfterToolRouter:
+        async def complete(self, req):
+            has_tool = any(m.role == "tool" for m in req.messages)
+            if not has_tool:
+                state["attempt"] += 1
+                return LLMResponse(
+                    "", [ToolCall(f"c-{state['attempt']}", "read_chart", {})], "openai", "gpt-6.2-sol", 50, {}
+                )
+            if state["attempt"] == 1:
+                raise TimeoutError("simulated second-hop stall")
+            return LLMResponse("Verified chart reply after retry.", [], "openai", "gpt-6.2-sol", 75, {})
+
+    async def read_chart(_args):
+        return {"fhir_refs": ["Patient/syn-patient-casec"], "attempt": state["attempt"]}
+
+    reg = ToolRegistry()
+    reg.register(ToolSpec("read_chart", "read", {"type": "object", "properties": {}}), read_chart)
+    traces = AgentTraceRecorder(None)
+    runner = AgentRunner(TimeoutAfterToolRouter(), reg, traces)
+    ctx = AgentTurnContext(str(uuid4()), str(uuid4()), "ordering_provider", "provider-agent", "sys", "usr")
+
+    # Attempt 1 executes the tool (recording an unbound receipt) and then times out on hop 2.
+    first = await runner.run_turn(ctx)
+    assert first.fallback and first.fallback_reason == "TIMEOUT"
+    orphan_rows = await traces.list_for_thread(ctx.thread_id)
+    assert len(orphan_rows) == 1 and orphan_rows[0].message_id is None
+
+    # Attempt 2 retries the exact same trigger, succeeds, and must unlock cleanly via draft.trace_ids.
+    second = await runner.run_turn(ctx)
+    assert not second.fallback
+    assert len(second.trace_ids) == 1 and second.trace_ids[0] != orphan_rows[0].trace_id
+
+    gate = _make_gate(traces)
+    sender = {"participant_id": "provider-agent", "actor_type": "agent", "role": "ordering_provider"}
+    authn = {
+        "issuer": "hilum-provider",
+        "subject_sha256": "0" * 64,
+        "auth_time": "2026-12-01T00:00:00Z",
+        "method": "dev_jwt",
+    }
+    res = await gate.verify_and_sign(
+        second, thread_id=ctx.thread_id, sender=sender, authn=authn, sequence=1, nonce=generate_nonce()
+    )
+    assert res.unlocked
+    env = res.signed_envelope
+    assert "trace_ids" not in env and "trace_ids" not in env["body"]
+
+    # Bound traces must include ONLY retry tool receipt + grounding_gate (matching relay audit tr: digest).
+    all_rows = await traces.list_for_thread(ctx.thread_id)
+    bound_rows = [r for r in all_rows if r.message_id == env["message_id"]]
+    unbound_rows = [r for r in all_rows if r.message_id is None]
+    assert len(unbound_rows) == 1 and unbound_rows[0].trace_id == orphan_rows[0].trace_id
+    assert len(bound_rows) == 2
+    assert env["idempotency_key"] == derive_trace_idempotency_key(
+        [r.tool_result_sha256 for r in bound_rows], ctx.trigger_id
+    )
+
+    # Re-signing the same (trigger_id, role) must still fail closed as previously bound!
+    dup = await gate.verify_and_sign(
+        second, thread_id=ctx.thread_id, sender=sender, authn=authn, sequence=2, nonce=generate_nonce()
+    )
+    assert not dup.unlocked
+
+    # A forged trace_id belonging to another trigger must fail closed.
+    other_ctx = AgentTurnContext(ctx.thread_id, str(uuid4()), "ordering_provider", "provider-agent", "sys", "usr")
+    forged = UnsignedTurnDraft(
+        "answer",
+        {"answered_by": "agent_proposed", "text": "Forged."},
+        {"scope": "clinical_only"},
+        ["Patient/syn-patient-casec"],
+        [],
+        [],
+        None,
+        [orphan_rows[0].tool_result_sha256],
+        other_ctx.trigger_id,
+        "gpt-6.2-sol",
+        "openai",
+        "native",
+        trace_ids=[orphan_rows[0].trace_id],
+    )
+    assert not (
+        await gate.verify_and_sign(
+            forged, thread_id=ctx.thread_id, sender=sender, authn=authn, sequence=2, nonce=generate_nonce()
+        )
+    ).unlocked

@@ -104,6 +104,7 @@ class UnsignedTurnDraft:
     fallback: bool = False
     fallback_reason: str | None = None
     llm_latency_ms: int = 0
+    trace_ids: list[str] = field(default_factory=list)
 
 
 @dataclass
