@@ -58,5 +58,6 @@ export default defineConfig({
       testMatch: 'wave2_*.spec.ts',
       dependencies: ['ehr-readback', 'audit'],
     },
+    { name: 'replay-fallback', testMatch: 'replay_fallback.spec.ts' },
   ],
 });
