@@ -1,4 +1,6 @@
-# Theater 1 Stage Script: OpenPACS + Hilum (4:15 + 0:45 buffer)
+# Theater 1 Stage Script (Legacy Single-Case Reference: 4:15 + 0:45 buffer)
+
+> **Superseded for the V0.3 finals presentation by [`DEMO_SCRIPT_V3.md`](DEMO_SCRIPT_V3.md) (`5:00` multi-scenario `/stage` run-of-show + `2:00` Judge Q&A) and [`SLIDES_OUTLINE_V3.md`](SLIDES_OUTLINE_V3.md) (`0:55` 5-slide opener).** Retained as the `v0.2.0` single-patient (`Case A · Maribel`) `4:15` reference walkthrough.
 
 | | |
 | :--- | :--- |
@@ -71,7 +73,7 @@ Pace target: about 150 spoken words per minute, with deliberate silence while th
 
 | Time | SAY | DO / on screen |
 | :--- | :--- | :--- |
-| 0:00 | "DICOM made medical imaging scanner-agnostic. FHIR made medical records EMR-agnostic. Hilum makes clinical AI app-agnostic, LLM-agnostic, and institution-agnostic — an open-source, infinite-role protocol for generating role-specific agentic personal assistants for healthcare, and OpenPACS is the live end-to-end proof running across Orthanc/OHIF, WintEHR, SIIM, and a real patient phone." | Hands off. All 3 panes visible. Eyes on the room. |
+| 0:00 | "DICOM made medical imaging scanner-agnostic. FHIR made medical records EMR-agnostic. Hilum makes clinical AI app-agnostic, LLM-agnostic, and institution-agnostic: an open-source, infinite-role protocol for generating role-specific agentic personal assistants for healthcare, and OpenPACS is the live end-to-end proof running across Orthanc/OHIF, WintEHR, SIIM, and a real patient phone." | Hands off. All 3 panes visible. Eyes on the room. |
 | 0:16 | "Meet Maribel. Synthetic patient, 68, at home, five days after a right total knee replacement." | Cursor rests on the `:3000` patient banner. |
 | 0:22 | "Her outpatient ultrasound shows an acute right popliteal DVT. Her blood thinner was stopped on day two for a surgical hematoma." | Point to the right popliteal compression clip in OHIF (`SYN-ACC-A001`). |
 | 0:30 | "One patient. Three screens. Watch the loop close." | Sweep cursor left to right across the 3 panes. |
@@ -97,7 +99,7 @@ Pace target: about 150 spoken words per minute, with deliberate silence while th
 | Time | SAY | DO / on screen |
 | :--- | :--- | :--- |
 | 0:55 | "Which ultrasound clip confirms the DVT?" | Click the Imaging preset. |
-| 0:58 | "Here's the point. The ordering provider's agent has no imaging tools. So it discovers the radiologist's agent via the directory and makes one signed peer hop — the radiologist alone holds DICOMweb and guideline tools." | `:3100` shows the signed question, then the peer answer. |
+| 0:58 | "Here's the point. The ordering provider's agent has no imaging tools. So it discovers the radiologist's agent via the directory and makes one signed peer hop; the radiologist alone holds DICOMweb and guideline tools." | `:3100` shows the signed question, then the peer answer. |
 | 1:10 | "The answer comes back separately signed, with the exact compression clip and frame. Capped at fourteen seconds end to end." | Answer marked agent-proposed, with verified image reference. |
 
 **Both branches converge**
@@ -146,7 +148,7 @@ The on-screen sentence is rendered from the frozen template: `Category {cat} fin
 | :--- | :--- | :--- |
 | 3:35 | "Proof, not promises. Two distinct signing keys." | `:8100/v1/jwks` tab, distinct `kid` values. |
 | 3:38 | "Audit verify walks an append-only SHA-256 chain Postgres refuses to rewrite. OK." | `:8100/v1/audit/verify` shows `"ok": true`. |
-| 3:42 | "Trace hashes bind every reasoning receipt — all in one public Chicago diff." | Point at `tr:<hash32>:<trig16>`, then GitHub `v0.1.0...v0.2.0` compare tab. |
+| 3:42 | "Trace hashes bind every reasoning receipt, all in one tagged Chicago build diff." | Point at `tr:<hash32>:<trig16>`, then GitHub `v0.1.0...v0.2.0` compare tab. |
 | 3:47 | "Also live now: Whisper dictation with undo, care navigator, CDS Hooks, SIIM, and DICOM SR." | Static list on screen; do not click. |
 | 3:54 | "Academic centers can buy multi-million-dollar AI suites; community, rural, and low-resource global health systems cannot. Hilum is Apache-2.0 on free Orthanc and OHIF, runs small local models, holds sub-ten-millisecond safety offline, and needs only a mobile web link." | Show Slide 6 (Academic → Rural → Global LMICs), or hold on the 3-pane view. |
 | 4:09 | "Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them. Thank you." | Return to the 3-pane view. Stop at 4:14 (`< 4:15`). |
