@@ -346,7 +346,7 @@ export function StageView() {
         await api("/v1/threads?accession=" + part(spec.accession), auth),
         "threads",
       )
-        .filter((t) => t.accession === spec.accession && t.state !== "CLOSED")
+        .filter((t) => t.accession === spec.accession && t.state !== "CLOSED" && t.state !== "EXPIRED")
         // Newest first, the same rule the patient portal uses, so both phones bind to one thread.
         .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""));
       let thread: Thread | undefined = forceReset ? undefined : threads[0];

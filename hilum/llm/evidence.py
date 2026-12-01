@@ -18,7 +18,19 @@ from referencing import Registry, Resource
 from .signatures import verify_envelope
 
 _PROTOCOL = Path(__file__).resolve().parents[1] / "protocol/v1"
-FHIR_REF = re.compile(r"\b[A-Z][a-z][A-Za-z0-9]*/[A-Za-z0-9.-]{1,64}(?:/_history/[A-Za-z0-9.-]{1,64})?")
+_FHIR_RESOURCE_TYPES = (
+    "AllergyIntolerance|Appointment|Bundle|CarePlan|CareTeam|Claim|Communication|"
+    "Composition|Condition|Consent|Coverage|Device|DiagnosticReport|DocumentReference|"
+    "Encounter|Endpoint|EpisodeOfCare|Goal|Group|HealthcareService|ImagingStudy|"
+    "Immunization|List|Location|MeasureReport|Media|Medication|MedicationAdministration|"
+    "MedicationDispense|MedicationRequest|MedicationStatement|MolecularSequence|"
+    "NutritionOrder|Observation|OperationOutcome|Organization|Patient|Person|"
+    "Practitioner|PractitionerRole|Procedure|Provenance|Questionnaire|"
+    "QuestionnaireResponse|RelatedPerson|RequestGroup|ResearchStudy|ResearchSubject|"
+    "RiskAssessment|Schedule|ServiceRequest|Slot|Specimen|StructureDefinition|"
+    "Subscription|Substance|SupplyDelivery|Task|ValueSet"
+)
+FHIR_REF = re.compile(rf"\b(?:{_FHIR_RESOURCE_TYPES})/[A-Za-z0-9.-]{{1,64}}(?:/_history/[A-Za-z0-9.-]{{1,64}})?")
 _DICOM_UID = re.compile(r"(?<![.\w])[012](?:\.[0-9]+){2,}(?!\w)")
 _FRAME = re.compile(r"^\s*[,;:(-]?\s*frame\s+(\d+)\b", re.IGNORECASE)
 _GUIDELINES = _PROTOCOL.parents[2] / "config/guidelines"

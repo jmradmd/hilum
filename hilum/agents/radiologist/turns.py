@@ -222,7 +222,7 @@ class ClipLookup:
             fallback_text += " from the synthetic study metadata"
         if self.router is not None and getattr(self.router, "mode", None) in {"live", "local"}:
             try:
-                reply = await self.router.complete(replace(request, tools=[]))
+                reply = await self.router.complete(replace(request, tools=[], max_tokens=160))
                 if reply.text and not reply.tool_calls and self._grounded_prose(reply.text, row):
                     return reply
             except (EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError):
@@ -628,7 +628,8 @@ class Turns:
         runner = AgentRunner(ClipLookup(uid, identifier, self.router), registry, self.traces)
         prompt = (
             "Locate the reported key image." if body.get("key_image") else
-            "Identify the representative image from study metadata. Do not claim the finding is visible on that slice."
+            "Identify the representative image from study metadata. Do not claim the finding is visible on that slice, "
+            "and do not mention left or right laterality unless it appears in the series description."
         )
         ctx = self.context(
             tid,

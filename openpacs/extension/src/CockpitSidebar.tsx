@@ -221,9 +221,14 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     const matches = (r.record_matches ?? (r.record_match ? [r.record_match] : []))
       .map(matchText)
       .filter(Boolean);
-    const refs = (Array.isArray(r.cited_refs) ? r.cited_refs : []).map(refLabel).filter(Boolean);
-    // Uncited prose is general reference material, not a record from this chart.
-    const general = !refs.length && r.answer.trim() !== 'No matching record found.';
+    const rawRefs = Array.isArray(r.cited_refs) ? r.cited_refs : [];
+    const nonPatientRefs = rawRefs.filter(
+      (ref) => typeof ref !== 'string' || !ref.startsWith('Patient/'),
+    );
+    const refs = rawRefs.map(refLabel).filter(Boolean);
+    // Uncited prose (or prose scoped only to Patient identity) is general clinical reference material.
+    const general =
+      !matches.length && !nonPatientRefs.length && r.answer.trim() !== 'No matching record found.';
     setAnswer({ ...r, formattedMatches: matches, refs, general });
   }
   async function interpret(text: string) {

@@ -206,7 +206,6 @@ function Inbox({
                 {threads.map((t) => (
                   <option key={t.thread_id} value={t.thread_id}>
                     {[
-                      displayPatientName(patients?.get(t.thread_id) ?? (isHero(t) ? heroPatient : undefined), t.patient_ref),
                       `Cat ${t.category} ${CATEGORY_LABEL[t.category]}`,
                       humanize(t.state, true),
                       clockUtc(t.updated_at),

@@ -156,9 +156,14 @@ class Ask:
 
     async def chart_tool(self, args):
         if self.facts is None:
-            claims = await self.turn.chart.claims(include_absence=False)
-            selected, refs = _chart_evidence([c for c in claims if c["status"] == "verified"],
-                                             self.question, self.kind, preset=self.preset)
+            acc = (getattr(self.turn, "thread", None) or {}).get("accession")
+            claims = [
+                c for c in await self.turn.chart.claims(include_absence=False)
+                if c["status"] == "verified"
+                and not (acc and acc != "SYN-ACC-A002" and c.get("template") == "imaging_study_recorded"
+                         and "Subsequent study:" in c.get("text", ""))
+            ]
+            selected, refs = _chart_evidence(claims, self.question, self.kind, preset=self.preset)
             if not selected:
                 raise ProviderError(409, "EVIDENCE_UNAVAILABLE", "No matching verified chart facts")
             self.facts = {"text": " ".join(c["text"] for c in selected), "fhir_refs": refs}
@@ -542,7 +547,12 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
         is_broad = kind == "chart" and bool(_BROAD_HISTORY_RE.search(question))
         selected, cited_refs, study_date, det_text = [], [patient_ref], None, ""
         if kind != "general":
-            claims = [c for c in await chart.claims(include_absence=False) if c.get("status") == "verified"]
+            claims = [
+                c for c in await chart.claims(include_absence=False)
+                if c.get("status") == "verified"
+                and not (accession and accession != "SYN-ACC-A002" and c.get("template") == "imaging_study_recorded"
+                         and "Subsequent study:" in c.get("text", ""))
+            ]
             studies = [c["fields"] for c in claims if c["template"] == "imaging_study_recorded"]
             study_date = next((_iso_date(st["date"]) for st in studies if not accession or accession in st["accessions"]), None)
             preset = patient_ref == "Patient/syn-patient-casea" and question == COPY["judge_presets"]["Medication"]

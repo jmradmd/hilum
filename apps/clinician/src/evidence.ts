@@ -34,6 +34,7 @@ const resourcePattern = new RegExp(
 );
 export function readable(text: string) {
   return text
+    .replace(/\bFinding\s+[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:\s*/gi, "")
     .replace(resourcePattern, referenceLabel)
     .replace(
       /\bbridge:|\b(?:copilot|imaging communication|open review gates|packet|staged|grounded|relay|all done)\b/gi,
