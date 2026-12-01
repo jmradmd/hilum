@@ -408,6 +408,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     const cbCard = caseD.wire.getByTestId('callback-reminder-card');
     await cbCard.getByText('555-0198', { exact: false }).first().waitFor({ timeout: TURN_TIMEOUT });
     await cbCard.getByText('1:00-3:00 PM', { exact: false }).first().waitFor({ timeout: TURN_TIMEOUT });
+    await caseD.wire.locator('li.side-provider').first().waitFor({ state: 'visible', timeout: TURN_TIMEOUT });
     await capture('10_beat3_cased_3b_callback', 'Beat 3 (4:19-4:32)', 'Case D 3B +3h Callback Reminder Card');
 
     // Release hold -> Sign report -> Sign anyway -> AgentWire Log a verbal consultation ONLY (G4-6a) -> Zoop Addendum.
