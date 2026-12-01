@@ -5,12 +5,15 @@ import ast
 import base64
 import hashlib
 import json
+import sqlite3
 import sys
 import types
 from contextlib import asynccontextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import perf_counter
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -19,6 +22,7 @@ from fastapi import APIRouter
 
 from integrations.adapters import app as adapters_app_mod
 from integrations.adapters import cds_smart
+from integrations.wintehr import cli as wintehr_cli
 from integrations.wintehr import client as wintehr_client
 from integrations.wintehr.services import SERVICES
 
@@ -152,6 +156,49 @@ async def test_cds_graceful_200_on_empty_unknown_and_db_unavailable(gateway_app)
         )
         assert no_drafts.status_code == 200
         assert no_drafts.json() == {"cards": []}
+
+
+@pytest.mark.parametrize(("path_hook", "body_hook"), [("order-sign", "patient-view"), ("patient-view", "order-sign")])
+async def test_cds_rejects_misrouted_hooks_before_lookup(gateway_app, monkeypatch, path_hook, body_hook):
+    lookup = AsyncMock(return_value=([], True))
+    monkeypatch.setattr(cds_smart, "_threads", lookup)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway_app), base_url="http://test") as http:
+        response = await http.post(f"/cds-services/hilum-{path_hook}", json={
+            "hook": body_hook, "context": {"patientId": wintehr_client.PATIENT,
+                                           "draftOrders": wintehr_client.synthetic_order()}})
+    assert response.status_code == 400
+    lookup.assert_not_awaited()
+
+
+RELATIVE = f"Patient/{wintehr_client.PATIENT}"
+TRUSTED = f"http://wintehr.local:8888/fhir/{RELATIVE}"
+FOREIGN = f"https://other.invalid/fhir/{RELATIVE}"
+
+
+@pytest.mark.parametrize(("draft_ref", "allergy_ref", "count"), [
+    (RELATIVE, RELATIVE, 1), (TRUSTED, RELATIVE, 1), (RELATIVE, TRUSTED, 1),
+    (None, RELATIVE, 0), ("Patient/syn-other", RELATIVE, 0), (RELATIVE, "Patient/syn-other", 0),
+    (FOREIGN, RELATIVE, 0), (RELATIVE, FOREIGN, 0),
+])
+async def test_order_and_prefetch_share_trusted_patient_binding(gateway_app, monkeypatch, draft_ref, allergy_ref, count):
+    monkeypatch.setattr(cds_smart, "_threads", AsyncMock(return_value=([], True)))
+    order = wintehr_client.synthetic_order()
+    if draft_ref is None:
+        order["patient"] = order.pop("subject")  # Not a substitute for the draft's subject.
+    else:
+        order["subject"]["reference"] = draft_ref
+    allergy = {"resourceType": "AllergyIntolerance", "patient": {"reference": allergy_ref},
+               "code": {"text": "Iodinated contrast media"}}
+    empty = {"resourceType": "Bundle", "entry": []}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway_app), base_url="http://test") as http:
+        response = await http.post("/cds-services/hilum-order-sign", json={
+            "hook": "order-sign", "fhirServer": "https://other.invalid/fhir",
+            "context": {"patientId": wintehr_client.PATIENT, "draftOrders": order},
+            "prefetch": {"allergies": allergy, "medications": empty, "observations": empty}})
+    assert response.status_code == 200
+    cards = response.json()["cards"]
+    assert len(cards) == count
+    assert all("iodinated contrast" in card["detail"].lower() for card in cards)
 
 
 def test_cds_smart_has_zero_llm_imports():
@@ -312,10 +359,6 @@ def test_wintehr_two_row_registration_sql_and_4col_reset():
         assert svc["id"] in sql
         assert svc["hook"] in sql
     assert wintehr_client.GATEWAY == "http://host.docker.internal:8170"
-    assert "auto_disabled=FALSE" in wintehr_client.RESET_SQL
-    assert "auto_disabled_at=NULL" in wintehr_client.RESET_SQL
-    assert "consecutive_failures=0" in wintehr_client.RESET_SQL
-    assert "status='active'" in wintehr_client.RESET_SQL
 
     good_rows = [
         (wintehr_client.registry_id(s), wintehr_client.GATEWAY, s["hook"], s["id"], False, None, 0, "active")
@@ -334,14 +377,134 @@ def test_wintehr_two_row_registration_sql_and_4col_reset():
         wintehr_client.check_registration(bad_rows)
 
 
-async def test_wintehr_verify_and_evidence_writer(gateway_app, tmp_path):
-    stored = {}
-    app_transport = httpx.ASGITransport(app=gateway_app)
+@pytest.mark.parametrize("anomaly", [None, "missing parent", "wrong type", "extra child", "legacy child"])
+async def test_registry_reset_commits_only_two_unambiguous_routes(monkeypatch, anomaly):
+    ids = [wintehr_client.registry_id(s) for s in SERVICES]
+    disabled = (True, "2026-01-02", 7, "disabled")
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+        ATTACH ':memory:' AS external_services;
+        CREATE TABLE external_services.services
+          (id TEXT PRIMARY KEY, name TEXT, service_type TEXT, base_url TEXT,
+           auto_disabled BOOLEAN, auto_disabled_at TEXT, consecutive_failures INTEGER, status TEXT);
+        CREATE TABLE external_services.cds_hooks (service_id TEXT, hook_type TEXT, hook_service_id TEXT);
+    """)
+    with db:
+        for uid, svc in zip(ids, SERVICES):
+            db.execute("INSERT INTO services VALUES (?,?,?,?,?,?,?,?)",
+                       (uid, svc["id"], "cds_hooks", wintehr_client.GATEWAY, *disabled))
+            db.execute("INSERT INTO cds_hooks VALUES (?,?,?)", (uid, svc["hook"], svc["id"]))
+        for uid, name, url in [("by-name", "Hilum archive", "http://archive"), ("by-port", "Archive", "http://x:8170")]:
+            db.execute("INSERT INTO services VALUES (?,?,?,?,?,?,?,?)", (uid, name, "archive", url, *disabled))
+        if anomaly == "missing parent":
+            db.execute("DELETE FROM services WHERE id=?", (ids[0],))
+        if anomaly == "wrong type":
+            db.execute("UPDATE services SET service_type='archive' WHERE id=?", (ids[0],))
+        if anomaly == "extra child":
+            db.execute("INSERT INTO cds_hooks VALUES (?,?,?)", (ids[0], "order-sign", "old-sign"))
+        if anomaly == "legacy child":
+            db.execute("INSERT INTO services VALUES (?,?,?,?,?,?,?,?)",
+                       ("legacy", "Legacy CDS", "cds_hooks", "http://old.invalid", *disabled))
+            db.execute("INSERT INTO cds_hooks VALUES ('legacy','order-sign','hilum-order-sign')")
 
-    async def router_handler(request: httpx.Request):
-        if request.url.host == "hapi.local":
+    async def execute(sql):
+        cursor = db.execute(sql.replace("ILIKE", "LIKE").replace("::text", ""))
+        return types.SimpleNamespace(fetchall=AsyncMock(side_effect=cursor.fetchall))
+
+    @asynccontextmanager
+    async def transaction():
+        with db:
+            yield types.SimpleNamespace(execute=execute)
+
+    monkeypatch.setenv("WINTEHR_REGISTRY_DSN", "synthetic")
+    monkeypatch.setattr(wintehr_cli.psycopg.AsyncConnection, "connect", AsyncMock(return_value=transaction()))
+    try:
+        args = types.SimpleNamespace(command="reset")
+        if anomaly is None:
+            assert await wintehr_cli.run(args) == 0
+        else:
+            match = "(?i)reset.*IDs" if anomaly in ("missing parent", "wrong type") else None
+            with pytest.raises(wintehr_client.VerificationError, match=match):
+                await wintehr_cli.run(args)
+        for uid, *state in db.execute("SELECT id,auto_disabled,auto_disabled_at,consecutive_failures,status FROM services"):
+            assert tuple(state) == ((False, None, 0, "active") if uid in ids and anomaly is None else disabled)
+    finally:
+        db.close()
+
+
+async def test_registry_sql_preview_never_commits(capsys):
+    assert await wintehr_cli.run(types.SimpleNamespace(command="sql")) == 0
+    preview = capsys.readouterr().out
+    assert "preview-only" in preview.lower()
+    assert preview.rstrip().endswith("ROLLBACK;") and "COMMIT;" not in preview
+    assert wintehr_client.RESET_SQL in preview
+
+
+@pytest.mark.parametrize("defect", [None, "not stored", "crossed parent", "wrong hook id", "wrong hook type",
+                                    "duplicate parent", "wrong trigger", "retired", "wrong id", "wrong type"])
+async def test_publish_requires_plan_readback(defect):
+    stored = {}
+    seen = []
+
+    def hapi(request):
+        sid = request.url.path.removeprefix("/fhir/PlanDefinition/")
+        seen.append((request.method, sid))
+        if request.method == "PUT":
+            stored[sid] = json.loads(request.content)
+            return httpx.Response(201)
+        assert request.method == "GET"
+        if defect == "not stored":
+            return httpx.Response(404)
+        plan = stored[sid]
+        plan["meta"] = {"versionId": "2"}
+        ext = {e["url"].split("/")[-1]: e for e in plan["extension"]}
+        if defect == "crossed parent":
+            ext["external-service-id"]["valueString"] = wintehr_client.registry_id(SERVICES[1])
+        elif defect in ("wrong hook id", "wrong hook type"):
+            ext["hook-service-id" if defect == "wrong hook id" else "hook-type"]["valueString"] = "other"
+        elif defect == "duplicate parent":
+            plan["extension"].append(dict(ext["external-service-id"], valueString="other"))
+        elif defect == "wrong trigger":
+            plan["action"][0]["trigger"][0]["name"] = "other"
+        elif defect == "retired":
+            plan["status"] = "retired"
+        elif defect == "wrong id":
+            plan["id"] = "other"
+        elif defect == "wrong type":
+            plan["resourceType"] = "OperationOutcome"
+        return httpx.Response(200, json=plan)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(hapi)) as http:
+        if defect:
+            with pytest.raises(wintehr_client.VerificationError):
+                await wintehr_client.publish_plans(http, "http://hapi.local/fhir")
+        else:
+            receipts = await wintehr_client.publish_plans(http, "http://hapi.local/fhir")
+            assert seen == [(method, s["id"]) for s in SERVICES for method in ("PUT", "GET")]
+            assert {r["registry_id"] for r in receipts} == {wintehr_client.registry_id(s) for s in SERVICES}
+
+
+@pytest.fixture
+def verify_case(gateway_app, monkeypatch, capsys):
+    async def run(*, rows=(), version="4.0.1", change_order_cards=None, expected_thread_id=None):
+        if rows is not None:
+            monkeypatch.setattr(cds_smart, "_threads", AsyncMock(return_value=(rows, True)))
+        stored = {}
+        gateway = httpx.ASGITransport(app=gateway_app)
+
+        async def route(request):
+            if request.url.host == "adapters.local":
+                response = await gateway.handle_async_request(request)
+                if change_order_cards and request.url.path.endswith("/hilum-order-sign"):
+                    body = json.loads(await response.aread())
+                    change_order_cards(body["cards"])
+                    return httpx.Response(response.status_code, json=body)
+                return response
             if request.url.path == "/fhir/metadata":
-                return httpx.Response(200, json={"resourceType": "CapabilityStatement", "fhirVersion": "4.0.1"})
+                capability = {"resourceType": "CapabilityStatement"}
+                if version is not None:
+                    capability["fhirVersion"] = version
+                return httpx.Response(200, json=capability)
             if request.url.path.startswith("/fhir/ServiceRequest/"):
                 if request.method == "PUT":
                     stored[request.url.path] = json.loads(request.content)
@@ -349,19 +512,94 @@ async def test_wintehr_verify_and_evidence_writer(gateway_app, tmp_path):
                 if request.method == "GET" and request.url.path in stored:
                     return httpx.Response(200, json=stored[request.url.path])
             return httpx.Response(404)
-        return await app_transport.handle_async_request(request)
+        http = httpx.AsyncClient(transport=httpx.MockTransport(route))
+        monkeypatch.setattr(wintehr_cli.httpx, "AsyncClient", lambda **kwargs: http)
+        code = await wintehr_cli.run(types.SimpleNamespace(
+            command="verify", fhir="http://hapi.local/fhir", gateway="http://adapters.local:8170",
+            expected_thread_id=expected_thread_id, evidence=None))
+        report = json.loads(capsys.readouterr().out)
+        assert code == int(not report["ok"])
+        return report
+    return run
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(router_handler)) as http:
-        report = await wintehr_client.verify(http, "http://hapi.local/fhir", "http://adapters.local:8170")
-    assert report["ok"] is True
+
+def cat1(thread):
+    return {"thread_id": thread, "accession": "SYN-ACC-A001", "category": 1,
+            "summary": "Synthetic finding", "study_uid": "2.25.123"}
+
+
+@pytest.mark.parametrize(("state", "counts"), [("open", [1, 4]), ("empty", [1, 3]), ("unavailable", [2, 4])])
+async def test_wintehr_verify_and_evidence_writer(verify_case, state, counts):
+    thread = str(uuid4()) if state == "open" else None
+    rows = [cat1(thread)] if thread else ([] if state == "empty" else None)
+    report = await verify_case(rows=rows, expected_thread_id=thread)
+    available = state != "unavailable"
+    assert report["ok"] is available
     assert len(report["checks"]) == 6
-    assert all(c["ok"] for c in report["checks"])
+    assert all(c["ok"] for c in report["checks"][:4])
+    assert report["upstream_dispatch"] == "not_verified"
+    direct = report["checks"][4:]
+    assert [c["card_count"] for c in direct] == counts
+    for check in direct:
+        assert check["ok"] is available and check["lookup_available"] is available
+        assert check["source"] == "direct_gateway" and check["upstream_dispatch"] == "not_verified"
+        assert check["http_status"] == 200 and check["latency_ms"] < 2000
+        if thread:
+            assert check["expected_thread_card"] is True
+    assert direct[1]["contrast_allergy"] and direct[1]["quantitative_egfr"]
 
-    json_out = tmp_path / "evidence.json"
-    md_out = tmp_path / "evidence.md"
-    wintehr_client.write_evidence(report, json_out)
-    wintehr_client.write_evidence(report, md_out)
-    assert json.loads(json_out.read_text())["ok"] is True
-    md_text = md_out.read_text()
+    with TemporaryDirectory() as directory:
+        json_out = Path(directory) / "evidence.json"
+        md_out = Path(directory) / "evidence.md"
+        wintehr_client.write_evidence(report, json_out)
+        wintehr_client.write_evidence(report, md_out)
+        assert json.loads(json_out.read_text()) == report
+        md_text = md_out.read_text()
     assert "# WintEHR verification" in md_text
-    assert "hilum-order-sign" in md_text
+    assert "hilum-order-sign" in md_text and "NOT VERIFIED" in md_text
+    assert "direct gateway" in md_text.lower()
+    assert ("no outage reported" if available else "Live case status unavailable") in md_text
+
+
+@pytest.mark.parametrize("wrong_link", [False, True])
+async def test_nominated_cat1_must_match_each_hook(verify_case, wrong_link):
+    thread = str(uuid4())
+
+    def break_order(cards):
+        critical = next(c for c in cards if c["indicator"] == "critical")
+        if wrong_link:
+            next(link for link in critical["links"] if link["label"] == "Review case")["url"] += "-other"
+        else:
+            cards.remove(critical)
+
+    report = await verify_case(rows=[cat1(thread)], expected_thread_id=thread, change_order_cards=break_order)
+    assert not report["ok"] and all(c["ok"] for c in report["checks"][:-1])
+    order = report["checks"][-1]
+    assert not order["ok"] and not order["expected_thread_card"] and order["lookup_available"]
+
+
+@pytest.mark.parametrize("defect", ["no renal", "wrong value", "wrong unit", "no allergy"])
+async def test_case_a_order_requires_both_evidence_cards(verify_case, defect):
+    def change(cards):
+        renal = next(c for c in cards if "glomerular" in c["detail"].lower())
+        if defect == "no renal":
+            cards.remove(renal)
+        elif defect == "no allergy":
+            cards.remove(next(c for c in cards if "iodinated contrast" in c["detail"].lower()))
+        elif defect == "wrong value":
+            renal["detail"] = renal["detail"].replace("54", "154")
+        else:
+            renal["detail"] = renal["detail"].replace("mL/min/1.73m2", "mL/min")
+
+    report = await verify_case(change_order_cards=change)
+    order = report["checks"][-1]
+    assert not report["ok"] and not order["ok"]
+    assert order["contrast_allergy"] is (defect != "no allergy")
+    assert order["quantitative_egfr"] is (defect == "no allergy")
+
+
+@pytest.mark.parametrize("version", [None, "5.0.0", "4.3.0"])
+async def test_metadata_requires_r4_and_continues_other_checks(verify_case, version):
+    report = await verify_case(version=version)
+    assert not report["ok"] and not report["checks"][0]["ok"]
+    assert all(c["ok"] for c in report["checks"][1:])

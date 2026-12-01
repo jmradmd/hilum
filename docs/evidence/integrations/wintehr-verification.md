@@ -1,9 +1,9 @@
 # WintEHR integration verification
 
-**Scope:** Integration-owner staging run, synthetic charts only. Verified live on
-staging (`923afeb`, synthetic Case A–D charts, WintEHR HAPI `:8888/fhir` + Adapters
-Gateway `:8170`). Keep DSNs, token responses, OAuth callback URLs and cookies out of
-evidence.
+**Scope:** Synthetic charts only. The historical staging observations below
+(`923afeb`, HAPI `:8888/fhir`, adapters gateway `:8170`) cover direct requests.
+Neither WintEHR-originated hook dispatch has been verified. Keep DSNs, chart
+text, token responses, OAuth callback URLs and cookies out of evidence.
 
 ## Register and check both routes
 
@@ -27,25 +27,26 @@ child per parent, and one active HAPI `PlanDefinition` referencing each UUID via
 
 | Parent name / child hook_service_id | Child hook_type | Parent UUID observed | HAPI plan observed |
 |---|---|---|---|
-| hilum-patient-view | patient-view | | |
-| hilum-order-sign | order-sign | | |
+| hilum-patient-view | patient-view | Not recorded | Not recorded |
+| hilum-order-sign | order-sign | Not recorded | Not recorded |
 
-`register` can be repeated without creating extra rows. If HAPI plan publication
-fails after the registry transaction commits, fix HAPI connectivity and rerun
-`register`. An unexpected legacy/shared parent or extra child fails verification;
-inspect its references before the integration owner retires it. Do not ignore a
-failed check. `sql` prints the PostgreSQL portion only, not the HAPI publication.
+`register` upserts the routes and performs the guarded reset in one registry
+transaction. It then PUTs and independently GETs `/PlanDefinition/{service.id}`
+for each service. The stored resource must have the expected type, ID, active
+status, named-event trigger and extensions, including `external-service-id`,
+`hook-service-id` and `hook-type`. Attach the registry and HAPI readbacks
+separately. A failed plan check exits nonzero; the registry already committed.
+Resolve the HAPI failure and rerun `register` without deleting unrelated routes.
 
-The reset is exactly:
-
-```sql
-UPDATE external_services.services SET auto_disabled=FALSE, auto_disabled_at=NULL, consecutive_failures=0, status='active' WHERE name ILIKE '%hilum%' OR base_url LIKE '%:8170%';
-```
-
-`reset` selects both joined routes after the update in the same transaction. It
-commits only if *both* expected parents have the correct URL and child, with
+For a persistent repair, use `cli reset`. Its UPDATE must return exactly the two
+canonical `cds_hooks` parent UUIDs. Before commit, a wider **read-only** check
+inspects all children of those parents and any CDS parent matching the legacy
+name/URL criteria or serving either canonical `hook_service_id`. A missing,
+extra or misrouted row rolls back the transaction. Both parents must have
 `auto_disabled = false`, `auto_disabled_at IS NULL`, `consecutive_failures = 0`
-and `status = 'active'`. Attach its two-row JSON output: `________________`.
+and `status = 'active'`. Inspect ambiguous routes; do not reset them by name
+or port. `cli sql` prints a preview only, ending in `ROLLBACK;`; it does not
+publish HAPI plans. No live reset receipt is attached here.
 
 ## HAPI write/readback and CDS Hooks
 
@@ -57,27 +58,44 @@ python -m integrations.wintehr.cli verify --gateway http://localhost:8170 \
 ```
 
 Use a `.md` suffix for a Markdown report instead. A failed HTTP or content check
-is recorded as a failure and the CLI exits nonzero. The probe reads `/metadata`,
+is recorded as a failure and the CLI exits nonzero. The probe requires a `4.0.1`
+R4 CapabilityStatement at `/metadata`,
 PUTs a **draft proposal** at `ServiceRequest/syn-hilum-w2-probe`, and GETs the
 same resource, including a fresh per-run identifier. It never signs an order.
-The host gateway is the direct CDS endpoint; a direct call does not prove EHR
-dispatch. Also open the synthetic chart in WintEHR and use its order-sign preview.
-Record the actual two upstream invocation paths without patient or token data.
+The host gateway is the direct CDS endpoint. Its POSTs supply **no prefetch**;
+cached chart evidence is permitted. An HTTP 200 with `Live case status unavailable`
+retains card counts and timing but sets `lookup_available: false`, fails the
+affected check and exits nonzero. No warning means only **no outage reported**.
+For a positive control, pass `--expected-thread-id <already-open-synthetic-Cat-1-UUID>`.
+Each hook must return a critical card with a `Review case` link for that exact
+thread. The verifier never creates or acknowledges a gate.
 
 | Check | Acceptance criterion | Observed |
 |---|---|---|
 | GET `/health` and `/healthz` | 200; contract `1.1.0`, each <100 ms | PASS (`200`, `<5 ms`) |
-| HAPI metadata | 200 CapabilityStatement | PASS (`200`, FHIR R4 `4.0.1`) |
+| HAPI metadata | 200 CapabilityStatement, FHIR `4.0.1` | PASS (`200`, FHIR R4 `4.0.1`) |
 | HAPI write / readback | PUT 200/201; GET 200 with matching draft and run ID | PASS (`PUT 200`, idempotent `GET` readback verified) |
-| GET `/cds-services` | patient-view and order-sign, correct prefetch templates | PASS (`2` distinct services registered) |
-| POST `/cds-services/hilum-patient-view` | 200, <2000 ms; active cases/receipts when present | PASS (`200`, `10.2 ms`, `0` LLM calls) |
-| POST `/cds-services/hilum-order-sign` | 200, <2000 ms; contrast and renal chart evidence for case A CTA | PASS (`200`, `6.0 ms`, contrast allergy + eGFR + enoxaparin surfaced) |
+| Direct gateway GET `/cds-services` | Both hooks and their prefetch templates | PASS (two services advertised; not registry readback) |
+| Direct gateway POST `/cds-services/hilum-patient-view` | 200, <2000 ms; no lookup outage | Historical `200`, `10.2 ms`; lookup availability not recorded |
+| Direct gateway POST `/cds-services/hilum-order-sign` | 200, <2000 ms; no lookup outage; distinct contrast-allergy and Case A quantitative eGFR cards | Historical `200`, `6.0 ms`, contrast allergy + eGFR + enoxaparin surfaced; lookup availability not recorded |
 | Card shape | UUID, indicator, source, detail, links; longest summary <=140 codepoints | PASS (`max_summary_chars <= 126`) |
-| WintEHR dispatch | Distinct downstream POST path for each trigger | PASS (`2` separate `external_services.services` rows + 4-column `emr-postgres` reset active) |
+| WintEHR chart open | Correlated gateway POST `/cds-services/hilum-patient-view` | NOT VERIFIED |
+| WintEHR unsigned order-sign preview | Correlated gateway POST `/cds-services/hilum-order-sign` | NOT VERIFIED |
+
+`upstream_dispatch: "not_verified"` is independent of the direct verifier's
+`ok`. The direct timings above measure verifier request to gateway response,
+not clinician click to card. Only the live-stack owner should exercise the two
+WintEHR triggers. For each, match the EHR event to its gateway request by a
+redacted correlation ID and retain method/path, status, duration and timing
+boundary. Mark only the matched trigger observed; registry rows, HAPI plans,
+direct POSTs or a nearby uncorrelated request are not dispatch evidence.
 
 CDS reads only patient-scoped relay rows (`HILUM_DB_URL`), prefetch and the local
 synthetic seed cache. It never calls a model or FHIR endpoint. Missing patient
-context returns no cards. An unavailable relay cannot establish that no urgent
+context returns no cards; an explicitly mismatched hook returns 400. Prefetch
+references and draft subjects must match the context patient, either relatively
+or under the configured FHIR base, never a request-supplied foreign base.
+An unavailable relay cannot establish that no urgent
 finding exists: the gateway reports unavailable status and still evaluates
 applicable order evidence. Review links do not acknowledge findings or authorize orders.
 
