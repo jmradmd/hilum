@@ -34,7 +34,7 @@ OpenPACS + Hilum (`jmradmd/hilum`) source code, configuration, schemas, and scri
 ### 1.4 TCGA-LIHC: The Cancer Genome Atlas Liver Hepatocellular Carcinoma Collection (via TCIA)
 - **Used in:** Case D multiphasic liver MRI current and 218-day prior comparison studies (`SYN-ACC-D002` and `SYN-ACC-D001`) for voice-activated hanging-protocol and scroll/VOI synchronization evaluation.
 - **License:** [Creative Commons Attribution 3.0 Unported (CC BY 3.0)](https://creativecommons.org/licenses/by/3.0/)
-- **Modifications:** Re-headered with synthetic identifiers (`SYN-MRN-000004`, `SYN-ACC-D001`, `SYN-ACC-D002`) and curated `SeriesDescription` phase labels (`T1 FLASH arterial`, `T1 FLASH portal`, `T1 FLASH delayed`) on repeated dynamic postcontrast series via `scripts/fetch_assets.py`.
+- **Modifications:** Re-headered with synthetic identifiers (`SYN-MRN-000004`, `SYN-ACC-D001`, `SYN-ACC-D002`) and curated `SeriesDescription` phase labels (`T1 FLASH opposed-phase`, `T1 FLASH precontrast`, `T1 FLASH arterial`, `T1 FLASH portal`, `T1 FLASH delayed`) on repeated dynamic series via `scripts/fetch_assets.py`.
 - **Dataset Citation:**
   > Erickson, B. J., Kirk, S., Lee, Y., Bathe, O., Kearns, M., Gerdes, C., Rieger-Christ, K., & Lemmerman, J. (2016). *The Cancer Genome Atlas Liver Hepatocellular Carcinoma Collection (TCGA-LIHC)* (Version 5) [Data set]. The Cancer Imaging Archive. https://doi.org/10.7937/K9/TCIA.2016.IMMQW8UQ
 - **TCGA Research Network Acknowledgment:**

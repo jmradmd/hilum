@@ -25,7 +25,7 @@ Healthcare institutions are deploying specialized AI tools inside isolated radio
 - **Verifier-unlocked signing (`ClinicalGroundingGate`):** Language models never hold signing keys; they return an `UnsignedTurnDraft`. Only the deterministic gate holds the clinical signing handle, re-fetching every cited FHIR/DICOM resource before unlocking Ed25519 signature generation.
 - **Zero-LLM life-safety spine:** `hilum/relay` (`:8100`) and `hilum/agents/patient/gateway.py` (`:8140`) contain **zero LLM or outbound HTTP client imports** (AST-enforced). Client-side `<10 ms` `Call 911 now` display, atomic Category 1 escalation, accountable human receipt, and append-only SHA-256 audit verification execute deterministically even when every AI worker is unplugged (`LLM_CHAOS_OFFLINE=1`).
 
-**OpenPACS (`openpacs/`, `apps/`)** proves Hilum is working clinical software today rather than slideware, uniting an agent-native OHIF v3 + Orthanc radiology cockpit (`:3000`, multimodal WADO-RS navigation and Cornerstone `CinePlayer` 1-entry `Undo`), a daylight Clinician Inbox, `/stage` `AgentWire` coordination feed, and Care Navigator workspace (`:3100`), a Patient Care Portal & emergency safety net (`:3200`), local WintEHR / HAPI FHIR R4 (`:3400` / `:8888`), and the SIIM cloud sandbox.
+**OpenPACS (`openpacs/`, `apps/`)** proves Hilum is working clinical software today rather than slideware, uniting an agent-native OHIF v3 + Orthanc radiology cockpit (`:3000`, featuring **`Hilum Reading Partner`** (`radiologist-agent`) front-and-center above the fold with multimodal WADO-RS navigation and Cornerstone `CinePlayer` 1-entry `Undo`), a daylight Clinician Inbox with above-the-fold clinical chat, `/stage` `AgentWire` coordination feed, and Care Navigator workspace (`:3100`), a Patient Care Portal & emergency safety net with above-the-fold Care Companion chat (`:3200`), local WintEHR / HAPI FHIR R4 (`:3400` / `:8888`), and the SIIM cloud sandbox.
 
 ### Built for Community, Rural, and Low-Resource Global Health Systems (LMICs)
 
@@ -37,7 +37,7 @@ While large academic centers can buy multi-million-dollar proprietary PACS and E
 
 Even after an image is interpreted accurately, critical and actionable findings still break down in post-report follow-through. In **Mashar et al. (*J Am Coll Radiol.* 2025;22(8):912-916; DOI: `10.1016/j.jacr.2025.04.030`; PMID: `40320190`)**, **lack of closed-loop communication accounted for `69/302 (22.8%)` of communication errors identified across `285` radiology safety incidents** (alongside the ACR Actionable Findings framework in Larson et al., *JACR* 2014;11(6):552-558; DOI: `10.1016/j.jacr.2013.12.016`; PMID: `24485759`, and Joint Commission **NPSG.02.03.01**).
 
-We map the post-report communication loop to four operational failure points *(our engineering design framing; we cite Mashar et al.'s aggregate `69/302 = 22.8%` across `285` incidents figure without claiming per-row sub-counts)*:
+Across four clinical communication archetypes -- **acute emergent handoff**, **actionable incidental protocoling & loop closure**, **context-sensitive known vs. new malignancy communication**, and **direct patient safety-net screening** *(clinical communication framing developed with **Elizabeth M. Hecht, MD**, Weill Cornell Medicine; the `69/302 = 22.8%` across `285` incidents figure is strictly Mashar et al.'s aggregate closed-loop statistic, with zero per-archetype percentages attributed to Mashar)* -- Hilum enforces four operational guarantees:
 
 | Clinical Communication Failure Point | Traditional Workflow Failure Mode | Deterministic Hilum Protocol Guarantee |
 | :--- | :--- | :--- |
@@ -64,7 +64,7 @@ flowchart TB
   end
 
   subgraph Harnesses["Asymmetric Role Agent Harnesses (UnsignedTurnDraft -> ClinicalGroundingGate)"]
-    RAD[":8110 Radiologist Agent<br/>DICOMweb + Hanging v2 + CinePlayer + 3 Guidelines + Preliminary SR"]
+    RAD[":8110 Hilum Reading Partner (radiologist-agent)<br/>DICOMweb + Hanging v2 + CinePlayer + 3 Guidelines + Preliminary SR"]
     PROV[":8120 Ordering Provider Agent<br/>FHIR R4 Chart Tools + RxNorm 0.2.0 + Selective Draft Orders"]
     NAV[":8160 Care Navigator and Technologist Agent<br/>Slot/Prior-Auth Prep + ED Bay Checks + Exam Milestones + Role Arsenal"]
     COMP["State-Gated Companion (companion.py)<br/>discloses_result: false · Muted on Red Flag or Chaos"]
@@ -106,7 +106,7 @@ Hilum is an infinite-role clinical protocol, not a single-condition point app. R
 
 | # | Healthcare Role Family | Subspecialty / Modality Harnesses | Protocol Capabilities & Human Gate Boundaries |
 | :-: | :--- | :--- | :--- |
-| **1** | **Radiologist** | `Abdominal`, `Chest`, `Neuro`, `MSK`, `IR`, `Breast` *(study protocoling built into every Radiologist harness)* | Built-in study protocoling, voice/chip/typed Hanging Protocol v2 + multimodal WADO-RS navigation & Cornerstone `CinePlayer` with 1-click Undo, DICOMweb/guideline grounding, unsigned preliminary DICOM SR export (accepted numeric measurements can be decoded), non-closing phone readback (`may_acknowledge: false`) |
+| **1** | **Radiologist (`Hilum Reading Partner`)** | `Abdominal`, `Chest`, `Neuro`, `MSK`, `IR`, `Breast` *(study protocoling built into every Radiologist harness; wire ID `radiologist-agent`)* | Built-in study protocoling, voice/chip/typed Hanging Protocol v2 + multimodal WADO-RS navigation & Cornerstone `CinePlayer` with 1-click Undo, DICOMweb/guideline grounding, unsigned preliminary DICOM SR export (accepted numeric measurements can be decoded), non-closing phone readback (`may_acknowledge: false`) |
 | **2** | **MD / DO (Ordering & Covering Physician)** | `ED`, `Hospitalist`, `Ortho`, `Oncology`, `PCP` | Accountable LIP critical-result receipt (`may_acknowledge: true`), FHIR chart Q&A + 1-hop radiology A2A, separate version-bound instruction & EHR order signing |
 | **3** | **NP / PA (Specialty Clinician)** | `ED`, `Ortho`, `Hospitalist`, `Oncology`, `Primary Care` | Accountable LIP critical-result receipt (`may_acknowledge: true`), specialty clinical follow-up, version-bound order & instruction approvals |
 | **4** | **Radiology Technologist** | `CT`, `US`, `MRI`, `X-Ray/Fluoro` | Modality safety/contrast prep checklist, delegated handoff acceptance, `arrived` -> `exam_started` -> `exam_completed` milestones (`status.scan_complete` emitted only after `exam_completed`; `may_acknowledge: false`) |
@@ -147,11 +147,11 @@ make seed && make preflight && make test-golden-path
 
 | Port | Service | Purpose |
 | :--- | :--- | :--- |
-| **`http://localhost:3000`** | **OpenPACS Viewer** | OHIF v3 (`ohif/app:v3.12.17`, MIT) + OpenPACS dark-slate cockpit extension (WADO-RS navigation, `CinePlayer` 1-click Undo) + Orthanc `26.11.0` DICOMweb proxy |
-| **`http://localhost:3100`** | **Clinician Inbox & `/stage`** | Daylight clinician EHR shell (`Inbox`, `/stage` `AgentWire` 3-pane coordination stage, `Level 0 Lookup`, `Navigator`, `Agents` 7-family directory) |
-| **`http://localhost:3200`** | **Patient Care Portal** | Mobile check-in (`/l/<token>`, DOB `1958-03-14`), `<10 ms` 911 safety net, EMS card, state-gated companion |
+| **`http://localhost:3000`** | **OpenPACS Viewer** | OHIF v3 (`ohif/app:v3.12.17`, MIT) + **`Hilum Reading Partner`** dark-slate cockpit extension (above-the-fold chat, WADO-RS navigation, `CinePlayer` 1-click Undo) + Orthanc `26.11.0` DICOMweb proxy |
+| **`http://localhost:3100`** | **Clinician Inbox & `/stage`** | Daylight clinician EHR shell (`Inbox` with above-the-fold clinical chat, `/stage` `AgentWire` 3-pane coordination stage, `Level 0 Lookup`, `Navigator`, `Agents` 7-family directory) |
+| **`http://localhost:3200`** | **Patient Care Portal** | Mobile check-in (`/l/<token>`, DOB `1958-03-14`), `<10 ms` 911 safety net, EMS card, above-the-fold state-gated Care Companion |
 | `127.0.0.1:8100` | **Hilum Relay** | Signed envelope store, authz matrix, escalation timers, `/v1/jwks`, `/v1/audit/verify` (zero LLM imports) |
-| `127.0.0.1:8110` | **Radiologist Agent** | DICOMweb, WADO-RS navigation, Hanging Protocol v2 DSL, 3 trimmed guidelines, unsigned preliminary DICOM SR export |
+| `127.0.0.1:8110` | **Radiologist Agent (`Hilum Reading Partner`)** | Wire ID `radiologist-agent`; DICOMweb, WADO-RS navigation, Hanging Protocol v2 DSL, 3 trimmed guidelines, unsigned preliminary DICOM SR export |
 | `127.0.0.1:8120` | **Provider Agent** | FHIR R4 chart tools, NIH RxNav anticoagulant check, 1-hop peer A2A, selective versioned order staging |
 | `127.0.0.1:8130` | **Viewer Bridge WS** | *(Wave 2 profile)* Schema-validated `openpacs.viewer/1` WebSocket command bridge |
 | `127.0.0.1:8140` | **Patient Gateway** | AST-enforced zero-LLM `gateway.py` + fenced Wave 2 `companion.py` |
@@ -163,7 +163,7 @@ make seed && make preflight && make test-golden-path
 
 ## 6. Live Demo Walkthroughs (`/stage` Multi-Scenario `DEMO_SCRIPT_V3.md` & 5-Beat Golden Path)
 
-On `http://localhost:3100/stage` (see [`docs/pitch/DEMO_SCRIPT_V3.md`](docs/pitch/DEMO_SCRIPT_V3.md), [`docs/pitch/SLIDES_OUTLINE_V3.md`](docs/pitch/SLIDES_OUTLINE_V3.md), and the V3 5-slide opener deck under `docs/pitch/deck/v3/`), `AgentWire` coordinates signed multi-agent workflows across `Rad <-> Tech`, `Rad <-> Provider`, `Provider <-> Scheduler`, and `Clinician <-> Patient` for four synthetic cases: **Case A · Maribel** (`SYNTHETIC-CASEA`, 68F, DOB `1958-03-14`, MRN `SYN-MRN-000001`, POD5 right total knee arthroplasty, Category 2 acute right popliteal vein DVT on `SYN-ACC-A001`), **Case B · Desmond** (61M POD19 colectomy, Category 1 bilateral central PE CTPA `SYN-ACC-B001`, `Rad <-> Tech` ED CT Bay 2 check), **Case C · Corinne** (54F CKD 3a + iohexol allergy + claustrophobia, Category 3 adrenal incidentaloma CT `SYN-ACC-C001`, background `Rad <-> Provider` chemical-shift open-bore MRI protocoling + `Provider <-> Scheduler` slot/prior-auth readiness), and **Case D · Leonard** (63M HBV cirrhosis with rising AFP, Category 2 multiphasic liver MRI with 218-day prior `SYN-ACC-D002`/`SYN-ACC-D001`, branching between `3A: Known Outside Mets` version-bound `disclosure` approval and `3B: New First-Time Cancer` `Hold in draft`, callback reminder, and post-sign verbal-consult `Addendum`).
+On `http://localhost:3100/stage` (see [`docs/pitch/DEMO_SCRIPT_V3.md`](docs/pitch/DEMO_SCRIPT_V3.md), [`docs/pitch/SLIDES_OUTLINE_V3.md`](docs/pitch/SLIDES_OUTLINE_V3.md), and the V3 5-slide opener deck under `docs/pitch/deck/v3/`), `AgentWire` coordinates signed multi-agent workflows across `Rad <-> Tech`, `Rad <-> Provider`, `Provider <-> Scheduler`, and `Clinician <-> Patient` for four synthetic cases: **Case A · Maribel** (`SYNTHETIC-CASEA`, 68F, DOB `1958-03-14`, MRN `SYN-MRN-000001`, POD5 right total knee arthroplasty, Category 2 acute right popliteal vein DVT on `SYN-ACC-A001`), **Case B · Desmond** (61M POD19 colectomy, Category 1 `"Acute bilateral central pulmonary embolism; RV risk stratification advised"` CTPA `SYN-ACC-B001`, `Rad <-> Tech` ED CT Bay 2 check), **Case C · Corinne** (54F CKD 3a + iohexol allergy + claustrophobia, Category 3 adrenal incidentaloma CT `SYN-ACC-C001`, background `Rad <-> Provider` chemical-shift open-bore MRI protocoling + `Provider <-> Scheduler` slot/prior-auth readiness with illustrative institutional policy presets), and **Case D · Leonard** (63M HBV cirrhosis with rising AFP, Category 2 multiphasic liver MRI with 218-day prior `SYN-ACC-D002`/`SYN-ACC-D001`, cleanly switching threads between `3A: Known Outside Mets` version-bound `disclosure` approval and `3B: New First-Time Cancer` `Hold in draft`, callback reminder, and post-sign verbal-consult `Addendum`).
 
 The automated Playwright E2E suite (`22/22` tests passing in both `live` mode and pure offline `AGENT_RUNTIME=replay`) exercises the multi-scenario `/stage` workflows alongside the full 5-Beat Golden Path:
 1. **Beat 1 (`DICOM -> FHIR -> Hilum` & Multimodal Agentic PACS):** Natural-language series selection, Cornerstone `CinePlayer` scroll with 1-click `Undo`, two-pass WADO-RS navigation (`"Candidate region at slice N, for radiologist review"`), and modality safety (`Liver window` refused on ultrasound).
