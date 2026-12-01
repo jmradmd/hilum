@@ -301,7 +301,7 @@ body {
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: #CBD5E1 transparent;
-  padding: 6px 10px 0;
+  padding: 6px 10px 42px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -310,7 +310,8 @@ body {
 /* Regulatory footer: verbatim notices stay in the DOM at the end of the scroll, zero above-the-fold cost. */
 .reg-footer {
   flex-shrink: 0;
-  margin: auto -10px 0;
+  margin: auto -10px -42px;
+  padding-right: 120px;
 }
 
 .reg-footer .regulatory-bar {

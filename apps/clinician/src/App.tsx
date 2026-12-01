@@ -108,7 +108,7 @@ function Inbox({
   const hero = embedded && detail && !selected
     ? dedupeThreads(all.filter(t => isHero(t) && isOpenThread(t))).primary[0] : undefined;
   const activeId = accession ? (chosen ?? threads[0])?.thread_id
-    : detail ? selected || hero?.thread_id || sessions.find(s => s.thread)?.thread?.thread_id
+    : detail ? selected || hero?.thread_id
     : undefined;
   const [seen, setSeen] = useState(() => new Map<string, string>());
   const markRead = useCallback((t: Thread) => setSeen(previous => {
@@ -174,7 +174,7 @@ function Inbox({
     </>
   );
   const chat = <ClinicianChat sessions={sessions} activeId={activeId} unread={unread} resolve={resolve} markRead={markRead}
-    token={token} personaId={persona.participant_id} autoExpand={!embedded && !requested}
+    token={token} personaId={persona.participant_id} autoExpand={!embedded && !requested && !accession && !children}
     openChart={thread => {
       if (children || accession) {
         location.assign(withEmbed("/?thread_id=" + part(thread.thread_id) + "&focus=assistant", embedded));

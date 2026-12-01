@@ -95,7 +95,9 @@ export function ClinicianChat({ sessions, token, autoExpand, activeId, unread, r
     for (const session of urgentSessions) sessionStorage.setItem(dismissalKey(session.thread!.thread_id), "1");
     setChatOpen(false);
   }
-  const row = sessions.find(s => s.key === selected) ?? sessions.find(s => s.thread?.thread_id === activeId) ?? sessions[0];
+  const row = sessions.find(s => s.key === selected)
+    ?? (activeId ? sessions.find(s => s.thread?.thread_id === activeId) : undefined)
+    ?? sessions[0];
   useEffect(() => {
     if (chatOpen && row.thread) markRead(row.thread);
   }, [chatOpen, row.thread, markRead]);
