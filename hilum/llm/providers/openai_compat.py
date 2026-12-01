@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import time
@@ -7,6 +8,7 @@ from ..types import LLMResponse, ToolCall
 # Chat models that reject `reasoning_effort` (e.g. gpt-4.1). Reasoning models such as
 # gpt-6.2-sol and gpt-6.1-terra can request reasoning_effort low / medium / high.
 _NON_REASONING_PREFIXES = ("gpt-4", "gpt-3.5")
+_RESPONSES_REQUIRED: set[tuple[str, str, str]] = set()
 
 
 def _content(m):
@@ -35,18 +37,111 @@ def _message(m):
     return row
 
 
+def _responses_input(messages):
+    items = []
+    for m in messages:
+        if m.role == "tool":
+            items.append({
+                "type": "function_call_output",
+                "call_id": m.tool_call_id or "",
+                "output": m.content or "",
+            })
+            continue
+        if m.role == "assistant":
+            if m.content:
+                items.append({"role": "assistant", "content": [{"type": "output_text", "text": m.content}]})
+            for c in m.tool_calls:
+                items.append({
+                    "type": "function_call",
+                    "call_id": c.id,
+                    "name": c.name,
+                    "arguments": json.dumps(c.arguments),
+                })
+            continue
+        if m.images:
+            parts = [{"type": "input_text", "text": m.content}] if m.content else []
+            parts.extend({
+                "type": "input_image",
+                "image_url": f"data:{img.media_type};base64,{img.data_b64}",
+                "detail": img.detail,
+            } for img in m.images)
+            items.append({"role": m.role, "content": parts})
+        else:
+            items.append({"role": m.role, "content": m.content})
+    return items
+
+
 def accepts_reasoning_effort(model):
     return not (model or "").lower().removeprefix("openai/").startswith(_NON_REASONING_PREFIXES)
+
+
+async def _complete_responses(client, base, headers, request, deadline):
+    timeout_s = max(deadline - time.monotonic(), 0.05)
+    effort = request.reasoning_effort if accepts_reasoning_effort(request.model) else None
+    payload = {
+        "model": request.model,
+        "input": _responses_input(request.messages),
+        "max_output_tokens": max(request.max_tokens, 64),
+    }
+    if effort:
+        payload["reasoning"] = {"effort": effort}
+    else:
+        payload["temperature"] = request.temperature
+    if request.service_tier:
+        payload["service_tier"] = request.service_tier
+    if request.tools:
+        payload["tools"] = [
+            {"type": "function", "name": t.name, "description": t.description, "parameters": t.parameters}
+            for t in request.tools
+        ]
+    url = base.rstrip("/")
+    if url.endswith("/chat/completions"):
+        url = url.removesuffix("/chat/completions") + "/responses"
+    elif not url.endswith("/responses"):
+        url += "/responses" if url.endswith("/v1") else "/v1/responses"
+    res = await client.post(url, json=payload, headers=headers, timeout=timeout_s, follow_redirects=False)
+    tier_fallback = False
+    if res.status_code == 400 and payload.get("service_tier") not in (None, "default"):
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            payload["service_tier"] = "default"
+            tier_fallback = True
+            res = await client.post(url, json=payload, headers=headers, timeout=remaining, follow_redirects=False)
+    res.raise_for_status()
+    data = res.json()
+    texts, calls = [], []
+    for item in data.get("output") or []:
+        if item.get("type") == "function_call":
+            calls.append(ToolCall(item["call_id"], item["name"], json.loads(item.get("arguments") or "{}")))
+        elif item.get("type") == "message":
+            for part in item.get("content") or []:
+                if part.get("type") in {"output_text", "text"} and part.get("text"):
+                    texts.append(part["text"])
+    text = "".join(texts) or (data.get("output_text") or "")
+    usage = dict(data.get("usage") or {})
+    if data.get("service_tier"):
+        usage["service_tier"] = data["service_tier"]
+    if tier_fallback:
+        usage["service_tier_fallback"] = True
+    incomplete = (data.get("incomplete_details") or {}).get("reason")
+    finish = "tool_calls" if calls else ("length" if incomplete == "max_output_tokens" else "stop")
+    return LLMResponse(text, calls, "openai", data.get("model") or request.model, 0, usage, finish)
 
 
 async def complete(client, request, timeout_s):
     deadline = time.monotonic() + timeout_s
     provider = request.provider
     payload = {"model": request.model, "messages": [_message(m) for m in request.messages]}
+    cache_key = None
     if provider == "openai":
         base = os.getenv("LLM_BASE_URL") or "https://api.openai.com/v1"
         key = os.getenv("OPENAI_API_KEY")
         headers = {"Authorization": f"Bearer {key}"} if key else {}
+        key_fp = hashlib.sha256((key or "").encode("utf-8")).hexdigest()[:16]
+        has_tools = bool(request.tools) or any(m.tool_calls or m.role == "tool" for m in request.messages)
+        cache_key = (base, key_fp, request.model or "")
+        if has_tools and cache_key in _RESPONSES_REQUIRED:
+            return await _complete_responses(client, base, headers, request, deadline)
         payload["max_completion_tokens"] = request.max_tokens
         effort = request.reasoning_effort if accepts_reasoning_effort(request.model) else None
         if effort:
@@ -68,6 +163,10 @@ async def complete(client, request, timeout_s):
     if not url.endswith("/chat/completions"):
         url += "/chat/completions" if url.endswith("/v1") else "/v1/chat/completions"
     res = await client.post(url, json=payload, headers=headers, timeout=timeout_s, follow_redirects=False)
+    if res.status_code == 400 and provider == "openai" and "/v1/responses" in res.text:
+        if cache_key is not None:
+            _RESPONSES_REQUIRED.add(cache_key)
+        return await _complete_responses(client, base, headers, request, deadline)
     tier_fallback = False
     if res.status_code == 400 and provider == "openai":
         retry_tier = payload.get("service_tier") not in (None, "default")

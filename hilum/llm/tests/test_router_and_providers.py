@@ -412,3 +412,58 @@ def test_default_live_model_is_gpt_6_2_sol_low_priority_and_auto_selects_sonnet_
     monkeypatch.setenv("OPENAI_API_KEY", "sk-proj-synthetic")
     auto_oai = LLMRouter(mode="live")
     assert (auto_oai.provider, auto_oai.model) == ("openai", "gpt-6.2-sol")
+
+
+async def test_openai_responses_upgrade_for_function_tools_and_vision(monkeypatch):
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-responses-test")
+    calls = []
+    tile = ImagePart("image/png", "dGlsZQ==", {"candidate_id": "C01"}, detail="low")
+
+    def respond(req):
+        body = json.loads(req.content)
+        calls.append((req.url.path, body))
+        if req.url.path.endswith("/chat/completions"):
+            return httpx.Response(400, json={"error": {
+                "message": "Function tools with reasoning_effort are not supported for gpt-6.2-sol in "
+                           "/v1/chat/completions. To use function tools, use /v1/responses.",
+                "param": "reasoning_effort",
+            }})
+        assert req.url.path.endswith("/v1/responses")
+        assert body["reasoning"] == {"effort": "low"}
+        if len(calls) == 2:
+            assert body["service_tier"] == "priority"
+            assert body["tools"] == [{"type": "function", "name": "chart",
+                                      "description": "Lookup a synthetic record", "parameters": {"type": "object"}}]
+            return httpx.Response(200, json={
+                "model": "gpt-6.2-sol",
+                "service_tier": "fast",
+                "output": [{"type": "function_call", "call_id": CALL_ID, "name": "chart", "arguments": '{"n":1}'}],
+                "usage": {"total_tokens": 42},
+            })
+        # Second turn hits /v1/responses directly via cache and exercises vision + tool output items.
+        assert body["input"][-2] == {"type": "function_call_output", "call_id": CALL_ID, "output": '{"ok":true}'}
+        assert body["input"][-1] == {"role": "user", "content": [
+            {"type": "input_text", "text": "Candidate C01"},
+            {"type": "input_image", "image_url": "data:image/png;base64,dGlsZQ==", "detail": "low"},
+        ]}
+        return httpx.Response(200, json={
+            "model": "gpt-6.2-sol",
+            "service_tier": "fast",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "Slice ready."}]}],
+            "usage": {"total_tokens": 55},
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        router = LLMRouter(mode="live", http_client=client)
+        req1 = LLMRequest([Message("system", "sys"), Message("user", "find")], [SPEC])
+        res1 = await router.complete(req1)
+        assert res1.tool_calls == [ToolCall(CALL_ID, "chart", {"n": 1})]
+        assert res1.usage["service_tier"] == "fast" and res1.raw_finish_reason == "tool_calls"
+
+        msgs2 = [*req1.messages, Message("assistant", "", res1.tool_calls),
+                 Message("tool", '{"ok":true}', tool_call_id=CALL_ID),
+                 Message("user", "Candidate C01", images=[tile])]
+        res2 = await router.complete(replace(req1, messages=msgs2))
+        assert res2.text == "Slice ready." and res2.usage["service_tier"] == "fast"
+    assert [path for path, _ in calls] == ["/v1/chat/completions", "/v1/responses", "/v1/responses"]
