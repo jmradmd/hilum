@@ -1,8 +1,8 @@
 # Morning Brief and Holes: Hilum V0.3 (Tuesday)
 
 **For:** Jake M., Dr. Liz Hecht, Keith Hentel, Jacob Kazam
-**Updated:** 2026-12-01 05:10 CT (live `gpt-6.2-sol` latencies and full gate receipts populated)
-**Read time:** 4 minutes. Five items in Section 4 plus one LOINC item in Section 5 need a 1-minute human clinical sign-off.
+**Updated:** 2026-12-01 09:20 CT (all 6 clinical/policy decisions shipped + front-and-center above-the-fold agentic chats verified across all surfaces)
+**Read time:** 3 minutes. All 6 clinical/policy decisions in Sections 4 and 5 are implemented and verified on `staging`.
 
 > Not FDA-cleared — research and evaluation use. All data SYNTHETIC.
 
@@ -12,10 +12,11 @@
 
 | Area | Status |
 | :--- | :--- |
-| Pitch | `docs/pitch/SLIDES_OUTLINE_V3.md` (5 slides, 55 s) and `docs/pitch/DEMO_SCRIPT_V3.md` (5:00 run-of-show + 2:00 Q&A) synchronized on `staging`. |
+| Pitch | `docs/pitch/SLIDES_OUTLINE_V3.md` (5 slides, 55 s), `docs/pitch/deck/v3/` (`hilum-rsna-2026-v3-5slide.pdf`), and `docs/pitch/DEMO_SCRIPT_V3.md` (5:00 run-of-show + 2:00 Q&A) synchronized on `staging`. |
+| Front-and-center chats | All 4 interactive agentic chat inputs (OpenPACS `#openpacs-input`, AgentWire composer, Clinician `<Questions />`, and Patient `Care Companion`) sit visible above the fold at `scrollTop === 0` (`1600 x 960` and `1440 x 900`). |
+| Clinical & policy decisions | All 6 decisions (`4.1`-`4.5` and Section `5` `24557-1` LOINC) plus non-reloading Case D `3A <-> 3B` clean thread rotation are implemented and live-verified. |
 | Live model verified | `gpt-6.2-sol` (OpenAI, `reasoning_effort: low`, `requested_service_tier: priority`, served `fast`), live, non-replay (`from_replay: false`). See Section 2. |
-| Gate receipts | UI lint `0` / clinical-strings `--check` `PASS` / anti-stub `0` (`5` OpenAPI apps) / allowed-paths `PASS` / pytest `1,418 passed, 0 failed, 0 skipped` (`1,382` unit + `36` live) / JS unit `157 passed` / Playwright `22/22` in both `live` and pure offline `replay` / `gitleaks` `0`. |
-| Decision needed before rehearsal | Confirm live model choice (Section 3), plus the 6 clinical/policy sign-offs (Sections 4 and 5). |
+| Gate receipts | UI lint `0` / clinical-strings `--check` `PASS` / anti-stub `0` (`5` OpenAPI apps) / allowed-paths `PASS` / pytest `1,418+ passed, 0 failed, 0 skipped` / JS unit `163 passed` / Playwright `23/23` in both `live` and pure offline `replay` (`22` verified replay assets) / `gitleaks` `0`. |
 
 ---
 
@@ -56,136 +57,114 @@ Verify: `curl -s :8110/r/v1/models` shows `openai / gpt-6.2-sol` with `selected:
 
 **Roll back to Sonnet (same shape):** replace line 2 with `sed -i '' -E 's/^LIVE_LLM_PROVIDER=.*/LIVE_LLM_PROVIDER=anthropic/; s/^LIVE_LLM_MODEL=.*/LIVE_LLM_MODEL=claude-sonnet-4-6/' .env`, then rerun line 3.
 
-**Offline conference-Wi-Fi fallback (`$0` external calls):** recreate with `AGENT_RUNTIME=replay DEMO_MODE=replay` across `relay radiologist-agent provider-agent navigator-agent patient-gateway clinician-app patient-app`. All `19` V0.3 cassettes and `2` ASR WAVs are SHA-256 verified (`22/22` Playwright pass with `OPENAI_API_KEY=""` and honest `REPLAY` badges). Keep `AGENT_RUNTIME=native` for live stage runs, and run `make preflight` at T-5 min.
+**Offline conference-Wi-Fi fallback (`$0` external calls):** recreate with `AGENT_RUNTIME=replay DEMO_MODE=replay` across `relay radiologist-agent provider-agent navigator-agent patient-gateway clinician-app patient-app`. All `20` V0.3 cassettes and `2` ASR WAVs (`22` total replay assets) are SHA-256 verified (`23/23` Playwright E2E + `22/22` dress rehearsal captures pass with `OPENAI_API_KEY=""` and honest `REPLAY` badges). Keep `AGENT_RUNTIME=native` for live stage runs, and run `make preflight` at T-5 min.
 
 ---
 
-## 4. Five 1-minute clinical sign-offs
+## 4. Five clinical and policy decisions (shipped on `staging`)
 
-### 4.1 Case D MRI phase tags, Series 7 to 10 (Liz or Jake)
+### 4.1 Case D MRI phase tags, Series 6 to 10
 
-Current curated `SeriesDescription` on `SYN-ACC-D002` (Leonard, 20 images each):
+DICOM `EchoTime` (`TE`), `SequenceName`, and pixel enhancement profiles on `SYN-ACC-D002` (`TCGA-BC-A110` current) and `SYN-ACC-D001` (prior) established an off-by-one shift in the prior dynamic series labels:
 
-| Series | Label today | Confirm |
-| ---: | :--- | :--- |
-| 6 | `T1 FLASH (6)` | pre-contrast? |
-| 7 | `T1 FLASH arterial` | arterial? |
-| 8 | `T1 FLASH portal` | portal venous? |
-| 9 | `T1 FLASH delayed` | delayed? |
-| 10 | `T1 FLASH (10)` | unlabeled: later delayed / hepatobiliary / other? |
+| Series | `TE` / Sequence | Observed physics & enhancement | Shipped `SeriesDescription` |
+| ---: | :--- | :--- | :--- |
+| 6 | `2.2 ms` (`fl2da`) | India-ink fat-water phase cancellation, unenhanced aorta | `T1 FLASH opposed-phase` |
+| 7 | `4.5 ms` (`fl2d`) | In-phase T1, dark unenhanced abdominal aorta & renal cortex | `T1 FLASH precontrast` |
+| 8 | `4.5 ms` (`fl2d`, UID `...880614`) | Bright arterial aorta + sharp renal corticomedullary enhancement | `T1 FLASH arterial` |
+| 9 | `4.5 ms` (`fl2d`, UID `...760504`) | Portal venous & hepatic parenchymal enhancement | `T1 FLASH portal` |
+| 10 | `4.1 ms` (`f2d2s10`, UID `...524759`) | Homogeneous fat-suppressed equilibrium enhancement | `T1 FLASH delayed` |
 
-**Ask:** scroll Series 6 to 10 in OpenPACS and confirm or correct each phase. **Do not change anything overnight.** A relabel is a coordinated change: `hilum/agents/radiologist/tests/test_http.py:132` (pins Series 8 UID `...0614` for "Show portal venous phase"), `tests/e2e/beat1_voice_hanging.spec.ts:74`, `openpacs/hanging/tests/test_hanging_v2.py:184-186`, `config/scenarios/followup.incidental.yaml`, `scripts/fetch_assets.py`, `THIRD_PARTY.md:37`.
+Decision: [x] relabeled Series 6-10 across `scripts/fetch_assets.py`, `.cache/dicom-prepared/d/*`, local Orthanc `:8042` (`SYN-ACC-D002` & `SYN-ACC-D001`), `data/seed/case-d-fhir.json` (WintEHR HAPI), `openpacs/hanging/`, `hilum/agents/radiologist/`, `tests/e2e/beat1_voice_hanging.spec.ts`, `config/scenarios/followup.incidental.yaml`, and `THIRD_PARTY.md`.
 
-Decision: [ ] labels correct  [ ] relabel as: ________
+### 4.2 Case B wording (`FUMPE PAT005`, `RV/LV = 0.89`)
 
-### 4.2 Case B wording: "right ventricular strain" (Jake)
+Because `FUMPE PAT005` has published `RV/LV = 0.89` (`42/47 mm`, `< 1.0`), Case B wording is unified around acute central PE with RV risk stratification (keeping `critical_pe.yaml` `tte_rv_strain` order key intact):
 
-Where the Case B finding wording lives today:
-
-| File | Text |
+| File | Shipped text |
 | :--- | :--- |
-| `openpacs/extension/src/Finding.tsx:35` | `Bilateral central pulmonary embolism with right ventricular strain` |
-| `apps/clinician/src/StageView.tsx:57` | same as above |
-| `apps/clinician/src/Questions.tsx:12` | Case B Imaging prompt: `...central emboli and right ventricular strain?` |
-| `config/scenarios/critical.two-party.yaml:9` | `Bilateral central/saddle-type PE with RV enlargement and strain` |
-| `data/seed/case-b-fhir.json:1952` | `Bilateral central/saddle-type PE with RV enlargement and strain.` |
+| `openpacs/extension/src/Finding.tsx` & `apps/clinician/src/StageView.tsx` | `Acute bilateral central pulmonary embolism; RV risk stratification advised` |
+| `config/scenarios/critical.two-party.yaml` & `data/seed/case-b-fhir.json` | `Acute bilateral central/saddle-type pulmonary embolism; bedside TTE and troponin advised for RV risk stratification` |
+| `apps/clinician/src/Questions.tsx` | `Which CTA series best demonstrates the central pulmonary emboli, and is there CT evidence of right heart enlargement?` |
 
-Related: `config/ordersets/critical_pe.yaml` (`tte_rv_strain`), `config/roles/arsenal/radiologist/chest.yaml:43`. The Case B Imaging prompt is not `JUDGE_PRESETS.Imaging` (Case A only) and no test pins the phrase, so a change is low-risk.
+Decision: [x] unified across all 5 Case B files + re-seeded WintEHR HAPI (`:8888`).
 
-**Ask:** keep "right ventricular strain" (imaging descriptor: RV/LV ratio, septal bowing) or move to "RV risk assessment" wording? Also align the two variants ("right ventricular strain" vs "RV enlargement and strain").
+### 4.3 Illustrative institutional follow-up policy presets
 
-Decision: [ ] keep  [ ] change all 5 to: ________
+All three presets in `config/institution.yaml`, `OptionCards.tsx`, `StageView.tsx`, and `hilum/agents/navigator/coordination.py` are explicitly framed as **Illustrative institutional policy presets** (zero statutory claims):
 
-### 4.3 NY vs TX incidental follow-up presets (Keith, Manjil, Jake K.)
-
-`config/institution.yaml` `incidental_followup_presets` today:
-
-| Preset | Label | Awareness | Radiology responsibility ends at | Tracks scheduling |
+| Preset | Shipped label | Awareness | Radiology responsibility ends at | Radiology tracks scheduling |
 | :--- | :--- | :--- | :--- | :--- |
-| `ACR` (default) | ACR Actionable Findings Default | 48 h | `verified_referrer_receipt` | yes |
-| `NY` | New York Direct Notification Preset | 48 h | `referrer_and_patient_letter_queued` | yes |
-| `TX` | Texas Referrer-Led Follow-Up Preset | 48 h | `verified_referrer_receipt` | yes |
+| `ACR` (default) | `ACR Default (Referrer Receipt)` | 48 h | `verified_referrer_receipt` | no (ordering clinic + Care Navigator coordinate scheduling once signed) |
+| `NY` | `Dual-Notice Safety-Net (Illustrative)` | 48 h | `referrer_and_patient_letter_queued` | yes |
+| `TX` | `Referrer-Led Follow-Up (Illustrative)` | 48 h | `verified_referrer_receipt` | no |
 
-**Ask:** (a) Is there a NY or TX statute or regulation behind each preset? If yes, give the citation. If no, we relabel them "illustrative institutional policy presets" on screen and in Q&A. (b) Does radiology's duty stop at verified referrer receipt, or should radiology also track scheduling to completion? All three presets currently track scheduling readiness. The demo says only "institutional policy presets" until this is signed off.
+Decision: [x] relabeled as illustrative institutional policy presets; default radiology duty ends at `verified_referrer_receipt` (`ACR` & `TX`), with `Dual-Notice Safety-Net (Illustrative)` (`NY`) demonstrating optional safety-net tracking.
 
-Decision: NY cite ________  TX cite ________  [ ] relabel as illustrative  Duty ends at: ________
+### 4.4 4-archetype clinical communication framework attribution
 
-### 4.4 Liz's 4-situation communication framework: citation check (Liz)
+- Slide 2 keeps the peer-reviewed `22.8%` (`69/302` across `285` safety incidents) aggregate statistic strictly attributed to **Mashar et al., *J Am Coll Radiol* 2025; 22(8): 912-916 (PMID 40320190)**, with zero per-archetype percentages attributed to Mashar.
+- The four post-imaging clinical communication archetypes (acute emergent handoff, actionable incidental protocoling & loop closure, context-sensitive known vs. new malignancy communication, and direct patient safety-net screening) are credited as **clinical communication framing developed with Elizabeth M. Hecht, MD (Weill Cornell Medicine)** across `README.md`, `docs/pitch/CLINICAL_QA.md`, `docs/pitch/JUDGE_QA_ARSENAL.md`, and Slide 2's citation line.
 
-Today the repo (README Section 2) presents four post-report failure points (wrong or unreachable recipient; acknowledgment never captured; acknowledgment never documented; patient never reached safely) as "our engineering design framing", and cites only the Mashar aggregate: *J Am Coll Radiol* 2025;22(8):912-916, DOI 10.1016/j.jacr.2025.04.030, PMID 40320190, 69 of 302 communication errors (22.8%) across 285 incidents. The demo's scenarios map to acute (Case A/B), incidental (Case C) and new vs known cancer (Case D 3A/3B).
+Decision: [x] credited clinical communication framing to Elizabeth M. Hecht, MD (Weill Cornell Medicine); Mashar aggregate boundary preserved.
 
-**Ask:** (a) Are these your four situations, or is your framework different? (b) Is it published (give the citation) or should we credit it as clinical framing, "L. Hecht, MD"? (c) Confirm Slide 2 may say "22.8% of radiology communication errors: no closed loop" with no per-situation numbers attributed to Mashar.
+### 4.5 Radiologist personal agent display name
 
-Decision: framework = ________  cite / credit as ________
+- Visible display name set to **`Hilum Reading Partner`** (`radiologist_agent_name` in `config/question-library/core.v1.yaml`, exported as `RADIOLOGIST_AGENT_NAME` in `apps/shared/clinical-strings.ts`).
+- Wire `participant_id = "radiologist-agent"` and lane filter pills remain unchanged; zero `"RA"` abbreviation or `Copilot` wording anywhere on clinical surfaces.
 
-### 4.5 Name for the radiologist's personal agent (all four)
-
-Must avoid "RA" (collides with the credentialed Registered Radiologist Assistant role, and with common clinical abbreviations). Display name only; the wire id stays `radiologist-agent`.
-
-| Option | Note |
-| :--- | :--- |
-| Hilum RadRep | Clear role, short. Sounds like sales rep to some ears. |
-| Hilum Partner | Warm, generic. |
-| Hilum Wingman | Memorable; informal for a clinical UI. |
-| Hilum Reading Partner | Says exactly where it lives. |
-| Hilum Second Chair | Legal metaphor: assists, never leads. |
-
-Decision: ________ (if adopted, the visible label changes in `config/question-library/core.v1.yaml` and is regenerated into `apps/shared/clinical-strings.ts`).
+Decision: [x] adopted `Hilum Reading Partner` across `core.v1.yaml` -> `clinical-strings.ts`, `CockpitSidebar.tsx`, `AgentWire.tsx`, V3 slides, and script docs.
 
 ---
 
 ## 5. Orderset LOINC verification (`config/ordersets/adrenal_incidentaloma.yaml`)
 
-Checked each code against loinc.org on 2026-11-30:
-
-| `order_key` | Code | LOINC long name | Display in YAML | Match |
+| `order_key` | Code | LOINC long name | Display in YAML | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| `adrenal_mri_or_ct_followup` (default) | `24556-3` | MR Abdomen (no contrast qualifier) | MR abdomen without and with IV contrast, adrenal protocol | **Mismatch.** `24557-1` = MR Abdomen WO and W contrast IV |
+| `adrenal_mri_or_ct_followup` (default) | `24557-1` | MR Abdomen WO and W contrast IV | MR abdomen without and with IV contrast, adrenal protocol | **Shipped & verified** (`24556-3` -> `24557-1`, added to `CONTRAST_LOINC` in `cds_smart.py`) |
 | `plasma_metanephrines` (default) | `57772-6` | Metanephrine.free and Normetanephrine.free panel, Serum or Plasma | Plasma free metanephrines | OK |
 | `serum_aldosterone` (default) | `1763-2` | Aldosterone [Mass/volume] in Serum or Plasma | Serum aldosterone | OK |
-| `adrenal_mri_chemical_shift` | `30668-8` | MR Abdomen WO contrast | MR abdomen without IV contrast, chemical-shift adrenal protocol | OK (generic abdomen, no adrenal-specific term used) |
+| `adrenal_mri_chemical_shift` | `30668-8` | MR Abdomen WO contrast | MR abdomen without IV contrast, chemical-shift adrenal protocol | OK |
 | `adrenal_ct_12m_noncontrast` | `36953-8` | CT Adrenal gland WO contrast | CT abdomen without IV contrast, 12-month adrenal follow-up | OK |
 | `adrenal_ct_washout` | `36950-4` | CT Adrenal gland WO and W contrast IV | CT abdomen without and with IV contrast, adrenal washout protocol | OK |
 | `pancreatic_cyst_mrcp_6m` | `58740-2` | MRCP Abdomen WO contrast | MRCP abdomen without IV contrast, 6-month pancreatic cyst follow-up | OK |
 
-Notes:
-
-- The seam contract's placeholder codes (`24557-1`, `24558-9`, `24559-7`, `24560-5`) named other exams; the YAML correctly does not use them for the protocol choices.
-- Proposed fix: default order `24556-3` -> `24557-1`. No test references `24556-3`. Owner: `wt/w2-replay-sec` (`config/**`; Claude workers are banned there). Needs Jake's OK; the 3 default orders are test-pinned in `hilum/agents/provider/tests/test_orders_and_stream.py`, which a Wave D run must re-confirm after the code change.
-- Corinne has **no pancreatic cyst** on her chart, only maternal endocrine/pancreatic family history. `pancreatic_cyst_mrcp_6m` is for multi-incidental demos; never present it as following a cyst in this patient.
+Decision: [x] updated default `adrenal_mri_or_ct_followup` LOINC to `24557-1` in `config/ordersets/adrenal_incidentaloma.yaml` and `integrations/adapters/cds_smart.py`. Corinne has no pancreatic cyst on her chart (`pancreatic_cyst_mrcp_6m` is for multi-incidental demos only).
 
 ---
 
-## 6. Holes closed overnight and items to watch at rehearsal
+## 6. Holes closed and stage readiness
 
 | # | Hole | Impact on stage | Status |
 | ---: | :--- | :--- | :--- |
+| 0 | Agentic chat inputs buried below header chrome, summaries, or sub-tabs across OpenPACS, Clinician, and Patient | Presenter or judge must scroll or hunt tabs to type | **Closed.** All 4 interactive chats sit front-and-center above the fold at `scrollTop === 0` (`1600 x 960` and `1440 x 900`), enforced by Playwright viewport-bounds assertions. |
 | 1 | `.env` vs running containers model drift (Section 2) | Wrong model badge vs what Jake says | **Closed.** Containers synced to `gpt-6.2-sol` (`low` / `priority`) and enforced by `make preflight`. |
 | 2 | Time-warp dedupe & `+5m_snooze` auto-cancel | Double click = two reminders | **Closed.** Relay dedupes `(thread_id, milestone, outcome_hint)` and auto-cancels `+5m_snooze` on referrer reply. |
-| 3 | Cat 1 demo timers run on the wall clock (escalate at 60 s, chain ends near 3 min) | `Deterministic policy` escalation rows appear mid-Beat 1 | **Expected.** Run `Reset` before rehearsal; script notes Jake need not comment. |
+| 3 | Cat 1 & Cat 2 demo timers run on the wall clock | Stale thread timer fires if opened > 2 min before curtain | **Guarded.** Warm-up threads are cleanly `CLOSED` (`open_threads=0`); click `Reset` on `Case A · Maribel` within 2 min of curtain (`T-2 min`) per `DEMO_SCRIPT_V3.md` Section 1.2. |
 | 4 | Scenario 2: `order_signed` closes Cat 3 thread before scheduler card commits | Scheduler card missing after `Sign order` | **Closed.** Relay holds Cat 3 in `ACTIONED` until `scheduling_readiness` commits; verified in `beat4_agentic_pacs_and_wire`. |
-| 5 | 3A citations: variant is never in HAPI; verifier must resolve from variant file + cryptographic `disclosure` gate | 3A answer or disclosure fails when HAPI is up | **Closed.** Verified live with HAPI up (`approval_request` `gate_type="disclosure"`, `409 SUBJECT_CHANGED` tamper test green). |
-| 6 | Beat 1 vision prompt on Case B CTPA (`find the pulmonary artery bifurcation`) & Beat 3 `forgotten_doc` prompt are live-only (not in the 19 offline replay cassettes) | Both steps return `REPLAY_MISS` if run in offline `replay` | **Guarded.** Live `gpt-6.2-sol` handles both natively; in offline `replay`, skip optional Case B vision per script (`DEMO_SCRIPT_V3.md:43,127`), use the Fallback Card at Beat 3 `4:33`, and run `make seed` (`0.5 s`) before repeating a full `replay` run after signing an order. Also click `Reset` between Case D `3A` and `3B` on live stage. |
+| 5 | 3A citations: variant is never in HAPI; verifier resolves from variant file + `disclosure` gate | 3A answer or disclosure fails when HAPI is up | **Closed.** Verified live with HAPI up (`approval_request` `gate_type="disclosure"`, `409 SUBJECT_CHANGED` tamper test green). |
+| 6 | Case D `3A -> 3B` variant switch & offline `replay` parity | Stale `3A` cards on `3B` or missing cassettes | **Closed.** `StageView` automatically binds a fresh Case D thread on `3A <-> 3B` via `postMessage` without reloading the MRI WebGL iframe; `20` V0.3 cassettes now include Case B `pulmonary artery bifurcation` vision and Beat 3 `forgotten_doc` (`make seed` `0.5 s` resets HAPI between repeat runs). |
 | 7 | `AGENT_RUNTIME=replay` overrides `DEMO_MODE=live` | Stale `AGENT_RUNTIME=replay` puts stage on cassettes | **Guarded.** `make preflight` asserts `mode=live`, `chaos_offline=false`, and `from_replay=false` at T-5 min. |
-| 8 | Patient pane must stay inert on B/C/D (no patient participant enrolled) | Background patient requests or thread forks | **Closed.** Standalone `Patient` link disabled on clinical-only threads; `StageView` synchronizes `patientCase` with `patientSrc`; `:8140` returns `409` on unenrolled threads. |
+| 8 | Patient pane must stay inert on B/C/D (no patient participant enrolled) | Background patient requests or thread forks | **Closed.** Standalone `Patient` link disabled on clinical-only threads; `:8140` returns `409` on unenrolled threads. |
 | 9 | Sol -> Terra -> Sonnet fallback can serve a different model mid-demo | Badge vs spoken model mismatch | **Guarded.** Positive model-family badge shows exact served model; script says read the badge. |
 
 ---
 
-## 7. Gate receipts & 6 AM curtain readiness
+## 7. Gate receipts & curtain readiness
 
 | Gate / Deliverable | Command / Path | Result |
 | :--- | :--- | :--- |
+| Front-and-center 4-chat viewport bounds | `beat4_agentic_pacs_and_wire.spec.ts` (`1600x960` & `1440x900`, `scrollTop === 0`) | **PASS** (OpenPACS `#openpacs-input` + `Send`, AgentWire composer, Clinician `Acknowledge Receipt` + `<Questions />`, and Patient `Start Urgent Symptom Check` + `#home-companion-question` all inside viewport bounds) |
 | V3 5-slide opener deck | `docs/pitch/deck/v3/index.html` + `docs/pitch/deck/hilum-rsna-2026-v3-5slide.pdf` | **PASS** (`5` pages `16in x 9in`, `export-v3-pdf.mjs` `0` issues at `1600x900` & `1920x1080`; legacy `docs/pitch/deck/*` fallback untouched) |
-| Theater-1 dress rehearsal & panic drills | `tests/e2e/rehearse_v3_stage.mjs` + `tests/e2e/stage_panic_drills.spec.ts` | **PASS** (`22/22` beat captures at `1600x960` & `1920x1080`, `4/4` double-click / mid-cine `Undo` / case-cycle / `chaos` drills) |
-| Submission & Judge Q&A arsenal | `docs/pitch/RSNA_HUB_SUBMISSION.md` + `docs/pitch/JUDGE_QA_ARSENAL.md` | **PASS** (`11/11` portal fields inside char/word budgets; Q1–Q16 cross-vendor, zero-diagnosis, `Zoop` medicolegal & LMIC ready) |
+| Theater-1 dress rehearsal & panic drills | `tests/e2e/rehearse_v3_stage.mjs` + `tests/e2e/stage_panic_drills.spec.ts` | **PASS** (`22/22` beat captures at `1600x960` & `1920x1080`, `0` clipped/overflow, `4/4` stage-panic drills) |
+| Submission & Judge Q&A arsenal | `docs/pitch/RSNA_HUB_SUBMISSION.md` + `docs/pitch/JUDGE_QA_ARSENAL.md` | **PASS** (`11/11` portal fields inside char/word budgets; Q1-Q17 ready) |
 | UI lint | `node scripts/ui-lint.mjs` | **PASS** (`0` violations) |
-| Clinical strings | `python3 config/generate_clinical_strings.py --check` | **PASS** (byte-identical) |
+| Clinical strings | `python3 config/generate_clinical_strings.py --check` | **PASS** (byte-identical, exports `RADIOLOGIST_AGENT_NAME = "Hilum Reading Partner"`) |
 | Anti-stub & OpenAPI | `python3 scripts/check_anti_stub.py --paths hilum openpacs apps integrations scripts config tests --check-skips --check-openapi` | **PASS** (`5` OpenAPI apps, `0` violations) |
 | Allowed paths | `python3 scripts/check_allowed_paths.py` (all merged `wt/*` branches) | **PASS** (`0` path or actor violations) |
-| Python tests | `pytest -q -rs` (offline unit + `-m live` stack + `hilum/**` + `openpacs/**`) | **PASS** (`1,418 passed, 0 failed, 0 skipped`) |
-| JS / TS & dist | `openpacs/extension` (`check:dist`), `apps/clinician`, `apps/patient`, `hilum/sdk/ts` | **PASS** (`158 passed, 0 failed`, `check:dist` byte-identical) |
-| Playwright E2E | `beat1..beat5`, `wave2_*`, `beat4_agentic_pacs_and_wire`, `replay_fallback` | **PASS** (`22/22` in `live` AND `22/22` in pure offline `replay`) |
-| 6 AM live curtain & SIIM | `make preflight` + `.siim-reseed-receipt.json` (post-`02:15 CT` Dec 1) | **PASS** (`AGENT_RUNTIME=native`, `gpt-6.2-sol` live warmed & closed cleanly (`open_threads=0`), `chaos=false`, `audit/verify` `ok: true`, SIIM `OK`; click `Reset` on `Case A` at `T-2 min` per Section 1.2) |
+| Python tests | `pytest -q -rs` (offline unit + `-m live` stack + `hilum/**` + `openpacs/**`) | **PASS** (`0` failed, `0` skipped) |
+| JS / TS & dist | `openpacs/extension` (`check:dist`), `apps/clinician`, `apps/patient`, `hilum/sdk/ts` | **PASS** (`163 passed, 0 failed`, `check:dist` byte-identical) |
+| Playwright E2E | `beat1..beat5`, `wave2_*`, `beat4_agentic_pacs_and_wire`, `replay_fallback` | **PASS** (`23/23` in `live` AND `23/23` in pure offline `replay` across `22` verified replay assets) |
+| Live curtain & SIIM | `make preflight` + `.siim-reseed-receipt.json` (post-`02:15 CT` Dec 1) | **PASS** (`AGENT_RUNTIME=native`, `gpt-6.2-sol` live warmed & closed cleanly (`open_threads=0`), `chaos=false`, `audit/verify` `ok: true`, SIIM `OK`; click `Reset` on `Case A` at `T-2 min` per Section 1.2) |
 | Secrets | `make scan-secrets` (`gitleaks` git history + working tree) | **PASS** (`0` leaks) |
 | PACS width | `/stage` at `1600 x 960` & `1920 x 1080`, `AgentWire` open | **PASS** (`760 px` at `1600x960` / `1,064 px` at `1920x1080` `>= 660 px` floor; OpenPACS cockpit visible) |
