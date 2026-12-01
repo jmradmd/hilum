@@ -37,7 +37,7 @@ IMAGING = "Which ultrasound clip confirms the DVT?"
 DECISION = "Should we anticoagulate?"
 DEFERRAL = "That's a clinician decision; here are the relevant facts."
 RECORDED_REASON = 'Recorded reason: "Surgical-site hematoma with hemoglobin drop from 12.4 to 9.1 g/dL'
-OFFLINE_BADGE = "AI offline — deterministic"
+OFFLINE_BADGE = "AI offline \u2014 deterministic"
 ABSENCE = "No active anticoagulant found"
 SEARCHES = {
     "MedicationRequest": "active,on-hold",

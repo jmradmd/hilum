@@ -27,6 +27,19 @@ from .settings import ER, ProviderError, forbidden
 
 log = logging.getLogger(__name__)
 PREFIX = "/pr/v1/threads/{id}"
+_ROLE_ALIASES = {"provider": "ordering_provider", "care_team": "care_navigator", "scheduler": "care_navigator"}
+
+
+def _canonical_role(role: str) -> str:
+    return _ROLE_ALIASES.get(role, role)
+
+
+def _same_member(identity: dict, participant: dict) -> bool:
+    return (
+        identity.get("participant_id") == participant.get("participant_id")
+        and identity.get("actor_type") == participant.get("actor_type")
+        and _canonical_role(str(identity.get("role", ""))) == _canonical_role(str(participant.get("role", "")))
+    )
 
 
 class AskRequest(BaseModel):
@@ -92,9 +105,7 @@ async def authorized(request: Request):
 
 async def member_thread(relay, identity, id):
     thread = await relay.get_thread(str(id))
-    if thread["thread_id"] != str(id) or not any(
-        all(identity[k] == p[k] for k in SENDER) for p in thread["participants"]
-    ):
+    if thread["thread_id"] != str(id) or not any(_same_member(identity, p) for p in thread["participants"]):
         raise forbidden()
     return thread
 
@@ -250,14 +261,29 @@ def create_app(*, service=None):
     async def inbox(auth=Depends(authorized)):
         relay, identity = auth
         offline = await service.traces.is_chaos_offline()
-        threads = []
-        for thread in (await relay.list_threads())["threads"]:
-            if thread["state"] == "CLOSED" or not any(all(identity[k] == p[k] for k in SENDER)
-                                                       for p in thread["participants"]):
-                continue
-            patient = await service.turn(relay, thread).chart.open()
-            threads.append({**thread, **await summaries(service, thread), "chaos_offline": offline,
-                "patient": {k: patient.get(k) for k in ("id", "name", "birthDate", "gender")}})
+        matched = [
+            thread
+            for thread in (await relay.list_threads())["threads"]
+            if thread["state"] != "CLOSED" and any(_same_member(identity, p) for p in thread["participants"])
+        ]
+        by_patient: dict[str, dict] = {}
+        for thread in matched:
+            by_patient.setdefault(thread["patient_ref"], thread)
+        patients_loaded, metas = await asyncio.gather(
+            asyncio.gather(*(service.turn(relay, t).chart.open() for t in by_patient.values())),
+            asyncio.gather(*(summaries(service, t) for t in matched)),
+        )
+        patients_by_ref = dict(zip(by_patient, patients_loaded, strict=True))
+        threads = [
+            {
+                **thread,
+                **meta,
+                "chaos_offline": offline,
+                "patient": {k: patients_by_ref[thread["patient_ref"]].get(k)
+                            for k in ("id", "name", "birthDate", "gender", "identifier")},
+            }
+            for thread, meta in zip(matched, metas, strict=True)
+        ]
         return {"threads": threads, "chaos_offline": offline, "llm_chaos_offline": offline}
 
     @app.get(PREFIX + "/context")

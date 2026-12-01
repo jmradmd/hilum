@@ -85,8 +85,11 @@ class Service:
         self.traces = AgentTraceRecorder(db_url)
         self.store = Store(db_url)
         self.orders = Orders(self.store)
-        self.router = router or LLMRouter(mode="replay" if os.getenv("AGENT_RUNTIME") == "replay" else None,
-                                          chaos_check=self.traces.is_chaos_offline)
+        self.router = router or LLMRouter(
+            mode="replay" if os.getenv("AGENT_RUNTIME", "").strip() == "replay" else None,
+            chaos_check=self.traces.is_chaos_offline,
+            http_client=http,
+        )
         self.registration_lock = asyncio.Lock()
         self.registered = False
         # Production deployments provision the registered private JWK through a secret mount.
@@ -178,9 +181,11 @@ class Turn:
     async def messages(self):
         return [entry["envelope"] for entry in (await self.relay.list_messages(self.id))["messages"]]
 
-    async def record(self, draft, tool, result, refs):
+    async def record(self, draft, tool, result, refs, *, duration_ms=0):
+        ms = max(0, int(duration_ms or getattr(draft, "latency_ms", 0) or 0))
         receipt = await self.service.traces.record(thread_id=self.id, in_reply_to=draft.trigger_id,
-            role=SENDER["role"], runtime=draft.runtime, model=draft.model, tool_name=tool, result=result, cited_refs=refs)
+            role=SENDER["role"], runtime=draft.runtime, model=draft.model, tool_name=tool,
+            result=result, duration_ms=ms, cited_refs=refs)
         draft.trace_hashes.append(receipt.tool_result_sha256)
 
     async def sign(self, draft, *, publish=True):
@@ -211,10 +216,10 @@ class Turn:
                     await self.relay.send_signed_envelope(self.id, signed)
             return signed
 
-    async def publish(self, kind, body, *, refs=(), tool, result, trigger=None):
+    async def publish(self, kind, body, *, refs=(), tool, result, trigger=None, duration_ms=0):
         draft = draft_for(kind, body, trigger)
         draft.cited_fhir_refs.extend(refs)
-        await self.record(draft, tool, result, refs)
+        await self.record(draft, tool, result, refs, duration_ms=duration_ms)
         return await self.sign(draft)
 
     async def discover(self):
