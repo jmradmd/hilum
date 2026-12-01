@@ -540,7 +540,14 @@ export function StageView() {
       let thread: Thread | undefined = forceReset ? undefined : threads[0];
       if (!thread) {
         if (spec.id === "a" && !forceReset) {
-          thread = await createHero(auth, personas[0]);
+          try {
+            thread = await createHero(auth, personas[0]);
+          } catch (e) {
+            if (!(e instanceof RequestFailure && e.status === 409)) throw e;
+            const radAuth = await ensureRadToken();
+            thread = await createStageThread(radAuth, spec);
+            await postStageFinding(radAuth, thread.thread_id, spec);
+          }
         } else {
           const radAuth = await ensureRadToken();
           thread = await createStageThread(radAuth, spec);
