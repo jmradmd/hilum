@@ -419,12 +419,21 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     await signAnyway.click();
     await caseD.sidebar.getByRole('heading', { name: 'Signed report' }).waitFor({ timeout: 15_000 });
     await btn(page, 'Between Studies').click();
-    const verbalBtn = caseD.wire
-      .locator('[data-prompt-kind="forgotten_doc"]')
-      .getByRole('button', { name: 'Log a verbal consultation', exact: true })
-      .first();
+    const verbalBtn = btn(
+      caseD.wire.locator('[data-prompt-kind="forgotten_doc"]').first(),
+      'Log a verbal consultation',
+    );
     await verbalBtn.waitFor({ state: 'visible', timeout: TURN_TIMEOUT });
-    await verbalBtn.click();
+    await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.request().method() === 'POST' &&
+          new URL(r.url()).pathname === '/v1/human/actions' &&
+          (r.request().postData() || '').includes('result_communicated'),
+        { timeout: 15_000 },
+      ),
+      verbalBtn.click(),
+    ]);
 
     // Retrigger Report.tsx useCommunicationSummary immediately (works around Report.tsx:263 10s poll lag).
     await caseD.sidebar.getByRole('tab', { name: 'Assistant' }).click();
