@@ -1,0 +1,16 @@
+.git
+.env
+.env.*
+!.env.example
+.orchestration
+.venv
+.cache
+.pytest_cache
+**/node_modules
+**/__pycache__
+**/*.pyc
+docs
+tests
+viewer
+apps/*/dist
+*.bundle

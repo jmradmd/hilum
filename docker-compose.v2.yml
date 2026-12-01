@@ -3,9 +3,13 @@
 x-host: &host
   extra_hosts: ["host.docker.internal:host-gateway"]
 
+x-v2-restart: &v2-restart
+  restart: unless-stopped
+
 x-mode: &mode
   APP_PROFILE: ${APP_PROFILE:-demo}
   DEMO_MODE: ${DEMO_MODE:-live}
+  AGENT_RUNTIME: ${AGENT_RUNTIME:-native}
 
 x-backend: &backend
   <<: *mode
@@ -18,7 +22,9 @@ x-ehr: &ehr
 
 x-agent: &agent
   <<: *backend
-  AGENT_RUNTIME: ${AGENT_RUNTIME:-native}
+  HILUM_REPLAY_RECORD: ${HILUM_REPLAY_RECORD:-0}
+  LIVE_CALL_BUDGET: ${LIVE_CALL_BUDGET:-}
+  LLM_SPEND_LOG: ${LLM_SPEND_LOG:-}
   LIVE_LLM_PROVIDER: ${LIVE_LLM_PROVIDER:-openai}
   LIVE_LLM_MODEL: ${LIVE_LLM_MODEL:-gpt-6.2-sol}
   LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-low}
@@ -39,6 +45,24 @@ x-patient: &patient
   <<: *mode
   PUBLIC_PATIENT_BASE_URL: ${PUBLIC_PATIENT_BASE_URL:-http://localhost:3200}
   DEMO_SAFE_DIAL: ${DEMO_SAFE_DIAL:-1}
+
+x-patient-gateway: &patient-gateway-env
+  <<: [*patient, *backend]
+  PATIENT_DEMO_PIN: ${PATIENT_DEMO_PIN:-}
+  LIVE_CALL_BUDGET: ${LIVE_CALL_BUDGET:-}
+  LLM_SPEND_LOG: ${LLM_SPEND_LOG:-}
+  LIVE_LLM_PROVIDER: ${LIVE_LLM_PROVIDER:-openai}
+  LIVE_LLM_MODEL: ${LIVE_LLM_MODEL:-gpt-6.2-sol}
+  LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-low}
+  LLM_SERVICE_TIER: ${LLM_SERVICE_TIER:-priority}
+  LLM_CHAOS_OFFLINE: ${LLM_CHAOS_OFFLINE:-0}
+  LOCAL_LLM_PROVIDER: ${LOCAL_LLM_PROVIDER:-ollama}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+  LOCAL_LLM_MODEL: ${LOCAL_LLM_MODEL:-qwen2.5:3b}
+  OPENPACS_PHI_EGRESS_ALLOW: ${OPENPACS_PHI_EGRESS_ALLOW:-ollama,vllm,mlx}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  LLM_BASE_URL: ${LLM_BASE_URL:-}
 
 services:
   hilum-db-init:
@@ -69,6 +93,15 @@ services:
 
   viewer:
     <<: *host
+    depends_on:
+      orthanc:
+        condition: service_healthy
+      relay:
+        condition: service_healthy
+      radiologist-agent:
+        condition: service_healthy
+      asr:
+        condition: service_healthy
     environment:
       RELAY_UPSTREAM: http://relay:8100
       RAD_AGENT_UPSTREAM: http://radiologist-agent:8110
@@ -82,7 +115,7 @@ services:
       - ./openpacs/viewer/dist:/usr/share/nginx/html/openpacs-ext:ro
 
   relay:
-    <<: *host
+    <<: [*host, *v2-restart]
     build:
       context: .
       dockerfile: hilum/relay/Dockerfile
@@ -96,9 +129,15 @@ services:
     depends_on:
       hilum-db-init:
         condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/healthz', timeout=2)"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+      start_period: 5s
 
   radiologist-agent:
-    <<: *host
+    <<: [*host, *v2-restart]
     build:
       context: .
       dockerfile: hilum/agents/radiologist/Dockerfile
@@ -116,9 +155,17 @@ services:
     depends_on:
       hilum-db-init:
         condition: service_completed_successfully
+      relay:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8110/healthz', timeout=2)"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+      start_period: 5s
 
   provider-agent:
-    <<: *host
+    <<: [*host, *v2-restart]
     build:
       context: .
       dockerfile: hilum/agents/provider/Dockerfile
@@ -131,22 +178,38 @@ services:
     depends_on:
       hilum-db-init:
         condition: service_completed_successfully
+      relay:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8120/healthz', timeout=2)"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+      start_period: 5s
 
   patient-gateway:
-    <<: *host
+    <<: [*host, *v2-restart]
     build:
       context: .
       dockerfile: hilum/agents/patient/Dockerfile
     environment:
-      <<: [*patient, *agent, *ehr]
+      <<: *patient-gateway-env
     ports:
       - "${OPENPACS_BIND:-127.0.0.1}:8140:8140"
     depends_on:
       hilum-db-init:
         condition: service_completed_successfully
+      relay:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8140/healthz', timeout=2)"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+      start_period: 5s
 
   asr:
-    <<: *host
+    <<: [*host, *v2-restart]
     build:
       context: .
       dockerfile: openpacs/asr/Dockerfile
@@ -155,9 +218,15 @@ services:
       - "${OPENPACS_BIND:-127.0.0.1}:8150:8150"
     volumes:
       - ./.cache/whisper:/cache/whisper
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8150/healthz', timeout=2)"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+      start_period: 15s
 
   clinician-app:
-    <<: *host
+    <<: [*host, *v2-restart]
     build:
       context: .
       dockerfile: apps/clinician/Dockerfile
@@ -167,18 +236,36 @@ services:
       PUBLIC_PATIENT_BASE_URL: ${PUBLIC_PATIENT_BASE_URL:-http://localhost:3200}
     ports:
       - "${OPENPACS_BIND:-127.0.0.1}:3100:3100"
+    depends_on:
+      relay:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3100/app-env.js >/dev/null"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+      start_period: 5s
 
   patient-app:
-    <<: *host
+    <<: [*host, *v2-restart]
     build:
       context: .
       dockerfile: apps/patient/Dockerfile
     environment: *patient
     ports:
-      - "${PATIENT_BIND:-0.0.0.0}:3200:3200"
+      - "${PATIENT_BIND:-127.0.0.1}:3200:3200"
+    depends_on:
+      patient-gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3200/app-env.js >/dev/null"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+      start_period: 5s
 
   viewer-bridge:
-    <<: *host
+    <<: [*host, *v2-restart]
     profiles: ["wave2"]
     build:
       context: .
@@ -186,9 +273,15 @@ services:
     environment: *mode
     ports:
       - "${OPENPACS_BIND:-127.0.0.1}:8130:8130"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8130/healthz', timeout=2)"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+      start_period: 5s
 
   navigator-agent:
-    <<: *host
+    <<: [*host, *v2-restart]
     profiles: ["wave2"]
     build:
       context: .
@@ -203,9 +296,17 @@ services:
     depends_on:
       hilum-db-init:
         condition: service_completed_successfully
+      relay:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8160/healthz', timeout=2)"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+      start_period: 5s
 
   adapters-gateway:
-    <<: *host
+    <<: [*host, *v2-restart]
     profiles: ["wave2"]
     build:
       context: .
@@ -225,6 +326,14 @@ services:
     depends_on:
       hilum-db-init:
         condition: service_completed_successfully
+      relay:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8170/healthz', timeout=2)"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+      start_period: 5s
 
 volumes:
   relay-state:
