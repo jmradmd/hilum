@@ -225,6 +225,7 @@ export function StageView() {
       : `${clinicianOrigin}/?accession=${part(initialSpec.accession)}&embed=1`,
   );
   const [patientSrc, setPatientSrc] = useState(() => patientUrlFor(initialSpec, true));
+  const [patientCase, setPatientCase] = useState<CaseId>(initialCase);
   const [activeThread, setActiveThread] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -363,7 +364,8 @@ export function StageView() {
   const wireDisplay: "inline" | "drawer" = wide && docked && solo === null ? "inline" : "drawer";
   // Clinical-only cases keep the patient portal idle until a patient is enrolled on the thread and a
   // person approves outreach or disclosure. An approved disclosure without a patient stays a note.
-  const patientLive = activeCase === "a" || Boolean(stats?.patientEnrolled && stats.patientLive);
+  const patientLive =
+    (activeCase === "a" && patientCase === "a") || Boolean(stats?.patientEnrolled && stats.patientLive);
   const disclosureWaiting = activeCase !== "a" && Boolean(stats?.patientLive && !stats.patientEnrolled);
   useEffect(() => {
     if (!pacsVisible) return;
@@ -637,6 +639,7 @@ export function StageView() {
       setViewerSrc(viewerUrlFor(spec, true, thread.thread_id));
       setClinicianSrc(`${clinicianOrigin}/?thread_id=${part(thread.thread_id)}&embed=1`);
       setPatientSrc(patientUrlFor(spec, true, thread.thread_id));
+      setPatientCase(spec.id);
       setActiveThread(thread.thread_id);
       setReloadKey((k) => k + 1);
       setStatus(`${spec.shortLabel} ready`);
@@ -644,6 +647,7 @@ export function StageView() {
       setViewerSrc(viewerUrlFor(spec));
       setClinicianSrc(`${clinicianOrigin}/?accession=${part(spec.accession)}&embed=1`);
       setPatientSrc(patientUrlFor(spec, true));
+      setPatientCase(spec.id);
       setActiveThread("");
       setReloadKey((k) => k + 1);
       setStatus(reason(e), true);
