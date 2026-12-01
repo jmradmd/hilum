@@ -22,7 +22,7 @@ const { computeSubjectHash } = await import("../../shared/index.ts");
 const { AgentWire } = await import("../src/AgentWire.tsx");
 const { chooseOption } = await import("../src/OptionCards.tsx");
 const { ReadbackCard } = await import("../src/ReadbackCard.tsx");
-const { StageView, trustedLocalOrigin } = await import("../src/StageView.tsx");
+const { StageView, stageThreadParticipants, trustedLocalOrigin } = await import("../src/StageView.tsx");
 const { REFERRER_OUTCOMES, TimeWarpBar } = await import("../src/TimeWarpBar.tsx");
 const { engineLabel, engineOf, laneOf, loadTraces, optionsOf } = await import("../src/wire.ts");
 hooks.deregister();
@@ -1016,5 +1016,22 @@ test("G4-3 ReadbackCard: empty HAPI searchset Bundle stays awaiting, bounds retr
     mounted?.unmount();
     window.setTimeout = prevSetTimeout;
     window.clearTimeout = prevClearTimeout;
+  }
+});
+
+test("StageView Reset participants: Case A enrolls unique per-thread patient party while B/C/D remain clinical-only", () => {
+  const tid = "87654321-abcd-4ef0-9123-456789abcdef";
+  const caseA = stageThreadParticipants("a", tid);
+  const patientParties = caseA.filter((p) => p.role === "patient");
+  assert.deepEqual(patientParties, [
+    { participant_id: "demo-patient-87654321", role: "patient", actor_type: "human" },
+  ]);
+  for (const cid of ["b", "c", "d"]) {
+    const clinicalOnly = stageThreadParticipants(cid, tid);
+    assert.equal(
+      clinicalOnly.filter((p) => p.role === "patient").length,
+      0,
+      `Case ${cid} must remain clinical-only with zero enrolled patient party`,
+    );
   }
 });
