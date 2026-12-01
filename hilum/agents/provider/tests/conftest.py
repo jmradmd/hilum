@@ -116,14 +116,23 @@ class World:
                  "public_jwk": self.service.public_key, "agent_card": {}},
                 {**RAD, "agent_id": RAD["participant_id"],
                         "kid": self.rad.kid, "public_jwk": self.rad.public_jwk(), "agent_card": {}}]})
+        if path == "/v1/dev/login" and req.method == "POST":
+            ident = json.loads(req.content)
+            return httpx.Response(200, json={"token": self.token(person=ident)})
         if req.method == "GET":
-            self.relay_tokens.append(req.headers["authorization"])
+            if "authorization" in req.headers:
+                self.relay_tokens.append(req.headers["authorization"])
             if path == "/v1/threads":
                 return httpx.Response(200, json={"threads": [self.thread]})
             if path.endswith("/messages"):
                 return httpx.Response(200, json={"messages": [{"envelope": m} for m in self.posts]})
-            assert path == "/v1/threads/" + self.thread["thread_id"]
-            return httpx.Response(200, json=self.thread)
+            if path == "/v1/threads/" + self.thread["thread_id"]:
+                return httpx.Response(200, json=self.thread)
+            if path == "/v1/threads/" + str(getattr(self, "forbidden_thread_id", "")):
+                return httpx.Response(403, json={"error": {"code": "FORBIDDEN", "message": "Forbidden"}})
+            if path.startswith("/v1/threads/"):
+                return httpx.Response(404, json={"error": {"code": "NOT_FOUND", "message": "Thread not found"}})
+            raise AssertionError(f"Unexpected relay GET {path}")
         message = json.loads(req.content)
         assert path.endswith("/messages") and req.method == "POST"
         verify_envelope_or_raise(message, self.service.public_key)

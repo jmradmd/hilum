@@ -1,5 +1,6 @@
 """Authenticated relay sessions, receipt-bound signing, and role discovery."""
 import asyncio
+from collections import OrderedDict
 import json
 import os
 import time
@@ -92,6 +93,7 @@ class Service:
         )
         self.registration_lock = asyncio.Lock()
         self.registered = False
+        self._seen_a2a_questions: OrderedDict[str, None] = OrderedDict()
         # Production deployments provision the registered private JWK through a secret mount.
         if key is None and (path := os.getenv("PROVIDER_SIGNING_JWK_FILE")):
             with open(path, encoding="utf-8") as secret:
@@ -108,11 +110,17 @@ class Service:
         return HilumClient(self.relay_url, token, transport=self.transport, timeout=3)
 
     async def login(self, role, actor):
-        response = await self.http.post(self.relay_url + "/v1/dev/login",
-            json=dict(role=role, participant_id=SENDER["participant_id"] if actor == "agent" else "provider-bootstrap",
-                      actor_type=actor))
-        response.raise_for_status()
-        return response.json()["token"]
+        async with self.session(None) as relay:
+            response = await relay._http.post(
+                "/v1/dev/login",
+                json=dict(
+                    role=role,
+                    participant_id=SENDER["participant_id"] if actor == "agent" else "provider-bootstrap",
+                    actor_type=actor,
+                ),
+            )
+            response.raise_for_status()
+            return response.json()["token"]
 
     async def service_token(self):
         token = os.getenv("PROVIDER_AGENT_TOKEN")
@@ -182,7 +190,7 @@ class Turn:
         return [entry["envelope"] for entry in (await self.relay.list_messages(self.id))["messages"]]
 
     async def record(self, draft, tool, result, refs, *, duration_ms=0):
-        ms = max(0, int(duration_ms or getattr(draft, "latency_ms", 0) or 0))
+        ms = max(0, int(duration_ms or getattr(draft, "llm_latency_ms", 0) or getattr(draft, "latency_ms", 0) or 0))
         receipt = await self.service.traces.record(thread_id=self.id, in_reply_to=draft.trigger_id,
             role=SENDER["role"], runtime=draft.runtime, model=draft.model, tool_name=tool,
             result=result, duration_ms=ms, cited_refs=refs)
