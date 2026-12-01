@@ -133,7 +133,11 @@ def test_offline_history_is_a_verified_patient_overview(service, monkeypatch):
         {"series_number": 2, "series_instance_uid": "2.25.293490652033384329016656309892594439006",
          "description": "R great saphenous junction, compression"},
     ]}, "2.25.293490652033384329016656309892594439006"),
-    ("Show portal venous phase", {"accession": "SYN-ACC-D002"}, "2.25.69852056975875050566302651940506880614"),
+    ("Show opposed-phase", {"accession": "SYN-ACC-D002"}, "2.25.48850636605127010995354852547890290732"),
+    ("Show pre-contrast phase", {"accession": "SYN-ACC-D002"}, "2.25.177049711331602065300792774364367749758"),
+    ("Show arterial phase", {"accession": "SYN-ACC-D002"}, "2.25.69852056975875050566302651940506880614"),
+    ("Show portal venous phase", {"accession": "SYN-ACC-D002"}, "2.25.234702655957289590370036581507290760504"),
+    ("Show delayed phase", {"accession": "SYN-ACC-D002"}, "2.25.249409789686465508645127990400935524759"),
 ])
 def test_series_navigation(service, text, context, uid):
     with service() as client:

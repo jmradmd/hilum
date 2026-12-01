@@ -263,7 +263,7 @@ def test_fenced_model_selection_requires_current_study_membership(service, permi
             assert result["ok"] is False and "params" not in result
 
 
-@pytest.mark.parametrize("case,series_number,category", [("B001", 1, 1), ("C001", 2, 3), ("D002", 7, 2)])
+@pytest.mark.parametrize("case,series_number,category", [("B001", 1, 1), ("C001", 2, 3), ("D002", 8, 2)])
 async def test_multislice_draft_and_signed_imaging_answer(service, relay, case, series_number, category):
     accession = "SYN-ACC-" + case
 

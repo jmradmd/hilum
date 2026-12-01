@@ -61,7 +61,8 @@ _FILLER = set("please can could you open show display select switch to pull up m
 def series_words(text):
     phrase = " ".join(_ALIASES.get(w, w) for w in re.findall(r"[a-z0-9]+", text.casefold()))
     for label, term in (("common femoral", "commonfemoral"), ("superficial femoral", "femoral"),
-                        ("great saphenous vein", "great saphenous"), ("portal venous", "portal")):
+                        ("great saphenous vein", "great saphenous"), ("portal venous", "portal"),
+                        ("pre contrast", "precontrast"), ("out of phase", "opposed")):
         phrase = re.sub(rf"\b{label}\b", term, phrase)
     return set(phrase.split()) - _FILLER
 
@@ -80,7 +81,7 @@ def match_series(text, catalog):
         return make_viewer_command("selectSeries", {"series_instance_uid": matches[0]["series_instance_uid"]})
     if matches or number or words & {
         "commonfemoral", "femoral", "saphenous", "popliteal", "thigh",
-        "arterial", "portal", "delayed", "haste", "tirm", "flash", "ctpa",
+        "opposed", "precontrast", "arterial", "portal", "delayed", "haste", "tirm", "flash", "ctpa",
     }:
         return make_command_failure(
             "selectSeries", code="INVALID_PARAMS",
