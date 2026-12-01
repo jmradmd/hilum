@@ -90,7 +90,7 @@ RSNA Chicago, Theater 1. Two-minute Q&A. Speaker: Jake Mandel, MD.
 | Acknowledgment never documented | Frozen Joint Commission sentence generated from the verified ack record into the OpenPACS Report tab |
 | Patient never reached | Patient link + QR, symptom check, deterministic 911 screen, nearest-ER instruction after clinician approval |
 
-The four-bucket mapping is our design framing. We cite only the paper's aggregate figure and claim no per-bucket counts.
+The four post-imaging clinical communication archetypes addressed in our scenarios (acute emergent handoff, actionable incidental protocoling and loop closure, context-sensitive known vs. new malignancy communication, and direct patient safety-net screening) reflect clinical communication framing developed with **Elizabeth M. Hecht, MD (Weill Cornell Medicine)**. We cite only Mashar et al.'s aggregate `69/302 (22.8%)` figure across `285` incidents and claim no per-archetype counts from Mashar.
 
 ---
 
@@ -185,7 +185,7 @@ The four-bucket mapping is our design framing. We cite only the paper's aggregat
 
 | Family | Harnesses |
 | :--- | :--- |
-| Radiologist | Abdominal, Chest, Neuro, MSK, IR, Breast (protocoling built in) |
+| Radiologist (`Hilum Reading Partner`, wire ID `radiologist-agent`) | Abdominal, Chest, Neuro, MSK, IR, Breast (protocoling built in) |
 | MD / DO | ED, Hospitalist, Ortho, Oncology, PCP |
 | NP / PA | By specialty |
 | Radiology Technologist | CT, US, MRI, X-Ray/Fluoro |
@@ -195,7 +195,7 @@ The four-bucket mapping is our design framing. We cite only the paper's aggregat
 
 - Registry: `hilum/protocol/v1/roles.json` (schema `roles.schema.json`); new roles via `POST /v1/directory/agents` with `role_definition`.
 - One-method seam: `AgentRuntime` Protocol (`hilum/llm/types.py`), `run_turn()` returning `UnsignedTurnDraft`.
-- Asymmetric tools in the demo: provider agent `:8120` FHIR/EHR only; radiologist agent `:8110` DICOMweb, guidelines and viewer only.
+- Asymmetric tools in the demo: provider agent `:8120` FHIR/EHR only; **`Hilum Reading Partner`** (`radiologist-agent` on `:8110`) DICOMweb, guidelines and viewer only.
 
 ---
 
@@ -210,7 +210,7 @@ The four-bucket mapping is our design framing. We cite only the paper's aggregat
 - Diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0 (baseline `v0.1.0` = `0d2ee56`: Postgres 16 + Orthanc + OHIF v3 + synthetic phantom; `main` is held at `v0.2.0` while V0.3 runs on `staging`).
 - Codebase footprint: ~39.7k source lines at `v0.2.0` (`<=40k LOC` cap; Python, TS/JS, SQL, CSS, HTML, shell, excluding the prebuilt viewer bundle), 100% live-wired with 0 anti-stub violations.
 - Verification: `v0.2.0` baseline passed 865+ automated checks (14/14 Playwright E2E, 129 cross-service pytest, 736+ unit/Spec-TDD pytest, 75 Node JS/TS checks); `staging` adds `/stage` `AgentWire` (`Rad <-> Tech`, `Rad <-> Provider`, `Provider <-> Scheduler`), multimodal WADO-RS navigation + Cornerstone `CinePlayer` 1-click `Undo`, Scenarios 1, 2 and 3A/3B, `22/22` Playwright E2E specs (both `live` and `AGENT_RUNTIME=replay`), `1,418` Python checks (`1,382` unit + `36` live, `0` skipped) and `157` JS/TS checks (`ui-lint.mjs` 0; gitleaks 0; 1,155 prepared DICOM instances audited with 0 burned-in PHI).
-- Live-testable in Q&A: `/stage` multi-agent coordination across Cases A to D; Case D Whisper ASR (`:8150`) 2x2 multiphasic liver MRI hanging (`SYN-ACC-D002`/`SYN-ACC-D001`) + 1-click Undo; Care Navigator & Technologist (`:8160`); WintEHR CDS Hooks + SMART; live SIIM R4/R5/DICOMweb (10 req/s or less, zero scanning); unsigned preliminary DICOM SR export (accepted numeric measurements can be decoded).
+- Live-testable in Q&A: `/stage` multi-agent coordination across Cases A to D (with front-and-center above-the-fold agentic chat on OpenPACS **`Hilum Reading Partner`**, Clinician Inbox, AgentWire, and Patient Care Portal; Case B `FUMPE PAT005` `RV/LV = 0.89` unified `"Acute bilateral central pulmonary embolism; RV risk stratification advised"` wording; Case C default adrenal follow-up LOINC `24557-1` `MR Abdomen WO and W contrast IV` and selected chemical-shift LOINC `30668-8`; Case D clean `3A <-> 3B` variant thread switching); Case D Whisper ASR (`:8150`) 2x2 multiphasic liver MRI hanging (`SYN-ACC-D002`/`SYN-ACC-D001`) + 1-click Undo; Care Navigator & Technologist (`:8160`); WintEHR CDS Hooks + SMART; live SIIM R4/R5/DICOMweb (10 req/s or less, zero scanning); unsigned preliminary DICOM SR export (accepted numeric measurements can be decoded).
 
 ---
 
@@ -271,3 +271,18 @@ The four-bucket mapping is our design framing. We cite only the paper's aggregat
 - 34-term normalized free-text red-flag screen, `<10 ms`, client-side, no server round trip; works with `LLM_CHAOS_OFFLINE=1` (AI off).
 - Patient link: URL + QR code at `:3200`, no native app install; `DEMO_SAFE_DIAL=1` intercepts `tel:` on stage only.
 - Codebase footprint: ~39.7k source lines (`<=40k LOC` cap), deployable on commodity infrastructure.
+
+---
+
+## Q17. Incidental follow-up responsibility and institutional policy presets: where does radiology's duty end?
+
+**20-second answer**
+
+> "Different hospitals draw radiology's follow-up boundary differently, so we ship illustrative institutional policy presets with zero statutory claims. By default, radiology's communication duty ends at verified referrer receipt, while the ordering clinic and Care Navigator coordinate scheduling once the order is signed. Safety-net hospitals can switch to a dual-notice preset that queues direct patient outreach and radiology scheduling tracking."
+
+**Proof**
+
+- Configured in `config/institution.yaml` (`incidental_followup_presets`), framed explicitly as illustrative institutional policy presets:
+  - `ACR` (`"ACR Default (Referrer Receipt)"`, default) and `TX` (`"Referrer-Led Follow-Up (Illustrative)"`): 48 h awareness target; `radiology_duty_ends_at: "verified_referrer_receipt"`, `tracks_scheduling: false` (ordering clinic + Care Navigator still coordinate slot/prior-auth readiness once the follow-up order is signed).
+  - `NY` (`"Dual-Notice Safety-Net (Illustrative)"`): 48 h awareness target; `radiology_duty_ends_at: "referrer_and_patient_letter_queued"`, `tracks_scheduling: true` (adds direct patient follow-up notice + radiology scheduling tracking).
+- Orderset LOINC alignment (`config/ordersets/adrenal_incidentaloma.yaml`, `integrations/adapters/cds_smart.py`): default `adrenal_mri_or_ct_followup` uses LOINC `24557-1` (`MR Abdomen WO and W contrast IV`), while non-contrast chemical-shift MRI (`adrenal_mri_chemical_shift`) uses LOINC `30668-8` (`MR Abdomen WO contrast`).

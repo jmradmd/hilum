@@ -4,7 +4,7 @@ Synthetic, research and evaluation use only.
 
 Companion to [`JUDGE_QA_ARSENAL.md`](JUDGE_QA_ARSENAL.md). That file covers the product and the build. This file covers the questions a radiology chair, a CMIO or a risk officer asks in the 2-minute Q&A.
 
-How to use it: say the **20-second answer** out loud. Reach for the **backup** bullets only if the judge pushes. Every patient and clinician named here is synthetic: Maribel Rivera (Case A, 68F, outpatient leg DVT five days after right knee replacement), Desmond (Case B, 61M, ED CTPA Category 1 pulmonary embolism), Corinne (Case C, 54F, Category 3 adrenal incidentaloma), Leonard (Case D, 63M, Category 2 multiphasic liver MRI with 3A outside-oncology continuity and 3B first-diagnosis workflows), Dr. Marcus Chen (radiologist), Dr. Elena Rostova, MD (ordering clinician).
+How to use it: say the **20-second answer** out loud. Reach for the **backup** bullets only if the judge pushes. Every patient and clinician named here is synthetic: Maribel Rivera (Case A, 68F, outpatient leg DVT five days after right knee replacement), Desmond (Case B, 61M, ED CTPA `FUMPE PAT005` with published `RV/LV = 0.89`, Category 1 `"Acute bilateral central pulmonary embolism; RV risk stratification advised"`), Corinne (Case C, 54F, Category 3 adrenal incidentaloma), Leonard (Case D, 63M, Category 2 multiphasic liver MRI with 3A outside-oncology continuity and 3B first-diagnosis workflows), Dr. Marcus Chen (radiologist, paired with **`Hilum Reading Partner`**, wire ID `radiologist-agent`), Dr. Elena Rostova, MD (ordering clinician).
 
 Citation rule: every source below was checked to exist and say what we say. Repo facts point to files in this repo. Nothing here is legal advice.
 
@@ -85,6 +85,10 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 **Backup**
 
 - Published improvement is real but incomplete: in the ACR Learning Network pulmonary nodule collaborative, recommended follow-up imaging rose from 41.4% to 61.1% (Wandtke et al., *J Am Coll Radiol* 2025;22(9):1071-1081). Even after that work, a large share still slipped.
+- **Illustrative institutional policy presets (`config/institution.yaml`, zero statutory claims):**
+  - `ACR` (`"ACR Default (Referrer Receipt)"`, default) and `TX` (`"Referrer-Led Follow-Up (Illustrative)"`): 48-hour awareness target; radiology's communication duty ends at `verified_referrer_receipt` (`tracks_scheduling: false`), while the ordering clinic and Care Navigator still coordinate scheduling readiness once a follow-up order is signed.
+  - `NY` (`"Dual-Notice Safety-Net (Illustrative)"`): 48-hour awareness target; queues direct patient follow-up notice alongside referrer notification and adds radiology scheduling tracking (`radiology_duty_ends_at: "referrer_and_patient_letter_queued"`, `tracks_scheduling: true`).
+- Adrenal incidentaloma orderset (`config/ordersets/adrenal_incidentaloma.yaml`): default `adrenal_mri_or_ct_followup` uses LOINC `24557-1` (`MR Abdomen WO and W contrast IV`), while non-contrast chemical-shift MRI (`adrenal_mri_chemical_shift`) uses LOINC `30668-8` (`MR Abdomen WO contrast`).
 - Navigator harness: `followup.track`, barrier tools, `no_show` status; `may_acknowledge: false` (`config/roles/arsenal/navigator/`).
 - Category 3 backup chain includes the covering clinician and the care navigator.
 
@@ -130,7 +134,7 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 - Runtime output is an unsigned draft. Only the verifier holds the signing key, and it re-checks cited evidence before signing; unverifiable evidence fails closed.
 - Order signature and patient instruction approval are two separate human actions, each bound to the exact versioned item.
-- Communication gaps are a known risk area: Mashar et al., *J Am Coll Radiol* 2025 (Beth Israel Deaconess) found 302 communication errors across 285 radiology incidents, with lack of closed-loop communication in 69 (22.8%).
+- Communication gaps are a known risk area: Mashar et al., *J Am Coll Radiol* 2025;22(8):912-916 (DOI: `10.1016/j.jacr.2025.04.030`, PMID: `40320190`) found 302 communication errors across 285 radiology safety incidents, with lack of closed-loop communication accounting for 69 of 302 (22.8%). The four post-imaging clinical communication archetypes addressed in our build (acute emergent handoff, actionable incidental protocoling and loop closure, context-sensitive known vs. new malignancy communication, and direct patient safety-net screening) reflect clinical communication framing developed with **Elizabeth M. Hecht, MD (Weill Cornell Medicine)**; zero per-archetype percentages are attributed to Mashar et al.
 
 ### Q10. Why should I trust a "no-LLM" 911 breaker?
 
@@ -208,8 +212,8 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 **Backup**
 
-- Three shipped scenarios (`hero.dvt-pe`, `critical.two-party`, `followup.incidental` in `config/scenarios/`) exercised live across four cases on `/stage`: Case A acute outpatient DVT-to-PE escalation, Case B `Rad <-> Tech` ED bay check (`ED CT Bay 2`) + 10-minute escalation options, Case C `Rad <-> Provider` adrenal MRI protocoling (`iohexol` allergy, `eGFR 54`, claustrophobia) + `Provider <-> Scheduler` open-bore slot/prior-auth readiness, and Case D `3A` outside-oncology comparison + version-bound `disclosure` approval vs `3B` `Hold in draft` + callback reminder + post-sign verbal-consult `Addendum`.
-- Seven families with 20 sub-harnesses: Radiologist (6 subspecialties), MD/DO and NP/PA (5 specialties each), Technologist (4 modalities), Scheduler, Navigator, Patient (`config/roles/arsenal/index.yaml`).
+- Three shipped scenarios (`hero.dvt-pe`, `critical.two-party`, `followup.incidental` in `config/scenarios/`) exercised live across four cases on `/stage` (aligned with the four clinical communication archetypes developed with **Elizabeth M. Hecht, MD, Weill Cornell Medicine**): Case A acute outpatient DVT-to-PE escalation, Case B `FUMPE PAT005` (`RV/LV = 0.89`) unified `"Acute bilateral central pulmonary embolism; RV risk stratification advised"` with `Rad <-> Tech` ED bay check (`ED CT Bay 2`) + 10-minute escalation options, Case C `Rad <-> Provider` adrenal MRI protocoling (`iohexol` allergy, `eGFR 54`, claustrophobia; default LOINC `24557-1` `MR Abdomen WO and W contrast IV`, selected chemical-shift LOINC `30668-8`) + `Provider <-> Scheduler` open-bore slot/prior-auth readiness under illustrative institutional policy presets, and Case D clean `3A <-> 3B` variant switching between `3A` outside-oncology comparison + version-bound `disclosure` approval and `3B` `Hold in draft` + callback reminder + post-sign verbal-consult `Addendum`.
+- Seven families with 20 sub-harnesses: Radiologist (`Hilum Reading Partner`, wire ID `radiologist-agent`, 6 subspecialties), MD/DO and NP/PA (5 specialties each), Technologist (4 modalities), Scheduler, Navigator, Patient (`config/roles/arsenal/index.yaml`).
 - Guidelines are config: Fleischner 2017, ACR incidental adrenal 2017, ACR actionable findings 2014.
 
 ---
@@ -219,7 +223,8 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 - The Joint Commission. National Patient Safety Goals, Hospital Program: NPSG.02.03.01, report critical results of tests and diagnostic procedures on a timely basis.
 - Larson PA, Berland LL, Griffith B, Kahn CE Jr, Liebscher LA. Actionable findings and the role of IT support: report of the ACR Actionable Reporting Work Group. *J Am Coll Radiol* 2014;11(6):552-558.
 - American College of Radiology. ACR Practice Parameter for Communication of Diagnostic Imaging Findings (revised 2020).
-- Mashar M, et al. Radiology communication errors, single-center analysis of 285 incident reports. *J Am Coll Radiol* 2025.
+- Mashar M, et al. Radiology communication errors: single-center analysis of 285 incident reports. *J Am Coll Radiol* 2025;22(8):912-916 (DOI: 10.1016/j.jacr.2025.04.030, PMID: 40320190).
+- Clinical communication framing (four post-imaging communication archetypes: acute emergent handoff, actionable incidental protocoling and loop closure, context-sensitive known vs. new malignancy communication, and direct patient safety-net screening) developed with Elizabeth M. Hecht, MD (Weill Cornell Medicine).
 - Wandtke B, et al. The ACR Learning Network Recommendations Follow-Up Improvement Collaborative: ensuring quality surveillance of pulmonary nodules. *J Am Coll Radiol* 2025;22(9):1071-1081.
 - Flash M, et al. Predictors of physician agreement with radiologist-recommended follow-up imaging. *J Am Coll Radiol* 2025;22(4):407-416.
 - Office of the National Coordinator for Health IT. Information Blocking (45 CFR Part 171), Preventing Harm Exception FAQs.

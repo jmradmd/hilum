@@ -38,17 +38,17 @@
 ### 1.2 Thread state
 
 - [ ] Press `Reset` / run pre-flight so fresh threads exist for all four cases (and no stale `PT3M` Category 2 timer or orphan thread remains). Stage case pill on `Case A · Maribel` at curtain.
-- [ ] `Case A`: Cat 2 DVT finding already sent and acknowledged-pending, so the patient check-in is live on `:3200` ("Start Urgent Symptom Check" visible on the portal home).
-- [ ] `Case B`: no thread open yet. Selecting the `Case B · Desmond` pill at 1:16 creates the thread and posts the Cat 1 finding at once, so the technologist exchange and the 60 s timer start at 1:16.
+- [ ] `Case A`: Cat 2 DVT finding already sent and acknowledged-pending, so the patient check-in is live on `:3200` ("Start Urgent Symptom Check" and the above-the-fold Care Companion chat card visible on the portal home).
+- [ ] `Case B`: no thread open yet. Selecting the `Case B · Desmond` pill at 1:16 creates the thread and posts the Cat 1 finding (`"Acute bilateral central pulmonary embolism; RV risk stratification advised"`, `FUMPE PAT005`, `RV/LV = 0.89`) at once, so the technologist exchange and the 60 s timer start at 1:16.
 - [ ] Vision prompt `find the pulmonary artery bifurcation` on `Case B` rehearsed 3 times live, landing correctly each time. Automated regression certifies the liver prompts (`scroll to the liver`, `find the focal liver observation`), not this one. If it is not reliable, cut the 1:16 to 1:31 vision step and give the time to the AgentWire exchange. Never swap in an unrehearsed prompt.
 - [ ] `Case C`: report in Draft. Header pill preserves `Reading Study` across case switches (if starting in `Between Studies`, click `Reading Study` right after the case pill). The counter is page state starting at 0 (no preset); at 2:54 click the `40` button. Patient pane shows `Patient Portal Idle -- Clinical team coordinating first`.
-- [ ] `Case D` (Category 2 actionable liver MRI): sub-pill on `3A: Known Outside Mets`. Report in Draft. Pre-copy `Does this patient have any history of cancer or outside oncology reports?` to the clipboard so 3:40 and 4:06 paste instantly.
+- [ ] `Case D` (Category 2 actionable liver MRI): sub-pill on `3A: Known Outside Mets` (switching between `3A` and `3B` automatically binds a clean variant-matched Case D thread without carrying `3A` outside-oncology messages into `3B`). Report in Draft. Pre-copy `Does this patient have any history of cancer or outside oncology reports?` to the clipboard so 3:40 and 4:06 paste instantly.
 - [ ] Expect real wall-clock timers on Cat 1 threads (escalation at 60 s, chain exhausted near 3 min). In AgentWire, only system and deterministic staging rows say `Deterministic policy`; LLM agent rows show the served model (`gpt-6.2-sol`). Do not comment on either.
 
 ### 1.3 Screen and Teams
 
 - Share **Window > RSNA Demo** only, opened strictly at `http://localhost:3100/stage` (`localhost` secure context required for WebCrypto Ed25519 signature verification), at >= 1600 x 960. Never share below 1440 wide: narrower windows cannot keep the cockpit open with both phones. Computer sound off. Do Not Disturb on. Dock hidden.
-- AgentWire column open as the 2nd column. Confirm the OpenPACS iframe is >= 660 px wide and the OpenPACS sidebar is visible (narrower windows collapse the sidebar).
+- AgentWire column open as the 2nd column. Confirm the OpenPACS iframe is >= 660 px wide, **`Hilum Reading Partner`** (`#openpacs-input` + `Send`) sits front-and-center at the top of the OpenPACS right panel, and the Clinician, AgentWire, and Case A Patient chat inputs are all visible above the fold (`scrollTop === 0`) without scrolling or tab-hunting.
 - AgentWire lane pill on `All`.
 - One tab away: slides, `:8100/v1/audit/verify`, `:8100/v1/jwks`, uncut backup clip of this build.
 
@@ -66,7 +66,7 @@ Run `SLIDES_OUTLINE_V3.md` Slides 1 to 5 verbatim. On Slide 5's last word, switc
 
 | Time | SAY | DO (click-by-click) | Expect on screen |
 | :--- | :--- | :--- | :--- |
-| 0:55 | "Maribel. Synthetic, 68, five days after a knee replacement. Outpatient leg ultrasound." | Case pill `Case A · Maribel`. Click the OpenPACS sidebar text box. | Dark PACS canvas, compression clip loaded. |
+| 0:55 | "Maribel. Synthetic, 68, five days after a knee replacement. Outpatient leg ultrasound." | Case pill `Case A · Maribel`. Click the front-and-center **`Hilum Reading Partner`** text box (`#openpacs-input`). | Dark PACS canvas, compression clip loaded; chat composer visible at the top of the right panel. |
 | 1:00 | "I just talk to the viewer." | Type `open the right great saphenous vein`, click `Send`. | Step line "Planning viewer action...", then Series 2 `R great saphenous junction, compression` loads. Served model + latency badge. |
 | 1:06 | "Now scroll it for me." | Type `go and scroll through that series`, click `Send`. | Cine plays at ~19 fps: "Playing cine (frame X/100) -- Stop". |
 | 1:12 | "Real cine. One click undoes the whole thing." | After 2 to 3 s of playback, click `Stop`, then click `Undo` once (do not wait for all 100 frames). | Exact pre-scroll frame and window restored. |
@@ -94,7 +94,7 @@ Run `SLIDES_OUTLINE_V3.md` Slides 1 to 5 verbatim. On Slide 5's last word, switc
 | 3:07 | "Three bullets, three buttons. Non-contrast chemical-shift MRI, open bore. Two seconds." | Click the **chemical-shift adrenal MRI without contrast** option (never select the pancreatic-cyst MRCP option on Corinne). | Rad choice posts as a human answer. |
 | 3:14 | "Back to her doctor: one click signs that exact order." | Clinician phone (or AgentWire): click `Sign order`. | Signed order for the chosen protocol only (no extra orders). |
 | 3:20 | "The scheduler's agent is already on it: an open-bore slot pre-offered, prior auth prepped for staff sign-off." | Lane pill `Provider <-> Scheduler`. | Scheduling and prior-auth readiness card from `navigator-agent`: open-bore MRI slot, prior-auth readiness for staff sign-off. |
-| 3:30 | "And a roadmap: consolidating same-day follow-ups into fewer visits. Each hospital picks an institutional policy preset. The patient portal stays quiet until the clinical team is ready." | Point at `Future Optimization Roadmap: Same-Day FOV Exam Consolidation` and the institutional policy preset selector. Lane pill `All`. | Preset selector labeled as institutional policy presets. Patient pane still idle. |
+| 3:30 | "And a roadmap: consolidating same-day follow-ups into fewer visits. Each hospital picks an illustrative institutional policy preset. The patient portal stays quiet until the clinical team is ready." | Point at `Future Optimization Roadmap: Same-Day FOV Exam Consolidation` and the illustrative institutional policy preset selector (`ACR Default (Referrer Receipt)`, `Dual-Notice Safety-Net (Illustrative)`, `Referrer-Led Follow-Up (Illustrative)`). Lane pill `All`. | Preset selector labeled as illustrative institutional policy presets. Patient pane still idle. |
 
 ### Beat 3 (3:40 to 4:55): Cancer, `Case D · Leonard` (3A vs 3B)
 
@@ -103,7 +103,7 @@ Run `SLIDES_OUTLINE_V3.md` Slides 1 to 5 verbatim. On Slide 5's last word, switc
 | 3:40 | "Leonard. Liver MRI, hepatic lesions. First question every radiologist asks: does he already have cancer?" | Case pill `Case D · Leonard`, sub-pill `3A: Known Outside Mets`. Paste `Does this patient have any history of cancer or outside oncology reports?`, click `Send`. | PACS Assistant answers from the outside oncology report with citations. |
 | 3:50 | "Outside oncology report: known metastatic disease, stable baseline liver lesions, already discussed with him. No panic call." | Hands off. | 1-click actions: insert outside comparison / notify oncologist if progression / `Request patient summary approval`. |
 | 3:57 | "One click requests a plain-language summary. His clinician approves it for release, while the patient portal stays idle until he's enrolled." | Click **Request patient summary approval** (the patient-summary action). Clinician phone or AgentWire: click `Approve`. | Version-bound `disclosure` approval (`subject_hash` verified). Patient pane stays idle with note: `Summary approved by the care team. No patient is enrolled on this case yet.` |
-| 4:06 | "Same images. Now flip it: no cancer history." | Sub-pill `3B: New First-Time Cancer`. Paste the same pre-copied question and click `Send`. | Answer: no prior malignancy diagnosis; prior study had an indeterminate hepatic observation under surveillance. |
+| 4:06 | "Same images. Now flip it: no cancer history." | Sub-pill `3B: New First-Time Cancer` (binds a clean variant-matched `3B` thread automatically). Paste the same pre-copied question and click `Send`. | Answer: no prior malignancy diagnosis; prior study had an indeterminate hepatic observation under surveillance. |
 | 4:13 | "A first cancer should never land raw in the portal. Hold in draft while we reach his doctor." | Click `Hold in draft`. | Neutral badge `Held in draft -- awaiting clinician contact`. `Sign report` disabled while held. |
 | 4:19 | "Simulated three-hour milestone, a stack of cases later." | TimeWarpBar: click **`Callback 1-3 PM`** (simulated `+3h` referrer response; do not click `Available Now`). | Callback Reminder Card: Dr. Elena Rostova, MD · 555-0198 · Leonard · SYN-MRN-000004 · 1:00-3:00 PM CT · 2-line clinical summary. |
 | 4:24 | "His doctor wants a callback between one and three. Everything on one card: name, direct line, MRN, window, two-line summary." | Hands off. | |

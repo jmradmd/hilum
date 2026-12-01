@@ -4,7 +4,7 @@ Copy-paste source for the hackathon.rsna.org project portal.
 
 **How to use:** copy only the text inside each fenced block. Budgets are team targets sized for typical portal fields; the measured count sits next to each budget. If the portal enforces a smaller limit, use the shorter variant where one is given.
 
-**Source of truth:** the accepted `staging` build at `9021a54`, based on the `v0.2.0` tag, https://github.com/jmradmd/hilum. `main` is held at `v0.2.0` until the final tag; no newer tag exists yet. No figure below is estimated; Section 9 reports both the `v0.2.0` tagged baseline and the verified `staging` additions.
+**Source of truth:** the accepted `staging` build on top of the `v0.2.0` tag, https://github.com/jmradmd/hilum. `main` is held at `v0.2.0` until the final tag; no newer tag exists yet. No figure below is estimated; Section 9 reports both the `v0.2.0` tagged baseline and the verified `staging` additions.
 
 ---
 
@@ -60,14 +60,14 @@ Apps host the agents, the hospital owns the rules, and the Hilum wire enforces t
 
 ## 4. Clinical Problem
 
-Budget: 250 words or fewer (measured: 219 words).
+Budget: 250 words or fewer (measured: 222 words).
 
 ```markdown
 Even after an image is interpreted accurately, critical and actionable findings still break down in post-report follow-through. In Mashar et al. (J Am Coll Radiol. 2025;22(8):912-916; DOI: 10.1016/j.jacr.2025.04.030), lack of closed-loop communication accounted for 69 of 302 communication errors (22.8%) across 285 radiology safety incidents. The ACR Actionable Findings framework (Larson et al., J Am Coll Radiol. 2014;11(6):552-558) defines urgency-tiered communication categories, and Joint Commission NPSG.02.03.01 requires timely reporting of critical results.
 
 Today the loop runs on phone calls, hold queues and free-text notes. It breaks when the result reaches the wrong person, when nobody acknowledges it, when the acknowledgment is never documented, or when the patient, already home, is never reached. AI assistants add a new risk: confident, uncited answers.
 
-We map the loop to four failure points. This is our design framing; we cite only the paper's aggregate figure and claim no per-bucket counts.
+Across four clinical communication archetypes framed with Elizabeth M. Hecht, MD (Weill Cornell Medicine), we cite only Mashar et al.'s aggregate 22.8% figure and claim no per-bucket counts.
 
 | Failure point | Hilum control |
 | :--- | :--- |
@@ -81,12 +81,12 @@ We map the loop to four failure points. This is our design framing; we cite only
 
 ## 5. Solution: DICOM -> FHIR -> Hilum + OpenPACS + 7-Family Role Hierarchy
 
-Budget: 300 words or fewer (measured: 267 words).
+Budget: 300 words or fewer (measured: 283 words).
 
 ```markdown
 DICOM standardized the image. FHIR standardized the record. Hilum standardizes the clinical AI agent: a signed, role-aware message protocol (contract 1.1.0, closed JSON schemas) that any app, any model and any institution can speak.
 
-OpenPACS proves it across four synthetic cases (A to D) on `/stage` with AgentWire. Agents coordinate in the background across Radiologist, Technologist (ED bay check), Ordering Clinician (chart Q&A and adrenal MRI protocoling), and Scheduler/Navigator (open-bore slot and prior-auth prep), plus multimodal WADO-RS viewer navigation with 1-click Cine Undo and Case D 3A/3B oncology continuity vs draft hold. Models only draft; a deterministic gate re-fetches every cited record before signing.
+OpenPACS proves it across four synthetic cases (A to D) on `/stage` with AgentWire and above-the-fold chat across all three screens. Agents coordinate in the background across Radiologist (`Hilum Reading Partner`), Technologist (ED bay check), Ordering Clinician (chart Q&A and adrenal MRI protocoling), and Scheduler/Navigator (open-bore slot, prior-auth prep, and illustrative institutional policy presets), plus multimodal WADO-RS viewer navigation with 1-click Cine Undo and clean Case D 3A/3B oncology continuity vs draft hold switching. Models only draft; a deterministic gate re-fetches every cited record before signing.
 
 On the patient's phone, a symptom check and a 34-term free-text screen run before any model. Tapping chest pain shows "Call 911 now" in under 10 ms with a non-diagnostic dispatcher card, and the companion circuit breaker opens. Typed red flags first ask the patient to confirm. The finding escalates to Category 1 atomically. A named MD acknowledges; separate human approvals release a nearest-ER instruction and sign a CTA PE draft carrying her contrast allergy, read back live from WintEHR.
 
@@ -99,7 +99,7 @@ Built for community, rural and low-resource global health systems (LMICs): Hilum
 
 ## 6. Technical Architecture & Interoperability
 
-Budget: 400 words or fewer (measured: 375 words).
+Budget: 400 words or fewer (measured: 379 words).
 
 ```markdown
 Services (OpenPACS and Hilum host ports bind to 127.0.0.1 by default):
@@ -110,7 +110,7 @@ Services (OpenPACS and Hilum host ports bind to 127.0.0.1 by default):
 | 3100 | Clinician Inbox & `/stage` | Daylight PWA; `/stage` AgentWire, Inbox, Level 0 lookup, Navigator and 7-family Agent Directory |
 | 3200 | Patient Care Portal | Mobile check-in; DOB verification; offline outbox |
 | 8100 | Hilum relay | Signed thread store, policy, append-only audit; zero LLM imports |
-| 8110 | Radiologist agent | DICOMweb, 3 guidelines, viewer tools, unsigned preliminary DICOM SR, signed A2A chart Q&A |
+| 8110 | Radiologist agent | Hilum Reading Partner (radiologist-agent): DICOMweb, 3 guidelines, viewer tools, unsigned preliminary DICOM SR, signed A2A chart Q&A |
 | 8120 | Ordering provider agent | FHIR/EHR tools only; signed chart Q&A, selective order staging and follow-up |
 | 8130 | Viewer bridge WS | Schema-validated openpacs.viewer/1 WebSocket bridge (Wave 2 profile) |
 | 8140 | Patient gateway | Deterministic red-flag screen; zero LLM imports (fenced Wave 2 companion) |
@@ -189,7 +189,7 @@ Explicit Compose equivalent: docker compose -f docker-compose.yml -f docker-comp
 
 Model modes: DEMO_MODE=live (configured provider), replay (or AGENT_RUNTIME=replay primary offline fallback, zero inference), or local (optional on-premises Ollama/vLLM/MLX); switchable in under 15 s. LLM_CHAOS_OFFLINE=1 turns every model call off to prove the deterministic safety path.
 
-Verification (v0.2.0 tagged baseline and accepted staging commit 9021a54):
+Verification (v0.2.0 tagged baseline and accepted staging build):
 
 | Check | Result |
 | :--- | :--- |
