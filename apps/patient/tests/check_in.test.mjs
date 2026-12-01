@@ -305,13 +305,14 @@ test("bare home route places urgent banner above 2x3 tiles, opens symptom check 
   } });
   await until(() => phone.$(".tile-grid"));
   assert.equal(phone.doc.querySelectorAll(".portal-tile").length, 6);
+  assert.equal(phone.doc.querySelectorAll(".tile-badge").length, 2);
   const bodyText = phone.text();
   assert.ok(bodyText.includes("Patient Care Portal"));
   assert.ok(bodyText.includes("Hi, Maribel"));
   assert.ok(bodyText.includes("Urgent care team message"));
-  assert.ok(bodyText.includes("Please tell us how you are feeling right now."));
+  assert.ok(bodyText.includes("Urgent: tell us how you feel right now."));
   assert.ok(bodyText.includes("Your Updates"));
-  assert.ok(bodyText.includes("New imaging results are under care team review"));
+  assert.ok(bodyText.includes("Imaging results in review"));
   assert.ok(!bodyText.includes("Powered by Hilum"));
   assert.equal(phone.$(".hilum-pill"), null);
   assert.equal(phone.$(".hilum-chip"), null);
@@ -336,6 +337,23 @@ test("bare home route places urgent banner above 2x3 tiles, opens symptom check 
   assert.equal(phone.$("#dob-input"), null);
   assert.equal(phone.window.location.pathname, "/l/demo-active");
   assert.ok(phone.calls.some(c => c.path === "/p/v1/demo/active-checkin" && c.init.method === "POST"));
+});
+
+test("unstarted portal keeps routine updates visible without an urgent message or unread badges", async t => {
+  const phone = handset(t, { route: "/?embed=1&unstarted=1&episode=new" });
+  await until(() => phone.$(".tile-grid"));
+  assert.equal(phone.$(".greeting").textContent, "Hi, Maribel");
+  assert.equal(phone.$(".urgent-alert"), null);
+  assert.equal(phone.$(".tile-badge"), null);
+  assert.equal(phone.$(".companion-home-sub").textContent, "Ask about your visit, parking, or next steps.");
+  assert.equal(phone.$(".feed-title").textContent, "Your Updates");
+  assert.equal(phone.$(".card-note").textContent, "Imaging results in review");
+  assert.ok(phone.button("Have a code?"));
+  phone.button("Test Results").click();
+  await until(() => phone.$(".portal-notice")?.textContent === "Imaging results in review");
+  phone.button("Care Check-In").click();
+  await until(() => phone.$("#check-code"));
+  assert.equal(phone.calls.length, 0);
 });
 
 test("companion shortcut preserves the selected thread and focuses the question", async t => {
