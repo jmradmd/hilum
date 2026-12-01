@@ -115,8 +115,16 @@ Minimum version required to store current data is: `+a+`.
   align-items: center;
   gap: 6px;
   margin: 0;
+  min-width: 0;
+  flex: 1 1 0;
+  white-space: nowrap;
+  overflow-wrap: normal;
   font-size: 12px;
   color: #cbd5e1;
+}
+[data-theme='pacs'] .model-picker select {
+  min-width: 0;
+  flex: 1 1 0;
 }
 [data-theme='pacs'] .model-picker select {
   padding: 4px 6px;
