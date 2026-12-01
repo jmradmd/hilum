@@ -480,17 +480,18 @@ export function StageView() {
         threadId = newThreadId;
         if (seq !== variantSeq.current) return;
         setActiveThread(newThreadId);
-        setViewerSrc(viewerUrlFor(spec, true, newThreadId));
         setClinicianSrc(`${clinicianOrigin}/?thread_id=${part(newThreadId)}&embed=1`);
         setPatientSrc(patientUrlFor(spec, true, newThreadId));
         setPatientCase("d");
-        setReloadKey((k) => k + 1);
       }
       const auth = await ensureToken();
       const note = await setScenarioVariant(auth, threadId, CASE_BY_ID[activeCase].accession, next, policy);
       if (seq !== variantSeq.current) return;
       setVariant(next);
-      pacsFrameRef.current?.contentWindow?.postMessage({ type: "hilum:scenario-variant", variant: next }, viewerOrigin);
+      pacsFrameRef.current?.contentWindow?.postMessage(
+        { type: "hilum:scenario-variant", variant: next, threadId },
+        viewerOrigin,
+      );
       setStatus(note);
     } catch (e) {
       if (seq === variantSeq.current) setStatus(reason(e), true);
@@ -856,7 +857,7 @@ export function StageView() {
           </div>
         )}
         {activeCase === "c" && (
-          <div className="stage-variants" role="group" aria-label="Illustrative institutional policy preset">
+          <div className="stage-variants" role="group" aria-label="Follow-up policy preset">
             <span className="stage-preset-caption">Illustrative institutional policy preset</span>
             {POLICY_PRESETS.map((p) => (
               <button

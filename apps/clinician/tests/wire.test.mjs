@@ -796,7 +796,11 @@ test("StageView preserves Reading Study across case switch (F13), disables Patie
     closedCaseCSnapshot.thread.thread_id = currentThreadId;
     mounted.render(createElement(Snapshot.Provider, { value: closedCaseCSnapshot }, createElement(StageView)));
     await flush();
-    for (const label of ["ACR", "NY", "TX"]) {
+    for (const label of [
+      "ACR Default (Referrer Receipt)",
+      "Dual-Notice Safety-Net (Illustrative)",
+      "Referrer-Led Follow-Up (Illustrative)",
+    ]) {
       assert.equal(mounted.button(label).disabled, true, `Expected ${label} preset disabled on CLOSED thread`);
     }
 
@@ -893,10 +897,14 @@ test("B4-02 + B4-08a: StageView shows Replay AI in replay mode, rolls back faile
     };
     mounted.render(createElement(Snapshot.Provider, { value: openSnap }, createElement(StageView)));
     await flush();
-    flushSync(() => Simulate.click(mounted.button("NY Preset")));
+    flushSync(() => Simulate.click(mounted.button("Dual-Notice Safety-Net (Illustrative)")));
     await flush();
-    assert.equal(mounted.button("ACR Default").getAttribute("aria-pressed"), "true", "Failed choosePolicy must roll back to ACR");
-    assert.equal(mounted.button("NY Preset").getAttribute("aria-pressed"), "false");
+    assert.equal(
+      mounted.button("ACR Default (Referrer Receipt)").getAttribute("aria-pressed"),
+      "true",
+      "Failed choosePolicy must roll back to ACR",
+    );
+    assert.equal(mounted.button("Dual-Notice Safety-Net (Illustrative)").getAttribute("aria-pressed"), "false");
 
     // Closed thread: scheduler OptionCard policy pills, option buttons, and interject input/Send must all be disabled
     const closedSnap = { ...openSnap, thread: { ...openSnap.thread, state: "CLOSED" } };
@@ -1033,5 +1041,57 @@ test("StageView Reset participants: Case A enrolls unique per-thread patient par
       0,
       `Case ${cid} must remain clinical-only with zero enrolled patient party`,
     );
+  }
+});
+
+test("Phase-4 StageView: 3A -> 3B variant toggle auto-rotates to a clean Case D thread without remounting PACS iframe", async (t) => {
+  const createdThreads = [];
+  const variantPosts = [];
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    const p = String(path);
+    if (p === "/v1/dev/login") return Response.json({ token: "stage-tok" });
+    if (p === "/v1/demo/mode") return Response.json({ mode: "live" });
+    if (p === "/v1/demo/chaos") return Response.json({ llm_chaos_offline: false });
+    if (p.startsWith("/v1/demo/time-warp/")) return Response.json({ milestones: [] });
+    if (p.startsWith("/v1/threads?accession=")) return Response.json({ threads: [] });
+    if (p === "/v1/threads" && init?.method === "POST") {
+      const body = JSON.parse(init.body);
+      createdThreads.push(body);
+      return Response.json({ ...body, state: "DELIVERED", open_gates: [], updated_at: "2026-12-01T08:40:00Z" });
+    }
+    if (p === "/v1/human/actions") return Response.json({ message_id: "act-d" });
+    if (p === "/r/v1/demo/scenario-variant" || p === "/pr/v1/demo/scenario-variant") {
+      const body = JSON.parse(init.body);
+      variantPosts.push({ url: p, body });
+      return Response.json({ ok: true });
+    }
+    return Response.json({});
+  });
+
+  let mounted;
+  try {
+    mounted = mount(createElement(Snapshot.Provider, { value: undefined }, createElement(StageView)));
+    await flush();
+    flushSync(() => Simulate.click(mounted.byTestId("stage-case-d")));
+    await flush();
+    const initialTid = createdThreads.find((b) => b.accession === "SYN-ACC-D002")?.thread_id;
+    assert.ok(initialTid);
+    const pacsBefore = mounted.find((n) => n.tagName === "IFRAME" && n.getAttribute("title") === "OpenPACS Viewer");
+    const initialViewerSrc = pacsBefore.getAttribute("src");
+
+    // First click (3A) reuses initialTid without creating another thread
+    flushSync(() => Simulate.click(mounted.button("3A: Known Outside Mets")));
+    await flush();
+    assert.equal(variantPosts.filter((v) => v.url === "/r/v1/demo/scenario-variant").at(-1)?.body.thread_id, initialTid);
+
+    // Switching 3A -> 3B creates a brand-new clean Case D thread while keeping OpenPACS Viewer src stable
+    flushSync(() => Simulate.click(mounted.button("3B: New First-Time Cancer")));
+    await flush();
+    const switchedTid = variantPosts.filter((v) => v.url === "/r/v1/demo/scenario-variant").at(-1)?.body.thread_id;
+    assert.ok(switchedTid && switchedTid !== initialTid, "Expected fresh thread_id on 3A -> 3B switch");
+    const pacsAfter = mounted.find((n) => n.tagName === "IFRAME" && n.getAttribute("title") === "OpenPACS Viewer");
+    assert.equal(pacsAfter.getAttribute("src"), initialViewerSrc, "PACS iframe src must stay stable across 3A -> 3B");
+  } finally {
+    mounted?.unmount();
   }
 });
