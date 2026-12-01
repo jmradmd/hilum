@@ -811,6 +811,7 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
       const caseB = await selectStageCase(page, 'b', true);
       clinicalThreadIds.add(caseB.tid);
       await expectIdlePatient(page);
+      await expect(caseB.wire.locator('[data-prompt-kind="acute_location"]')).toHaveCount(1, LIVE_TIMEOUT);
       parkedClinicalCase = 'b';
       const [warpB] = await withDemoPopover(page, () => Promise.all([
         page.waitForResponse((r) => isResponse(r, 'POST', '/v1/demo/time-warp')),
