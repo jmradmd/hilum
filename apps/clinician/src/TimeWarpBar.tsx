@@ -32,6 +32,7 @@ export function TimeWarpBar({
   const [elapsed, setElapsed] = useState("");
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<OutcomeHint>();
+  const [available, setAvailable] = useState(true);
 
   useEffect(() => {
     setElapsed("");
@@ -43,13 +44,16 @@ export function TimeWarpBar({
         const res = await warpHistory(await getToken(), threadId, ctl.signal);
         const last = res.milestones?.at(-1);
         if (!ctl.signal.aborted && last) setElapsed(last.simulated_elapsed_label);
-      } catch {
-        // No simulated time on this thread yet; the badge stays at real time.
+      } catch (e) {
+        if (!ctl.signal.aborted && /\b404\b/.test(reason(e))) setAvailable(false);
+        else if (!ctl.signal.aborted) setElapsed("");
       }
     })();
     return () => ctl.abort();
     // getToken is stable per stage session; history reloads only for a new thread.
   }, [threadId]);
+
+  if (!available) return null;
 
   async function warp(milestone: WarpMilestone, hint?: OutcomeHint) {
     if (busy || !threadId) return;
