@@ -55,8 +55,8 @@ class Artifact(BaseModel):
 
     @model_validator(mode="after")
     def require_payload(self):
-        if self.path is None and self.base64 is None:
-            raise ValueError("A DICOM path or base64 payload is required")
+        if (self.path is None) == (self.base64 is None):
+            raise ValueError("Specify exactly one of path or base64")
         return self
 
 

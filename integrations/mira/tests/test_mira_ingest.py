@@ -84,6 +84,14 @@ def test_checksum_blocks_entire_manifest_before_stow(service):
     assert requests == []
 
 
+def test_ambiguous_artifact_rejected_before_stow(service):
+    client, requests, _ = service
+    payload, _ = dicom()
+    ambiguous = {**artifact(payload), "path": "synthetic.dcm"}
+    assert client.post("/mira/ingest", json=manifest(ambiguous)).status_code == 422
+    assert requests == []
+
+
 @pytest.mark.parametrize("attributes", [
     {"PatientIdentityRemoved": "NO"}, {"PatientName": "Identifying^Name"},
     {"PatientBirthDate": "19800615"}, {"InstitutionName": "Identifying institution"},

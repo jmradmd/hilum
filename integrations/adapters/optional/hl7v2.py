@@ -132,7 +132,10 @@ def parse_message(message, delimiters):
     def first(value):
         return components(value.split(delimiters.repetition, 1)[0])[0]
 
-    pid = next((segment for segment in segments if segment.name == "PID"), None)
+    pids = (segment for segment in segments if segment.name == "PID")
+    pid = next(pids, None)
+    if next(pids, None) is not None:
+        raise InvalidHL7("Multiple PID segments are not supported")
     patient_ids = [components(v) for v in pid.get(3).split(delimiters.repetition)] if pid else []
     mrn = next((v[0] for v in patient_ids if v[0] and len(v) > 4 and v[4] == "MR"),
                next((v[0] for v in patient_ids if v[0]), None))
@@ -272,7 +275,11 @@ async def mllp_connection(reader, writer):
     try:
         while True:
             try:
-                frame = await reader.readuntil(END)
+                async with asyncio.timeout(30):
+                    frame = await reader.readuntil(END)
+            except TimeoutError:
+                LOG.debug("MLLP frame read timed out")
+                return
             except asyncio.IncompleteReadError as exc:
                 if exc.partial:
                     writer.write(SB + ack(Delimiters(), header, "Incomplete MLLP frame").encode() + END)

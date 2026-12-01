@@ -4,8 +4,11 @@ import asyncio
 import json
 import logging
 import math
+import os
 import re
+from contextlib import suppress
 from dataclasses import dataclass, field
+from ipaddress import ip_address
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -26,6 +29,7 @@ REGISTRY = Registry().with_resources(
 VALIDATOR = Draft202012Validator(SCHEMA, registry=REGISTRY, format_checker=Draft202012Validator.FORMAT_CHECKER)
 COMMANDS = frozenset(SCHEMA["$defs"]["command"]["enum"])
 SESSION_ID = re.compile(r"[A-Za-z0-9._~-]{1,128}")
+BROWSER_ORIGIN = re.compile(r"https?://(?P<host>[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::(?P<port>[0-9]{1,5}))?")
 ERRORS = {
     "INVALID_PARAMS": ("Invalid viewer frame or unexpected response", False),
     "UNSUPPORTED_COMMAND": ("Unknown viewer command", False),
@@ -74,7 +78,7 @@ class Peer:
             async with asyncio.timeout(5), self.write_lock:
                 await self.socket.send_json(frame)
             return True
-        except (WebSocketDisconnect, TimeoutError, OSError):
+        except (WebSocketDisconnect, TimeoutError, OSError, RuntimeError):
             LOG.debug("Viewer bridge peer no longer writable")
             return False
 
@@ -136,6 +140,20 @@ def valid_registration(role, session_id):
     )
 
 
+def allowed_origin(origin: str) -> bool:
+    match = BROWSER_ORIGIN.fullmatch(origin)
+    if not match or (match["port"] and int(match["port"]) > 65535):
+        return False
+    if origin in {value.strip() for value in os.getenv("BRIDGE_ALLOWED_ORIGINS", "").split(",")}:
+        return True
+    if match["host"].lower() == "localhost":
+        return True
+    try:
+        return ip_address(match["host"].strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="Viewer bridge", version=VERSION)
     sessions: dict[str, Session] = {}
@@ -150,6 +168,11 @@ def create_app() -> FastAPI:
     @app.websocket("/bridge")
     @app.websocket("/ws")
     async def websocket(socket: WebSocket):
+        origins = socket.headers.getlist("origin")
+        if origins and (len(origins) != 1 or not allowed_origin(origins[0])):
+            with suppress(WebSocketDisconnect, RuntimeError):
+                await socket.close(code=1008)
+            return
         query = socket.query_params
         role, session_id = query.get("role"), query.get("session")
         has_registration = role is not None or session_id is not None
@@ -165,10 +188,11 @@ def create_app() -> FastAPI:
             except (ValueError, RecursionError, TimeoutError):
                 LOG.debug("Invalid or missing viewer bridge hello")
         if not valid_registration(role, session_id) or any(len(query.getlist(k)) > 1 for k in ("role", "session")):
-            if has_registration:
-                await socket.accept()
-            await socket.send_json(failure("getViewportState", "INVALID_PARAMS"))
-            await socket.close(code=1008)
+            with suppress(WebSocketDisconnect, RuntimeError):
+                if has_registration:
+                    await socket.accept()
+                await socket.send_json(failure("getViewportState", "INVALID_PARAMS"))
+                await socket.close(code=1008)
             return
 
         peer = Peer(socket, role)

@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlsplit
@@ -15,6 +16,8 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
+from ._body import read_body
+
 router = APIRouter()
 LOG = logging.getLogger(__name__)
 EVENTS = (
@@ -23,6 +26,8 @@ EVENTS = (
 )
 EVENT_NAME = {name.lower(): name for name in EVENTS}
 TOPIC = re.compile(r"[A-Za-z0-9._~-]{1,128}")
+MAX_SUBSCRIPTIONS = 1024
+MAX_VERSIONS = 4096
 PARAMS = {
     "hub.mode", "hub.topic", "hub.events", "hub.channel.type", "hub.callback",
     "hub.lease", "hub.lease_seconds", "hub.channel.endpoint", "subscriber.name",
@@ -41,7 +46,7 @@ class Subscription:
 
 class Hub:
     def __init__(self):
-        self.versions: dict[str, int] = {}
+        self.versions: OrderedDict[str, int] = OrderedDict()
         self.subscriptions: dict[str, Subscription] = {}
 
     def remove(self, token):
@@ -78,7 +83,7 @@ def unique_members(pairs):
 
 async def hub_parameters(request):
     try:
-        body = await request.body()
+        body = await read_body(request)
         if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() == "application/json":
             params = json.loads(body, object_pairs_hook=unique_members)
         else:
@@ -164,6 +169,8 @@ async def subscribe(request: Request):
         raise HTTPException(400, "Unsupported FHIRcast event")
     lease = lease_seconds(params)
     if token is None:
+        if len(hub.subscriptions) >= MAX_SUBSCRIPTIONS:
+            raise HTTPException(503, "FHIRcast subscription limit reached")
         token = uuid4().hex
         hub.subscriptions[token] = Subscription(topic, frozenset(events), time.monotonic() + lease, callback)
     else:
@@ -237,7 +244,7 @@ async def publish(topic: str, request: Request):
     if not valid_topic(topic):
         raise HTTPException(400, "Invalid FHIRcast topic")
     try:
-        body = json.loads(await request.body(), object_pairs_hook=unique_members)
+        body = json.loads(await read_body(request), object_pairs_hook=unique_members)
         if not isinstance(body, dict):
             raise ValueError("Expected an object")
         json.dumps(body, allow_nan=False)
@@ -262,6 +269,9 @@ async def publish(topic: str, request: Request):
         raise HTTPException(409, {"message": "FHIRcast context version conflict", "versionId": str(current)})
     version = str(current + 1)
     hub.versions[topic] = current + 1
+    hub.versions.move_to_end(topic)
+    if len(hub.versions) > MAX_VERSIONS:
+        hub.versions.popitem(last=False)
     if isinstance(context, dict) and "versionId" in context:
         context = {**context, "versionId": version}
     notice = {

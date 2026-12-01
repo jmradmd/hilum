@@ -2,12 +2,15 @@ import asyncio
 import hashlib
 import hmac
 import json
+from unittest.mock import Mock
 from urllib.parse import urlsplit
 
+import httpx
 import pytest
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from integrations.adapters.optional import create_optional_app
+from integrations.adapters.optional import create_optional_app, fhircast, hl7v2
 
 
 @pytest.fixture
@@ -95,6 +98,73 @@ def test_hl7v2_result_sections_and_observation_status(client):
     assert result["impression"] == "Synthetic impression"
 
 
+@pytest.mark.parametrize("second_pid", [False, True])
+async def test_hl7v2_two_result_groups_bind_to_only_one_patient(client, second_pid):
+    observation = segment("OBX", {2: "TX", 3: "18782-3", 5: "Synthetic result", 11: "F"})
+    groups = ["OBR|1||SYN-A", observation]
+    if second_pid:
+        groups.append("PID|2||SYN-SECOND")
+    raw = message("ORU^R01", *groups, "OBR|2||SYN-B", observation)
+    response = client.post("/hl7v2/ingest", content=raw)
+    ack = "\rMSA|AE|ctrl-1|" if second_pid else "\rMSA|AA|ctrl-1\r"
+    assert response.status_code == (400 if second_pid else 200)
+    assert ack in response.json()["ack"]
+    if second_pid:
+        assert "event" not in response.json()
+    else:
+        event = response.json()["event"]
+        assert event["patient_mrn"] == "SYN-MRN"
+        assert [result["accession"] for result in event["results"]] == ["SYN-A", "SYN-B"]
+
+    reader = asyncio.StreamReader()
+    reader.feed_data(hl7v2.SB + raw.encode() + hl7v2.END)
+    reader.feed_eof()
+    writer = Mock(spec=asyncio.StreamWriter)
+    await hl7v2.mllp_connection(reader, writer)
+    writer.write.assert_called_once()
+    assert ack.encode() in writer.write.call_args.args[0]
+
+
+async def test_mllp_idle_frame_read_closes_connection(monkeypatch):
+    timeout = asyncio.timeout
+
+    def immediate_timeout(seconds):
+        assert seconds == 30
+        return timeout(0)
+
+    monkeypatch.setattr(asyncio, "timeout", immediate_timeout)
+    reader = asyncio.StreamReader()
+    reader.feed_data(hl7v2.SB)
+    writer = Mock(spec=asyncio.StreamWriter)
+    await asyncio.wait_for(hl7v2.mllp_connection(reader, writer), 1)
+    writer.close.assert_called_once()
+    writer.wait_closed.assert_awaited_once()
+    writer.write.assert_not_called()
+
+
+@pytest.mark.parametrize("path", ["/hub", "/hub/case", "/fhir/subscriptions/sub-1/notify"])
+@pytest.mark.parametrize("declared", [False, True])
+async def test_adapter_body_limit_stops_reading(path, declared):
+    limit = 1024 * 1024
+    reads = []
+
+    async def chunks():
+        for chunk in (b" " * limit, b" ", b"trailing data"):
+            reads.append(len(chunk))
+            yield chunk
+
+    headers = {"Content-Length": str(limit + 1 + len(b"trailing data"))} if declared else {}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_optional_app()), base_url="http://test") as client:
+        response = await client.post(path, headers=headers, content=chunks())
+    assert response.status_code == 413
+    assert reads == ([] if declared else [limit, 1])
+
+
+def test_fhircast_accepts_exact_body_limit(client):
+    event = b'{"event":"Patient-open"}'
+    assert client.post("/hub/case", content=event.ljust(1024 * 1024)).status_code == 200
+
+
 def test_fhir_subscription_signatures_and_idempotency(client, monkeypatch):
     path = "/fhir/subscriptions/sub-1/notify"
     bundle = {
@@ -173,6 +243,29 @@ def test_fhircast_rest_hook_requires_configured_destination(client, monkeypatch)
     assert client.post("/hub", json={**request, "hub.mode": "unsubscribe"}).status_code == 200
 
 
+def test_fhircast_capacity_preserves_leases_and_allows_renewal(client):
+    params = {"hub.mode": "subscribe", "hub.topic": "case", "hub.events": "Patient-open", "hub.channel.type": "websocket"}
+    endpoint = client.post("/hub", json=params).json()["hub.channel.endpoint"]
+    hub = client.app.state.fhircast_hub
+    hub.subscriptions.update({f"token-{i}": fhircast.Subscription("other", frozenset(), float("inf")) for i in range(1023)})
+    assert client.post("/hub", json=params).status_code == 503
+    renewal = {**params, "hub.channel.endpoint": endpoint}
+    assert client.post("/hub", json=renewal).json()["hub.channel.endpoint"] == endpoint
+    assert len(hub.subscriptions) == 1024
+    hub.subscriptions["token-0"].expires = 0
+    assert client.post("/hub", json=params).status_code == 202
+    assert len(hub.subscriptions) == 1024 and "token-0" not in hub.subscriptions
+
+
+def test_fhircast_evicts_least_recently_used_version(client):
+    hub = client.app.state.fhircast_hub = fhircast.Hub()
+    hub.versions.update((f"topic-{i}", 1) for i in range(4096))
+    assert client.post("/hub/topic-0", json={"event": "Patient-open"}).json()["versionId"] == "2"
+    assert client.post("/hub/new", json={"event": "Patient-open"}).json()["versionId"] == "1"
+    assert len(hub.versions) == 4096
+    assert hub.versions["topic-0"] == 2 and "topic-1" not in hub.versions
+
+
 def test_iid_launch_and_redirect(client):
     response = client.get("/iid/launch?requestType=STUDY&studyUID=2.25.123%2C2.25.124&viewerType=IHE_BIR&format=json")
     assert response.json() == {"url": "/openpacs?StudyInstanceUIDs=2.25.123%2C2.25.124&viewerType=IHE_BIR"}
@@ -180,6 +273,47 @@ def test_iid_launch_and_redirect(client):
     assert response.status_code == 303 and response.headers["location"] == "/openpacs?patientId=SYN%5E%5E%5EHospital"
     response = client.get("/iid/launch?requestType=STUDY&accessionNumber=SYN-ACC")
     assert response.headers["location"] == "/openpacs?accessionNumber=SYN-ACC"
+
+
+@pytest.mark.parametrize(("iid_selector", "viewer_selector"), [
+    ({"requestType": "STUDY", "studyUID": "2.25.123,2.25.124"}, {"StudyInstanceUIDs": "2.25.123,2.25.124"}),
+    ({"requestType": "STUDY", "accessionNumber": "SYN-ACC"}, {"accessionNumber": "SYN-ACC"}),
+    ({"requestType": "PATIENT", "patientID": "SYN^^^Hospital&2.25&ISO"}, {"patientId": "SYN^^^Hospital&2.25&ISO"}),
+])
+def test_iid_handoff_reaches_configured_viewer(client, monkeypatch, iid_selector, viewer_selector):
+    viewer_url = "https://viewer.example.test"
+    monkeypatch.setenv("OPENPACS_VIEWER_URL", viewer_url + "/")
+    first = client.get("/iid/launch", params={**iid_selector, "viewerType": "IHE_FULL"})
+    assert first.status_code == 303 and first.headers["location"].startswith("/openpacs?")
+    handoff = client.get(first.headers["location"])
+    assert handoff.status_code == 303
+    assert handoff.headers["location"] == viewer_url + first.headers["location"]
+
+    viewer = FastAPI()
+
+    @viewer.get("/openpacs")
+    async def opened(request: Request):
+        return dict(request.query_params)
+
+    with TestClient(viewer, base_url=viewer_url) as destination:
+        assert destination.get(handoff.headers["location"]).json() == {**viewer_selector, "viewerType": "IHE_FULL"}
+
+
+def test_iid_handoff_defaults_to_viewer_but_refuses_self_loop(client, monkeypatch):
+    query = "/openpacs?StudyInstanceUIDs=2.25.123"
+    monkeypatch.delenv("OPENPACS_VIEWER_URL", raising=False)
+    assert client.get(query).headers["location"] == "http://localhost:3000" + query
+    monkeypatch.setenv("OPENPACS_VIEWER_URL", "http://TESTSERVER:80")
+    response = client.get(query)
+    assert response.status_code == 503 and "location" not in response.headers
+
+
+@pytest.mark.parametrize("query", [
+    "StudyInstanceUIDs=2.25.01", "accessionNumber=SYN&patientId=SYN", "patientId=SYN%5E%5E%5E",
+    "patientId=SYN&viewerType=other", "patientId=SYN&patientId=OTHER", "redirect=other",
+])
+def test_iid_handoff_validates_viewer_parameters(client, query):
+    assert client.get("/openpacs?" + query).status_code == 400
 
 
 @pytest.mark.parametrize("query", [

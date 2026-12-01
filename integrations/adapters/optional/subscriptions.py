@@ -9,6 +9,8 @@ from collections import OrderedDict
 
 from fastapi import APIRouter, HTTPException, Request
 
+from ._body import read_body
+
 router = APIRouter()
 FHIR_ID = re.compile(r"[A-Za-z0-9.-]{1,64}")
 RESOURCE = re.compile(r"[A-Z][A-Za-z0-9]{0,63}")
@@ -86,7 +88,7 @@ def normalize(bundle, subscription_id):
 async def notify(subscription_id: str, request: Request):
     if not FHIR_ID.fullmatch(subscription_id):
         raise HTTPException(400, "Invalid FHIR subscription ID")
-    body = await request.body()
+    body = await read_body(request)
     verify_signature(request, body)
     try:
         bundle = json.loads(body)
