@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { ReadingSessions } from './readingSessions';
+import { stageOrigin, type ReadingSessions } from './readingSessions';
 
 const sidebar = '[data-testid="openpacs-sidebar"]';
 const header = '[data-cy="side-panel-header-right"]';
@@ -51,9 +51,19 @@ export function revealDock(onFocus?: () => void) {
   return () => cancelAnimationFrame(frame);
 }
 
+/** Inside the /stage iframe, where the launcher opens Stage's group chat instead of the dock. */
+function inStage() {
+  return (
+    typeof window !== 'undefined' &&
+    window.parent !== window &&
+    new URLSearchParams(location.search).get('embed') === '1'
+  );
+}
+
 export function PartnerLauncher({ sessions }: { sessions: ReadingSessions }) {
   const index = useSyncExternalStore(sessions.subscribe, sessions.snapshot);
   const [open, setOpen] = useState(dockOpen);
+  const [embedded] = useState(inStage);
   const pending = useRef<() => void>();
   const unread = index.reduce((count, item) => count + item.unread, 0);
   const urgent = index.some((item) => item.urgentUnread);
@@ -82,6 +92,12 @@ export function PartnerLauncher({ sessions }: { sessions: ReadingSessions }) {
 
   function toggle() {
     pending.current?.();
+    if (embedded) {
+      // Stage owns the group chat; it checks this frame's origin and source before toggling.
+      sessions.clearUnread();
+      window.parent.postMessage({ type: 'hilum:toggle-wire' }, stageOrigin());
+      return;
+    }
     if (!dockOpen() || (unread && document.activeElement?.id !== 'openpacs-input')) {
       pending.current = revealDock(() => sessions.clearUnread());
     } else {
@@ -96,7 +112,7 @@ export function PartnerLauncher({ sessions }: { sessions: ReadingSessions }) {
       aria-description={
         unread ? (urgent ? 'Urgent activity, ' : '') + unread + ' unread' : undefined
       }
-      aria-expanded={open}
+      aria-expanded={embedded ? undefined : open}
       className={
         'partner-launcher' +
         (open ? ' is-open' : '') +
@@ -108,14 +124,17 @@ export function PartnerLauncher({ sessions }: { sessions: ReadingSessions }) {
       }}
       onClick={toggle}
     >
-      <svg width="14" height="14" viewBox="0 0 96 96" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 96 96" aria-hidden="true">
         <path
           fill="currentColor"
           d="M14.4,43.6 C14.1,40.8 14,38.0 14,35 C14,22 24,12 41,12 C67,12 84,27 84,48 C84,69 67,84 41,84 C24,84 14,74 14,61 C14,58.0 14.1,55.2 14.4,52.4 L32,51.6 C41.5,51.3 48.2,57.6 55.8,68.2 C57.5,70.6 60.8,70.5 62.1,68.0 C63.0,66.3 62.6,64.2 61.2,62.6 C56.2,56.9 52.8,53.7 50.6,52.2 C49.0,51.1 49.4,50.7 51.4,50.7 L65.8,50.7 C68.1,50.7 69.6,49.5 69.6,48.0 C69.6,46.5 68.1,45.3 65.8,45.3 L51.4,45.3 C49.4,45.3 49.0,44.9 50.6,43.8 C52.8,42.3 56.2,39.1 61.2,33.4 C62.6,31.8 63.0,29.7 62.1,28.0 C60.8,25.5 57.5,25.4 55.8,27.8 C48.2,38.4 41.5,44.7 32,44.4 Z"
         />
       </svg>
-      Reading Partner
-      {unread > 0 && <span className="launcher-badge">{unread}</span>}
+      {unread > 0 && (
+        <span className="launcher-badge" aria-hidden="true">
+          {unread > 99 ? '99+' : unread}
+        </span>
+      )}
     </button>
   );
 }

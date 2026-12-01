@@ -423,14 +423,14 @@
   z-index: 40;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 12px;
-  border: 1px solid #475569;
-  border-radius: 100px;
-  background: #1e293b;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 50%;
+  background: rgba(30, 41, 59, 0.72);
   color: #e2e8f0;
-  font: 600 12px/1 Inter, system-ui, sans-serif;
   cursor: pointer;
   opacity: 0.55;
   transition: opacity 150ms ease-out;
@@ -443,6 +443,9 @@
   outline-offset: 2px;
 }
 .partner-launcher .launcher-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
   min-width: 18px;
   padding: 0 4px;
   border-radius: 100px;
@@ -502,4 +505,130 @@
 }
 @container (max-width: 350px) {
   [data-theme='pacs'] .session-modality { display: none; }
+}
+
+/* Header overflow menu: the deterministic Send finding path. */
+[data-theme='pacs'] header {
+  position: relative;
+}
+[data-theme='pacs'] .header-controls .more-menu {
+  padding: 2px 8px;
+  font-size: 14px;
+  line-height: 1;
+}
+[data-theme='pacs'] .more-menu-list {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  z-index: 5;
+  display: grid;
+  min-width: 140px;
+  padding: 4px;
+  border: 1px solid #475569;
+  border-radius: 6px;
+  background: var(--surface);
+}
+[data-theme='pacs'] .more-menu-list button {
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+[data-theme='pacs'] .more-menu-list button:hover {
+  background: var(--surface-muted);
+}
+
+/* Single finding confirmation card. */
+[data-theme='pacs'] .dispatch-confirm {
+  margin: 8px 0;
+  padding: 10px;
+  border: 1px solid #3b82f6;
+  border-radius: 6px;
+  background: var(--surface);
+}
+[data-theme='pacs'] .dispatch-confirm h3 {
+  margin: 0 0 6px;
+}
+[data-theme='pacs'] .dispatch-confirm dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 0 0 6px;
+}
+[data-theme='pacs'] .dispatch-confirm dt {
+  color: #94a3b8;
+  font-size: 12px;
+}
+[data-theme='pacs'] .dispatch-confirm dd {
+  margin: 0;
+}
+[data-theme='pacs'] .dispatch-confirm textarea {
+  padding: 4px 6px;
+}
+[data-theme='pacs'] label.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+}
+[data-theme='pacs'] label.check input {
+  margin: 0;
+}
+
+/* Click-to-talk microphone state. */
+[data-theme='pacs'] .composer .mic.is-recording {
+  border-color: #ef4444;
+  color: #fecaca;
+}
+[data-theme='pacs'] .voice-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  color: #fecaca;
+  font-size: 12px;
+}
+[data-theme='pacs'] button.link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: #93c5fd;
+  text-decoration: underline;
+}
+
+/* Full radiology report sheet, inline so the Report tab stays usable. */
+[data-theme='pacs'] .report-state .full-report-toggle {
+  margin-left: auto;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+[data-theme='pacs'] .report-sheet {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid #475569;
+  border-radius: 6px;
+  background: var(--surface);
+}
+[data-theme='pacs'] .report-sheet h4 {
+  margin: 8px 0 2px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #cbd5e1;
+}
+[data-theme='pacs'] .report-sheet p {
+  margin: 0 0 4px;
+}
+[data-theme='pacs'] .report-sheet .muted {
+  color: #94a3b8;
+}
+[data-theme='pacs'] .report-sheet-communication {
+  margin-top: 10px;
+  padding: 6px 8px;
+  border: 1px solid #334155;
+  border-radius: 4px;
+}
+[data-theme='pacs'] .report-sheet-communication.is-documented {
+  border-color: #15803d;
+  background: rgba(21, 128, 61, 0.14);
 }

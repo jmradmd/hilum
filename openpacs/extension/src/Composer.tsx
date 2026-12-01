@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import fixture from './audio/prior-compare-hang.wav';
 
 const SAMPLE_HINT =
-  'The sample voice command hangs the Liver MRI with its prior (Case D). Open Case D to play it, or use Hold to talk.';
+  'The sample voice command hangs the Liver MRI with its prior (Case D). Open Case D to play it, or click Talk.';
 
 class VoiceError extends Error {}
 
@@ -22,6 +22,11 @@ function voiceError(e: unknown) {
   return new VoiceError('Voice input is unavailable right now. Type the command instead.');
 }
 
+/** Drops an optional leading "Agent," wake word; the clinical text after it is kept as spoken. */
+export function stripWakeWord(text: string) {
+  return text.replace(/^\s*agent[,:\s]+/i, '');
+}
+
 export function Composer({
   submit,
   busy,
@@ -29,6 +34,7 @@ export function Composer({
   onHint,
   modality,
   visible,
+  devTools = true,
 }: {
   submit: (text: string, origin?: 'typed' | 'asr') => Promise<boolean>;
   busy: boolean;
@@ -36,13 +42,16 @@ export function Composer({
   onHint: (text: string) => void;
   modality: string;
   visible: boolean;
+  /** Sample WAV playback and upload; hidden in the embedded /stage cockpit. */
+  devTools?: boolean;
 }) {
   const [text, setText] = useState(''),
     [recording, setRecording] = useState(false),
     [transcribing, setTranscribing] = useState(false);
   const refs = useRef({ submit, busy, onError, visible });
   refs.current = { submit, busy, onError, visible };
-  const hold = useRef(false),
+  const listening = useRef(false),
+    discard = useRef(false),
     generation = useRef(0),
     rec = useRef<MediaRecorder | null>(null),
     working = useRef(false);
@@ -52,7 +61,9 @@ export function Composer({
   const locked = busy || transcribing;
 
   async function send(value: string, origin: 'typed' | 'asr' = 'typed') {
-    if (await refs.current.submit(value, origin)) {
+    const command = stripWakeWord(value).trim();
+    if (!command) return;
+    if (await refs.current.submit(command, origin)) {
       if (alive.current) setText('');
     }
   }
@@ -95,22 +106,29 @@ export function Composer({
       if (alive.current) setTranscribing(false);
     }
   }
-  function stop() {
-    hold.current = false;
+  /** Ends recording; the clip is transcribed and sent unless `cancel` discards it. */
+  function stop(cancel = false) {
+    if (!listening.current && !rec.current) return;
+    if (cancel) discard.current = true;
+    listening.current = false;
     generation.current++;
     clearTimeout(limit.current);
     if (rec.current?.state === 'recording') rec.current.stop();
+    else if (alive.current) setRecording(false);
   }
+  const cancel = () => stop(true);
   async function start() {
-    if (hold.current || rec.current || refs.current.busy || working.current) return;
-    hold.current = true;
+    if (listening.current || rec.current || refs.current.busy || working.current) return;
+    listening.current = true;
+    discard.current = false;
     const token = ++generation.current;
+    setRecording(true);
     let stream: MediaStream | undefined;
     try {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined')
         throw Object.assign(new Error('unsupported'), { name: 'NotSupportedError' });
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (!hold.current || generation.current !== token || !alive.current) {
+      if (!listening.current || generation.current !== token || !alive.current) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
@@ -127,55 +145,59 @@ export function Composer({
       recorder.onstop = () => {
         stream?.getTracks().forEach((t) => t.stop());
         rec.current = null;
-        hold.current = false;
+        listening.current = false;
         clearTimeout(limit.current);
+        const dropped = discard.current;
+        discard.current = false;
         if (alive.current) {
           setRecording(false);
-          void voice(async () => new Blob(chunks, { type: mime }));
+          if (!dropped) void voice(async () => new Blob(chunks, { type: mime }));
         }
       };
       recorder.start();
-      setRecording(true);
-      limit.current = setTimeout(stop, 29500);
+      limit.current = setTimeout(() => stop(), 29500);
     } catch (e) {
       stream?.getTracks().forEach((t) => t.stop());
-      hold.current = false;
+      listening.current = false;
       rec.current = null;
+      if (alive.current) setRecording(false);
       refs.current.onError(voiceError(e));
     }
   }
+  /** Click once to listen, click again to send. */
+  function toggle() {
+    if (listening.current || rec.current) stop();
+    else void start();
+  }
+  const toggleRef = useRef(toggle);
+  toggleRef.current = toggle;
   useEffect(() => {
     alive.current = true;
     const down = (e: KeyboardEvent) => {
-      if (
-        !refs.current.visible ||
-        e.code !== 'Backquote' ||
-        e.repeat ||
-        (e.target as Element)?.closest?.('input,textarea,select,[contenteditable=true]')
-      )
-        return;
-      e.preventDefault();
-      void start();
-    };
-    const up = (e: KeyboardEvent) => {
-      if (e.code === 'Backquote' && hold.current) {
+      if (!refs.current.visible || e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape' && (listening.current || rec.current)) {
         e.preventDefault();
-        stop();
+        stop(true);
+        return;
+      }
+      if (e.code === 'KeyM' && e.altKey && !e.ctrlKey && !e.metaKey && !e.repeat) {
+        e.preventDefault();
+        toggleRef.current();
       }
     };
+    // Leaving the window never leaves a hot microphone behind.
+    const blur = () => stop(true);
     window.addEventListener('keydown', down);
-    window.addEventListener('keyup', up);
-    window.addEventListener('blur', stop);
+    window.addEventListener('blur', blur);
     return () => {
       alive.current = false;
-      stop();
+      stop(true);
       window.removeEventListener('keydown', down);
-      window.removeEventListener('keyup', up);
-      window.removeEventListener('blur', stop);
+      window.removeEventListener('blur', blur);
     };
   }, []);
   useEffect(() => {
-    if (!visible && hold.current) stop();
+    if (!visible) stop(true);
   }, [visible]);
   return (
     <div className="composer">
@@ -193,66 +215,63 @@ export function Composer({
           if (!locked && text.trim()) void send(text);
         }}
       />
-      <small className="composer-hint">Enter to send · Shift+Enter for a new line</small>
+      <small className="composer-hint">Enter to send · Shift+Enter for a new line · Alt+M voice</small>
       <div className="actions composer-primary">
         <button
-          aria-label="Hold to talk"
+          className={'mic' + (recording ? ' is-recording' : '')}
+          aria-label={recording ? 'Stop and send voice command' : 'Start voice command'}
           aria-pressed={recording}
           disabled={locked && !recording}
-          onPointerDown={(e) => {
-            e.currentTarget.setPointerCapture(e.pointerId);
-            void start();
-          }}
-          onPointerUp={stop}
-          onPointerCancel={stop}
-          onKeyDown={(e) => {
-            if ([' ', 'Enter'].includes(e.key)) {
-              e.preventDefault();
-              void start();
-            }
-          }}
-          onKeyUp={(e) => {
-            if ([' ', 'Enter'].includes(e.key)) stop();
-          }}
+          onClick={toggle}
         >
-          {recording ? 'Listening…' : transcribing ? 'Transcribing…' : 'Hold to talk'}
+          {recording ? 'Stop & send' : transcribing ? 'Transcribing…' : 'Talk'}
         </button>
-        <button className="primary" disabled={locked || !text.trim()} onClick={() => send(text)}>
+        <button className="primary" disabled={locked || recording || !text.trim()} onClick={() => send(text)}>
           Send
         </button>
       </div>
-      <div className="actions composer-voice">
-        <button
-          disabled={locked || recording}
-          onClick={() => {
-            if (modality && modality.toUpperCase() !== 'MR') {
-              onHint(SAMPLE_HINT);
-              return;
-            }
-            void voice(async () => {
-              const r = await fetch(fixture);
-              if (!r.ok) throw new VoiceError('Audio sample unavailable.');
-              return new Blob([await r.arrayBuffer()], { type: 'audio/wav' });
-            });
-          }}
-        >
-          Play WAV command
-        </button>
-        <button disabled={locked || recording} onClick={() => file.current?.click()}>
-          Upload WAV
-        </button>
-        <input
-          hidden
-          ref={file}
-          type="file"
-          accept=".wav,audio/wav,audio/x-wav"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            e.target.value = '';
-            if (f) void voice(async () => new Blob([f], { type: 'audio/wav' }));
-          }}
-        />
-      </div>
+      {recording && (
+        <div className="voice-status" role="status">
+          <span>Listening · click mic to send</span>
+          <button className="link" onClick={cancel}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {devTools && (
+        <div className="actions composer-voice">
+          <button
+            disabled={locked || recording}
+            onClick={() => {
+              if (modality && modality.toUpperCase() !== 'MR') {
+                onHint(SAMPLE_HINT);
+                return;
+              }
+              void voice(async () => {
+                const r = await fetch(fixture);
+                if (!r.ok) throw new VoiceError('Audio sample unavailable.');
+                return new Blob([await r.arrayBuffer()], { type: 'audio/wav' });
+              });
+            }}
+          >
+            Play WAV command
+          </button>
+          <button disabled={locked || recording} onClick={() => file.current?.click()}>
+            Upload WAV
+          </button>
+          <input
+            hidden
+            ref={file}
+            type="file"
+            accept=".wav,audio/wav,audio/x-wav"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) void voice(async () => new Blob([f], { type: 'audio/wav' }));
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }
