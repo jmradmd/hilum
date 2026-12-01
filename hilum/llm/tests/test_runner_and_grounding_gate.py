@@ -303,6 +303,34 @@ async def test_gate_refetches_real_ref_and_signs_only_cleaned_prose(kind, field,
     assert result.signed_envelope["body"][field] == f"Contact patient or proxy, see {ref}."
 
 
+async def test_gate_cleans_narratives_but_preserves_declared_alphabetic_ids():
+    draft = turn_draft(cited_fhir_refs=["Patient/Proxy"], cited_imaging_refs=[], body={
+        "answered_by": "agent_proposed", "text": "Encounter/ED for Procedure/MRI. See Patient/Proxy.",
+        "context_items": [{"text": "Location/bay. See Task/reminder.", "fhir_refs": ["Task/reminder"]}],
+    })
+    def resource(ref):
+        kind, identifier = ref.split("/")
+        return {"resourceType": kind, "id": identifier}
+
+    reader = AsyncMock(side_effect=resource)
+    result = await sign(gate(AgentTraceRecorder(None), fhir_verifier=reader), draft)
+    assert result.unlocked and verify_envelope(result.signed_envelope, VECTORS[1]["public_jwk"])
+    body = result.signed_envelope["body"]
+    assert body["text"] == "Encounter ED for Procedure MRI. See Patient/Proxy."
+    assert body["context_items"][0] == {"text": "Location bay. See Task/reminder.", "fhir_refs": ["Task/reminder"]}
+    assert [call.args[0] for call in reader.await_args_list] == ["Task/reminder", "Patient/Proxy"]
+
+
+@pytest.mark.parametrize("ref", ["Observation/999", "Patient/syn-patient-caseb", "ServiceRequest/1350/_history/1"])
+async def test_gate_refuses_unverified_id_in_context_prose(ref):
+    draft = turn_draft()
+    draft.body["context_items"] = [{"text": f"Procedure/MRI per {ref}.", "fhir_refs": []}]
+    reader = AsyncMock(side_effect=lambda r: {"resourceType": "Observation", "id": "syn-1"} if r == FHIR else None)
+    result = await sign(gate(AgentTraceRecorder(None), fhir_verifier=reader), draft)
+    assert not result.unlocked and result.signed_envelope is None
+    reader.assert_any_await(ref)
+
+
 @pytest.mark.parametrize("failure", [
     "missing", "wrong_id", "entered-in-error", "imaging", "forged_peer", "untrusted_kid",
     "wrong_thread", "wrong_trigger", "wrong_frame", "body_only", "trace_spoof", "no_evidence",

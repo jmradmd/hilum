@@ -5,7 +5,7 @@ import time
 from ..types import LLMResponse, ToolCall
 
 # Chat models that reject `reasoning_effort` (e.g. gpt-4.1). Reasoning models such as
-# gpt-6.2-sol, gpt-6.2-astra and gpt-5.4 accept reasoning_effort low / medium / high.
+# gpt-6.2-sol and gpt-6.1-terra can request reasoning_effort low / medium / high.
 _NON_REASONING_PREFIXES = ("gpt-4", "gpt-3.5")
 
 
@@ -69,16 +69,18 @@ async def complete(client, request, timeout_s):
         url += "/chat/completions" if url.endswith("/v1") else "/v1/chat/completions"
     res = await client.post(url, json=payload, headers=headers, timeout=timeout_s, follow_redirects=False)
     tier_fallback = False
-    if (res.status_code == 400 and provider == "openai"
-            and payload.get("service_tier") not in (None, "default")):
-        # The priority tier is not available on every account or model. Retry once on
-        # the default tier inside the remaining budget; otherwise surface the 400.
+    if res.status_code == 400 and provider == "openai":
+        retry_tier = payload.get("service_tier") not in (None, "default")
+        drop_effort = "reasoning_effort" in payload and "reasoning_effort" in res.text.lower()
         remaining = deadline - time.monotonic()
-        if remaining > 0:
-            payload["service_tier"] = "default"
+        if remaining > 0 and (retry_tier or drop_effort):
+            if retry_tier:
+                payload["service_tier"] = "default"
+                tier_fallback = True
+            if drop_effort:
+                del payload["reasoning_effort"]
             res = await client.post(url, json=payload, headers=headers, timeout=remaining,
                                     follow_redirects=False)
-            tier_fallback = True
     res.raise_for_status()
     data = res.json()
     choice = data["choices"][0]
