@@ -52,9 +52,27 @@ function resolveOrigin(candidate: string | null | undefined, fallback: string) {
   return new URL(trimmed).origin;
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+// The http(s) origin of `candidate` when it names a loopback host or this page's own host, else null.
+// Query strings and referrers are attacker-controlled, so anything else must never become a trusted origin.
+export function trustedLocalOrigin(candidate: string | null | undefined): string | null {
+  if (!candidate) return null;
+  let url: URL;
+  try {
+    url = new URL(candidate.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  const host = url.hostname.toLowerCase();
+  if (!LOOPBACK_HOSTS.has(host) && host !== location.hostname.toLowerCase()) return null;
+  return url.origin;
+}
+
 function resolveViewerOrigin() {
   const fallback = `${location.protocol}//${location.hostname}:3000`;
-  return resolveOrigin(new URLSearchParams(location.search).get("viewer"), fallback);
+  return trustedLocalOrigin(new URLSearchParams(location.search).get("viewer")) ?? fallback;
 }
 
 function resolvePatientOrigin() {
@@ -329,11 +347,11 @@ export function StageView() {
     if (!pacsVisible) return;
     const timers = RESIZE_PULSE_MS.map((ms) =>
       window.setTimeout(() => {
-        pacsFrameRef.current?.contentWindow?.postMessage({ type: "hilum:stage-resize" }, "*");
+        pacsFrameRef.current?.contentWindow?.postMessage({ type: "hilum:stage-resize" }, viewerOrigin);
       }, ms),
     );
     return () => timers.forEach((t) => window.clearTimeout(t));
-  }, [pacsVisible, solo, visible, wireDisplay, patientLive]);
+  }, [pacsVisible, solo, visible, wireDisplay, patientLive, viewerOrigin]);
 
   useEffect(() => {
     const query = window.matchMedia(WIRE_DOCK_QUERY);
