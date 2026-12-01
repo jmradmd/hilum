@@ -26,7 +26,7 @@ RX = json.loads((ROOT / "hilum/protocol/v1/rxnorm-anticoagulants.json").read_tex
 ANTICOAG_CODES = ({m["rxcui"] for m in RX["members"]} | RX["scd_sbd_to_ingredient_map"].keys()
                   | RX["related_concept_to_ingredient_map"].keys())
 ANTICOAG_NAMES = {m["name"] for m in RX["members"]}
-CONTRAST_LOINC = frozenset({"79077-4", "24556-3", "36950-4"})
+CONTRAST_LOINC = frozenset({"79077-4", "24556-3", "24557-1", "36950-4"})
 NONCONTRAST_LOINC = frozenset({"30668-8", "36953-8", "58740-2"})
 THREAD_SQL = """
     SELECT t.thread_id, t.accession, g.category, m.envelope_json #>> '{body,summary}' AS summary,
