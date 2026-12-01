@@ -228,6 +228,7 @@ export const CLINICAL_STRINGS = {
     "cta_pe": "ED handoff: Proposed for clinician review on ED arrival. Review iodinated contrast allergy and premedicate per ED protocol (or consider V/Q alternative)."
   },
   "quoted_field_max_chars": 200,
+  "radiologist_agent_name": "Hilum Reading Partner",
   "record_match_templates": {
     "absence_search.anticoagulant": "No active anticoagulant found on record. Checked: active and on-hold medication orders, active and intended medication statements, in-progress administrations. As of {checked_at}.",
     "allergy_recorded": "Allergy record: {display}; clinical status {clinical_status}; reaction recorded: {reaction}; recorded {date}.",
@@ -257,6 +258,7 @@ export const JOINT_COMMISSION_REPORT_TEMPLATE = CLINICAL_STRINGS.joint_commissio
 export const JUDGE_PRESETS = CLINICAL_STRINGS.judge_presets;
 export const ORDER_CAUTIONS = CLINICAL_STRINGS.order_cautions;
 export const PE_SYMPTOM_CHECK = CLINICAL_STRINGS.items["pe.symptom_check"];
+export const RADIOLOGIST_AGENT_NAME = CLINICAL_STRINGS.radiologist_agent_name;
 export const RECORD_MATCH_TEMPLATES = CLINICAL_STRINGS.record_match_templates;
 export const REGULATORY_NOTICE = CLINICAL_STRINGS.regulatory_notice;
 export const REPLAY_BADGE = CLINICAL_STRINGS.replay_badge;
