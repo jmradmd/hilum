@@ -102,3 +102,71 @@ test("keyboard submission brings the urgent prompt and emergency heading below t
     await page.close();
   }
 });
+
+test("PortalHome and embedded CheckIn keep Care Companion inputs above the fold at scrollTop=0", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const [label, viewport, route] of [
+    ["stage-1440x900", { width: 260, height: 710 }, "/?embed=1"],
+    ["stage-1600x960", { width: 270, height: 770 }, "/?embed=1"],
+    ["mobile-390x844", { width: 390, height: 844 }, "/"],
+  ]) {
+    const page = await browser.newPage({ viewport });
+    await page.route("**/*", routeReq => {
+      const url = new URL(routeReq.request().url());
+      assert.equal(url.origin, origin);
+      if (url.pathname.startsWith("/p/v1/")) return routeReq.fulfill({ json: { token: "checkin", verified: true, messages: [] } });
+      return serveShell(routeReq, url);
+    });
+    await page.goto(origin + route);
+    await page.locator("#home-companion-question").waitFor();
+    const homeMetrics = await page.evaluate(() => {
+      const scroll = document.querySelector(".phone-scroll");
+      const box = sel => {
+        const r = document.querySelector(sel)?.getBoundingClientRect();
+        return r ? { top: Math.round(r.top), bottom: Math.round(r.bottom) } : null;
+      };
+      return {
+        scrollTop: scroll?.scrollTop ?? window.scrollY,
+        overflowX: document.documentElement.scrollWidth > window.innerWidth,
+        innerHeight: window.innerHeight,
+        urgentCta: box(".urgent-cta"),
+        homeInput: box("#home-companion-question"),
+        homeSend: box(".companion-home-send"),
+        firstTile: box(".portal-tile"),
+      };
+    });
+    assert.equal(homeMetrics.scrollTop, 0, `${label} PortalHome scrollTop`);
+    assert.equal(homeMetrics.overflowX, false, `${label} PortalHome horizontal overflow`);
+    assert.ok(homeMetrics.urgentCta && homeMetrics.urgentCta.bottom <= homeMetrics.innerHeight, `${label} urgent CTA above fold`);
+    assert.ok(homeMetrics.homeInput && homeMetrics.homeInput.bottom <= homeMetrics.innerHeight, `${label} Care Companion input above fold`);
+    assert.ok(homeMetrics.homeSend && homeMetrics.homeSend.bottom <= homeMetrics.innerHeight, `${label} Care Companion Send above fold`);
+    assert.ok(homeMetrics.firstTile && homeMetrics.firstTile.bottom <= homeMetrics.innerHeight, `${label} top tiles above fold`);
+
+    if (route.includes("embed=1")) {
+      await page.getByRole("button", { name: "Start Urgent Symptom Check", exact: true }).click();
+      await page.locator("#question").waitFor();
+      const checkInMetrics = await page.evaluate(() => {
+        const scroll = document.querySelector(".phone-scroll");
+        const box = sel => {
+          const r = document.querySelector(sel)?.getBoundingClientRect();
+          return r ? { top: Math.round(r.top), bottom: Math.round(r.bottom) } : null;
+        };
+        return {
+          scrollTop: scroll?.scrollTop ?? window.scrollY,
+          overflowX: document.documentElement.scrollWidth > window.innerWidth,
+          innerHeight: window.innerHeight,
+          question: box("#question"),
+          askBtn: box('[data-testid="companion-drawer"] button'),
+        };
+      });
+      assert.equal(checkInMetrics.scrollTop, 0, `${label} CheckIn scrollTop`);
+      assert.equal(checkInMetrics.overflowX, false, `${label} CheckIn horizontal overflow`);
+      assert.ok(checkInMetrics.question && checkInMetrics.question.bottom <= checkInMetrics.innerHeight,
+        `${label} CheckIn #question above fold (${JSON.stringify(checkInMetrics)})`);
+      assert.ok(checkInMetrics.askBtn && checkInMetrics.askBtn.bottom <= checkInMetrics.innerHeight,
+        `${label} CheckIn Ask button above fold (${JSON.stringify(checkInMetrics)})`);
+    }
+    await page.close();
+  }
+});

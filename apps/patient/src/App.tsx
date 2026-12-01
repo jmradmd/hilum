@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { CLINICAL_STRINGS, REGULATORY_NOTICE, REPLAY_BADGE, SN_EMERGENCY_NOW, SYNTHETIC_BADGE } from "../../shared/clinical-strings";
 import { CheckIn } from "./CheckIn";
 import { ContactText, SafeTelLink } from "./SafeTelLink";
 import { readConfig, type Config } from "./config";
 import { readReply } from "./gateway";
 import { linkPath } from "./outbox";
+import { screenFreeTextRedFlags } from "./safety";
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/;
 const ACTIVE_CHECKIN_PATH = "/p/v1/demo/active-checkin";
@@ -62,7 +63,15 @@ export function resolveStageParentOrigin(referrer = document.referrer, loc: Pick
 }
 
 type CheckInData = Record<string, unknown>;
-type OpenCheckIn = (token: string, initialData?: CheckInData, focusCompanion?: boolean) => void;
+type OpenCheckIn = (token: string, initialData?: CheckInData, focusCompanion?: boolean, initialQuestion?: string) => void;
+
+const HOME_COMPANION_PROMPTS = ["What happens next?", "Where do I go?"] as const;
+
+function submitHomeOnEnter(e: ReactKeyboardEvent<HTMLTextAreaElement>) {
+  if (e.key !== "Enter" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+  e.preventDefault();
+  if (e.currentTarget.value.trim()) e.currentTarget.form?.requestSubmit();
+}
 
 type Tile = { id: string; label: string; badge?: number; icon: string; target: "checkin" | "results" | "info" };
 
@@ -112,15 +121,18 @@ function StatusBar() {
   </div>;
 }
 
-function PortalHome({ onOpen, caseKey }: { onOpen: OpenCheckIn; caseKey: CaseKey }) {
+function PortalHome({ onOpen, caseKey, config }: { onOpen: OpenCheckIn; caseKey: CaseKey; config: Config }) {
   const [code, setCode] = useState("");
   const [showCode, setShowCode] = useState(false);
   const [notice, setNotice] = useState("");
   const [codeMessage, setCodeMessage] = useState("");
+  const [homeQuestion, setHomeQuestion] = useState("");
+  const [homeUrgentAlert, setHomeUrgentAlert] = useState(false);
   const [opening, setOpening] = useState(false);
   const [focusCode, setFocusCode] = useState(0);
   const inFlight = useRef(false);
   const companionIntent = useRef(false);
+  const pendingQuestion = useRef("");
   const mounted = useRef(true);
   const codeInput = useRef<HTMLInputElement>(null);
 
@@ -139,10 +151,11 @@ function PortalHome({ onOpen, caseKey }: { onOpen: OpenCheckIn; caseKey: CaseKey
     setFocusCode(n => n + 1);
   }
 
-  async function openActiveCheckIn(focusCompanion = false) {
+  async function openActiveCheckIn(focusCompanion = false, initialQuestion = "") {
     if (inFlight.current) return;
     inFlight.current = true;
     companionIntent.current = focusCompanion;
+    pendingQuestion.current = initialQuestion;
     setOpening(true);
     setNotice("");
     try {
@@ -152,13 +165,27 @@ function PortalHome({ onOpen, caseKey }: { onOpen: OpenCheckIn; caseKey: CaseKey
       const reply = await readReply(response);
       if (typeof reply.token !== "string" || !TOKEN_PATTERN.test(reply.token)) throw new Error("Check-in is not available");
       if (!mounted.current) return;
-      onOpen(reply.token, reply, focusCompanion);
+      onOpen(reply.token, reply, focusCompanion, initialQuestion);
     } catch {
       if (mounted.current) revealCode(CODE_FALLBACK_MESSAGE);
     } finally {
       inFlight.current = false;
       if (mounted.current) setOpening(false);
     }
+  }
+
+  function submitHomeQuestion(raw: string) {
+    const trimmed = raw.trim();
+    if (!trimmed || inFlight.current) return;
+    // Screen every free-text input locally before opening check-in or making any companion request.
+    if (screenFreeTextRedFlags(trimmed).matched) setHomeUrgentAlert(true);
+    setHomeQuestion("");
+    void openActiveCheckIn(true, trimmed);
+  }
+
+  function handleHomeCompanionSubmit(event: FormEvent) {
+    event.preventDefault();
+    submitHomeQuestion(homeQuestion);
   }
 
   function submitCode(event: FormEvent) {
@@ -168,7 +195,7 @@ function PortalHome({ onOpen, caseKey }: { onOpen: OpenCheckIn; caseKey: CaseKey
       setCodeMessage("Check the code and try again.");
       return;
     }
-    onOpen(value, undefined, companionIntent.current);
+    onOpen(value, undefined, companionIntent.current, pendingQuestion.current);
   }
 
   return <div className="home">
@@ -187,6 +214,30 @@ function PortalHome({ onOpen, caseKey }: { onOpen: OpenCheckIn; caseKey: CaseKey
       <button type="button" className="urgent-cta" disabled={opening} aria-busy={opening} onClick={() => void openActiveCheckIn()}>
         {opening ? "Opening check-in..." : "Start Urgent Symptom Check"}
       </button>
+    </section>
+
+    <section className="card companion-home-card" data-testid="home-companion-card" aria-label="Care Companion">
+      <div className="companion-home-head">
+        <h2 className="companion-home-title">Care Companion</h2>
+        <p className="companion-home-sub">Ask about your visit, parking, or next steps.</p>
+      </div>
+      {homeUrgentAlert && <div className="companion-home-urgent" role="alert" data-testid="home-urgent-alert">
+        <p>You mentioned symptoms that could be urgent. If this is an emergency, call 911 now.</p>
+        <SafeTelLink phone="911" label={SN_EMERGENCY_NOW.button_label} config={config} className="dial companion-home-dial" />
+      </div>}
+      <div className="companion-home-chips" role="group" aria-label="Quick questions">
+        {HOME_COMPANION_PROMPTS.map(prompt => <button type="button" key={prompt} className="companion-chip"
+          disabled={opening} onClick={() => submitHomeQuestion(prompt)}>{prompt}</button>)}
+      </div>
+      <form className="companion-home-form" onSubmit={handleHomeCompanionSubmit}>
+        <textarea id="home-companion-question" aria-label="Ask Care Companion"
+          placeholder="Ask a question about your visit or next steps..."
+          rows={2} value={homeQuestion} enterKeyHint="send"
+          onKeyDown={submitHomeOnEnter} onChange={e => setHomeQuestion(e.target.value)} />
+        <button type="submit" className="companion-home-send" disabled={!homeQuestion.trim() || opening}>
+          {opening ? "..." : "Send"}
+        </button>
+      </form>
     </section>
 
     <section className="tile-grid" aria-label="Portal shortcuts">
@@ -236,8 +287,9 @@ function PortalHome({ onOpen, caseKey }: { onOpen: OpenCheckIn; caseKey: CaseKey
   </div>;
 }
 
-function Enrollment({ token, initialData, config, onReplay, focusCompanion }: {
+function Enrollment({ token, initialData, config, onReplay, focusCompanion, initialCompanionQuestion, onConsumeInitialQuestion }: {
   token: string; initialData?: CheckInData; config: Config; onReplay: () => void; focusCompanion: boolean;
+  initialCompanionQuestion?: string; onConsumeInitialQuestion?: () => void;
 }) {
   const hydrated = !!initialData && (initialData.verified === true || initialData.dob_verified === true);
   const [stage, setStage] = useState<"loading" | "dob" | "ready" | "locked" | "unavailable">(hydrated ? "ready" : "loading");
@@ -342,7 +394,9 @@ function Enrollment({ token, initialData, config, onReplay, focusCompanion }: {
   }
 
   if (stage === "ready") return <>
-    <CheckIn token={token} config={config} data={data} onAccess={access} onEmergency={rememberEmergency} focusCompanion={focusCompanion} />
+    <CheckIn token={token} config={config} data={data} onAccess={access} onEmergency={rememberEmergency}
+      focusCompanion={focusCompanion} initialCompanionQuestion={initialCompanionQuestion}
+      onConsumeInitialQuestion={onConsumeInitialQuestion} />
     {error && <p role="status">{error}</p>}
   </>;
   return <>
@@ -370,10 +424,12 @@ export default function App() {
   const [caseKey, setCaseKey] = useState(parseCaseKey);
   const [token, setToken] = useState(parseToken);
   const [focusCompanion, setFocusCompanion] = useState(false);
+  const [initialQuestion, setInitialQuestion] = useState("");
   const [initialData, setInitialData] = useState<CheckInData | undefined>();
   const [replay, setReplay] = useState(config.demoMode === "replay");
   const [large, setLarge] = useState(false);
   const onReplay = useCallback(() => setReplay(true), []);
+  const clearInitialQuestion = useCallback(() => setInitialQuestion(""), []);
   const scrollArea = useRef<HTMLDivElement>(null);
 
   const resetScroll = useCallback(() => {
@@ -407,6 +463,7 @@ export default function App() {
     function sync() {
       setInitialData(undefined);
       setFocusCompanion(false);
+      setInitialQuestion("");
       setCaseKey(parseCaseKey());
       setToken(parseToken());
     }
@@ -414,10 +471,11 @@ export default function App() {
     return () => window.removeEventListener("popstate", sync);
   }, []);
 
-  const openCheckIn = useCallback<OpenCheckIn>((next, data, companion = false) => {
+  const openCheckIn = useCallback<OpenCheckIn>((next, data, companion = false, question = "") => {
     window.history.pushState({ fromPortal: true }, "", keepQuery("/l/" + encodeURIComponent(next), caseKey ?? "a", isEmbedded));
     setInitialData(data);
     setFocusCompanion(companion);
+    setInitialQuestion(question);
     setToken(next);
     resetScroll();
   }, [isEmbedded, caseKey, resetScroll]);
@@ -426,6 +484,7 @@ export default function App() {
     if (!caseKey) return;
     window.history.pushState(null, "", keepQuery("/", caseKey, isEmbedded));
     setInitialData(undefined);
+    setInitialQuestion("");
     setToken("");
     resetScroll();
   };
@@ -460,9 +519,11 @@ export default function App() {
               <h1>Patient check-in</h1>
               <p className="emergency-strip">Call 911 if you have an emergency.</p>
             </div>
-            <Enrollment key={token} token={token} initialData={initialData} config={config} onReplay={onReplay} focusCompanion={focusCompanion} />
+            <Enrollment key={token} token={token} initialData={initialData} config={config} onReplay={onReplay}
+              focusCompanion={focusCompanion} initialCompanionQuestion={initialQuestion}
+              onConsumeInitialQuestion={clearInitialQuestion} />
           </>
-        : <PortalHome onOpen={openCheckIn} caseKey={caseKey ?? "a"} />}
+        : <PortalHome onOpen={openCheckIn} caseKey={caseKey ?? "a"} config={config} />}
       <footer className="app-footer">
         <span className="badge synthetic">{SYNTHETIC_BADGE}</span>
         {replay && <span className="badge replay">{REPLAY_BADGE}</span>}

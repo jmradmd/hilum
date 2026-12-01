@@ -373,3 +373,121 @@ test("a private link without portal context does not borrow a demo identity or c
   await until(() => phone.$('[data-testid="ems-summary-card"]'));
   assert.ok(!phone.text().includes("68F"));
 });
+
+test("PortalHome places front-and-center Care Companion card between urgent banner and tiles and hands calm questions into CheckIn", async t => {
+  const phone = handset(t, {
+    route: "/?embed=1",
+    handler: (path, body, _doc, init) => {
+      if (path.startsWith("/p/v1/demo/active-checkin") && init.method === "POST") {
+        return { json: { ok: true, token: "demo-chat", verified: true, authenticated: true, discloses_result: false, messages: [] } };
+      }
+      if (path === "/p/v1/link/demo-chat/companion" && init.method === "POST") {
+        return { json: { answer: `Helpful guidance for: ${body.text}`, discloses_result: false } };
+      }
+      return { json: { verified: true, messages: [] } };
+    },
+  });
+  await until(() => phone.$('[data-testid="home-companion-card"]'));
+  const urgent = phone.$(".urgent-alert");
+  const card = phone.$('[data-testid="home-companion-card"]');
+  const tiles = phone.$(".tile-grid");
+  assert.ok(urgent && card && tiles);
+  assert.ok(urgent.compareDocumentPosition(card) & 4, "Care Companion card must appear below urgent banner");
+  assert.ok(card.compareDocumentPosition(tiles) & 4, "Care Companion card must appear above portal tiles");
+  assert.ok(phone.$("#home-companion-question"));
+  assert.equal(phone.$("#question"), null, "No duplicate #question ID while PortalHome is mounted");
+  assert.ok(phone.button("What happens next?"));
+  assert.ok(phone.button("Where do I go?"));
+  assert.ok(phone.button("Send"));
+
+  // Quick-tap prompt chip opens CheckIn and submits the question once through /companion.
+  phone.button("What happens next?").click();
+  await until(() => phone.$('[data-testid="companion-answer"]'));
+  assert.equal(phone.$("#home-companion-question"), null);
+  assert.ok(phone.$("#question"));
+  assert.ok(phone.text().includes("Helpful guidance for: What happens next?"));
+  const compCalls = phone.calls.filter(c => c.path.endsWith("/companion"));
+  assert.equal(compCalls.length, 1);
+  assert.deepEqual(compCalls[0].body, { text: "What happens next?" });
+
+  // Returning Home and submitting via Enter hands off a new typed question cleanly.
+  phone.button("Back").click();
+  await until(() => phone.$("#home-companion-question"));
+  await phone.input("#home-companion-question", "Where do I park?");
+  const enter = phone.$("#home-companion-question").dispatchEvent(
+    new phone.window.KeyboardEvent("keydown", { key: "Enter", cancelable: true, bubbles: true }),
+  );
+  assert.equal(enter, false);
+  await until(() => phone.text().includes("Helpful guidance for: Where do I park?"));
+  assert.equal(phone.calls.filter(c => c.path.endsWith("/companion")).length, 2);
+});
+
+test("PortalHome carries initialCompanionQuestion across manual code and DOB verification", async t => {
+  let verified = false;
+  const phone = handset(t, {
+    route: "/",
+    handler: (path, body) => {
+      if (path.startsWith("/p/v1/demo/active-checkin")) return { status: 404, json: { error: "not_found" } };
+      if (path.endsWith("/verify-dob")) {
+        verified = body.dob === "1958-03-14";
+        return { json: { verified, messages: [] } };
+      }
+      if (path.endsWith("/companion")) {
+        return { json: { answer: "Park in Garage B.", discloses_result: false } };
+      }
+      return { json: { verified, messages: [] } };
+    },
+  });
+  await until(() => phone.$("#home-companion-question"));
+  await phone.input("#home-companion-question", "Where do I park?");
+  phone.button("Send").click();
+  await until(() => phone.$("#check-code"));
+  assert.equal(phone.calls.filter(c => c.path.endsWith("/companion")).length, 0);
+
+  await phone.input("#check-code", "manual-tok");
+  phone.button("Continue").click();
+  await until(() => phone.$("#dob-input"));
+  assert.equal(phone.calls.filter(c => c.path.endsWith("/companion")).length, 0);
+
+  await phone.input("#dob-input", "1958-03-14");
+  phone.button("Continue").click();
+  await until(() => phone.text().includes("Park in Garage B."));
+  const compCalls = phone.calls.filter(c => c.path.endsWith("/companion"));
+  assert.equal(compCalls.length, 1);
+  assert.deepEqual(compCalls[0].body, { text: "Where do I park?" });
+});
+
+test("PortalHome Care Companion screens red-flag text before any /companion call (enrolled, chaos offline, and fallback)", async t => {
+  // 1. Enrolled handoff with chaos_offline=true still routes red-flag text into confirm rail with 0 /companion calls.
+  const enrolled = handset(t, {
+    route: "/?embed=1",
+    handler: (path, _body, _doc, init) => {
+      if (path.startsWith("/p/v1/demo/active-checkin") && init.method === "POST") {
+        return { json: { ok: true, token: "rf-tok", verified: true, authenticated: true, chaos_offline: true, messages: [] } };
+      }
+      return { json: { verified: true, chaos_offline: true, messages: [] } };
+    },
+  });
+  await until(() => enrolled.$("#home-companion-question"));
+  await enrolled.input("#home-companion-question", "I have chest pain right now");
+  enrolled.button("Send").click();
+  await until(() => enrolled.$("#confirm-prompt"));
+  assert.equal(enrolled.$("#question"), null);
+  assert.equal(enrolled.calls.filter(c => c.path.endsWith("/companion")).length, 0);
+  const reports = enrolled.calls.filter(c => c.body?.type === "symptom_report");
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].body.possible_red_flag, true);
+  assert.deepEqual(reports[0].body.matched_terms, ["chest pain"]);
+
+  // 2. If active-checkin fails, PortalHome immediately surfaces the local urgent 911 alert with 0 /companion calls.
+  const fallback = handset(t, {
+    route: "/",
+    handler: path => path.startsWith("/p/v1/demo/active-checkin") ? { status: 409, json: { error: "not_enrolled" } } : undefined,
+  });
+  await until(() => fallback.$("#home-companion-question"));
+  await fallback.input("#home-companion-question", "I feel faint");
+  fallback.button("Send").click();
+  await until(() => fallback.$('[data-testid="home-urgent-alert"]'));
+  assert.equal(fallback.calls.filter(c => c.path.endsWith("/companion")).length, 0);
+  assert.equal(fallback.$('[href^="tel:"]'), null);
+});
