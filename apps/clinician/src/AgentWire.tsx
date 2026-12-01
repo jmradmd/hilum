@@ -1,0 +1,485 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { humanize, reason, RequestFailure, type Message } from "./api";
+import { eligibleProposal, guidelineOrderset, signOrder } from "./approvals";
+import { readable } from "./evidence";
+import { orderState } from "./OrderCard";
+import { chooseOption, OptionCard, type PolicyPreset } from "./OptionCards";
+import { receiptGate } from "./receiptGate";
+import { useFeed, useThreadSocket } from "./sync";
+import {
+  answerTo,
+  draftOnly,
+  engineLabel,
+  engineOf,
+  isBreakthrough,
+  LANES,
+  laneOf,
+  loadWire,
+  logCourseCorrection,
+  nearMisses,
+  openProposals,
+  optionsOf,
+  patientEngaged,
+  postInterject,
+  SIDE_LABEL,
+  sideOf,
+  targetOf,
+  type Lane,
+  type NearMisses,
+  type ProposalOption,
+  type Side,
+  type WireSnapshot,
+} from "./wire";
+
+export type ReadingMode = "reading" | "between";
+
+export interface WireStats {
+  threadId: string;
+  exchangeIds: string[];
+  held: number;
+  unread: number;
+  patientLive: boolean;
+  breakthroughId?: string;
+}
+
+interface Props {
+  threadId: string;
+  caseLabel: string;
+  token: string;
+  tokenFor: (side: Side) => Promise<string>;
+  mode: ReadingMode;
+  casesRead: number;
+  exchanges: number;
+  display: "inline" | "drawer";
+  open: boolean;
+  canDock: boolean;
+  onCollapse: () => void;
+  onDock: () => void;
+  policy: PolicyPreset;
+  onPolicy: (preset: PolicyPreset) => void;
+  onStats: (stats: WireStats) => void;
+  onStatus: (text: string, error?: boolean) => void;
+}
+
+const HUMAN_LABEL: Record<Side, string> = {
+  rad: "Radiologist",
+  tech: "Technologist",
+  provider: "Ordering clinician",
+  scheduler: "Scheduler",
+  patient: "Patient",
+  system: "Hilum network",
+};
+
+function senderLabel(m: Message) {
+  const side = sideOf(m.sender.role);
+  if (m.sender.actor_type === "system" || !side) return "Hilum network";
+  return m.sender.actor_type === "agent" ? SIDE_LABEL[side] + " agent" : HUMAN_LABEL[side];
+}
+
+function bodyText(m: Message): string {
+  const b = m.body;
+  if (m.type === "status") {
+    const note = (b.note ?? b.summary)?.replace(/^milestone:\S+\s*--\s*/, "");
+    return [humanize(b.code ?? "status", true), note].filter(Boolean).join(" · ");
+  }
+  if (m.type === "approval") return `${humanize(b.decision ?? "decision", true)} · ${humanize(b.gate_type ?? "", false)}`;
+  if (m.type === "order_draft") return "Order proposal · " + (b.display ?? humanize(b.order_key ?? "order"));
+  const raw =
+    b.text ??
+    b.summary ??
+    b.note ??
+    b.rendered_text ??
+    b.display ??
+    (typeof b.details === "string" ? b.details : undefined) ??
+    humanize(m.type, true);
+  return raw;
+}
+
+function clock(iso?: string) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+export function AgentWire(props: Props) {
+  const { threadId, token, display, open, canDock, onCollapse, onDock, caseLabel } = props;
+  return (
+    <section
+      className={"stage-wire is-" + display + (display === "drawer" && open ? " is-open" : "")}
+      data-testid="stage-wire"
+      aria-label="Clinical coordination feed"
+    >
+      <header className="wire-head">
+        <div className="wire-title">
+          <strong>Coordination feed</strong>
+          <span className="wire-case">{caseLabel}</span>
+        </div>
+        <div className="wire-head-actions">
+          {display === "drawer" && canDock && (
+            <button type="button" className="wire-head-btn" onClick={onDock} title="Dock the feed beside PACS">
+              Dock
+            </button>
+          )}
+          <button
+            type="button"
+            className="wire-head-btn"
+            onClick={onCollapse}
+            title={display === "inline" ? "Collapse the feed to a side drawer" : "Close the feed"}
+          >
+            {display === "inline" ? "Collapse" : "Close"}
+          </button>
+        </div>
+      </header>
+      {threadId && token ? (
+        <WireFeed key={threadId} {...props} />
+      ) : (
+        <p className="wire-empty">Select a case to follow its clinical coordination.</p>
+      )}
+    </section>
+  );
+}
+
+function WireFeed({
+  threadId,
+  token,
+  tokenFor,
+  mode,
+  casesRead,
+  exchanges,
+  display,
+  open,
+  policy,
+  onPolicy,
+  onStats,
+  onStatus,
+}: Props) {
+  const load = useCallback((signal: AbortSignal) => loadWire(threadId, token, signal), [threadId, token]);
+  const feed = useFeed<WireSnapshot>(load, 3000);
+  useThreadSocket(token, threadId, feed.refresh);
+  const [lane, setLane] = useState<Lane>("all");
+  const [busy, setBusy] = useState("");
+  const [note, setNote] = useState("");
+  const seen = useRef<Set<string> | null>(null);
+  const visible = display === "inline" || open;
+  const listRef = useRef<HTMLOListElement>(null);
+
+  const snapshot = feed.data;
+  const events = snapshot?.messages ?? [];
+  const byId = useMemo(() => new Map(events.map((m) => [m.message_id, m])), [events]);
+  const thread = snapshot?.thread;
+  const critical = thread?.category === 1;
+  const open_ = useMemo(() => openProposals(events), [events]);
+  // Non-emergent radiology choices wait for a pause between studies. Cat 1 always breaks through.
+  const bufferable = (m: Message) => !critical && !isBreakthrough(m) && targetOf(m, byId) === "rad";
+  const pinned = open_.filter(bufferable);
+  const held = mode === "reading" ? pinned.length : 0;
+  const breakthrough = events.filter((m) => isBreakthrough(m) || (critical && m.type === "finding")).at(-1);
+  const agentIds = events
+    .filter((m) => m.sender.actor_type === "agent" && laneOf(m, byId) !== "clinician-patient")
+    .map((m) => m.message_id);
+
+  if (snapshot && seen.current === null) seen.current = new Set(agentIds);
+  if (visible && seen.current) for (const id of agentIds) seen.current.add(id);
+  const unread = seen.current ? agentIds.filter((id) => !seen.current!.has(id)).length : 0;
+  const patientLive = patientEngaged(events);
+
+  const statsKey = [agentIds.length, held, unread, patientLive, breakthrough?.message_id].join("|");
+  useEffect(() => {
+    if (!snapshot) return;
+    onStats({
+      threadId,
+      exchangeIds: agentIds,
+      held,
+      unread,
+      patientLive,
+      breakthroughId: breakthrough?.message_id,
+    });
+    // statsKey captures every reported value.
+  }, [statsKey, threadId, snapshot !== undefined]);
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (el && visible) el.scrollTop = el.scrollHeight;
+  }, [events.length, lane, visible]);
+
+  async function run(kind: string, work: () => Promise<string | void>) {
+    if (busy) return;
+    setBusy(kind);
+    try {
+      const msg = await work();
+      if (msg) onStatus(msg);
+    } catch (e) {
+      onStatus(reason(e), true);
+    } finally {
+      setBusy("");
+      feed.refresh();
+    }
+  }
+
+  const choose = (proposal: Message) => (option: ProposalOption) =>
+    void run("choose:" + proposal.message_id, async () => {
+      const target = targetOf(proposal, byId) ?? "provider";
+      return chooseOption({
+        threadId,
+        proposal,
+        option,
+        answerToken: await tokenFor(target),
+        providerToken: token,
+        orderset: thread ? guidelineOrderset(thread)?.orderset : undefined,
+      });
+    });
+
+  function followUp(proposal: Message) {
+    const answer = answerTo(events, proposal);
+    const chosen = answer && optionsOf(proposal).find((o) => o.label === answer.body.text);
+    if (!thread || !chosen?.orderKey) return undefined;
+    const key = chosen.orderKey;
+    const state = orderState(key, events, events, thread.open_gates, snapshot?.orderHashes[key]);
+    const ackReady = !receiptGate(thread, events).pending;
+    const orderset = guidelineOrderset(thread)?.orderset;
+    if (!state.draft)
+      return (
+        <div className="option-follow">
+          <span className="muted">Awaiting the versioned order proposal.</span>
+          {orderset && (
+            <button
+              type="button"
+              className="wire-pill"
+              disabled={Boolean(busy)}
+              onClick={() =>
+                void run("draft:" + key, async () => {
+                  await draftOnly(token, threadId, orderset, key);
+                  return "Order proposal requested.";
+                })
+              }
+            >
+              Prepare order proposal
+            </button>
+          )}
+        </div>
+      );
+    const orderName = state.draft.body.display ? readable(state.draft.body.display) : humanize(key, true);
+    if (state.signed && !state.gate) return <p className="option-follow success">Signed order · {orderName}</p>;
+    const eligible = eligibleProposal(state.draft.body, key);
+    return (
+      <div className="option-follow">
+        <span>{orderName}</span>
+        {!ackReady && <span className="muted">Acknowledge receipt in the clinician view first.</span>}
+        <button
+          type="button"
+          className="option-sign"
+          disabled={Boolean(busy) || !ackReady || !state.gate || !eligible}
+          onClick={() =>
+            void run("sign:" + key, async () => {
+              const body = state.draft?.body;
+              if (!state.gate || !body || !eligibleProposal(body, key)) throw new Error("Versioned proposal unavailable.");
+              await signOrder(token, threadId, state.gate, body);
+              return "Order signed.";
+            })
+          }
+        >
+          Sign order
+        </button>
+      </div>
+    );
+  }
+
+  async function submitNote(e: FormEvent) {
+    e.preventDefault();
+    const text = note.trim();
+    if (!text) return;
+    await run("note", async () => {
+      await postInterject(token, threadId, text);
+      setNote("");
+      try {
+        await logCourseCorrection(token, threadId, "ordering_provider", text);
+      } catch (err) {
+        return "Note sent. Course-correction log unavailable: " + reason(err);
+      }
+      return "Note sent to the thread.";
+    });
+  }
+
+  const shown = events.filter((m) => lane === "all" || laneOf(m, byId) === lane);
+  const pinnedIds = new Set(mode === "between" ? pinned.map((m) => m.message_id) : []);
+
+  return (
+    <>
+      <div className="wire-lanes" role="group" aria-label="Conversation lanes">
+        {LANES.map((l) => (
+          <button
+            key={l.id}
+            type="button"
+            className={"wire-pill" + (lane === l.id ? " is-active" : "")}
+            aria-pressed={lane === l.id}
+            onClick={() => setLane(l.id)}
+          >
+            {l.label}
+          </button>
+        ))}
+      </div>
+      {breakthrough && (
+        <div className="wire-breakthrough" role="alert">
+          <strong>Critical · breaks through reading</strong>
+          <span>{readable(bodyText(breakthrough))}</span>
+        </div>
+      )}
+      {mode === "between" && pinned.length > 0 && (
+        <div className="wire-reveal" data-testid="between-studies-reveal">
+          <p className="wire-reveal-line">
+            While you read {casesRead} cases, your agent completed {exchanges} exchanges --{" "}
+            {pinned.length === 1 ? "1 click needed" : `${pinned.length} clicks needed`}:
+          </p>
+          {pinned.map((p) => (
+            <OptionCard
+              key={p.message_id}
+              proposal={p}
+              busy={Boolean(busy)}
+              onChoose={choose(p)}
+              policy={policy}
+              onPolicy={onPolicy}
+            />
+          ))}
+        </div>
+      )}
+      {mode === "reading" && held > 0 && (
+        <p className="wire-held" role="status">
+          {held === 1 ? "1 radiology choice" : `${held} radiology choices`} held until you are between studies.
+        </p>
+      )}
+      {feed.error && (
+        <p className="wire-error" role="alert">
+          Feed update unavailable. {feed.error}
+        </p>
+      )}
+      {snapshot?.verifyError && <p className="wire-error">Signature check unavailable. {snapshot.verifyError}</p>}
+      <ol className="wire-list" ref={listRef} aria-live="polite">
+        {!snapshot && !feed.error && <li className="wire-empty">Loading coordination feed...</li>}
+        {snapshot && shown.length === 0 && <li className="wire-empty">No messages in this lane yet.</li>}
+        {shown.map((m) => {
+          const side = sideOf(m.sender.role) ?? "system";
+          const to = targetOf(m, byId);
+          const verified = snapshot?.verified[m.message_id];
+          const engine = engineLabel(engineOf(m, snapshot?.traces.get(m.message_id)));
+          const isCard = optionsOf(m).length > 0;
+          const mine = m.sender.actor_type === "human";
+          return (
+            <li
+              key={m.message_id}
+              className={"wire-msg side-" + side + (mine ? " is-human" : "") + (m.sender.actor_type === "system" ? " is-system" : "")}
+              data-lane={laneOf(m, byId) ?? "other"}
+            >
+              <div className="wire-msg-head">
+                <span className="wire-sender">
+                  {senderLabel(m)}
+                  {to && to !== side && <span className="wire-to"> to {SIDE_LABEL[to]}</span>}
+                </span>
+                <time dateTime={m.created_at}>{clock(m.created_at)}</time>
+              </div>
+              {isCard && pinnedIds.has(m.message_id) ? (
+                <p className="wire-bubble muted">Choice shown above.</p>
+              ) : isCard ? (
+                <OptionCard
+                  proposal={m}
+                  answer={answerTo(events, m)}
+                  busy={Boolean(busy)}
+                  held={mode === "reading" && bufferable(m) && !answerTo(events, m)}
+                  onChoose={choose(m)}
+                  policy={policy}
+                  onPolicy={onPolicy}
+                  followUp={followUp(m)}
+                />
+              ) : (
+                <p className="wire-bubble">{readable(bodyText(m))}</p>
+              )}
+              <div className="wire-meta">
+                {verified === true && (
+                  <span className="wire-verified" title={"Ed25519 key " + (m.signature?.kid ?? "")}>
+                    <svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true">
+                      <path
+                        fill="currentColor"
+                        d="M4 7V5a4 4 0 1 1 8 0v2h1v8H3V7h1Zm2 0h4V5a2 2 0 1 0-4 0v2Z"
+                      />
+                    </svg>
+                    Verified signature
+                  </span>
+                )}
+                {verified === false && <span className="wire-unverified">Signature not verified</span>}
+                {engine && <span className="wire-engine">{engine}</span>}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+      {snapshot?.traceError && <p className="wire-note muted">{snapshot.traceError}</p>}
+      <form className="wire-interject" onSubmit={(e) => void submitNote(e)}>
+        <input
+          type="text"
+          aria-label="Direct note to thread"
+          placeholder="Add context or redirect..."
+          value={note}
+          maxLength={2000}
+          onChange={(e) => setNote(e.target.value)}
+        />
+        <button type="submit" className="wire-send" disabled={!note.trim() || Boolean(busy)}>
+          Send
+        </button>
+      </form>
+      <SystemHealth threadId={threadId} token={token} />
+    </>
+  );
+}
+
+function SystemHealth({ threadId, token }: { threadId: string; token: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const [data, setData] = useState<NearMisses>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!expanded) return;
+    const ctl = new AbortController();
+    const refresh = () =>
+      nearMisses(token, threadId, ctl.signal).then(
+        (res) => {
+          if (!ctl.signal.aborted) {
+            setData(res);
+            setError("");
+          }
+        },
+        (e) => {
+          if (ctl.signal.aborted) return;
+          setError(
+            e instanceof RequestFailure && e.status === 404 ? "Available in the demo profile only." : reason(e),
+          );
+        },
+      );
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 8000);
+    return () => {
+      ctl.abort();
+      window.clearInterval(timer);
+    };
+  }, [expanded, threadId, token]);
+  const corrections = data?.entries.filter((e) => e.kind === "course_correction").length ?? 0;
+  return (
+    <details className="wire-health" onToggle={(e) => setExpanded(e.currentTarget.open)}>
+      <summary>System Health &amp; Course-Corrections</summary>
+      {error && <p className="wire-error">{error}</p>}
+      {data && (
+        <>
+          <p className="wire-health-line" data-testid="near-miss-summary">
+            {data.runaway_loops_halted} runaway loops | {data.human_overrides_logged} human overrides logged
+          </p>
+          <p className="wire-health-sub">{corrections} course corrections on this case</p>
+          <ul className="wire-health-list">
+            {data.entries.slice(0, 5).map((e) => (
+              <li key={e.id}>
+                <span className="wire-health-kind">{humanize(e.kind, true)}</span> {readable(e.summary)}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {!data && !error && <p className="wire-health-sub">Loading...</p>}
+    </details>
+  );
+}

@@ -1,0 +1,385 @@
+import { canonicalizeJcs, computeSubjectHash, verifyDetachedEd25519Jws, type Ed25519PublicJwk } from "../../shared";
+import { api, keys, list, messages, part, providerPath, threadPath, type Message, type Thread } from "./api";
+
+// Coordination feed helpers shared by the /stage AgentWire column and the clinician case mirror.
+
+export type Side = "rad" | "tech" | "provider" | "scheduler" | "patient" | "system";
+export type Lane = "all" | "rad-tech" | "rad-provider" | "provider-scheduler" | "clinician-patient";
+
+export const LANES: readonly { id: Lane; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "rad-tech", label: "Rad <-> Tech" },
+  { id: "rad-provider", label: "Rad <-> Provider" },
+  { id: "provider-scheduler", label: "Provider <-> Scheduler" },
+  { id: "clinician-patient", label: "Clinician <-> Patient" },
+];
+
+export const SIDE_LABEL: Record<Side, string> = {
+  rad: "Radiology",
+  tech: "Technologist",
+  provider: "Ordering team",
+  scheduler: "Scheduling",
+  patient: "Patient",
+  system: "Hilum network",
+};
+
+export function sideOf(role?: string): Side | undefined {
+  switch (role) {
+    case "radiologist":
+      return "rad";
+    case "technologist":
+      return "tech";
+    case "ordering_provider":
+    case "covering_provider":
+      return "provider";
+    case "care_navigator":
+    case "scheduler":
+      return "scheduler";
+    case "patient":
+    case "patient_gateway":
+    case "patient_companion":
+    case "proxy":
+      return "patient";
+    case "system":
+      return "system";
+    default:
+      return undefined;
+  }
+}
+
+// Addressee from context_items[0] = {label: "to:<role>"}, then body.to_role, then the parent sender.
+export function targetOf(m: Message, byId: Map<string, Message>): Side | undefined {
+  const label = m.body.context_items?.[0]?.label;
+  if (label?.startsWith("to:")) return sideOf(label.slice(3));
+  if (m.body.to_role) return sideOf(m.body.to_role);
+  const parent = m.in_reply_to ? byId.get(m.in_reply_to) : undefined;
+  return parent ? sideOf(parent.sender.role) : undefined;
+}
+
+export function laneOf(m: Message, byId: Map<string, Message>): Exclude<Lane, "all"> | undefined {
+  const from = sideOf(m.sender.role);
+  const to = targetOf(m, byId);
+  const sides = new Set([from, to]);
+  if (
+    sides.has("patient") ||
+    m.type === "patient_instruction" ||
+    m.type === "symptom_report" ||
+    m.visibility?.scope === "all_participants"
+  )
+    return "clinician-patient";
+  if (sides.has("rad") && sides.has("tech")) return "rad-tech";
+  if (sides.has("rad") && sides.has("provider")) return "rad-provider";
+  if (sides.has("scheduler") && (sides.has("provider") || sides.has("rad") || sides.has("tech")))
+    return "provider-scheduler";
+  return undefined;
+}
+
+export interface TraceRow {
+  trace_id: string;
+  message_id?: string | null;
+  runtime: string;
+  model: string;
+  tool_name: string;
+  duration_ms: number;
+  status: string;
+}
+
+export type Engine =
+  | { kind: "llm"; model: string; ms: number }
+  | { kind: "policy" }
+  | { kind: "human" }
+  | { kind: "unknown" };
+
+const DETERMINISTIC_MODELS = new Set(["", "deterministic", "replay", "native"]);
+
+// Only a recorded non-native trace with a real model earns a model label. Everything else is
+// deterministic policy, so the feed never shows an LLM label on a rule-driven event.
+export function engineOf(m: Message, traces: TraceRow[] | undefined): Engine {
+  if (m.sender.actor_type === "human") return { kind: "human" };
+  if (m.sender.actor_type === "system" || sideOf(m.sender.role) === "system") return { kind: "policy" };
+  if (!traces?.length) return { kind: "unknown" };
+  const llm = traces.filter((t) => t.runtime !== "native" && !DETERMINISTIC_MODELS.has(t.model));
+  if (!llm.length) return { kind: "policy" };
+  const ms = traces.reduce((sum, t) => sum + (Number.isFinite(t.duration_ms) ? t.duration_ms : 0), 0);
+  return { kind: "llm", model: llm[llm.length - 1].model, ms: Math.round(ms) };
+}
+
+export function engineLabel(engine: Engine): string | undefined {
+  if (engine.kind === "llm") return `${engine.model} · ${engine.ms}ms`;
+  if (engine.kind === "policy") return "Deterministic policy";
+  if (engine.kind === "unknown") return "Trace not yet attached";
+  return undefined;
+}
+
+interface KeyCache {
+  token: string;
+  at: number;
+  keys: Map<string, Ed25519PublicJwk>;
+}
+let keyCache: KeyCache | undefined;
+const KEY_TTL_MS = 60_000;
+
+function isJwk(value: unknown): value is Ed25519PublicJwk {
+  const k = value as Partial<Ed25519PublicJwk> | null;
+  return Boolean(k && k.kty === "OKP" && k.crv === "Ed25519" && typeof k.kid === "string" && typeof k.x === "string");
+}
+
+// Relay JWKS plus the agent directory, so agent-signed envelopes verify with their own keys.
+export async function signingKeys(token: string, signal?: AbortSignal, force = false) {
+  if (!force && keyCache && keyCache.token === token && Date.now() - keyCache.at < KEY_TTL_MS) return keyCache.keys;
+  const found = new Map<string, Ed25519PublicJwk>();
+  const [jwks, directory] = await Promise.allSettled([
+    keys(token, signal),
+    api<{ agents?: { public_jwk?: unknown }[] }>("/v1/directory/agents", token, undefined, signal),
+  ]);
+  if (jwks.status === "fulfilled") for (const k of jwks.value.keys ?? []) if (isJwk(k)) found.set(k.kid, k);
+  if (directory.status === "fulfilled")
+    for (const a of directory.value.agents ?? []) if (isJwk(a.public_jwk)) found.set(a.public_jwk.kid, a.public_jwk);
+  if (!found.size) {
+    const failure = jwks.status === "rejected" ? jwks.reason : undefined;
+    throw failure instanceof Error ? failure : new Error("Signing keys unavailable.");
+  }
+  keyCache = { token, at: Date.now(), keys: found };
+  return found;
+}
+
+// Successful verifications are cached by the exact canonical envelope; failures are re-checked each poll.
+const verifiedEnvelopes = new Set<string>();
+
+export async function verifyAll(list: Message[], token: string, signal?: AbortSignal) {
+  const result: Record<string, boolean> = {};
+  const canonical = new Map(list.map((m) => [m, canonicalizeJcs(m)]));
+  const pending = list.filter((m) => {
+    const cached = verifiedEnvelopes.has(canonical.get(m)!);
+    if (cached) result[m.message_id] = true;
+    return !cached;
+  });
+  if (!pending.length) return result;
+  let found = await signingKeys(token, signal);
+  if (pending.some((m) => m.signature?.kid && !found.has(m.signature.kid))) found = await signingKeys(token, signal, true);
+  await Promise.all(
+    pending.map(async (m) => {
+      const key = m.signature?.kid ? found.get(m.signature.kid) : undefined;
+      const ok = Boolean(key && (await verifyDetachedEd25519Jws(m, key)));
+      if (ok) verifiedEnvelopes.add(canonical.get(m)!);
+      result[m.message_id] = ok;
+    }),
+  );
+  return result;
+}
+
+async function traceRows(path: string, token: string, signal?: AbortSignal) {
+  return list<TraceRow>(await api<unknown>(path, token, undefined, signal), "traces");
+}
+
+export interface WireSnapshot {
+  thread: Thread;
+  messages: Message[];
+  orderHashes: Record<string, string>;
+  verified: Record<string, boolean>;
+  traces: Map<string, TraceRow[]>;
+  verifyError?: string;
+  traceError?: string;
+}
+
+export async function loadWire(id: string, token: string, signal: AbortSignal): Promise<WireSnapshot> {
+  const [thread, events] = await Promise.all([
+    api<Thread>(threadPath(id), token, undefined, signal),
+    messages(id, token, signal),
+  ]);
+  if (thread.thread_id !== id || !Array.isArray(thread.open_gates)) throw new Error("Thread unavailable.");
+  const latest = new Map<string, Message>();
+  for (const m of events) if (m.type === "order_draft" && m.body.order_key) latest.set(m.body.order_key, m);
+  const orderHashes: Record<string, string> = {};
+  for (const [key, m] of latest) orderHashes[key] = await computeSubjectHash(m.body);
+  const [verified, provider, radiologist] = await Promise.allSettled([
+    verifyAll(events, token, signal),
+    traceRows(providerPath(id) + "/traces", token, signal),
+    traceRows("/r/v1/threads/" + part(id) + "/traces", token, signal),
+  ]);
+  const traces = new Map<string, TraceRow[]>();
+  for (const source of [provider, radiologist])
+    if (source.status === "fulfilled")
+      for (const row of source.value)
+        if (row.message_id) traces.set(row.message_id, [...(traces.get(row.message_id) ?? []), row]);
+  const failed = [provider, radiologist].filter((s) => s.status === "rejected");
+  return {
+    thread,
+    messages: events,
+    orderHashes,
+    verified: verified.status === "fulfilled" ? verified.value : {},
+    verifyError: verified.status === "rejected" ? describe(verified.reason) : undefined,
+    traces,
+    traceError: failed.length === 2 ? "Agent traces unavailable." : undefined,
+  };
+}
+
+function describe(e: unknown) {
+  return e instanceof Error ? e.message : "Request unsuccessful.";
+}
+
+// Proposals carry flat scalar details: prompt_kind, option_a..c, recommended, order_key_a..c, etc.
+export type Details = Record<string, string | number | boolean>;
+export function detailsOf(m: Message): Details {
+  const d = m.body.details;
+  return d && typeof d === "object" ? d : {};
+}
+
+export interface ProposalOption {
+  slot: "a" | "b" | "c";
+  label: string;
+  orderKey?: string;
+  recommended: boolean;
+}
+
+export function optionsOf(m: Message): ProposalOption[] {
+  if (m.type !== "proposal") return [];
+  const d = detailsOf(m);
+  const rec = String(d.recommended ?? "").trim().toLowerCase();
+  return (["a", "b", "c"] as const)
+    .map((slot): ProposalOption | undefined => {
+      const label = d["option_" + slot];
+      if (typeof label !== "string" || !label.trim()) return undefined;
+      const orderKey = d["order_key_" + slot];
+      return {
+        slot,
+        label: label.trim(),
+        orderKey: typeof orderKey === "string" && orderKey ? orderKey : undefined,
+        recommended: rec === slot || rec === "option_" + slot || rec === label.trim().toLowerCase(),
+      };
+    })
+    .filter((o): o is ProposalOption => Boolean(o));
+}
+
+// A proposal is open until any human answers it in reply.
+export function openProposals(events: Message[]) {
+  const answered = new Set(
+    events.filter((m) => m.type === "answer" && m.sender.actor_type === "human" && m.in_reply_to).map((m) => m.in_reply_to),
+  );
+  return events.filter((m) => optionsOf(m).length > 0 && !answered.has(m.message_id));
+}
+
+export function answerTo(events: Message[], proposal: Message) {
+  return events.find((m) => m.type === "answer" && m.sender.actor_type === "human" && m.in_reply_to === proposal.message_id);
+}
+
+export const CONSULT_RADIOLOGY = "Not sure which protocol -- check with Radiology";
+export const isConsultOption = (label: string) => /not sure which (protocol|exam)/i.test(label);
+
+export function postAnswer(token: string, threadId: string, proposal: Message, label: string) {
+  return api<{ message_id?: string }>("/v1/human/actions", token, {
+    thread_id: threadId,
+    action: "post",
+    type: "answer",
+    visibility: { scope: "clinical_only" },
+    in_reply_to: proposal.message_id,
+    body: { text: label },
+    idempotency_key: `wire-answer:${proposal.message_id}`,
+  });
+}
+
+export function consultRadiology(token: string, threadId: string, proposal: Message) {
+  return api(providerPath(threadId) + "/consult-radiology", token, {
+    client_request_id: `consult:${proposal.message_id}`,
+  });
+}
+
+export function draftOnly(token: string, threadId: string, orderset: string, orderKey: string) {
+  return api(providerPath(threadId) + "/draft-orders", token, {
+    orderset,
+    only: [orderKey],
+    client_request_id: `only:${orderKey}:${crypto.randomUUID()}`,
+  });
+}
+
+export function postInterject(token: string, threadId: string, text: string, toRole = "radiologist") {
+  return api<{ message_id?: string }>("/v1/human/actions", token, {
+    thread_id: threadId,
+    action: "post",
+    type: "question",
+    visibility: { scope: "clinical_only" },
+    body: { text, context_items: [{ label: "to:" + toRole, fhir_refs: [] }] },
+    idempotency_key: `wire-note:${threadId}:${crypto.randomUUID()}`,
+  });
+}
+
+export interface NearMissEntry {
+  id: string;
+  thread_id?: string | null;
+  kind: "runaway_loop_halted" | "human_override" | "course_correction";
+  actor_role: string;
+  summary: string;
+  hops: number;
+  created_at: string;
+}
+export interface NearMisses {
+  runaway_loops_halted: number;
+  human_overrides_logged: number;
+  entries: NearMissEntry[];
+}
+
+export function logCourseCorrection(token: string, threadId: string, actorRole: string, summary: string) {
+  return api<NearMissEntry>("/v1/demo/near-misses", token, {
+    thread_id: threadId,
+    kind: "course_correction",
+    actor_role: actorRole,
+    summary: summary.slice(0, 500),
+    hops: 0,
+  });
+}
+
+export function nearMisses(token: string, threadId: string | undefined, signal?: AbortSignal) {
+  const qs = threadId ? "?thread_id=" + part(threadId) : "";
+  return api<NearMisses>("/v1/demo/near-misses" + qs, token, undefined, signal);
+}
+
+export type WarpMilestone = "+10m" | "+5m_snooze" | "+3h" | "+6h" | "+24h" | "+48h";
+export type OutcomeHint = "aware_no_call" | "available_now" | "callback_window" | "no_response";
+export interface WarpResult {
+  thread_id: string;
+  milestone: WarpMilestone;
+  simulated_elapsed_label: string;
+  reminder_message_id?: string;
+  milestones: { milestone: string; simulated_elapsed_label: string; outcome_hint?: string | null }[];
+}
+
+export function timeWarp(token: string, threadId: string, milestone: WarpMilestone, outcomeHint?: OutcomeHint) {
+  return api<WarpResult>("/v1/demo/time-warp", token, {
+    thread_id: threadId,
+    milestone,
+    ...(outcomeHint ? { outcome_hint: outcomeHint } : {}),
+  });
+}
+
+export function warpHistory(token: string, threadId: string, signal?: AbortSignal) {
+  return api<{ milestones?: WarpResult["milestones"] }>("/v1/demo/time-warp/" + part(threadId), token, undefined, signal);
+}
+
+export type ScenarioVariant = "3A" | "3B";
+export async function setScenarioVariant(token: string, threadId: string, variant: ScenarioVariant) {
+  const body = { variant, thread_id: threadId };
+  const results = await Promise.allSettled([
+    api("/r/v1/demo/scenario-variant", token, body),
+    api("/pr/v1/demo/scenario-variant", token, body),
+  ]);
+  const failed = results.filter((r) => r.status === "rejected").length;
+  if (failed === results.length) throw new Error(`Scenario ${variant} unavailable on both agents.`);
+  return failed ? `Scenario ${variant} set on one agent; the other did not respond.` : `Scenario ${variant} set`;
+}
+
+// Cat 1 and safety-net traffic always breaks through the reading buffer.
+export function isBreakthrough(m: Message) {
+  return m.type === "safety_net" || m.body.category === 1 || m.body.possible_red_flag === true;
+}
+
+// Patient-facing activity: an approved disclosure or patient instruction, or a patient-side sender.
+export function patientEngaged(events: Message[]) {
+  return events.some(
+    (m) =>
+      sideOf(m.sender.role) === "patient" ||
+      m.type === "patient_instruction" ||
+      (m.type === "approval" &&
+        m.body.decision === "approved" &&
+        (m.body.gate_type === "disclosure" || m.body.gate_type === "patient_instruction")),
+  );
+}

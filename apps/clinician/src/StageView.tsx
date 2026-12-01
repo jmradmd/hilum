@@ -1,6 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, config, createHero, heroAccession, list, part, personas, reason, type Thread } from "./api";
+import { AgentWire, type ReadingMode, type WireStats } from "./AgentWire";
+import { api, config, createHero, heroAccession, isHero, list, part, personas, reason, type Persona, type Thread } from "./api";
+import { POLICY_PRESETS, type PolicyPreset } from "./OptionCards";
 import { PhoneStatusBar } from "./StatusBar";
+import { TimeWarpBar } from "./TimeWarpBar";
+import { setScenarioVariant, type ScenarioVariant, type Side } from "./wire";
+
+// At 1520px and wider the feed docks inline; narrower stages get a slide-over drawer so PACS keeps 660px+.
+const WIRE_DOCK_QUERY = "(min-width: 1520px)";
+const DEMO_CASES_READ = 40;
+const VARIANTS: readonly { id: ScenarioVariant; label: string }[] = [
+  { id: "3A", label: "3A: Known Outside Mets" },
+  { id: "3B", label: "3B: New First-Time Cancer" },
+];
+
+function devLogin(persona: Pick<Persona, "participant_id" | "role" | "name" | "credential">) {
+  return api<{ token: string }>("/v1/dev/login", "", {
+    participant_id: persona.participant_id,
+    role: persona.role,
+    actor_type: "human",
+    actor_display: persona.name,
+    ...(persona.credential ? { actor_credential: persona.credential } : {}),
+  }).then((login) => {
+    if (!login.token) throw new Error(`${persona.name} sign-in returned no session.`);
+    return login.token;
+  });
+}
+
+const RADIOLOGIST = { participant_id: "demo-radiologist", role: "radiologist", name: "Dr. Marcus Chen", credential: "MD" } as const;
 
 function resolveOrigin(candidate: string | null | undefined, fallback: string) {
   if (!candidate) return fallback;
@@ -144,6 +171,18 @@ export function StageView() {
   const [activeThread, setActiveThread] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
 
+  // AgentWire, reading buffer and scenario controls.
+  const [mode, setMode] = useState<ReadingMode>("reading");
+  const [casesRead, setCasesRead] = useState(0);
+  const [handled, setHandled] = useState<ReadonlySet<string>>(() => new Set());
+  const [wireStats, setWireStats] = useState<WireStats>();
+  const [wide, setWide] = useState(() => window.matchMedia(WIRE_DOCK_QUERY).matches);
+  const [docked, setDocked] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [policy, setPolicy] = useState<PolicyPreset>("ACR");
+  const [variant, setVariant] = useState<ScenarioVariant>();
+  const tokens = useRef(new Map<Side, Promise<string>>());
+
   // Pane layout state. Visibility and solo are CSS-only: iframes never unmount or reload.
   const [visible, setVisible] = useState<Visibility>(ALL_VISIBLE);
   const [solo, setSolo] = useState<PaneId | null>(null);
@@ -255,6 +294,10 @@ export function StageView() {
 
   // PACS resize pulse: the WebGL viewer may miss container resizes, so nudge it after layout settles.
   const pacsVisible = effective.pacs;
+  const stats = wireStats && wireStats.threadId === activeThread ? wireStats : undefined;
+  const wireDisplay: "inline" | "drawer" = wide && docked && solo === null ? "inline" : "drawer";
+  // Clinical-only cases keep the patient portal idle until a person approves outreach or disclosure.
+  const patientLive = activeCase === "a" || Boolean(stats?.patientLive);
   useEffect(() => {
     if (!pacsVisible) return;
     const timers = RESIZE_PULSE_MS.map((ms) =>
@@ -263,22 +306,93 @@ export function StageView() {
       }, ms),
     );
     return () => timers.forEach((t) => window.clearTimeout(t));
-  }, [pacsVisible, solo, visible]);
+  }, [pacsVisible, solo, visible, wireDisplay, patientLive]);
+
+  useEffect(() => {
+    const query = window.matchMedia(WIRE_DOCK_QUERY);
+    const onChange = () => setWide(query.matches);
+    onChange();
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
 
   const ensureToken = useCallback(async () => {
     if (token) return token;
-    const lead = personas[0];
-    const login = await api<{ token: string }>("/v1/dev/login", "", {
-      participant_id: lead.participant_id,
-      role: lead.role,
-      actor_type: "human",
-      actor_display: lead.name,
-      ...(lead.credential ? { actor_credential: lead.credential } : {}),
-    });
-    if (!login.token) throw new Error("Sign-in returned no session.");
-    setToken(login.token);
-    return login.token;
+    const session = await devLogin(personas[0]);
+    setToken(session);
+    return session;
   }, [token]);
+
+  // Answers post as the human that each proposal addresses. Sessions are cached per side.
+  const tokenFor = useCallback(
+    (side: Side) => {
+      const cached = tokens.current.get(side);
+      if (cached) return cached;
+      const persona =
+        side === "rad"
+          ? RADIOLOGIST
+          : side === "tech"
+            ? personas.find((p) => p.role === "technologist")
+            : side === "scheduler"
+              ? personas.find((p) => p.role === "care_navigator")
+              : undefined;
+      const pending = persona ? devLogin(persona) : ensureToken();
+      tokens.current.set(side, pending);
+      pending.catch(() => tokens.current.delete(side));
+      return pending;
+    },
+    [ensureToken],
+  );
+
+  // Case A binds the feed to the existing hero thread without creating anything on load.
+  useEffect(() => {
+    if (initialCase !== "a") return;
+    const ctl = new AbortController();
+    void (async () => {
+      try {
+        const session = await devLogin(personas[0]);
+        if (ctl.signal.aborted) return;
+        setToken((current) => current || session);
+        const hero = list<Thread>(await api("/v1/threads?accession=" + part(heroAccession), session, undefined, ctl.signal), "threads")
+          .filter((t) => isHero(t) && t.state !== "CLOSED" && t.state !== "EXPIRED")
+          .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""))[0];
+        if (hero && !ctl.signal.aborted) setActiveThread((current) => current || hero.thread_id);
+      } catch (e) {
+        if (!ctl.signal.aborted) setStatus("Coordination feed unavailable: " + reason(e), true);
+      }
+    })();
+    return () => ctl.abort();
+  }, []);
+
+  const onWireStats = useCallback((next: WireStats) => {
+    setWireStats(next);
+    setHandled((prev) => {
+      if (next.exchangeIds.every((id) => prev.has(id))) return prev;
+      const merged = new Set(prev);
+      next.exchangeIds.forEach((id) => merged.add(id));
+      return merged;
+    });
+  }, []);
+
+  // A Cat 1 or safety-net breakthrough opens the drawer even while reading.
+  const breakthroughId = stats?.breakthroughId;
+  useEffect(() => {
+    if (breakthroughId) setDrawerOpen(true);
+  }, [breakthroughId]);
+
+  async function chooseVariant(next: ScenarioVariant) {
+    if (!activeThread) {
+      setStatus("Select Case D first.", true);
+      return;
+    }
+    setVariant(next);
+    pacsFrameRef.current?.contentWindow?.postMessage({ type: "hilum:scenario-variant", variant: next }, viewerOrigin);
+    try {
+      setStatus(await setScenarioVariant(await ensureToken(), activeThread, next));
+    } catch (e) {
+      setStatus(reason(e), true);
+    }
+  }
 
   useEffect(() => {
     const ctl = new AbortController();
@@ -322,21 +436,16 @@ export function StageView() {
     }
   }
 
-  async function ensureRadToken() {
-    const login = await api<{ token: string }>("/v1/dev/login", "", {
-      participant_id: "demo-radiologist",
-      role: "radiologist",
-      actor_type: "human",
-      actor_display: "Dr. Marcus Chen",
-      actor_credential: "MD",
-    });
-    if (!login.token) throw new Error("Radiologist sign-in returned no session.");
-    return login.token;
-  }
+  const ensureRadToken = () => tokenFor("rad");
 
   async function selectCase(caseId: CaseId, forceReset = false) {
     if (busy) return;
     const spec = CASE_BY_ID[caseId];
+    // Switching studies is a natural pause, so held coordination choices surface now.
+    if (caseId !== activeCase) {
+      setMode("between");
+      setVariant(undefined);
+    }
     setActiveCase(caseId);
     setBusy(true);
     setStatus("");
@@ -374,10 +483,10 @@ export function StageView() {
               { participant_id: "demo-technologist", role: "technologist", actor_type: "human" },
               { participant_id: "radiologist-agent", role: "radiologist", actor_type: "agent" },
               { participant_id: "provider-agent", role: "ordering_provider", actor_type: "agent" },
+              { participant_id: "technologist-agent", role: "technologist", actor_type: "agent" },
               { participant_id: "demo-navigator", role: "care_navigator", actor_type: "human" },
               { participant_id: "navigator-agent", role: "care_navigator", actor_type: "agent" },
-              // A thread-scoped patient party keeps a reset from colliding with older consents.
-              { participant_id: `pat-${spec.id}-${threadId.slice(0, 8)}`, role: "patient", actor_type: "human" },
+              // Clinical-only cases enroll no patient party: the clinical team coordinates first.
             ],
           });
           await api("/v1/human/actions", radAuth, {
@@ -515,7 +624,80 @@ export function StageView() {
           </div>
         </div>
       </header>
-      <div className={"stage-grid " + layout}>
+      <div className="stage-subbar" data-testid="stage-subbar">
+        <div className="stage-mode" role="group" aria-label="Reading mode">
+          <button
+            type="button"
+            className={"stage-mode-pill" + (mode === "reading" ? " is-active" : "")}
+            aria-pressed={mode === "reading"}
+            onClick={() => setMode("reading")}
+          >
+            Reading Study
+          </button>
+          <button
+            type="button"
+            className={"stage-mode-pill" + (mode === "between" ? " is-active" : "")}
+            aria-pressed={mode === "between"}
+            onClick={() => setMode("between")}
+          >
+            Between Studies
+          </button>
+        </div>
+        <span className="stage-counter" data-testid="stage-counter" aria-live="polite">
+          <strong>Cases read: {casesRead}</strong>
+          <span>| {handled.size} background exchanges handled without phone interruption</span>
+          {mode === "reading" && Boolean(stats?.held) && <span className="stage-counter-held">{stats?.held} waiting</span>}
+        </span>
+        <button type="button" className="stage-sub-btn" onClick={() => setCasesRead((n) => n + 1)}>
+          +1 case
+        </button>
+        <button
+          type="button"
+          className="stage-sub-btn"
+          title={`Jump to ${DEMO_CASES_READ} cases read`}
+          onClick={() => setCasesRead(DEMO_CASES_READ)}
+        >
+          {DEMO_CASES_READ}
+        </button>
+        <TimeWarpBar
+          threadId={activeThread}
+          getToken={ensureToken}
+          outcomes={activeCase === "d" && variant === "3B"}
+          onStatus={setStatus}
+        />
+        {activeCase === "d" && (
+          <div className="stage-variants" role="group" aria-label="Case D scenario">
+            {VARIANTS.map((v) => (
+              <button
+                key={v.id}
+                type="button"
+                className={"stage-sub-pill" + (variant === v.id ? " is-active" : "")}
+                aria-pressed={variant === v.id}
+                onClick={() => void chooseVariant(v.id)}
+              >
+                {v.label}
+              </button>
+            ))}
+          </div>
+        )}
+        {activeCase === "c" && (
+          <div className="stage-variants" role="group" aria-label="Follow-up policy preset">
+            {POLICY_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                className={"stage-sub-pill" + (policy === p.id ? " is-active" : "")}
+                aria-pressed={policy === p.id}
+                title={p.note}
+                onClick={() => setPolicy(p.id)}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className={"stage-grid " + layout + (wireDisplay === "inline" ? " wire-inline" : "")}>
         <section
           className={paneClass("pacs", "stage-workstation")}
           aria-label="OpenPACS workstation"
@@ -534,6 +716,30 @@ export function StageView() {
             allow="microphone; clipboard-read; clipboard-write"
           />
         </section>
+        <AgentWire
+          threadId={activeThread}
+          caseLabel={CASE_BY_ID[activeCase].label}
+          token={token}
+          tokenFor={tokenFor}
+          mode={mode}
+          casesRead={casesRead}
+          exchanges={handled.size}
+          display={wireDisplay}
+          open={drawerOpen}
+          canDock={wide && solo === null}
+          onCollapse={() => {
+            setDocked(false);
+            setDrawerOpen(false);
+          }}
+          onDock={() => {
+            setDocked(true);
+            setDrawerOpen(false);
+          }}
+          policy={policy}
+          onPolicy={setPolicy}
+          onStats={onWireStats}
+          onStatus={setStatus}
+        />
         <section
           className={paneClass("clinician", "stage-phone-col")}
           aria-label="Clinician phone"
@@ -565,16 +771,37 @@ export function StageView() {
           </div>
           <div className="stage-phone">
             <PhoneStatusBar tone="teal" className="stage-phone-status" />
-            <iframe
-              ref={patientFrameRef}
-              key={`patient-${reloadKey}`}
-              title="Patient Care Portal"
-              src={patientSrc}
-              className="stage-iframe"
-            />
+            {patientLive ? (
+              <iframe
+                ref={patientFrameRef}
+                key={`patient-${reloadKey}`}
+                title="Patient Care Portal"
+                src={patientSrc}
+                className="stage-iframe"
+              />
+            ) : (
+              <div className="stage-patient-idle" data-testid="stage-patient-idle">
+                <div className="stage-patient-idle-head">Patient Portal</div>
+                <div className="stage-patient-idle-body">
+                  <span className="stage-patient-idle-dot" aria-hidden="true" />
+                  <p>Patient Portal Idle -- Clinical team coordinating first</p>
+                </div>
+              </div>
+            )}
           </div>
         </section>
       </div>
+      {wireDisplay === "drawer" && !drawerOpen && (
+        <button
+          type="button"
+          className={"stage-wire-pill" + (stats?.unread ? " has-unread" : "")}
+          data-testid="stage-wire-pill"
+          onClick={() => setDrawerOpen(true)}
+        >
+          <span className="stage-wire-pill-dot" aria-hidden="true" />
+          {stats?.unread ? `${stats.unread} new · Coordination feed` : "Coordination feed"}
+        </button>
+      )}
       <nav className="stage-dock" aria-label="Stage panes">
         {PANES.map((pane) => {
           const shown = effective[pane];

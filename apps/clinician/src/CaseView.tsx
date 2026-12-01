@@ -42,6 +42,7 @@ import {
   signOrder,
 } from "./approvals";
 import { OrderCard, orderState, readbackFor } from "./OrderCard";
+import { chooseOption, OptionCard, type PolicyPreset } from "./OptionCards";
 import { AgentTraceDrawer } from "./AgentTraceDrawer";
 import { readable } from "./evidence";
 import { PatientLink } from "./PatientLink";
@@ -49,6 +50,7 @@ import { receiptGate } from "./receiptGate";
 import { ReadbackCard } from "./ReadbackCard";
 import { Questions } from "./Questions";
 import { useFeed, useThreadSocket } from "./sync";
+import { answerTo, optionsOf, targetOf } from "./wire";
 
 type CaseTab = "alert" | "assistant" | "action";
 
@@ -173,6 +175,8 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
     [error, setError] = useState("");
   const [received, setReceived] = useState<{ target: string; id: string }>();
   const [verified, setVerified] = useState("");
+  const [choiceNote, setChoiceNote] = useState("");
+  const [policy, setPolicy] = useState<PolicyPreset>("ACR");
   const [signedOrders, setSignedOrders] = useState<
     Record<string, { version?: string; readback?: Readback }>
   >({});
@@ -215,7 +219,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
       ? emergencyMessage.message_id
       : undefined;
   const prepare = useCallback(
-    async (episode: string, retry: boolean, orderset = "pe") => {
+    async (episode: string, retry: boolean, orderset = "pe", only?: string[]) => {
       let requestId = prepareRequests.current.get(episode);
       if (requestId && !retry) return;
       if (!requestId) {
@@ -226,6 +230,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
       try {
         await api(providerPath(id) + "/draft-orders", token, {
           orderset,
+          ...(only?.length ? { only } : {}),
           client_request_id: requestId,
         });
         feed.refresh();
@@ -284,13 +289,38 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
   const { draft, draftRef, gate: orderGate, signed } = cta;
   const consult = orderState("anticoagulation_consult", since, events, gates, orderHashes.anticoagulation_consult);
   const guideline = hero ? undefined : guidelineOrderset(thread);
-  const guidelineOrders = (guideline?.orders ?? []).map((key) => ({
+  // Selectively prepared orders (a chosen protocol) join the guideline set so each gets its own card.
+  const draftedKeys = hero
+    ? []
+    : events.flatMap((m) => (m.type === "order_draft" && typeof m.body.order_key === "string" ? [m.body.order_key] : []));
+  const guidelineOrders = [...new Set([...(guideline?.orders ?? []), ...draftedKeys])].map((key) => ({
     key,
     state: orderState(key, events, events, gates, orderHashes[key]),
   }));
-  const guidelineMissing = guidelineOrders.some((o) => !o.state.draft);
+  const missingKeys = guidelineOrders.filter((o) => !o.state.draft).map((o) => o.key);
+  // One-click choices addressed to the ordering clinician, mirrored from the coordination feed.
+  const byId = new Map(events.map((m) => [m.message_id, m]));
+  const proposals = events.filter((m) => {
+    if (m.type !== "proposal" || optionsOf(m).length === 0) return false;
+    const to = targetOf(m, byId);
+    return to === undefined || to === "provider";
+  });
+  const choose = (proposal: (typeof events)[number]) => (option: Parameters<typeof chooseOption>[0]["option"]) =>
+    void run("choice", async () => {
+      setChoiceNote(
+        await chooseOption({
+          threadId: id,
+          proposal,
+          option,
+          answerToken: token,
+          providerToken: token,
+          orderset: guideline?.orderset,
+        }),
+      );
+    });
+  const guidelineMissing = missingKeys.length > 0;
   const comparisonFollowup = !hero && COMPARISON_FOLLOWUP_ACCESSIONS.has(thread.accession);
-  const hasOrders = pe || guidelineOrders.length > 0;
+  const hasOrders = pe || guidelineOrders.length > 0 || proposals.length > 0;
   const signWith = (key: string, state: ReturnType<typeof orderState>) => () =>
     void run("order", async () => {
       const body = state.draft?.body;
@@ -527,6 +557,23 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
                 </button>
               </div>
             )}
+            {proposals.length > 0 && (
+              <section className="panel option-mirror" data-testid="option-cards">
+                {proposals.map((p) => (
+                  <OptionCard
+                    key={p.message_id}
+                    proposal={p}
+                    answer={answerTo(events, p)}
+                    busy={Boolean(processing)}
+                    disabled={disabled}
+                    onChoose={choose(p)}
+                    policy={policy}
+                    onPolicy={setPolicy}
+                  />
+                ))}
+                {choiceNote && <p role="status">{choiceNote}</p>}
+              </section>
+            )}
             {pe ? (
               <>
                 <section className="panel approval-card" data-testid={instructionId}>
@@ -615,6 +662,22 @@ export function CaseView({ id, token, persona, offline, onProvenance, standalone
                     >
                       Prepare guideline order drafts
                     </button>
+                    {missingKeys.length > 1 && (
+                      <div className="prepare-only" role="group" aria-label="Prepare a single order">
+                        {missingKeys.map((key) => (
+                          <button
+                            key={key}
+                            type="button"
+                            disabled={!allowed || Boolean(processing || feed.error)}
+                            onClick={() =>
+                              void prepare(`orderset:${guideline!.orderset}:${key}`, true, guideline!.orderset, [key])
+                            }
+                          >
+                            Prepare {humanize(key, true)} only
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </section>
                 )}
                 {guidelineOrders.map(({ key, state }) =>
