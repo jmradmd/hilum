@@ -72,7 +72,7 @@ class WadoRender:
             if not self.seed_allowed:
                 raise ValueError("No pixel source configured")
             return SEED_PNG
-        password = os.getenv("ORTHANC_ADMIN_PASSWORD")
+        password = os.getenv("ORTHANC_PASSWORD") or os.getenv("ORTHANC_ADMIN_PASSWORD")
         auth = (os.getenv("ORTHANC_USERNAME", "admin"), password) if password else None
         response = await self.http.get(
             f"{self.url}/dicom-web/studies/{study_uid}/series/{series_uid}/instances/{sop_uid}"
@@ -80,6 +80,7 @@ class WadoRender:
             params=params,
             headers={"Accept": "image/png"},
             auth=auth,
+            timeout=6.0,
         )
         response.raise_for_status()
         data = response.content

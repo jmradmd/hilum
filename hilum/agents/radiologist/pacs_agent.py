@@ -12,20 +12,39 @@ from uuid import UUID, uuid4
 
 import httpx
 from openpacs.hanging import get_canonical_preset, make_viewer_command
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from hilum.agents.runner import AgentRunner, DETERMINISTIC_FALLBACK, ToolRegistry
-from hilum.llm import EgressDeniedError, ImagePart, LLMProviderError, ReplayMissError, ToolSpec
+from hilum.llm import EgressDeniedError, ImagePart, LLMProviderError, LLMRequest, Message, ReplayMissError, ToolSpec
 from hilum.llm.evidence import sanitize_agent_prose
 from hilum.sdk.py import subject_hash
 
 from .hanging import CatalogSeries
 from .sources import identifiers, ref_of
-from .turns import ConversationRouter, Evidence, record_text
+from .turns import ConversationRouter, Evidence, STRINGS, record_text
 from .wado_render import CT_WINDOWS, WadoRender, png_dimensions, window_tuple
 
 UID = Annotated[str, Field(pattern=r"^[0-9]+(?:\.[0-9]+)+$", max_length=64)]
 Variant = Literal["3A", "3B"]
+WADO_MAX_CONCURRENCY = 6
+PACS_E2E_TIMEOUT_S = 25.0
+SIGN_BUDGET_S = 3.0
+
+
+class ModelOutputError(Exception):
+    """The model returned a non-parseable or schema-invalid structured reply."""
+
+
+def strip_json_fence(text: str) -> str:
+    """Strip a single balanced outer markdown code fence around JSON, leaving prose untouched."""
+    stripped = text.strip()
+    if not (stripped.startswith("```") and stripped.endswith("```")):
+        return stripped
+    match = re.fullmatch(r"```(?:[A-Za-z0-9_-]+)?[ \t]*\r?\n(.*?)\r?\n[ \t]*```", stripped, re.DOTALL)
+    if match:
+        return match.group(1).strip()
+    inline = re.fullmatch(r"```(?:json)?[ \t]+(\{.*\})[ \t]*```", stripped, re.DOTALL | re.IGNORECASE)
+    return inline.group(1).strip() if inline else stripped
 
 
 class Model(BaseModel):
@@ -284,10 +303,12 @@ class PacsTools(ToolRegistry):
             center = tile["slice_index"] - 1
             indices = range(max(0, center - 4), min(len(frames), center + 5))
             self.progress(f"Refining slices around candidate {cid}...")
-        images = []
-        for j, i in enumerate(indices, 1):
+        sem = asyncio.Semaphore(WADO_MAX_CONCURRENCY)
+
+        async def fetch_tile(j, i):
             sop, n, limit = frames[i]
-            png = await self.renderer.frame(self.uid, uid, sop, n, limit, self.rows[uid]["modality"], preset)
+            async with sem:
+                png = await self.renderer.frame(self.uid, uid, sop, n, limit, self.rows[uid]["modality"], preset)
             cid = f"{prefix}{j:02}"
             width, height = png_dimensions(png)
             descriptor = dict(
@@ -304,8 +325,8 @@ class PacsTools(ToolRegistry):
                 source=self.rows[uid]["source"],
             )
             data = base64.b64encode(png).decode("ascii")
-            images.append(ImagePart("image/png", data, descriptor, "low" if coarse else "high"))
-            self.tiles[cid] = dict(
+            part = ImagePart("image/png", data, descriptor, "low" if coarse else "high")
+            tile = dict(
                 candidate_id=cid,
                 series_instance_uid=uid,
                 sop_instance_uid=sop,
@@ -316,6 +337,13 @@ class PacsTools(ToolRegistry):
                 data_b64=data,
                 source=self.rows[uid]["source"],
             )
+            return cid, part, tile
+
+        fetched = await asyncio.gather(*(fetch_tile(j, i) for j, i in enumerate(indices, 1)))
+        images = []
+        for cid, part, tile in fetched:
+            images.append(part)
+            self.tiles[cid] = tile
         return {"candidates": [p.descriptor for p in images], "_images": images, "fhir_refs": [self.study_ref]}
 
     async def jump_to_candidate(self, args):
@@ -379,7 +407,12 @@ class PacsTools(ToolRegistry):
                 "text": data["text"],
                 "source_refs": data["source_refs"],
             }
-            data.update(gate_type="disclosure", subject=subject, subject_hash=subject_hash(subject))
+            data.update(
+                gate_type="disclosure",
+                target_id=f"disclosure:{self.uid}",
+                subject=subject,
+                subject_hash=subject_hash(subject),
+            )
         self.actions.append({"id": str(uuid4()), **data, "human_confirmation_required": True})
 
     async def propose_report_insert(self, args):
@@ -388,6 +421,8 @@ class PacsTools(ToolRegistry):
 
 
 async def pacs_turn(turns, req, progress, patient=None):
+    turn_started = time.monotonic()
+    turn_deadline = turn_started + PACS_E2E_TIMEOUT_S
     progress("Planning viewer action...")
     src = turns.sources
     if blocked_window(req.text, req.current_modality):
@@ -432,9 +467,17 @@ async def pacs_turn(turns, req, progress, patient=None):
         ):
             raise ValueError("Viewport frame outside active series")
     modalities = {r["modality"] for r in rows}
-    modality = by_uid[active]["modality"] if active else next(iter(modalities)) if len(modalities) == 1 else None
-    if req.current_modality and req.current_modality.upper() != modality:
-        raise ValueError("Viewer modality differs from study")
+    if active:
+        modality = by_uid[active]["modality"]
+        if req.current_modality and req.current_modality.upper() != modality:
+            raise ValueError("Viewer modality differs from study")
+    elif req.current_modality:
+        requested_modality = req.current_modality.upper()
+        if requested_modality not in modalities:
+            raise ValueError("Viewer modality differs from study")
+        modality = requested_modality
+    else:
+        modality = next(iter(modalities)) if len(modalities) == 1 else None
     if blocked_window(req.text, modality):
         return failed("INVALID_PARAMS", "CT windows are unavailable for this modality.")
     renderer = WadoRender(
@@ -471,9 +514,16 @@ async def pacs_turn(turns, req, progress, patient=None):
         ),
         "radiologist.pacs",
     )
+    ctx.deadline_monotonic = turn_deadline - SIGN_BUDGET_S
     router = ConversationRouter(turns.router)
-    runner = AgentRunner(router, tools, turns.traces, max_turns=6, per_call_timeout_s=15.0, e2e_timeout_s=25.0)
-    started = time.monotonic()
+    runner = AgentRunner(
+        router,
+        tools,
+        turns.traces,
+        max_turns=6,
+        per_call_timeout_s=15.0,
+        e2e_timeout_s=PACS_E2E_TIMEOUT_S - SIGN_BUDGET_S,
+    )
     draft = await runner.run_turn(ctx)
     if draft.fallback:
         offline = draft.fallback_reason == "LLM_CHAOS_OFFLINE"
@@ -487,7 +537,50 @@ async def pacs_turn(turns, req, progress, patient=None):
         return failed(tools.failure or "NO_VERIFIED_ACTION", "No verified viewer action was applied.")
     refs = {ref_of(study)}
     if tools.records:
-        answer = ChartReply.model_validate_json(draft.body["text"].strip())
+        raw_reply = draft.body["text"]
+        try:
+            answer = ChartReply.model_validate_json(strip_json_fence(raw_reply))
+        except ValidationError as exc:
+            remaining = (turn_deadline - SIGN_BUDGET_S) - time.monotonic()
+            if getattr(turns.router, "mode", None) == "replay" or remaining < 4.0:
+                raise ModelOutputError("Chart reply failed schema validation") from exc
+            repair_req = LLMRequest(
+                [
+                    Message(
+                        "system",
+                        "Reformat the previous assistant answer into strict JSON matching "
+                        '{"reply_text": string, "cited_refs": [string], "proposed_actions": '
+                        '[{"kind": "hold_in_draft"|"request_disclosure"|"notify_referrer"|"report_insert", '
+                        '"label": string, "text": string, "source_refs": [string], '
+                        '"section": "findings"|"impression"}]}. '
+                        "Copy every ref verbatim from allowed_source_refs. Return raw JSON only, no markdown fences.",
+                    ),
+                    Message(
+                        "user",
+                        json.dumps(
+                            {
+                                "allowed_source_refs": sorted(tools.records),
+                                "scenario_variant": req.scenario_variant,
+                                "previous_output": raw_reply,
+                            }
+                        ),
+                    ),
+                ],
+                [],
+                cassette_name="radiologist.pacs.repair",
+                deadline_monotonic=turn_deadline - SIGN_BUDGET_S,
+                timeout_s=min(6.0, remaining),
+            )
+            repaired = await router.complete(repair_req)
+            if repaired.tool_calls:
+                raise ModelOutputError("Repair reply unexpectedly called tools") from exc
+            draft.model, draft.provider = repaired.model, repaired.provider
+            if hasattr(draft, "llm_latency_ms"):
+                draft.llm_latency_ms += max(0, int(repaired.latency_ms or 0))
+            try:
+                answer = ChartReply.model_validate_json(strip_json_fence(repaired.text))
+            except ValidationError as repair_exc:
+                raise ModelOutputError("Repaired chart reply failed schema validation") from repair_exc
         refs.update(answer.cited_refs)
         for action in answer.proposed_actions:
             if not any(a["kind"] == action.kind for a in tools.actions):
@@ -528,22 +621,29 @@ async def pacs_turn(turns, req, progress, patient=None):
         proposed_actions=tools.actions,
         grounding_gate="UNLOCKED",
         chaos_offline=False,
-        badge="REPLAY" if router.served["from_replay"] else None,
-        provenance=dict(
+        badge=STRINGS["replay_badge"] if router.served.get("from_replay") else None,
+        provenance={
             **router.served,
-            metadata_source=rows[0]["source"],
-            latency_ms=round((time.monotonic() - started) * 1000),
-        ),
+            "metadata_source": rows[0]["source"],
+            "latency_ms": round((time.monotonic() - turn_started) * 1000),
+        },
     )
 
 
 async def run_pacs(turns, req, progress, patient=None):
     try:
-        async with asyncio.timeout(25.0):
+        async with asyncio.timeout(PACS_E2E_TIMEOUT_S):
             return await pacs_turn(turns, req, progress, patient)
+    except ModelOutputError:
+        return failed("MODEL_OUTPUT_INVALID", "The assistant returned an unverifiable response. Please try again.")
+    except ReplayMissError:
+        return failed(
+            "REPLAY_MISS",
+            "Replay unavailable for this input. Choose a recorded prompt or switch to live mode.",
+        )
     except (ValueError, KeyError):
         return failed("INVALID_PARAMS", "Viewer parameters or chart evidence could not be verified.")
-    except (EgressDeniedError, LLMProviderError, TimeoutError, ReplayMissError) as exc:
+    except (EgressDeniedError, LLMProviderError, TimeoutError) as exc:
         return failed(type(exc).__name__, "The model is unavailable. No viewer action was applied.")
     except httpx.HTTPError:
         return failed("SOURCE_UNAVAILABLE", "The evidence source is unavailable.")

@@ -247,7 +247,7 @@ def test_pre_finding_openpacs_chart_qa_uses_signed_a2a_across_all_four_cases(
             assert data["provider_kid"] == prov_pair.kid
             assert data["radiologist_kid"] != data["provider_kid"]
             assert expected_age_sex in data["answer"]
-            assert "—" not in data["answer"]
+            assert "\u2014" not in data["answer"]
             assert expected_patient in data["fhir_refs"]
             assert data["cited_refs"] == data["fhir_refs"]
             assert data["client_request_id"] == f"pre-{accession}"
@@ -284,3 +284,82 @@ def test_radiologist_chart_qa_fails_closed_on_tampered_provider_jws_or_same_kid(
         finally:
             import asyncio
             asyncio.run(ehr_client.aclose())
+
+
+def test_a2a_chart_qa_records_real_model_duration_and_replay_badge(tmp_path, monkeypatch):
+    rad_app, _, rad_traces, _, _, _, ehr_client, _, _ = _build_coupled_harness(tmp_path, monkeypatch)
+    try:
+        with TestClient(rad_app) as rad_client:
+            rad_app.state.models.mode = "replay"
+            resp = rad_client.post(
+                "/r/v1/chart-qa",
+                json={"accession": "SYN-ACC-A001", "question": "What's the clinical history?"},
+            )
+            assert resp.status_code == 200, resp.text
+            data = resp.json()
+            assert data["badge"] == "REPLAY"
+            rows = rad_client.portal.call(rad_traces.list_for_thread, data["thread_id"])
+            assert all(r.model != "a2a-chart-qa" for r in rows)
+            q_row = next(r for r in rows if r.tool_name == "a2a_chart_question")
+            v_row = next(r for r in rows if r.tool_name == "verify_provider_a2a_answer")
+            assert q_row.duration_ms >= 25
+            assert q_row.runtime == "replay"
+            assert v_row.duration_ms >= 1
+            assert v_row.model == q_row.model
+            assert v_row.runtime == "replay"
+    finally:
+        import asyncio
+        asyncio.run(ehr_client.aclose())
+
+
+def test_a2a_chart_qa_rejects_unlisted_directory_key_and_missing_tr_binding(tmp_path, monkeypatch):
+    from hilum.llm.signatures import private_handle, sign_envelope
+
+    for mode in ("empty_directory", "bad_tr_key"):
+        rad_app, _, _, _, _, prov_pair, ehr_client, _, _ = _build_coupled_harness(tmp_path, monkeypatch)
+        try:
+            with TestClient(rad_app) as rad_client:
+                base_handler = rad_app.state.sources.http._transport.handler
+
+                async def patched(req: httpx.Request) -> httpx.Response:
+                    resp = base_handler(req)
+                    if hasattr(resp, "__await__"):
+                        resp = await resp
+                    if mode == "empty_directory" and req.url.path == "/v1/directory/agents" and req.method == "GET":
+                        return httpx.Response(200, json={"agents": []})
+                    if mode == "bad_tr_key" and req.url.host == "provider.test":
+                        raw = await resp.aread()
+                        body = json.loads(raw)
+                        env = dict(body["answer_envelope"])
+                        env.pop("signature", None)
+                        env["idempotency_key"] = "not-a-tr-binding-key"
+                        handle = private_handle(prov_pair.private_jwk(), prov_pair.kid)
+                        body["answer_envelope"] = sign_envelope(env, handle, prov_pair.kid)
+                        return httpx.Response(200, json=body)
+                    return resp
+
+                rad_app.state.sources.http._transport.handler = patched
+                resp = rad_client.post(
+                    "/r/v1/chart-qa",
+                    json={"accession": "SYN-ACC-A001", "question": "What's the clinical history?"},
+                )
+                assert resp.status_code == 422, f"{mode}: {resp.status_code} {resp.text}"
+        finally:
+            import asyncio
+            asyncio.run(ehr_client.aclose())
+
+
+async def test_turns_with_traces_rebinds_chaos_check():
+    from hilum.agents.radiologist.sources import Sources
+    from hilum.agents.radiologist.turns import Turns
+
+    orig_traces = AgentTraceRecorder(None)
+    tx_traces = AgentTraceRecorder(None)
+    await tx_traces.set_chaos_offline(True)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: httpx.Response(404))) as hc:
+        turns = Turns(Sources(hc, fhir="", orthanc="", seed_allowed=True), orig_traces, LiveSummaryRouter(),
+                      Ed25519KeyPair.generate("rad-chaos"), "radiologist-agent", "test")
+        bound = turns.with_traces(tx_traces)
+        assert await turns.gate.chaos_check() is False
+        assert await bound.gate.chaos_check() is True
+
