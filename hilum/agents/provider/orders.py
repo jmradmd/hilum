@@ -88,7 +88,7 @@ class Orders:
         check_resource(observed, resource)
         return version_ref(observed)
 
-    async def stage(self, turn, name, only=None, *, evidence_refs=()):
+    async def stage(self, turn, name, only=None, *, evidence_refs=(), reserve_trigger=None):
         thread, chart = turn.thread, turn.chart
         if SCENARIOS.get(thread["accession"]) != (thread["scenario_id"], name):
             raise ProviderError(409, "ORDERSET_MISMATCH", "Orderset does not match this scenario")
@@ -109,6 +109,20 @@ class Orders:
                     and coded(allergy["manifestation"], "http://snomed.info/sct", "293637006")):
                 del claims["a-contrast-allergy"]
         backlog = await turn.messages()
+        bound_triggers = {
+            m.get("in_reply_to") for m in backlog
+            if m["sender"]["role"] == "ordering_provider" and m["sender"]["actor_type"] == "agent"
+        } | {
+            r.in_reply_to for r in await turn.service.traces.list_for_thread(turn.id)
+            if r.role == "ordering_provider" and r.message_id is not None
+        }
+        if reserve_trigger:
+            bound_triggers.add(reserve_trigger)
+        anchor = next(
+            (m["message_id"] for m in reversed(backlog)
+             if m["sender"]["actor_type"] in {"human", "system"} and m["message_id"] not in bound_triggers),
+            None,
+        ) or next((m["message_id"] for m in reversed(backlog) if m["message_id"] not in bound_triggers), None)
         drafts = []
         for order in selected:
             key = order["order_key"]
@@ -132,8 +146,10 @@ class Orders:
                 if "a-no-anticoagulant" in required and (await chart.absence())[0] != "absent":
                     raise ProviderError(409, "PREREQUISITE_UNVERIFIED", "Medication search changed")
                 evidence = list(dict.fromkeys([*evidence_refs, *(r for k in required for r in claims[k]["fhir_refs"])]))
-                await turn.publish("order_draft", body, refs=evidence, tool="stage_order",
-                                   result={"fhir_draft_ref": ref, "prerequisites": [claims[k] for k in required]})
+                published = await turn.publish("order_draft", body, refs=evidence, tool="stage_order",
+                                               result={"fhir_draft_ref": ref, "prerequisites": [claims[k] for k in required]},
+                                               trigger=anchor)
+                anchor = published["message_id"]
             drafts.append(body)
         approval = None
         if only is None and "instruction" in spec:
@@ -144,7 +160,9 @@ class Orders:
             approval = dict(target_id=item, gate_type="patient_instruction", summary=summary,
                             subject_hash=sha256_jcs(instruction))
             if not any(m["type"] == "approval_request" and m["body"] == approval for m in backlog):
-                await turn.publish("approval_request", approval, tool="render_instruction", result=instruction)
+                published = await turn.publish("approval_request", approval, tool="render_instruction",
+                                               result=instruction, trigger=anchor)
+                anchor = published["message_id"]
         return dict(thread_id=turn.id, orderset=name, order_drafts=drafts, instruction_approval_request=approval)
 
     async def activate(self, turn, approval_id, target, digest, *, before_receipt=None):
@@ -193,11 +211,14 @@ class Orders:
                 readback = await turn.chart.read(ref.split("/_history/")[0], authoritative=True)
                 require(version_ref(readback) == ref, "Active order version changed on readback")
                 check_resource(readback, active)
-            if before_receipt:
-                await before_receipt(approval, body, ref)
             if conn:
                 await conn.execute("""INSERT INTO provider_order_activations VALUES (%s,%s,%s,%s,%s)
                     ON CONFLICT DO NOTHING""", (turn.id, approval_id, target, digest, ref))
+                # Commit the activation row before any scheduling LLM turn so relay wait_for_order_activation
+                # never stalls against its 5s ceiling.
+                await conn.commit()
             else:
                 self.activations[key] = self.activations[turn.id, approval_id, digest] = ref
+            if before_receipt:
+                await before_receipt(approval, body, ref)
             return {"fhir_version_ref": ref}

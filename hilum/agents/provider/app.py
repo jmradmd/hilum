@@ -363,13 +363,15 @@ def create_app(*, service=None):
         request = body or SchedulingRequest()
         if not incidental(turn.thread):
             raise ProviderError(409, "SCENARIO_MISMATCH", "Not the incidental follow-up thread")
+        if turn.thread["state"] == "CLOSED":
+            raise ProviderError(409, "THREAD_CLOSED", "The communication thread is closed")
+        if body is not None:
+            await service.store.policy_preset(turn.id, request.policy_preset)
         approval = next((m for m in reversed(await turn.messages()) if m["type"] == "approval" and
                          m["body"]["decision"] == "approved" and m["body"]["gate_type"] == "order_draft" and
                          (not request.approval_id or m["message_id"] == str(request.approval_id))), None)
         if not approval:
             raise ProviderError(409, "APPROVAL_REQUIRED", "Scheduling requires an approved order version")
-        if turn.thread["state"] == "CLOSED":
-            raise ProviderError(409, "THREAD_CLOSED", "The communication thread is closed")
         return await activate_order(turn, approval["message_id"], approval["body"]["target_id"],
                                     approval["body"]["subject_hash"], request.policy_preset)
 

@@ -17,7 +17,9 @@ CREATE TABLE IF NOT EXISTS provider_ask_responses (
     thread_id uuid NOT NULL, client_request_id text NOT NULL, response jsonb NOT NULL,
     PRIMARY KEY(thread_id,client_request_id));
 CREATE TABLE IF NOT EXISTS provider_scenario_variants (
-    thread_id uuid PRIMARY KEY, variant text NOT NULL CHECK (variant IN ('3A', '3B')))
+    thread_id uuid PRIMARY KEY, variant text NOT NULL CHECK (variant IN ('3A', '3B')));
+CREATE TABLE IF NOT EXISTS provider_policy_presets (
+    thread_id uuid PRIMARY KEY, preset text NOT NULL CHECK (preset IN ('ACR', 'NY', 'TX')))
 """
 
 
@@ -27,6 +29,7 @@ class Store:
         self.locks = defaultdict(asyncio.Lock)
         self.responses = {}
         self.variants = {}
+        self.presets = {}
         self.ready = False
 
     @asynccontextmanager
@@ -56,6 +59,20 @@ class Store:
                     ON CONFLICT (thread_id) DO UPDATE SET variant=EXCLUDED.variant""", (thread, select))
                 return select
             cursor = await conn.execute("SELECT variant FROM provider_scenario_variants WHERE thread_id=%s", (thread,))
+            row = await cursor.fetchone()
+            return row[0] if row else None
+
+    async def policy_preset(self, thread, select=None):
+        async with self.locked(thread, "policy_preset") as conn:
+            if conn is None:
+                if select:
+                    self.presets[thread] = select
+                return self.presets.get(thread)
+            if select:
+                await conn.execute("""INSERT INTO provider_policy_presets VALUES (%s,%s)
+                    ON CONFLICT (thread_id) DO UPDATE SET preset=EXCLUDED.preset""", (thread, select))
+                return select
+            cursor = await conn.execute("SELECT preset FROM provider_policy_presets WHERE thread_id=%s", (thread,))
             row = await cursor.fetchone()
             return row[0] if row else None
 

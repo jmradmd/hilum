@@ -328,3 +328,161 @@ async def test_anthropic_only_router_with_synthetic_transport(flow, monkeypatch)
         result = await w.client.post(w.path + "/incidental-review")
     assert result.status_code == 200 and result.json()["body"]["summary"] == response_text
     await w.audit()
+
+
+async def test_request_scheduling_emits_policy_label_and_persists_preapproval_preset(flow):
+    w = flow
+    key = "adrenal_mri_chemical_shift"
+    pre = await w.client.post(w.path + "/request-scheduling", json={"policy_preset": "NY"})
+    assert pre.status_code == 409 and pre.json()["error"]["code"] == "APPROVAL_REQUIRED"
+    staged = await w.client.post(w.path + "/draft-orders", json={"orderset": "adrenal_incidentaloma", "only": [key]})
+    assert staged.status_code == 201, staged.text
+    draft = staged.json()["order_drafts"][0]
+    w.approval(key, sha256_jcs(draft))
+    approval = w.posts[-1]
+    async with w.service.session(w.token(SENDER)) as relay:
+        await activate_event(w.service, relay, w.thread, approval)
+    handoff = w.posts[-1]
+    assert handoff["type"] == "proposal" and handoff["body"]["proposal_type"] == "request_scheduling"
+    assert handoff["body"]["details"]["policy_preset"] == "NY"
+    labels = [item["label"] for item in handoff["body"]["context_items"]]
+    assert "to:care_navigator" in labels and "policy:NY" in labels
+    await w.audit()
+
+
+async def test_activation_persisted_before_scheduling_llm_receipt(flow, monkeypatch):
+    w = flow
+    key = "adrenal_mri_chemical_shift"
+    staged = await w.client.post(w.path + "/draft-orders", json={"orderset": "adrenal_incidentaloma", "only": [key]})
+    assert staged.status_code == 201, staged.text
+    draft = staged.json()["order_drafts"][0]
+    digest = sha256_jcs(draft)
+    w.approval(key, digest)
+    approval = w.posts[-1]
+    seen_activated_during_llm = []
+    orig_complete = w.service.router.complete
+
+    async def spy_complete(req):
+        seen_activated_during_llm.append((w.thread["thread_id"], key, digest) in w.service.orders.activations)
+        return await orig_complete(req)
+
+    monkeypatch.setattr(w.service.router, "complete", spy_complete)
+    async with w.service.session(w.token(SENDER)) as relay:
+        await activate_event(w.service, relay, w.thread, approval)
+    assert seen_activated_during_llm == [True]
+    await w.audit()
+
+
+async def test_snooze_reminder_auto_cancelled_after_referrer_response(flow):
+    w = flow
+    case(w, "d")
+    w.thread["context_items"] = [dict(label="variant:3B", fhir_refs=[])]
+    res = await w.client.post(w.path + "/referrer-response", json={"mode": "available_now"})
+    assert res.status_code == 200, res.text
+    assert len(w.requests) == 1
+    system = dict(role="relay", actor_type="system", participant_id="hilum-relay")
+    snooze = accepted(w, "status", dict(code="reminder", note="milestone:+5m_snooze -- Simulated +5 min snooze elapsed"),
+                      sender=system)
+    async with w.service.session(w.token(SENDER)) as relay:
+        assert await activate_event(w.service, relay, w.thread, snooze) is None
+        assert await activate_event(w.service, relay, w.thread, snooze) is None
+    assert len(w.requests) == 1
+    traces = [r for r in await w.service.traces.list_for_thread(w.thread["thread_id"])
+              if r.tool_name == "snooze_cancelled" and r.in_reply_to == snooze["message_id"]]
+    assert len(traces) == 1 and traces[0].status == "OK" and traces[0].model == "deterministic"
+
+
+async def test_callback_phone_deterministic_append_and_general_phone_guard(flow, monkeypatch):
+    w = flow
+    case(w, "d")
+    w.thread["context_items"] = [dict(label="variant:3B", fhir_refs=[])]
+
+    async def omit_phone(req):
+        w.requests.append(req)
+        return LLMResponse("Dr. Rostova is available now on the verified direct line.", [], "openai", "gpt-6.2-sol", 12, {})
+
+    monkeypatch.setattr(w.service.router, "complete", omit_phone)
+    ok = await w.client.post(w.path + "/referrer-response", json={"mode": "available_now"})
+    assert ok.status_code == 200, ok.text
+    envelope = ok.json()
+    assert "555-0198" in envelope["body"]["summary"]
+    verify_envelope_or_raise(envelope, w.service.public_key)
+
+    for bad_text in ("Call Dr. Rostova at 312-867-5309.", "Call Dr. Rostova at 555-9999."):
+        async def bad_phone(req, reply=bad_text):
+            return LLMResponse(reply, [], "openai", "gpt-6.2-sol", 8, {})
+
+        monkeypatch.setattr(w.service.router, "complete", bad_phone)
+        err = await w.client.post(w.path + "/referrer-response", json={"mode": "available_now"})
+        assert err.status_code == 503 and err.json()["error"]["code"] == "CONTACT_UNVERIFIED"
+    await w.audit()
+
+
+async def test_callback_window_read_from_seeded_practitioner_role(flow):
+    w = flow
+    case(w, "d")
+    w.thread["context_items"] = [dict(label="variant:3B", fhir_refs=[])]
+    role = w.resources["PractitionerRole/syn-pr-role-d-onc"]
+    role["telecom"][0]["extension"] = [{"url": "urn:openpacs:synthetic:callback-window", "valueString": "2:00-4:00 PM CT"}]
+    first = await w.client.post(w.path + "/referrer-response", json={"mode": "callback_window"})
+    assert first.status_code == 200, first.text
+    assert first.json()["body"]["details"]["callback_window"] == "2:00-4:00 PM CT"
+    assert "2:00-4:00 PM CT" in w.requests[-1].messages[0].content
+
+    del role["telecom"][0]["extension"]
+    role["availabilityExceptions"] = "3:30-5:00 PM CT"
+    second = await w.client.post(w.path + "/referrer-response", json={"mode": "callback_window"})
+    assert second.status_code == 200, second.text
+    assert second.json()["body"]["details"]["callback_window"] == "3:30-5:00 PM CT"
+    assert "3:30-5:00 PM CT" in w.requests[-1].messages[0].content
+    await w.audit()
+
+
+async def test_followup_honors_env_overrides_and_records_duration_ms_and_replay_runtime(flow, monkeypatch):
+    w = flow
+    monkeypatch.setenv("LIVE_LLM_MODEL", "gpt-6.1-terra")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "medium")
+    monkeypatch.setenv("LLM_SERVICE_TIER", "default")
+
+    async def complete_with_latency(req):
+        w.requests.append(req)
+        return LLMResponse("Please review the follow-up protocol.", [], "openai", req.model or "gpt-6.1-terra", 42, {},
+                           from_replay=True)
+
+    monkeypatch.setattr(w.service.router, "complete", complete_with_latency)
+    monkeypatch.setattr(w.service.router, "mode", "replay", raising=False)
+    res = await w.client.post(w.path + "/incidental-review")
+    assert res.status_code == 200, res.text
+    assert w.requests[-1].model == "gpt-6.1-terra"
+    assert w.requests[-1].reasoning_effort == "medium"
+    assert w.requests[-1].service_tier == "default"
+    msg = res.json()
+    rows = [r for r in await w.service.traces.list_for_thread(w.thread["thread_id"])
+            if r.message_id == msg["message_id"] and r.tool_name == "incidental_provider"]
+    assert len(rows) == 1 and rows[0].duration_ms >= 42 and rows[0].runtime == "replay"
+    await w.audit()
+
+
+async def test_halt_and_staged_orders_anchor_to_real_thread_ancestors(flow):
+    w = flow
+    parent = accepted(w, "question", {"text": "Protocol review"})
+    for _ in range(6):
+        parent = await rad_reply(w, parent, "adrenal_mri_chemical_shift")
+    async with w.service.session(w.token(SENDER)) as relay:
+        halted = await activate_event(w.service, relay, w.thread, parent)
+    assert halted["body"]["code"] == "agent_degraded"
+    assert halted["in_reply_to"] == parent["message_id"]
+    assert count_autonomous_hops(w.posts, halted["message_id"]) == 7
+
+    w.thread.update(patient_ref="Patient/syn-patient-casea", scenario_id="hero.dvt-pe",
+                    accession="SYN-ACC-A001", category=1, thread_id=str(uuid4()))
+    w.posts.clear()
+    finding = accepted(w, "finding", {"study_instance_uid": "1.2.3", "accession": "SYN-ACC-A001",
+                                      "category": 1, "summary": "Acute DVT"}, sender={**RAD, "actor_type": "human"})
+    staged = await w.client.post(w.path + "/draft-orders", json={"orderset": "pe"})
+    assert staged.status_code == 201, staged.text
+    emitted = [m for m in w.posts if m["sender"] == SENDER]
+    assert len(emitted) == 3 and emitted[0]["in_reply_to"] == finding["message_id"]
+    for msg in emitted:
+        assert count_autonomous_hops(w.posts, msg["message_id"]) >= 1
+    await w.audit()

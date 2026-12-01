@@ -408,6 +408,23 @@ class Chart:
                     continue
                 refs = [ref, f"CareTeam/{team['id']}"]
                 fields = {"callback_phone": phones[0]}
+                window = next(
+                    (
+                        ext["valueString"].strip()
+                        for p in role.get("telecom", [])
+                        if p.get("system") == "phone" and p.get("use") != "old"
+                        for ext in p.get("extension", [])
+                        if isinstance(ext, dict)
+                        and ext.get("url") == "urn:openpacs:synthetic:callback-window"
+                        and isinstance(ext.get("valueString"), str)
+                        and ext["valueString"].strip()
+                    ),
+                    None,
+                )
+                if not window and isinstance(role.get("availabilityExceptions"), str):
+                    window = role["availabilityExceptions"].strip() or None
+                if window:
+                    fields["callback_window"] = window
                 clinician = role.get("practitioner", {}).get("reference", "")
                 if clinician.startswith("Practitioner/"):
                     self.team_refs.add(clinician)
@@ -416,9 +433,10 @@ class Chart:
                     fields["ordering_md"] = " ".join(filter(None, [*name.get("given", []), name.get("family"),
                                                                    *name.get("suffix", [])]))
                     refs.append(clinician)
+                window_note = f", window {window}" if window else ""
                 claims.append(dict(claim_id=role["id"], template="ordering_provider_callback", label="Record match",
                                    status="verified", text=f"Ordering clinician: {fields.get('ordering_md', '')}, "
-                                   f"callback {phones[0]}.", fhir_refs=refs, fields=fields))
+                                   f"callback {phones[0]}{window_note}.", fhir_refs=refs, fields=fields))
 
         active_orders = [
             sr for sr in grouped["ServiceRequest"]
