@@ -370,24 +370,36 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     const subject = cases[accession];
     if (subject && patient === subject.patient) {
       const requested = new URLSearchParams(location.search).get('thread_id')?.trim() ?? '';
+      // Bind a deep-linked thread optimistically, then confirm it belongs to this study.
       if (requested) bindThread(requested);
       api('/v1/threads?accession=' + encodeURIComponent(accession), undefined, controller.signal)
         .then(({ threads }) => {
-          if (controller.signal.aborted || viewer.threadId) return;
-          const matching = threads
-            .filter(
-              (t) =>
-                t.accession === accession &&
-                t.patient_ref === 'Patient/syn-patient-case' + subject.letter &&
-                (!requested || t.thread_id === requested)
-            )
-            .sort((a, b) =>
-              String(b.updated_at ?? b.created_at).localeCompare(String(a.updated_at ?? a.created_at))
-            );
+          if (controller.signal.aborted) return;
+          const matching = threads.filter(
+            (t) =>
+              t.accession === accession &&
+              t.patient_ref === 'Patient/syn-patient-case' + subject.letter
+          );
+          if (requested) {
+            if (!matching.some((t) => t.thread_id === requested)) {
+              bindThread('');
+              onError(
+                Error('This case link does not match the open study. Reopen it from the worklist.')
+              );
+            }
+            return;
+          }
+          if (viewer.threadId) return;
+          matching.sort((a, b) =>
+            String(b.updated_at ?? b.created_at).localeCompare(String(a.updated_at ?? a.created_at))
+          );
           if (matching.length) bindThread(matching[0].thread_id);
         })
         .catch((e) => {
-          if (!controller.signal.aborted) onError(e);
+          if (controller.signal.aborted) return;
+          // An unverifiable deep link fails closed.
+          if (requested) bindThread('');
+          onError(e);
         });
     }
     return () => controller.abort();

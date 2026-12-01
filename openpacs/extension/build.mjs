@@ -19,7 +19,7 @@ const validate = ajv.getSchema(
 );
 await build({
   entryPoints: ['src/extension.tsx', 'src/mode.ts'],
-  outdir: '../viewer/dist',
+  outdir: process.env.OUTDIR ?? '../viewer/dist',
   bundle: true,
   format: 'esm',
   platform: 'browser',
