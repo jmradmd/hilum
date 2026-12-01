@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { withDemoPopover } from './stage-demo.cjs';
 import {
   expect,
   test,
@@ -228,9 +229,11 @@ async function expectIdlePatient(page: Page): Promise<void> {
     'Patient Portal Idle -- Clinical team coordinating first',
   );
   await expect(page.locator(PATIENT_IFRAME)).toHaveCount(0);
-  const links = page.locator('.stage-links');
-  await expect(links.getByRole('link', { name: 'Patient', exact: true })).toHaveCount(0);
-  await expect(links.locator('[aria-disabled="true"]')).toHaveText('Patient');
+  await withDemoPopover(page, async () => {
+    const links = page.locator('.stage-links');
+    await expect(links.getByRole('link', { name: 'Patient', exact: true })).toHaveCount(0);
+    await expect(links.locator('[aria-disabled="true"]')).toHaveText('Patient');
+  });
 }
 
 async function expectReplayWireRow(row: Locator): Promise<void> {
@@ -256,18 +259,19 @@ async function selectStageCase(
   ]);
   const { threads } = await json<{ threads: { state: string }[] }>(lookup);
   await expect(page.locator('.stage-status')).toHaveText(`Case ${id.toUpperCase()} ready`);
+  let resetThreadId: string | undefined;
   if (options.resetIfExisting && id !== 'a' && threads.some((t) => !['CLOSED', 'EXPIRED'].includes(t.state))) {
     const [created] = await Promise.all([
       page.waitForResponse((r) => isResponse(r, 'POST', '/v1/threads')),
       button(page, 'Reset').click(),
     ]);
-    const { thread_id } = await json<{ thread_id: string }>(created, 201);
-    await expect(page.getByRole('link', { name: 'Clinician', exact: true })).toHaveAttribute(
-      'href',
-      new RegExp(thread_id),
-    );
+    resetThreadId = (await json<{ thread_id: string }>(created, 201)).thread_id;
   }
-  const clinicianHref = await page.getByRole('link', { name: 'Clinician', exact: true }).getAttribute('href');
+  const clinicianHref = await withDemoPopover(page, async () => {
+    const link = page.getByRole('link', { name: 'Clinician', exact: true });
+    if (resetThreadId) await expect(link).toHaveAttribute('href', new RegExp(resetThreadId));
+    return link.getAttribute('href');
+  });
   const tid = clinicianHref ? new URL(clinicianHref).searchParams.get('thread_id') : null;
   if (!tid) throw new Error(`Stage did not bind Case ${id.toUpperCase()} to a thread`);
   const frame = page.frameLocator(PACS_IFRAME);
@@ -570,10 +574,10 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
       await button(caseB.wire, 'All').click();
 
       const warp10m = button(page.getByTestId('time-warp-bar'), '+10m');
-      const [firstWarp] = await Promise.all([
+      const [firstWarp] = await withDemoPopover(page, () => Promise.all([
         page.waitForResponse((r) => isResponse(r, 'POST', '/v1/demo/time-warp')),
         rapidDoubleClick(page, warp10m),
-      ]);
+      ]));
       const firstWarpJson = await json<{ thread_id: string; milestone: string; reminder_message_id: string }>(firstWarp);
       expect(firstWarpJson).toMatchObject({ thread_id: caseB.tid, milestone: '+10m' });
       const acuteCard = caseB.wire.locator('[data-prompt-kind="acute_10m"]');
@@ -581,10 +585,10 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
       await expect(acuteCard).toContainText('Escalate to covering provider', LIVE_TIMEOUT);
 
       // Re-click +10m once re-enabled to verify server-side idempotency returns duplicate: true with 0 extra cards.
-      const [dupWarp] = await Promise.all([
+      const [dupWarp] = await withDemoPopover(page, () => Promise.all([
         page.waitForResponse((r) => isResponse(r, 'POST', '/v1/demo/time-warp')),
         warp10m.click(),
-      ]);
+      ]));
       expect(await json<{ duplicate?: boolean; reminder_message_id: string }>(dupWarp)).toMatchObject({
         duplicate: true,
         reminder_message_id: firstWarpJson.reminder_message_id,
@@ -634,7 +638,7 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
       // -> Reading Study / 40 / Between Studies -> 1-click adrenal MRI protocol -> Sign order -> Scheduler card.
       const caseC = await selectStageCase(page, 'c', { resetIfExisting: true });
       await expectIdlePatient(page);
-      await button(page, 'Reading Study').click();
+      await page.getByRole('button', { name: /^Reading(?: Study)?$/ }).click();
       await caseC.sidebar.getByRole('tab', { name: 'Report' }).click();
       const signReportC = button(caseC.sidebar, 'Sign report');
       const [docCheckC] = await Promise.all([
@@ -660,9 +664,9 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
         caseC.wire.locator('li').filter({ has: page.locator('[data-prompt-kind="incidental_rad_protocol"]') }),
       );
 
-      await button(page, '40').click();
+      await withDemoPopover(page, () => button(page, '40').click());
       await button(page, 'Between Studies').click();
-      await expect(page.getByTestId('stage-counter')).toContainText('Cases read: 40');
+      await expect(page.getByTestId('stage-counter')).toContainText(/(?:Cases read:\s*40|40\s+read)/);
       const reveal = caseC.wire.getByTestId('between-studies-reveal');
       await expect(reveal).toContainText('While you read 40 cases, your agent completed');
       const adrenalBtn = reveal
@@ -722,7 +726,7 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
               page.waitForResponse((r) => isResponse(r, 'POST', `/${prefix}/v1/demo/scenario-variant`)),
             ),
           ),
-          page.getByRole('button', { name: new RegExp(`^${variant}:`) }).click(),
+          page.getByRole('button', { name: new RegExp(`^${variant}(?::|$)`) }).click(),
         ]);
         for (const res of responses) expect(res.status()).toBe(200);
       };
@@ -771,10 +775,10 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
       await expect(caseD.sidebar.getByText('Held in draft -- awaiting clinician contact', { exact: true })).toBeVisible();
 
       const callbackBtn = button(page.getByTestId('time-warp-bar'), 'Callback 1-3 PM');
-      const [cbWarp] = await Promise.all([
+      const [cbWarp] = await withDemoPopover(page, () => Promise.all([
         page.waitForResponse((r) => isResponse(r, 'POST', '/v1/demo/time-warp')),
         rapidDoubleClick(page, callbackBtn),
-      ]);
+      ]));
       const cbWarpJson = await json<{ thread_id: string; milestone: string; reminder_message_id: string }>(cbWarp);
       expect(cbWarpJson).toMatchObject({ thread_id: caseD.tid, milestone: '+3h' });
       const callbackCard = caseD.wire.getByTestId('callback-reminder-card');
@@ -783,10 +787,10 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
         await expect(callbackCard).toContainText(fact, LIVE_TIMEOUT);
       }
 
-      const [dupCbWarp] = await Promise.all([
+      const [dupCbWarp] = await withDemoPopover(page, () => Promise.all([
         page.waitForResponse((r) => isResponse(r, 'POST', '/v1/demo/time-warp')),
         callbackBtn.click(),
-      ]);
+      ]));
       expect(await json<{ duplicate?: boolean; reminder_message_id: string }>(dupCbWarp)).toMatchObject({
         duplicate: true,
         reminder_message_id: cbWarpJson.reminder_message_id,
@@ -869,10 +873,10 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
       clinicalThreadIds.add(caseB.tid);
       await expectIdlePatient(page);
       parkedClinicalCase = 'b';
-      const [warpB] = await Promise.all([
+      const [warpB] = await withDemoPopover(page, () => Promise.all([
         page.waitForResponse((r) => isResponse(r, 'POST', '/v1/demo/time-warp')),
         rapidDoubleClick(page, button(page.getByTestId('time-warp-bar'), '+10m')),
-      ]);
+      ]));
       expect(warpB.status()).toBe(200);
       await expect(caseB.wire.locator('[data-prompt-kind="acute_10m"]')).toHaveCount(1, LIVE_TIMEOUT);
 
@@ -892,14 +896,14 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
               page.waitForResponse((r) => isResponse(r, 'POST', `/${prefix}/v1/demo/scenario-variant`)),
             ),
           ),
-          page.getByRole('button', { name: new RegExp(`^${variant}:`) }).click(),
+          page.getByRole('button', { name: new RegExp(`^${variant}(?::|$)`) }).click(),
         ]);
         for (const r of resps) expect(r.status()).toBe(200);
       }
-      const [warpD] = await Promise.all([
+      const [warpD] = await withDemoPopover(page, () => Promise.all([
         page.waitForResponse((r) => isResponse(r, 'POST', '/v1/demo/time-warp')),
         rapidDoubleClick(page, button(page.getByTestId('time-warp-bar'), 'Callback 1-3 PM')),
-      ]);
+      ]));
       expect(warpD.status()).toBe(200);
       const reminderRowD = caseD.wire.locator('li').filter({ hasText: /Reminder · Simulated \+3 hours elapsed/ });
       const callbackRespD = caseD.wire.locator('li').filter({ hasText: /555-0198/ });

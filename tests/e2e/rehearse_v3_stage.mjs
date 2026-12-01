@@ -11,6 +11,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { withDemoPopover } from './stage-demo.cjs';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
@@ -167,9 +168,8 @@ async function ensureEnrolledCaseA(page) {
 
 async function selectStageCase(page, id, forceReset = true) {
   await page.getByTestId(`stage-case-${id}`).click();
-  await page.locator('.stage-status').getByText(`Case ${id.toUpperCase()} ready`, { exact: true }).waitFor({
-    timeout: 20_000,
-  });
+  const ready = page.locator('.stage-status').filter({ hasText: `Case ${id.toUpperCase()} ready` });
+  await ready.waitFor({ state: 'attached', timeout: 20_000 });
   let expectedTid = null;
   if (forceReset) {
     const created = page.waitForResponse(
@@ -181,18 +181,16 @@ async function selectStageCase(page, id, forceReset = true) {
     if (res.status() !== 201) throw new Error(`Reset Case ${id} returned ${res.status()}`);
     const body = await res.json();
     expectedTid = body.thread_id;
-    await pollUntil(async () => {
+    await withDemoPopover(page, () => pollUntil(async () => {
       const href = await page.getByRole('link', { name: 'Clinician', exact: true }).getAttribute('href');
       const phoneSrc = await page.locator(PHONE_IFRAME).getAttribute('src');
       const curPacsSrc = await page.locator(PACS_IFRAME).getAttribute('src');
       return Boolean(href?.includes(expectedTid) && phoneSrc?.includes(expectedTid) && curPacsSrc?.includes(expectedTid));
-    }, `Reset Case ${id} binding to ${expectedTid}`, 20_000, 60);
-    await page.locator('.stage-status').getByText(`Case ${id.toUpperCase()} ready`, { exact: true }).waitFor({
-      timeout: 20_000,
-    });
+    }, `Reset Case ${id} binding to ${expectedTid}`, 20_000, 60));
+    await ready.waitFor({ state: 'attached', timeout: 20_000 });
     await page.waitForTimeout(400);
   }
-  const clinHref = await page.getByRole('link', { name: 'Clinician', exact: true }).getAttribute('href');
+  const clinHref = await withDemoPopover(page, () => page.getByRole('link', { name: 'Clinician', exact: true }).getAttribute('href'));
   const tid = new URL(clinHref).searchParams.get('thread_id');
   const pacsSrc = await page.locator(PACS_IFRAME).getAttribute('src');
   const study = new URL(pacsSrc).searchParams.get('StudyInstanceUIDs');
@@ -224,7 +222,7 @@ async function inspectGeometry(page, vp, consoleErrors, pageErrors) {
   const dom = await page.evaluate(() => {
     const docEl = document.documentElement;
     const clipped = [];
-    for (const el of document.querySelectorAll('.stage-shell button, .stage-shell .stage-status, .stage-shell .wire-bubble, .stage-shell .option-card, .stage-shell .disclosure-card')) {
+    for (const el of document.querySelectorAll('.stage-shell button, .stage-shell .stage-status:not(.sr-only), .stage-shell .wire-bubble, .stage-shell .option-card, .stage-shell .disclosure-card')) {
       const cs = getComputedStyle(el);
       if (cs.display === 'none' || cs.visibility === 'hidden' || el.clientWidth === 0) continue;
       const dx = Math.round(el.scrollWidth - el.clientWidth);
@@ -346,12 +344,14 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     await capture('02_beat1_caseb_rad_tech', 'Beat 1 (1:31-1:44)', 'Case B Rad <-> Tech ED CT Bay 2 verified; patient idle');
 
     await btn(caseB.wire, 'All').click();
-    const warp10 = page.waitForResponse(
-      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/v1/demo/time-warp',
-      { timeout: 15_000 },
-    );
-    await btn(page.getByTestId('time-warp-bar'), '+10m').click();
-    if ((await warp10).status() !== 200) throw new Error('Case B +10m time-warp failed');
+    const [warp10] = await withDemoPopover(page, () => Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/v1/demo/time-warp',
+        { timeout: 15_000 },
+      ),
+      btn(page.getByTestId('time-warp-bar'), '+10m').click(),
+    ]));
+    if (warp10.status() !== 200) throw new Error('Case B +10m time-warp failed');
     const acute10 = caseB.wire.locator('[data-prompt-kind="acute_10m"]');
     await acute10.getByText('Wait 5 more minutes', { exact: false }).waitFor({ timeout: TURN_TIMEOUT });
     await capture('03_beat1_caseb_timewarp_10m', 'Beat 1 (1:49-1:56)', 'Case B +10m escalation OptionCard');
@@ -412,7 +412,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     // --- BEAT 2 (2:15 - 3:40): Case C Sign -> Consult -> 40/Between Studies -> Protocol -> Sign Order -> Scheduler ---
     if (beats.has('2')) {
     const caseC = await selectStageCase(page, 'c', true);
-    await btn(page, 'Reading Study').click();
+    await page.getByRole('button', { name: /^Reading(?: Study)?$/ }).click();
     const phoneC = page.frameLocator(PHONE_IFRAME);
     await caseC.sidebar.getByRole('tab', { name: 'Report' }).click();
     await btn(caseC.sidebar, 'Sign report').click();
@@ -428,7 +428,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     await radProtRow.locator('.wire-verified').getByText('Verified signature', { exact: true }).waitFor({ timeout: TURN_TIMEOUT });
     await capture('05_beat2_casec_sign_and_consult', 'Beat 2 (2:15-2:53)', 'Case C signed + background consult buffered');
 
-    await btn(page, '40').click();
+    await withDemoPopover(page, () => btn(page, '40').click());
     await btn(page, 'Between Studies').click();
     const reveal = caseC.wire.getByTestId('between-studies-reveal');
     await reveal.getByText('While you read 40 cases', { exact: false }).waitFor({ timeout: 10_000 });
@@ -465,8 +465,8 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     if (beats.has('3')) {
     const caseD = await selectStageCase(page, 'd', true);
     const questionD = 'Does this patient have any history of cancer or outside oncology reports?';
-    await page.getByRole('button', { name: /^3A:/ }).click();
-    await page.locator('.stage-status').getByText(/Scenario 3A set/i).waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: /^3A(?::|$)/ }).click();
+    await page.locator('.stage-status').filter({ hasText: /Scenario 3A set/i }).waitFor({ state: 'attached', timeout: 10_000 });
     await submitPacs(page, caseD.sidebar, questionD);
     const cancelInsert = btn(caseD.sidebar.locator('.approval'), 'Cancel');
     if (await cancelInsert.isVisible()) await cancelInsert.click();
@@ -482,9 +482,11 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     ).waitFor({ timeout: 15_000 });
     await capture('08_beat3_cased_3a_disclosure', 'Beat 3 (3:40-4:05)', 'Case D 3A outside oncology + disclosure approved (patient idle)');
 
-    await page.getByRole('button', { name: /^3B:/ }).click();
-    await page.locator('.stage-status').getByText(/Scenario 3B set/i).waitFor({ timeout: 10_000 });
-    caseD.tid = new URL(await page.getByRole('link', { name: 'Clinician', exact: true }).getAttribute('href')).searchParams.get('thread_id');
+    await page.getByRole('button', { name: /^3B(?::|$)/ }).click();
+    await page.locator('.stage-status').filter({ hasText: /Scenario 3B set/i }).waitFor({ state: 'attached', timeout: 10_000 });
+    const clinicianLink = page.getByRole('link', { name: 'Clinician', exact: true });
+    const variantHref = await withDemoPopover(page, () => clinicianLink.getAttribute('href'));
+    caseD.tid = new URL(variantHref).searchParams.get('thread_id');
     await submitPacs(page, caseD.sidebar, questionD);
     const holdAction = caseD.sidebar.locator('.proposed-actions').getByRole('button', { name: /(?:hold|keep).*draft/i }).first();
     await holdAction.waitFor({ state: 'visible', timeout: 15_000 });
@@ -494,12 +496,14 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     await capture('09_beat3_cased_3b_hold', 'Beat 3 (4:06-4:18)', 'Case D 3B first-contact hold in draft (Sign disabled)');
 
     // G4-6(c) lock: click Callback 1-3 PM only.
-    const warp3h = page.waitForResponse(
-      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/v1/demo/time-warp',
-      { timeout: 15_000 },
-    );
-    await btn(page.getByTestId('time-warp-bar'), 'Callback 1-3 PM').click();
-    if ((await warp3h).status() !== 200) throw new Error('Case D Callback 1-3 PM time-warp failed');
+    const [warp3h] = await withDemoPopover(page, () => Promise.all([
+      page.waitForResponse(
+        (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/v1/demo/time-warp',
+        { timeout: 15_000 },
+      ),
+      btn(page.getByTestId('time-warp-bar'), 'Callback 1-3 PM').click(),
+    ]));
+    if (warp3h.status() !== 200) throw new Error('Case D Callback 1-3 PM time-warp failed');
     const cbCard = caseD.wire.getByTestId('callback-reminder-card');
     await cbCard.getByText('555-0198', { exact: false }).first().waitFor({ timeout: TURN_TIMEOUT });
     await cbCard.getByText('1:00-3:00 PM', { exact: false }).first().waitFor({ timeout: TURN_TIMEOUT });
