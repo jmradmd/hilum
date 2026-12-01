@@ -23,6 +23,8 @@ export default defineConfig({
   },
   projects: [
     { name: 'desktop', testMatch: 'beat1_*.spec.ts' },
+    // Independent stage threads; do not interpose them between the shared Case A beats.
+    { name: 'agentic-pacs-wire', testMatch: 'beat4_agentic_pacs_and_wire.spec.ts' },
     {
       name: 'chart-dispatch',
       testMatch: 'beat2_*.spec.ts',
@@ -42,6 +44,7 @@ export default defineConfig({
     {
       name: 'ehr-readback',
       testMatch: 'beat4_*.spec.ts',
+      testIgnore: 'beat4_agentic_pacs_and_wire.spec.ts',
       dependencies: ['patient-mobile'],
       use: { baseURL: env.clinicianUrl },
     },
