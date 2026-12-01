@@ -1,9 +1,11 @@
 import { useEffect, useState, type RefObject } from "react";
 import { HilumMark } from "./HilumMark";
 
-export function CompanionLauncher({ input, home = false, onOpenNotice, replies = 0 }: {
+export function CompanionLauncher({ input, home = false, collapsed = false, onExpand, onOpenNotice, replies = 0 }: {
   input: RefObject<HTMLTextAreaElement>;
   home?: boolean;
+  collapsed?: boolean;
+  onExpand?: () => void;
   onOpenNotice?: () => void;
   replies?: number;
 }) {
@@ -11,6 +13,10 @@ export function CompanionLauncher({ input, home = false, onOpenNotice, replies =
   const [seenReplies, setSeenReplies] = useState(0);
 
   useEffect(() => {
+    if (collapsed) {
+      setAway(true);
+      return;
+    }
     const field = input.current;
     const pane = field?.closest(".phone-scroll");
     if (!field || !pane) return;
@@ -35,15 +41,20 @@ export function CompanionLauncher({ input, home = false, onOpenNotice, replies =
       window.removeEventListener("resize", sync);
       observer.disconnect();
     };
-  }, [input, home]);
+  }, [input, home, collapsed]);
 
   useEffect(() => {
-    if (!away) setSeenReplies(replies);
-  }, [away, replies]);
+    if (!away && !collapsed) setSeenReplies(replies);
+  }, [away, collapsed, replies]);
 
-  if (!away && !onOpenNotice) return null;
+  if (!collapsed && !away && !onOpenNotice) return null;
   const unread = replies - seenReplies;
   function open() {
+    if (collapsed && onExpand) {
+      onExpand();
+      setSeenReplies(replies);
+      return;
+    }
     if (onOpenNotice) return onOpenNotice();
     input.current?.focus({ preventScroll: true });
     input.current?.scrollIntoView({ block: "center", behavior: "smooth" });
