@@ -308,6 +308,9 @@ async function measureCaseCFlows(context, needConsult, needPreauth) {
     await page.getByRole('button', { name: /^Reading(?: Study)?$/ }).click();
     const { wire } = await startEpisode(page, 'c', view);
     const phone = page.frameLocator(PHONE_IFRAME);
+    const caseCRow = phone.getByTestId('inbox-row-c');
+    await caseCRow.waitFor({ state: 'visible', timeout: TURN_TIMEOUT_MS });
+    await caseCRow.click();
     await phone.getByRole('tab', { name: 'Action' }).click();
     const consultBtn = phone
       .locator('[data-prompt-kind="incidental_provider"]')
@@ -369,6 +372,52 @@ async function measureCaseCFlows(context, needConsult, needPreauth) {
   }
 }
 
+const LLM_MODEL_RE = /^(gpt-|o\d|claude-|gemini-|llama|qwen|mistral|phi|gemma|medgemma)/i;
+const NOT_INFERENCE_STATUS = new Set(['REFUSED', 'DENIED']);
+
+async function resolveAskProvenance(askResp, askRes, threadId) {
+  let model = typeof askRes.model === 'string' && askRes.model.trim() ? askRes.model.trim() : null;
+  let fromReplay = typeof askRes.from_replay === 'boolean' ? askRes.from_replay : null;
+  if (model !== null && fromReplay !== null) {
+    return { model, from_replay: fromReplay };
+  }
+  const reqHeaders = await askResp.request().allHeaders();
+  const authHeader = reqHeaders.authorization || reqHeaders.Authorization || '';
+  const headers = authHeader ? { Authorization: authHeader } : {};
+  const tracePaths = [
+    typeof askRes.trace_url === 'string' && askRes.trace_url.startsWith('/')
+      ? askRes.trace_url
+      : `/pr/v1/threads/${encodeURIComponent(threadId)}/traces`,
+    `/r/v1/threads/${encodeURIComponent(threadId)}/traces`,
+  ];
+  const traces = [];
+  for (const tracePath of tracePaths) {
+    try {
+      const res = await fetch(`${URLS.clinician}${tracePath}`, { headers });
+      if (!res.ok) continue;
+      const payload = await res.json();
+      if (Array.isArray(payload?.traces)) traces.push(...payload.traces);
+    } catch (err) {
+      console.warn(`  [provenance] ${tracePath} lookup failed: ${err?.message || err}`);
+    }
+  }
+  if (model === null) {
+    const llmRows = traces.filter(
+      (t) => LLM_MODEL_RE.test(String(t?.model ?? '').trim()) && !NOT_INFERENCE_STATUS.has(t?.status),
+    );
+    const gate = llmRows.find((t) => t?.tool_name === 'grounding_gate' && t?.status === 'UNLOCKED');
+    const chosen = gate ?? llmRows.at(-1);
+    if (chosen?.model) model = String(chosen.model).trim();
+  }
+  if (fromReplay === null && traces.length > 0) {
+    fromReplay = traces.some((t) => t?.runtime === 'replay');
+  }
+  return {
+    model: model || 'unknown',
+    from_replay: fromReplay === true,
+  };
+}
+
 async function measureBeat2ImagingAnd911(cockpitCtx, phoneCtx, needImaging, need911) {
   const viewerPage = await cockpitCtx.newPage();
   const clinicianPage = await cockpitCtx.newPage();
@@ -377,13 +426,18 @@ async function measureBeat2ImagingAnd911(cockpitCtx, phoneCtx, needImaging, need
     const studyUid = await findStudyUid('SYN-ACC-A001');
     await viewerPage.goto(`${URLS.viewer}/openpacs?StudyInstanceUIDs=${studyUid}`);
     await viewerPage.waitForSelector(`html[data-openpacs-study-ready="${studyUid}"]`, { timeout: 20_000 });
-    await viewerPage.getByRole('tab', { name: 'Send finding' }).click();
+    const sidebar = viewerPage.getByTestId('openpacs-sidebar');
+    if (!(await sidebar.isVisible())) {
+      await viewerPage.getByTestId('openpacs-partner-launcher').click();
+      await sidebar.waitFor({ state: 'visible', timeout: 10_000 });
+    }
+    await sidebar.getByRole('tab', { name: 'Send finding' }).click();
     const sentWait = viewerPage.waitForResponse(
       (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/v1/human/actions' &&
         r.request().postDataJSON()?.action === 'post',
       { timeout: 15_000 },
     );
-    await viewerPage.getByRole('button', { name: 'Send', exact: true }).click();
+    await sidebar.getByRole('button', { name: 'Send', exact: true }).click();
     const { thread_id: threadId } = await (await sentWait).json();
     const qr = viewerPage.getByRole('link', { name: /check.in|patient link/i });
     await qr.waitFor({ state: 'visible', timeout: 10_000 });
@@ -400,7 +454,8 @@ async function measureBeat2ImagingAnd911(cockpitCtx, phoneCtx, needImaging, need
       await clinicianPage.getByRole('button', { name: 'Imaging', exact: true }).click();
       const t0 = performance.now();
       await clinicianPage.getByRole('button', { name: 'Ask', exact: true }).click();
-      const askRes = await (await askWait).json();
+      const askResp = await askWait;
+      const askRes = await askResp.json();
       if (askRes.hops !== 1 || askRes.timed_out) {
         throw new Error(`beat2_imaging_preset unexpected response: ${JSON.stringify(askRes)}`);
       }
@@ -408,11 +463,12 @@ async function measureBeat2ImagingAnd911(cockpitCtx, phoneCtx, needImaging, need
         state: 'visible', timeout: 10_000,
       });
       const ui_ms = performance.now() - t0;
+      const provenance = await resolveAskProvenance(askResp, askRes, threadId);
       out.beat2_imaging_preset = {
         ui_ms,
         backend_ms: askRes.elapsed_ms ?? null,
-        model: askRes.model ?? 'gpt-6.2-sol',
-        from_replay: Boolean(askRes.from_replay),
+        model: provenance.model,
+        from_replay: provenance.from_replay,
       };
     }
 
@@ -500,7 +556,12 @@ async function main() {
         const logSample = (rowId, result) => {
           samples[rowId].push(result);
           console.log(`  [${rowId}] ui=${round2(result.ui_ms)}ms backend=${result.backend_ms ?? 'n/a'}ms model=${result.model}`);
-          if (ROW_SPECS.find((r) => r.id === rowId)?.llmCalls && !result.from_replay) {
+          if (
+            ROW_SPECS.find((r) => r.id === rowId)?.llmCalls &&
+            !result.from_replay &&
+            result.model &&
+            result.model !== 'unknown'
+          ) {
             recordSpend(opts.spendLog, {
               ts: new Date().toISOString(),
               agent: 'lead-c-w2',
