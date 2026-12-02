@@ -50,14 +50,15 @@ function session(spec?: StageCaseSpec, thread?: Thread, patient?: ChartPatient) 
 }
 export type ClinicalSession = ReturnType<typeof session>;
 
-export function indexSessions(threads: Thread[], patients?: Map<string, ChartPatient>) {
+export function indexSessions(threads: Thread[], patients?: Map<string, ChartPatient>, pinnedThreadId?: string | null) {
   const episodes = threads.map(thread => session(
     STAGE_CASES.find(spec => matches(spec, thread)), thread, patients?.get(thread.thread_id),
   )).sort((a, b) =>
+    Number(b.thread!.thread_id === pinnedThreadId) - Number(a.thread!.thread_id === pinnedThreadId) ||
     Number(isOpenThread(b.thread!)) - Number(isOpenThread(a.thread!)) ||
     a.rank - b.rank || b.updated - a.updated,
   );
-  // Keep the most urgent open episode in the index; keep every other episode in history.
+  // Keep the pinned or most urgent open episode in the index; keep every other episode in history.
   const leads = new Map<string, ClinicalSession>();
   const earlier: ClinicalSession[] = [];
   for (const row of episodes) {

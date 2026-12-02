@@ -611,3 +611,67 @@ test("Phase-7 3A+3B: embedded dispatch stays on Inbox with Maribel Urgent at top
   const chartView = await render(t, "?thread_id=" + maribel.thread_id + "&focus=assistant&embed=1");
   assert.ok(chartView.find(n => n.getAttribute("class") === "patient-header"));
 });
+
+test("Phase-7 3A: requested stage thread_id pins its case lead above stale Cat 1 episodes of the same patient without outranking active Cat 1 on another case", async t => {
+  const staleCat1 = thread("a", {
+    thread_id: "tid-stale-cat1",
+    category: 1,
+    open_gates: [{ gate_type: "safety_net_ack", category: 1, target_id: "safety-1" }],
+    updated_at: "2026-12-01T09:00:00Z",
+  });
+  const freshCat2 = thread("a", {
+    thread_id: "tid-fresh-cat2",
+    category: 2,
+    open_gates: [{ gate_type: "finding_ack", category: 2, target_id: "finding-fresh" }],
+    updated_at: "2026-12-01T12:00:00Z",
+  });
+  const activeCaseB = thread("b", {
+    thread_id: "tid-case-b-cat1",
+    category: 1,
+    open_gates: [{ gate_type: "finding_ack", category: 1, target_id: "finding-b" }],
+    updated_at: "2026-12-01T11:00:00Z",
+  });
+  // Direct unit check on indexSessions: pinned tid-fresh-cat2 leads Case A, tid-stale-cat1 moves to earlier,
+  // while active Cat 1 Case B still ranks above Cat 2 Case A globally.
+  const indexed = indexSessions([staleCat1, freshCat2, activeCaseB], undefined, freshCat2.thread_id);
+  assert.deepEqual(indexed.sessions.map(s => s.key), ["b", "a", "c", "d"]);
+  assert.equal(indexed.sessions[1].thread.thread_id, freshCat2.thread_id);
+  assert.deepEqual(indexed.earlier.map(s => s.thread.thread_id), [staleCat1.thread_id]);
+
+  // End-to-end App check: ?thread_id=tid-fresh-cat2&embed=1 keeps Case B at index 0, Case A at index 1,
+  // moves tid-stale-cat1 into Earlier episodes, and clicking inbox-row-a opens tid-fresh-cat2.
+  const fetchedThreads = [];
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    const url = new URL(path, window.location);
+    const body = init?.body && JSON.parse(init.body);
+    if (url.pathname === "/v1/dev/login") return Response.json({ token: body.participant_id });
+    if (url.pathname === "/v1/threads") return Response.json({ threads: [staleCat1, freshCat2, activeCaseB] });
+    if (url.pathname === "/v1/threads/" + freshCat2.thread_id) {
+      fetchedThreads.push(freshCat2.thread_id);
+      return Response.json(freshCat2);
+    }
+    if (url.pathname === "/v1/threads/" + freshCat2.thread_id + "/messages") {
+      return Response.json([{
+        message_id: "finding-fresh",
+        thread_id: freshCat2.thread_id,
+        type: "finding",
+        sender: { role: "radiologist", actor_type: "human" },
+        body: { summary: "Fresh Case A DVT finding" },
+      }]);
+    }
+    if (url.pathname === "/pr/v1/inbox") return Response.json({ threads: [] });
+    return Response.json({});
+  });
+
+  const view = await render(t, "?thread_id=" + freshCat2.thread_id + "&embed=1");
+  const primaryList = view.find(n => n.getAttribute("aria-label") === "Active clinical messages");
+  const rows = [...primaryList.descendants()].filter(n => n.getAttribute("data-testid")?.startsWith("inbox-row-"));
+  assert.deepEqual(rows.map(n => n.getAttribute("data-testid")), ["inbox-row-b", "inbox-row-a", "inbox-row-c", "inbox-row-d"]);
+  assert.ok(view.byTestId("inbox-row-" + staleCat1.thread_id), "stale Cat 1 Case A thread must move to Earlier episodes");
+
+  click(rows[1]);
+  await flush();
+  assert.ok(view.find(n => n.getAttribute("class") === "patient-header"));
+  assert.ok(fetchedThreads.includes(freshCat2.thread_id));
+  assert.match(view.container.text, /Fresh Case A DVT finding/);
+});
