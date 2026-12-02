@@ -542,8 +542,8 @@ h3 {
   height: 36px;
   padding: 0;
   border-radius: 50%;
-  background: #FFFFFF;
-  border: 1px solid #CBD5E1;
+  background: #1B4D5C;
+  border: 1px solid #163E4A;
   box-shadow: 0 2px 8px rgb(15 23 42 / 0.16);
   opacity: 0.8;
   transition: opacity 150ms ease-out;

@@ -547,6 +547,7 @@ test("Cat 1 stays solid red, Cat 2 has a red outline and the Hilum launcher is c
   assert.match(rule(".category.cat2"), /color:\s*#B91C1C/i);
   const launcher = rule(".clinician-chat-launcher");
   assert.match(launcher, /border-radius:\s*50%/);
+  assert.match(launcher, /background:\s*#1B4D5C/i);
   const width = launcher.match(/\bwidth:\s*(\d+px)/)[1];
   assert.equal(launcher.match(/\bheight:\s*(\d+px)/)[1], width);
 });
