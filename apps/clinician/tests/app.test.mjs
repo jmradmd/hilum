@@ -321,7 +321,7 @@ test("chart chat ignores a stale inbox selection, new urgent threads and missing
   assert.ok([...launcher.descendants()].some(n => n.tagName === "IMG"));
   assert.ok([...launcher.descendants()].some(n => n.getAttribute("class") === "chat-dot"));
   click(launcher);
-  click(view.button("LeonardActive"));
+  click(view.button("LeonardUrgent"));
   assert.match(drawer.text, /Leonard/);
 
   view.render(chat([active, other], active.thread_id));
@@ -549,9 +549,11 @@ test("feed signing retains the EHR receipt; verified revisions refresh the chart
 });
 
 test("Phase-7 3A+3B: embedded dispatch stays on Inbox with Maribel Urgent at top, renders structured Modality/Finding on click, and honors focus=assistant", async t => {
-  const maribel = thread("a", {
-    open_gates: [{ gate_type: "finding_ack", category: 2, target_id: "finding-thread-a" }],
-  });
+  // Real Relay wire omits finding_ack from public open_gates; unacknowledged Cat 2 arrives as state=DELIVERED, open_gates=[].
+  const maribel = thread("a", { state: "DELIVERED", open_gates: [] });
+  const ackedMaribel = indexSessions([thread("a", { state: "ACKNOWLEDGED", open_gates: [] })]).sessions[0];
+  assert.equal(ackedMaribel.status, "Active");
+  assert.equal(ackedMaribel.rank, 1);
   const events = [{
     message_id: "finding-thread-a",
     thread_id: maribel.thread_id,
@@ -608,8 +610,22 @@ test("Phase-7 3A+3B: embedded dispatch stays on Inbox with Maribel Urgent at top
   }
 
   // 3. Explicit ClinicianChat "Open full chart" (?thread_id=...&focus=assistant&embed=1) opens CaseView cleanly.
-  const chartView = await render(t, "?thread_id=" + maribel.thread_id + "&focus=assistant&embed=1");
-  assert.ok(chartView.find(n => n.getAttribute("class") === "patient-header"));
+  storage.clear();
+  globalThis.location = window.location = new URL("http://127.0.0.1:3100/?thread_id=" + maribel.thread_id + "&focus=assistant&embed=1");
+  const chartView = mount(createElement(App));
+  try {
+    await flush();
+    assert.ok(chartView.find(n => n.getAttribute("class") === "patient-header"));
+  } finally {
+    chartView.unmount();
+  }
+
+  // 4. Once ACKNOWLEDGED with open_gates: [], Cat 2 Maribel drops cleanly from "Urgent" (.urgent) to "Active" (no .urgent).
+  maribel.state = "ACKNOWLEDGED";
+  const ackView = await render(t, "?thread_id=" + maribel.thread_id + "&embed=1");
+  const ackRow = ackView.byTestId("inbox-row-a");
+  assert.match(ackRow.text, /Maribel.*Active/);
+  assert.doesNotMatch(ackRow.getAttribute("class"), /\burgent\b/);
 });
 
 test("Phase-7 3A: requested stage thread_id pins its case lead above stale Cat 1 episodes of the same patient without outranking active Cat 1 on another case", async t => {
@@ -622,20 +638,23 @@ test("Phase-7 3A: requested stage thread_id pins its case lead above stale Cat 1
   const freshCat2 = thread("a", {
     thread_id: "tid-fresh-cat2",
     category: 2,
-    open_gates: [{ gate_type: "finding_ack", category: 2, target_id: "finding-fresh" }],
+    state: "DELIVERED",
+    open_gates: [],
     updated_at: "2026-12-01T12:00:00Z",
   });
   const activeCaseB = thread("b", {
     thread_id: "tid-case-b-cat1",
     category: 1,
-    open_gates: [{ gate_type: "finding_ack", category: 1, target_id: "finding-b" }],
+    state: "DELIVERED",
+    open_gates: [],
     updated_at: "2026-12-01T11:00:00Z",
   });
-  // Direct unit check on indexSessions: pinned tid-fresh-cat2 leads Case A, tid-stale-cat1 moves to earlier,
-  // while active Cat 1 Case B still ranks above Cat 2 Case A globally.
+  // Direct unit check on indexSessions: pinned tid-fresh-cat2 leads Case A as Urgent (even with open_gates=[]),
+  // tid-stale-cat1 moves to earlier, while active Cat 1 Case B still ranks above Cat 2 Case A globally.
   const indexed = indexSessions([staleCat1, freshCat2, activeCaseB], undefined, freshCat2.thread_id);
   assert.deepEqual(indexed.sessions.map(s => s.key), ["b", "a", "c", "d"]);
   assert.equal(indexed.sessions[1].thread.thread_id, freshCat2.thread_id);
+  assert.equal(indexed.sessions[1].status, "Urgent");
   assert.deepEqual(indexed.earlier.map(s => s.thread.thread_id), [staleCat1.thread_id]);
 
   // End-to-end App check: ?thread_id=tid-fresh-cat2&embed=1 keeps Case B at index 0, Case A at index 1,

@@ -14,6 +14,9 @@ function matches(spec: StageCaseSpec, thread: Thread) {
 
 export const FOLLOW_UP_NEEDED = "Follow-up needed";
 export const NOT_STARTED_STATUS = "Not started";
+// Relay public thread open_gates only carries may_approve gates (not finding_ack), so unacknowledged
+// Cat 2 findings arrive with open_gates: [] and one of these states until ACKNOWLEDGED.
+const UNACKNOWLEDGED_STATES = ["DELIVERED", "OPENED", "ESCALATED"];
 
 function session(spec?: StageCaseSpec, thread?: Thread, patient?: ChartPatient) {
   const category = thread?.open_gates?.some(g => g.category === 1 || g.gate_type === "safety_net_ack")
@@ -24,9 +27,9 @@ function session(spec?: StageCaseSpec, thread?: Thread, patient?: ChartPatient) 
   const status = closed ? humanize(thread.state, true)
     : !thread ? (draft ? "Draft" : NOT_STARTED_STATUS)
     : draft ? "Draft"
-    : category === 1 || (category === 2 && thread.open_gates?.length) ? "Urgent"
+    : category === 1 || (category === 2 && (UNACKNOWLEDGED_STATES.includes(thread.state) || Boolean(thread.open_gates?.length))) ? "Urgent"
     : thread.open_gates?.length ? FOLLOW_UP_NEEDED
-    : spec?.id === "c" && ["DELIVERED", "OPENED", "ESCALATED"].includes(thread.state) ? FOLLOW_UP_NEEDED
+    : spec?.id === "c" && UNACKNOWLEDGED_STATES.includes(thread.state) ? FOLLOW_UP_NEEDED
     : "Active";
   const chart = { ...spec?.patient, ...patient };
   const updated = thread?.updated_at ?? spec?.started;
