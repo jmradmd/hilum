@@ -1,14 +1,14 @@
 # Clinical and Regulatory Q&A Playbook (RSNA Finals)
 
-> **SYNTHETIC DATA** · Not FDA-cleared — research and evaluation use.
+> **SYNTHETIC DATA** · Not FDA-cleared. Research and evaluation use.
 
 Hilum: interoperability protocol for closed-loop clinical communication and coordination via human-led, role-specific AI agents.
 
-Companion to [`JUDGE_QA_ARSENAL.md`](JUDGE_QA_ARSENAL.md). That file covers the product and the build. This file covers the questions a radiology chair, a CMIO or a risk officer asks in the 2-minute Q&A.
+Companion to [`JUDGE_QA_ARSENAL.md`](JUDGE_QA_ARSENAL.md). That file covers the product and the build. This file covers the questions a radiology chair, a CMIO, or a risk officer asks in the 2-minute Q&A.
 
 How to use it: say the **20-second answer** out loud. Reach for the **backup** bullets only if the judge pushes. Every patient and clinician named here is synthetic: Maribel Rivera (Case A, 68F, outpatient leg DVT five days after right knee replacement), Desmond (Case B, 61M, ED CTPA `FUMPE PAT005` with published `RV/LV = 0.89`, Category 1 `"Acute bilateral central pulmonary embolism; RV risk stratification advised"`), Corinne (Case C, 54F, Category 3 adrenal incidentaloma), Leonard (Case D, 63M, Category 2 multiphasic liver MRI with 3A outside-oncology continuity and 3B first-diagnosis workflows), Dr. Marcus Chen (radiologist, paired with **`Hilum Radiologist Agent`**, wire ID `radiologist-agent`), Dr. Elena Rostova, MD (ordering clinician).
 
-Citation rule: every source below was checked to exist and say what we say. Repo facts point to files in this repo. Nothing here is legal advice.
+Citation rule: every cited source below was verified directly against the published text. Repo facts point to files in this repo. Nothing here is legal advice.
 
 ---
 
@@ -82,7 +82,7 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 **20-second answer**
 
-> "That is exactly where the loop breaks, so we made ownership explicit. Dr. Rostova acknowledges and orders the follow-up. The navigator then tracks it to completion, books it, and clears barriers like transport. The item stays open until the follow-up exam is done, and if the patient no-shows, it comes back to a human."
+> "That is exactly where the loop breaks, so we made ownership explicit. Dr. Rostova acknowledges and orders the follow-up. The navigator tracks it to completion, books it, and clears barriers like transport. The case stays open until the follow-up exam is completed, and a no-show routes straight back to a human."
 
 **Backup**
 
@@ -155,11 +155,11 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 **20-second answer**
 
-> "The loop still closes. Toggle Chaos on live from the Demo menu — even with AI offline, deterministic safety screening, 911 escalation, and named clinician acknowledgment still close the loop. The clocks are on the server, messages queue and retry, and the 911 screen lives on the phone. AI makes it faster. It is never what keeps the patient safe."
+> "The loop still closes. Toggle Chaos on live from the Demo menu: even with AI offline, deterministic safety screening, 911 escalation, and named clinician acknowledgment carry the case to closure. Timers stay on the server, messages queue and retry, and the 911 screen runs on the phone. AI speeds up the work; it is never what keeps the patient safe."
 
 **Backup**
 
-- `LLM_CHAOS_OFFLINE=1` forces every worker offline; the UI shows an `"AI offline — deterministic"` badge.
+- `LLM_CHAOS_OFFLINE=1` forces every worker offline and switches the UI to its AI offline deterministic badge.
 - Offline outbox with idempotent retry; acknowledgment timers keep running server-side.
 - Category 2 to Category 1 escalation is a single atomic transaction.
 
@@ -183,7 +183,7 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 **20-second answer**
 
-> "Because it does the paperwork they hate. Dr. Rostova gets the finding, the key images, and a drafted order and patient instructions, already filled in. She reviews and signs. One tap acknowledges, and the critical-result communication line is generated from her verified acknowledgment. We are taking work off her plate, not adding a new portal."
+> "Because it does the paperwork they hate. Dr. Rostova gets the finding, the key images, and a drafted order and patient instructions, already filled in. She reviews and signs. One tap acknowledges, and Hilum drafts the critical-result communication line straight from her verified acknowledgment. We are taking work off her plate, not adding a new portal."
 
 **Backup**
 

@@ -6,7 +6,7 @@ Hilum: interoperability protocol for closed-loop clinical communication and coor
 
 **How to use:** speak the **20-second answer** verbatim (about 50 to 65 words). Use the **proof** bullets only if a judge follows up or asks for specifics. Every endpoint, file and number below is from the `v0.2.0` baseline, the verified `staging` build, or a cited source.
 
-> Not FDA-cleared — research and evaluation use. All demo data is SYNTHETIC DATA.
+> Not FDA-cleared. Research and evaluation use. All demo data is SYNTHETIC DATA.
 
 **Universal bridge line (use if a question is out of scope):** "Great question. The short answer is the wire enforces it, and I can show you the endpoint right now."
 
@@ -90,7 +90,7 @@ Hilum: interoperability protocol for closed-loop clinical communication and coor
 | :--- | :--- |
 | Wrong or unreachable recipient | Role directory routes to the named ordering/covering provider; Category timers escalate on silence |
 | Acknowledgment never captured | LIP-only acknowledgment (MD/DO/PA/NP); new Cat 1 needs its own ack |
-| Acknowledgment never documented | The critical-result communication line is generated from the verified acknowledgment (frozen template), inserted into the OpenPACS Report tab only after a 2-click `Document in Report` -> `Insert` confirmation |
+| Acknowledgment never documented | Frozen-template communication line built from the verified acknowledgment, inserted into the OpenPACS Report tab only after a 2-click `Document in Report` -> `Insert` confirmation |
 | Patient never reached | Patient link + QR, symptom check, deterministic 911 screen, nearest-ER instruction after clinician approval |
 
 The four post-imaging clinical communication archetypes addressed in our scenarios (acute emergent handoff, actionable incidental protocoling and loop closure, context-sensitive known vs. new malignancy communication, and direct patient safety-net screening) reflect clinical communication framing developed with **Elizabeth M. Hecht, MD (Weill Cornell Medicine)**. We cite only Mashar et al.'s aggregate `69/302 (22.8%)` figure across `285` incidents and claim no per-archetype counts from Mashar.
@@ -147,7 +147,7 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 
 **Proof**
 
-- Regulatory notice on every surface: "Not FDA-cleared — research and evaluation use."
+- Regulatory notice on every surface states that Hilum is not FDA-cleared and is for research and evaluation use.
 - Order signature, patient-instruction approval, and Scenario 3A patient-summary `disclosure` approval are separate human actions bound to the exact versioned subject (`fhir_version_ref` / `subject_hash` in the approval envelope; tampered text fails closed with `409 SUBJECT_CHANGED`).
 - Agent answers are labelled `answered_by: agent_proposed`; treatment questions return "That's a clinician decision; here are the relevant facts."
 - Unsigned preliminary DICOM SR output carries `CompletionFlag PARTIAL`, `VerificationFlag UNVERIFIED`, and `PreliminaryFlag PRELIMINARY`; accepted numeric measurements can be decoded, while narrative-only exports omit measurement template claims.
@@ -158,11 +158,11 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 
 **20-second answer**
 
-> "Toggle Chaos on live from the Demo menu — even with AI offline, deterministic safety screening, 911 escalation, and named clinician acknowledgment still close the loop. The 911 screen is decided on the phone in under 10 milliseconds, with no server round trip. Reports queue in an offline outbox and retry idempotently, and acknowledgment timers run server-side whether or not the phone reconnects."
+> "Toggle Chaos on live from the Demo menu. Even with AI offline, deterministic safety screening, 911 escalation, and named clinician acknowledgment still close the loop. The phone decides the 911 screen locally in under 10 milliseconds with no server round trip. Reports queue in an offline outbox and retry idempotently, while acknowledgment timers keep running server-side even if the phone loses signal."
 
 **Proof**
 
-- `LLM_CHAOS_OFFLINE=1` raises `ChaosOfflineError` in every worker; UI badge "AI offline — deterministic"; companion banner "Assistant offline".
+- `LLM_CHAOS_OFFLINE=1` raises `ChaosOfflineError` in every worker, switching the UI to its AI offline deterministic badge and the companion banner to "Assistant offline".
 - Client-side 911: "Call 911 now" with `DEMO_SAFE_DIAL=1` intercepting `tel:` on stage only (fails closed at startup outside `APP_PROFILE=demo`).
 - 34-term normalized free-text red-flag screen before any model call, `suppress_negation: false`; a match opens the companion circuit breaker.
 - Atomic Postgres transaction (shared `xmin`) escalates Cat 2 to Cat 1 and cancels the Cat 2 timer. Real Category 1-3 escalation clocks run in PostgreSQL (`escalation_timers` + `Engine.process_due_timers()`, tested deterministically via `/v1/test/advance-clock` in `APP_PROFILE=test`); the stage `TimeWarpBar` (`/v1/demo/time-warp`, `APP_PROFILE=demo` only) is an honest simulated milestone journal (`status.reminder`), never a claim that real wall-clock timers were skipped.
@@ -214,13 +214,13 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 
 **20-second answer**
 
-> "Everything built in Chicago is one tagged build diff from v0.1.0. The baseline was a minimal Orthanc, OHIF and Postgres PACS. Our build adds Hilum, the role agents, the Clinician Inbox, AgentWire and Patient Care Portal, and the safety spine: a working research build, not slideware, with zero dead stubs, verified by automated unit, live integration and end-to-end checks."
+> "Everything built in Chicago is one tagged build diff from v0.1.0. The baseline was a minimal Orthanc, OHIF, and Postgres PACS. Our build adds Hilum, the role agents, the Clinician Inbox, AgentWire, the Patient Care Portal, and the safety spine: a working research build, not slideware, with zero dead stubs, verified by automated unit, live integration, and browser tests."
 
 **Proof**
 
 - Diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0 (baseline `v0.1.0` = `0d2ee56`: Postgres 16 + Orthanc + OHIF v3 + synthetic phantom; `main` is held at `v0.2.0` while V0.3 runs on `staging`).
 - Codebase footprint: ~39.7k source lines at `v0.2.0` (`<=40k LOC` cap; Python, TS/JS, SQL, CSS, HTML, shell, excluding the prebuilt viewer bundle), with 0 anti-stub violations.
-- Verification: `v0.2.0` baseline passed 865+ automated checks (14/14 Playwright E2E, 129 cross-service pytest, 736+ unit/Spec-TDD pytest, 75 Node JS/TS checks); `staging` adds `/stage` `AgentWire` (`Rad <-> Tech`, `Rad <-> Provider`, `Provider <-> Scheduler`), the top-bar `Harness Wizard` (`Built-In Role Arsenal` + `Create New Role Harness`), multimodal WADO-RS navigation + Cornerstone `CinePlayer` 1-click `Undo`, Scenarios 1, 2 and 3A/3B. Current `staging` counts: `1,500` offline unit pytest passed, `220` golden-path pytest passed (`tests/pytest`), `215` JS/TS unit tests passed (`make test-js`: `77` extension + `86` clinician + `39` patient + `13` SDK), Playwright E2E `26/26` passed (`tests/e2e`, Replay and Live AI), `25` verified replay assets (`data/replay/manifest.json`: `23` JSON cassettes + `2` WAV fixtures), `8` synthetic DICOM studies seeded in local Orthanc (`7` Case A-D clinical studies + `1` reserve study); `ui-lint.mjs` 0; gitleaks 0; 1,155 prepared DICOM instances audited with 0 burned-in PHI.
+- Verification: `v0.2.0` baseline passed 865+ automated checks (14/14 Playwright E2E, 129 cross-service pytest, 736+ unit/Spec-TDD pytest, 75 Node JS/TS checks); `staging` adds `/stage` `AgentWire` (`Rad <-> Tech`, `Rad <-> Provider`, `Provider <-> Scheduler`), the top-bar `Harness Wizard` (`Built-In Role Arsenal` + `Create New Role Harness`), multimodal WADO-RS navigation + Cornerstone `CinePlayer` 1-click `Undo`, Scenarios 1, 2 and 3A/3B. Current `staging` counts: `1,500` offline unit pytest passed, `220` golden-path pytest passed (`tests/pytest`), `215` JS/TS unit tests passed (`make test-js`: `77` extension + `86` clinician + `39` patient + `13` SDK), Playwright E2E `26/26` passed (`tests/e2e`, Replay and Live AI), `25` verified replay assets (`data/replay/manifest.json`: `23` JSON cassettes + `2` WAV fixtures), `8` synthetic DICOM studies seeded in local Orthanc (`7` manifest studies across Cases A-E + `data/sample-study`, `1,046` instances); `ui-lint.mjs` 0; gitleaks 0; 1,155 prepared DICOM instances audited with 0 burned-in PHI.
 - Live-testable in Q&A: `/stage` multi-agent coordination across Cases A to D (with front-and-center above-the-fold agentic chat on OpenPACS **`Hilum Radiologist Agent`**, Clinician Inbox, AgentWire, and Patient Care Portal; Case B `FUMPE PAT005` `RV/LV = 0.89` unified `"Acute bilateral central pulmonary embolism; RV risk stratification advised"` wording; Case C default adrenal follow-up LOINC `24557-1` `MR Abdomen WO and W contrast IV` and selected chemical-shift LOINC `30668-8`; Case D clean `3A <-> 3B` variant thread switching); Case D Whisper ASR (`:8150`) 2x2 multiphasic liver MRI hanging (`SYN-ACC-D002`/`SYN-ACC-D001`) + 1-click Undo; Care Navigator & Technologist (`:8160`); WintEHR CDS Hooks + SMART; live SIIM R4/R5/DICOMweb (10 req/s or less, zero scanning); unsigned preliminary DICOM SR export (accepted numeric measurements can be decoded).
 
 ---
@@ -250,7 +250,7 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 - Agents hold no signing key; `AgentRuntime.run_turn()` returns `UnsignedTurnDraft` (`hilum/agents/runner.py`).
 - Patient disclosure requires a human `disclosure` approval bound to the exact text version; agents cannot finalize orders (`409 SUBJECT_CHANGED` on tampered text).
 - WADO-RS navigation labels candidate tiles strictly `"Candidate region at slice N, for radiologist review"` (bounded 25 s multimodal call; `max_turns=3`, `max_peer_hops=1`).
-- Not FDA-cleared — research and evaluation use.
+- Not FDA-cleared. Research and evaluation use.
 
 ---
 
@@ -258,14 +258,14 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 
 **20-second answer**
 
-> "Because the signed report is still the legal record, and medicolegal review looks for the communication line inside it, not in an audit chain. So the critical-result communication line is generated from the verified acknowledgment: who, when, how, verification ID. Two clicks, Document in Report then Insert, confirm it. Post-sign, it becomes a human-confirmed addendum. Never a pasted chat log."
+> "Because the signed report is still the legal record, and medicolegal review looks for the communication line inside it, not in an audit chain. So Hilum builds the critical-result communication line straight from the verified acknowledgment: who, when, how, and verification ID. Two clicks, Document in Report then Insert, place it in the report. Post-sign, it becomes a human-confirmed addendum. Never a pasted chat log."
 
 **Proof**
 
 - Report line rendered from frozen templates (`joint_commission_report_template`, `communication_timeline_template`, `verbal_consult_report_template`) and verified before insert.
 - Insertion is a 2-click human confirmation (`Document in Report` -> `Insert`); post-sign inserts become a human-confirmed `Addendum`.
 - `GET :8100/v1/audit/verify` walks the append-only SHA-256 chain: both paths are maintained (in-report sentence for medicolegal review, audit chain for cryptographic verification).
-- Joint Commission NPSG.02.03.01 (timely reporting of critical results) expects documentation in the medical record, not only in a messaging system.
+- Joint Commission NPSG.02.03.01 (timely reporting of critical results) expects documentation inside the medical record, rather than solely in a messaging system.
 
 ---
 
@@ -273,7 +273,7 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 
 **20-second answer**
 
-> "Zero licensing cost: Apache 2.0, free Orthanc, free OHIF. Commodity hardware with small local models through Ollama, vLLM or MLX. The 911 safety rail runs deterministically on the phone in under ten milliseconds, offline, no server round trip. And zero patient app install: the patient link is a URL and a QR code. Same wire, same safety rules, any budget."
+> "Zero licensing cost: Apache 2.0, free Orthanc, free OHIF. Commodity hardware with small local models through Ollama, vLLM, or MLX. The 911 safety rail runs deterministically on the phone in under ten milliseconds, offline, with no server round trip. Patients install nothing: the check-in is a mobile web link and a QR code. Same wire, same safety rules, any budget."
 
 **Proof**
 
