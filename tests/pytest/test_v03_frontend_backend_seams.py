@@ -10,22 +10,46 @@ tables and strict `extra="forbid"` Pydantic models across:
   - :8160 navigator (`hilum.agents.navigator.app` + `arsenal`)
 """
 
+from contextlib import contextmanager
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 from pydantic import ValidationError
 
 import hilum
-from hilum.agents.navigator.app import (
-    AdvocateRequest,
-    EventRequest,
-    Milestone,
-    ReadinessRequest,
-    create_app as create_nav_app,
-)
+
+
+@contextmanager
+def _ephemeral_nav_state():
+    needs_dir = bool(os.getenv("RELAY_URL")) and not (
+        os.getenv("NAVIGATOR_STATE_DIR")
+        or os.getenv("NAVIGATOR_SIGNING_JWK_FILE")
+        or os.getenv("TECHNOLOGIST_SIGNING_JWK_FILE")
+    )
+    if not needs_dir:
+        yield
+        return
+    with TemporaryDirectory(prefix="hilum-seams-nav-") as tmp_dir:
+        os.environ["NAVIGATOR_STATE_DIR"] = tmp_dir
+        try:
+            yield
+        finally:
+            os.environ.pop("NAVIGATOR_STATE_DIR", None)
+
+
+with _ephemeral_nav_state():
+    from hilum.agents.navigator.app import (
+        AdvocateRequest,
+        EventRequest,
+        Milestone,
+        ReadinessRequest,
+        create_app as create_nav_app,
+    )
 from hilum.agents.navigator.arsenal import Harness, Sandbox
 from hilum.agents.patient.app import (
     Answer,
@@ -82,13 +106,14 @@ HEX64 = "a" * 64
 
 
 def _openapi_methods():
-    apps = (
-        relay_app,
-        create_rad_app(),
-        create_prov_app(),
-        create_pat_app(),
-        create_nav_app(),
-    )
+    with _ephemeral_nav_state():
+        apps = (
+            relay_app,
+            create_rad_app(),
+            create_prov_app(),
+            create_pat_app(),
+            create_nav_app(),
+        )
     table: dict[str, set[str]] = {}
     for app in apps:
         for path, ops in app.openapi()["paths"].items():
