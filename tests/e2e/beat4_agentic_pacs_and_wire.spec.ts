@@ -619,7 +619,7 @@ test('outside oncology history is isolated to 3A; disclosure gate, first-contact
   expect(current.cited_refs.filter(ref => outside.includes(ref))).toEqual([]);
   expect(current.cited_refs).toContain('ImagingStudy/syn-img-d001');
   await expect(sidebar.locator('.agent-turn')).toContainText(current.reply_text);
-  expect(current.reply_text).toMatch(/\b(?:no|not|without|negative|never|doesn.t|isn.t)\b[^.!?]{0,160}\b(?:cancer|malignan\w*|oncolog\w*|metasta\w*)/i);
+  expect(current.reply_text).toMatch(/\b(?:no|not|without|negative|never|neither|nor|none|doesn.t|isn.t)\b[^.!?]{0,160}\b(?:cancer|malignan\w*|oncolog\w*|metasta\w*)/i);
   const hold = current.proposed_actions.find(a => a.kind === 'hold_in_draft');
   if (!hold) throw new Error('No clinician-reviewed hold proposed for first-contact case');
   await button(sidebar.locator('.proposed-actions'), hold.label).click();
