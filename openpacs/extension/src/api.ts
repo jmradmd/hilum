@@ -251,6 +251,133 @@ export function subscribeStatus(fn: (s: Status) => void) {
   };
 }
 
+type ThreadSocketEntry = {
+  listeners: Set<() => void>;
+  close: () => void;
+};
+const threadSockets = new Map<string, ThreadSocketEntry>();
+
+/**
+ * Shared real-time relay WebSocket (`/v1/ws`) subscription per thread. Emits a coalesced
+ * wake-up whenever a committed thread event lands, so Report and CockpitSidebar react in
+ * ~100ms without waiting for the fallback poll. Gated on `window.WebSocket` so unit tests
+ * without a browser socket stay isolated.
+ */
+export function subscribeThreadEvents(threadId: string, onEvent: () => void): () => void {
+  const WS = typeof window !== 'undefined' ? (window as { WebSocket?: typeof WebSocket }).WebSocket : undefined;
+  if (!threadId || typeof WS !== 'function' || typeof location === 'undefined') {
+    return () => undefined;
+  }
+  let entry = threadSockets.get(threadId);
+  if (!entry) {
+    const listeners = new Set<() => void>();
+    let closed = false;
+    let attempts = 0;
+    let connectedBefore = false;
+    let socket: WebSocket | undefined;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+    const notifyAll = () => {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        if (closed) return;
+        for (const fn of listeners) fn();
+      }, 60);
+    };
+    const connect = async () => {
+      if (closed) return;
+      let token = '';
+      try {
+        const headers = await authHeaders();
+        const raw = headers.Authorization ?? '';
+        token = raw.startsWith('Bearer ') ? raw.slice(7).trim() : '';
+      } catch {
+        // DETERMINISTIC_FALLBACK: fall back to periodic polling when auth token is unavailable.
+        token = '';
+      }
+      if (closed || !token) return;
+      let url: URL;
+      try {
+        url = new URL('/v1/ws', location.href);
+        url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      } catch {
+        // DETERMINISTIC_FALLBACK: non-HTTP origin relies on periodic polling.
+        return;
+      }
+      let ws: WebSocket;
+      try {
+        ws = new WS(url.href);
+      } catch {
+        // DETERMINISTIC_FALLBACK: socket construction unavailable; periodic polling continues.
+        return;
+      }
+      socket = ws;
+      ws.onopen = () => {
+        if (closed || socket !== ws) return;
+        ws.send(JSON.stringify({ type: 'auth', token }));
+        ws.send(JSON.stringify({ type: 'subscribe', thread_id: threadId }));
+      };
+      ws.onmessage = (event) => {
+        if (closed || socket !== ws) return;
+        let type: unknown;
+        try {
+          type = JSON.parse(String(event.data)).type;
+        } catch {
+          // DETERMINISTIC_FALLBACK: ignore malformed socket frames and let polling recover.
+          return;
+        }
+        if (type === 'authenticated') {
+          attempts = 0;
+          if (connectedBefore) notifyAll();
+          connectedBefore = true;
+          return;
+        }
+        notifyAll();
+      };
+      ws.onerror = () => {
+        // DETERMINISTIC_FALLBACK: socket errors trigger close/backoff while polling keeps running.
+      };
+      ws.onclose = (event) => {
+        if (closed || socket !== ws) return;
+        socket = undefined;
+        if (event?.code === 4401 || event?.code === 4403) return;
+        const delay = Math.min(2000 * 2 ** attempts, 15000);
+        attempts++;
+        reconnectTimer = setTimeout(() => {
+          void connect();
+        }, delay);
+      };
+    };
+    entry = {
+      listeners,
+      close() {
+        closed = true;
+        clearTimeout(reconnectTimer);
+        clearTimeout(debounceTimer);
+        if (socket) {
+          socket.onopen = null;
+          socket.onmessage = null;
+          socket.onerror = null;
+          socket.onclose = null;
+          socket.close();
+          socket = undefined;
+        }
+      },
+    };
+    threadSockets.set(threadId, entry);
+    void connect();
+  }
+  entry.listeners.add(onEvent);
+  const current = entry;
+  return () => {
+    current.listeners.delete(onEvent);
+    if (current.listeners.size === 0 && threadSockets.get(threadId) === current) {
+      threadSockets.delete(threadId);
+      current.close();
+    }
+  };
+}
+
 export async function resolvePatientBaseUrl(origin = location.origin): Promise<string> {
   const pick = (...vals: unknown[]) =>
     vals.find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim();

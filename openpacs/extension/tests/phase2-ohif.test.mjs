@@ -1770,7 +1770,8 @@ test('Phase-5 (1.3): Composer click-to-toggle mic cancels cleanly, sends on seco
 });
 
 test('Phase-5 (2.2): Report.tsx Full Report inline sheet renders literal uppercase sections + highlighted COMMUNICATION/ADDENDUM without blocking Zoop', async (t) => {
-  const { doc } = makeDom(t);
+  const { doc, win } = makeDom(t);
+  win.config.openpacs.getAccessToken = async () => 'test-token';
   const { viewer } = makeViewer([
     displaySet(1, {
       StudyInstanceUID: STUDY_A,
@@ -1805,12 +1806,31 @@ test('Phase-5 (2.2): Report.tsx Full Report inline sheet renders literal upperca
     );
     assert.ok(toggle);
     assert.equal(toggle.textContent, 'Full Report');
+    // Defaults directly to structured Full Report view (zero scrolling past empty boxes).
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+    const initialSheet = [...ui.container.descendants()].find((n) => n.getAttribute?.('id') === 'openpacs-full-report');
+    assert.ok(initialSheet, 'Expected inline #openpacs-full-report sheet open by default');
+    // No duplicate Communication paragraphs outside #openpacs-full-report while open.
+    assert.equal(
+      ui.paragraphs().filter((p) => p === report.communicationEntries[0]).length,
+      1,
+      'Communication line must render once to satisfy strict-mode selectors'
+    );
+    // Toggle collapses and re-expands cleanly.
     flushSync(() => Simulate.click(toggle));
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(
+      [...ui.container.descendants()].find((n) => n.getAttribute?.('id') === 'openpacs-full-report'),
+      undefined
+    );
+    flushSync(() => Simulate.click(toggle));
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
 
     const sheet = [...ui.container.descendants()].find((n) => n.getAttribute?.('id') === 'openpacs-full-report');
     assert.ok(sheet, 'Expected inline #openpacs-full-report sheet');
     const headings = [...sheet.descendants()].filter((n) => n.tagName === 'H4').map((n) => n.textContent);
     assert.deepEqual(headings, ['EXAM', 'INDICATION', 'TECHNIQUE', 'COMPARISON', 'FINDINGS', 'IMPRESSION', 'COMMUNICATION']);
+    assert.ok(renderedText(sheet).includes('2.4 cm indeterminate right adrenal nodule.'));
     const commBlock = [...sheet.descendants()].find((n) =>
       (n.getAttribute?.('class') ?? '').includes('report-sheet-communication')
     );
@@ -1819,6 +1839,161 @@ test('Phase-5 (2.2): Report.tsx Full Report inline sheet renders literal upperca
   } finally {
     ui.unmount();
   }
+
+  // Case A-D structured defaults populate EXAM/INDICATION/FINDINGS/IMPRESSION when DICOM tags & prose are empty;
+  // non-demo studies remain strictly DICOM-metadata-only.
+  for (const [acc, pat, mod, expectedExam, expectedFinding] of [
+    ['SYN-ACC-A001', 'SYN-MRN-000001', 'US', 'Venous Duplex Ultrasound', 'popliteal vein is noncompressible'],
+    ['SYN-ACC-B001', 'SYN-MRN-000002', 'CT', 'CTA Pulmonary Arteries', 'bilateral main pulmonary arteries'],
+    ['SYN-ACC-C001', 'SYN-MRN-000003', 'CT', 'CT Abdomen and Pelvis', 'indeterminate right adrenal nodule'],
+    ['SYN-ACC-D002', 'SYN-MRN-000004', 'MR', 'Multiphasic Liver MRI', 'arterial-phase hyperenhancing hepatic observation'],
+  ]) {
+    const { viewer: caseViewer } = makeViewer([
+      displaySet(1, { StudyInstanceUID: STUDY_A, StudyDescription: '', AccessionNumber: acc, PatientID: pat, Modality: mod }),
+    ]);
+    const caseUi = mount(
+      Report,
+      { viewer: caseViewer, thread: '', study: STUDY_A, accession: acc, patient: pat, visible: true, busy: false },
+      doc
+    );
+    try {
+      const sheet = [...caseUi.container.descendants()].find((n) => n.getAttribute?.('id') === 'openpacs-full-report');
+      assert.ok(sheet, 'Expected default Full Report sheet for ' + acc);
+      const text = renderedText(sheet);
+      assert.ok(text.includes(expectedExam), 'Expected structured EXAM for ' + acc);
+      assert.ok(text.includes(expectedFinding), 'Expected structured FINDINGS for ' + acc);
+      assert.equal(text.includes('Not yet dictated.'), false, 'Demo case ' + acc + ' must not show Not yet dictated.');
+      assert.equal(reportState(caseViewer).findings, '', 'Case template must not mutate ReportState.findings');
+    } finally {
+      caseUi.unmount();
+    }
+  }
+  const { viewer: otherViewer } = makeViewer([
+    displaySet(1, { StudyInstanceUID: STUDY_B, StudyDescription: '', AccessionNumber: 'SYN-ACC-E001', PatientID: 'SYN-MRN-000005', Modality: 'CT' }),
+  ]);
+  const otherUi = mount(
+    Report,
+    { viewer: otherViewer, thread: '', study: STUDY_B, accession: 'SYN-ACC-E001', patient: 'SYN-MRN-000005', visible: true, busy: false },
+    doc
+  );
+  try {
+    const sheet = [...otherUi.container.descendants()].find((n) => n.getAttribute?.('id') === 'openpacs-full-report');
+    assert.ok(renderedText(sheet).includes('Not yet dictated.'));
+  } finally {
+    otherUi.unmount();
+  }
+
+  // Reactive /v1/ws push lights up Report tab indicator (preserving exact 'Report' name) + top clickable ack badge.
+  const sockets = [];
+  class FakeWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.sent = [];
+      this.closed = false;
+      sockets.push(this);
+      queueMicrotask(() => {
+        if (!this.closed) this.onopen?.();
+      });
+    }
+    send(data) {
+      this.sent.push(JSON.parse(data));
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+  win.WebSocket = FakeWebSocket;
+  const threadId = randomUUID();
+  const ackId = randomUUID();
+  const identity = makeKeypair(win.config.openpacs.identityKeyId);
+  const statement = formatCommunicationReceipt({
+    cat: 2,
+    name: 'Dr. Elena Rostova',
+    credential: 'MD',
+    role: 'ordering_provider',
+    time: '14:22:00 UTC',
+    date: '2026-12-02',
+    ack_id: ackId,
+  });
+  const ackEnvelope = identity.signed({
+    thread_id: threadId,
+    message_id: ackId,
+    type: 'status',
+    sender: { role: 'ordering_provider', actor_type: 'human', participant_id: 'demo-provider' },
+    authn: { method: 'test-authentication' },
+    body: { code: 'acknowledged', actor_display: 'Dr. Elena Rostova', actor_credential: 'MD', actor_role: 'ordering_provider' },
+  });
+  const proofPayload = identity.signed({
+    thread_id: threadId,
+    ack_id: ackId,
+    message_id: ackId,
+    category: 2,
+    actor_display: 'Dr. Elena Rostova',
+    actor_credential: 'MD',
+    actor_role: 'ordering_provider',
+    acknowledged_at: '2026-12-02T14:22:00Z',
+    report_statement: statement,
+  });
+  let ackLive = false;
+  setTestGlobal(t, 'fetch', async (url) => {
+    const path = String(url);
+    if (path === '/v1/jwks') return Response.json({ keys: [identity.jwk] });
+    if (path === '/v1/directory/agents') return Response.json({ agents: [] });
+    if (path === '/v1/threads?accession=SYN-ACC-A001') {
+      return Response.json({ threads: [{ thread_id: threadId, accession: 'SYN-ACC-A001', patient_ref: 'Patient/syn-patient-casea', category: 2 }] });
+    }
+    if (path === '/v1/threads/' + threadId) {
+      return Response.json({ thread_id: threadId, accession: 'SYN-ACC-A001', category: 2, participants: [] });
+    }
+    if (path === '/v1/threads/' + threadId + '/messages') {
+      return Response.json({ messages: ackLive ? [{ envelope: ackEnvelope }] : [] });
+    }
+    if (path === '/ext/openpacs/v1/threads/' + threadId + '/acknowledgment-identity/' + ackId) {
+      return Response.json(proofPayload);
+    }
+    return Response.json({}, { status: 404 });
+  });
+  const { viewer: liveViewer } = makeViewer([
+    displaySet(1, { StudyInstanceUID: STUDY_A, StudyDescription: '', AccessionNumber: 'SYN-ACC-A001', PatientID: 'SYN-MRN-000001', Modality: 'US' }),
+  ]);
+  const sideUi = mount(CockpitSidebar, { viewer: liveViewer }, doc);
+  try {
+    await t.waitFor(() => assert.equal(liveViewer.threadId, threadId));
+    await t.waitFor(() => assert.ok(sockets.length === 1 && sockets[0].sent.length === 2));
+    assert.equal(sockets[0].sent[0].type, 'auth');
+    assert.deepEqual(sockets[0].sent[1], { type: 'subscribe', thread_id: threadId });
+    assert.equal(sideUi.button('Report').getAttribute('data-ack'), null);
+
+    // Clinician clicks Acknowledge Receipt while radiologist is still on Assistant tab -> /v1/ws pushes event.
+    ackLive = true;
+    sockets[0].onmessage?.({ data: JSON.stringify({ type: 'message', thread_id: threadId }) });
+    await t.waitFor(() => assert.equal(sideUi.button('Report').getAttribute('data-ack'), 'ready'));
+    const reportTabBtn = sideUi.button('Report');
+    assert.equal(reportTabBtn.textContent, 'Report', 'Tab indicator must preserve exact accessible name Report');
+
+    // Switch to Report -> top clickable badge is immediately ready, clicks through Insert confirmation -> Documented.
+    sideUi.click('Report');
+    await t.waitFor(() => assert.ok(byAttribute(sideUi.container, 'data-testid', 'openpacs-ack-insert-badge')));
+    const badge = byAttribute(sideUi.container, 'data-testid', 'openpacs-ack-insert-badge');
+    assert.equal(renderedText(badge), '✓ Acknowledged by Dr. Rostova · Insert into report');
+    assert.equal(badge.attributes.has('disabled'), false);
+    assert.equal(badge.getAttribute('data-documented'), 'false');
+    flushSync(() => Simulate.click(badge));
+    await t.waitFor(() => sideUi.button('Insert'));
+    sideUi.click('Insert');
+    await t.waitFor(() => assert.ok(reportState(liveViewer).communicationEntries.includes(statement)));
+    await t.waitFor(() => {
+      const doneBadge = byAttribute(sideUi.container, 'data-testid', 'openpacs-ack-insert-badge');
+      assert.equal(renderedText(doneBadge), '✓ Acknowledged by Dr. Rostova · Documented in report');
+      assert.equal(doneBadge.getAttribute('data-documented'), 'true');
+      assert.equal(doneBadge.attributes.has('disabled'), true);
+      assert.equal(sideUi.button('Report').getAttribute('data-ack'), 'documented');
+    });
+  } finally {
+    sideUi.unmount();
+    delete win.WebSocket;
+  }
+  assert.equal(sockets[0]?.closed, true, 'Shared thread WebSocket must close cleanly on unmount');
 });
 
 const demographics = [

@@ -230,9 +230,35 @@ function closeIdleCine() {
   }
 }
 
+function enforceStackScrollConfig() {
+  try {
+    const toolGroupService = cineServices()?.toolGroupService;
+    const ids = toolGroupService?.getToolGroupIds?.();
+    if (!Array.isArray(ids)) return;
+    for (const id of ids) {
+      const tg = toolGroupService.getToolGroup?.(id);
+      if (
+        !tg ||
+        typeof tg.getToolConfiguration !== 'function' ||
+        typeof tg.setToolConfiguration !== 'function'
+      )
+        continue;
+      for (const toolName of ['StackScroll', 'StackScrollMouseWheel']) {
+        const cfg = tg.getToolConfiguration(toolName);
+        if (cfg && (cfg.invert !== false || cfg.loop !== false)) {
+          tg.setToolConfiguration(toolName, { ...cfg, invert: false, loop: false });
+        }
+      }
+    }
+  } catch (err) {
+    console.debug('OpenPACS stack scroll config deferred:', err);
+  }
+}
+
 function armIdleCineClose() {
   cineArmedUntil = Date.now() + CINE_AUTO_CLOSE_MS;
   closeIdleCine();
+  enforceStackScrollConfig();
 }
 
 function installIdleCineClose(context) {
@@ -246,8 +272,13 @@ function installIdleCineClose(context) {
     const sub = service.subscribe(event, handler);
     cineCleanups.push(() => sub?.unsubscribe?.());
   };
-  const { cineService, displaySetService, viewportGridService, cornerstoneViewportService } =
-    services;
+  const {
+    cineService,
+    displaySetService,
+    viewportGridService,
+    cornerstoneViewportService,
+    toolGroupService,
+  } = services;
   subscribe(cineService, cineService?.EVENTS?.CINE_STATE_CHANGED, closeIdleCine);
   subscribe(displaySetService, displaySetService?.EVENTS?.DISPLAY_SETS_ADDED, armIdleCineClose);
   subscribe(displaySetService, displaySetService?.EVENTS?.DISPLAY_SETS_CHANGED, armIdleCineClose);
@@ -256,6 +287,11 @@ function installIdleCineClose(context) {
     cornerstoneViewportService,
     cornerstoneViewportService?.EVENTS?.VIEWPORT_DATA_CHANGED,
     armIdleCineClose
+  );
+  subscribe(
+    toolGroupService,
+    toolGroupService?.EVENTS?.TOOLGROUP_CREATED,
+    enforceStackScrollConfig
   );
   const w = stageWindow();
   if (w && typeof w.addEventListener === 'function') {

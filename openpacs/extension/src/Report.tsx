@@ -1,13 +1,15 @@
-import { useEffect, useReducer, useRef, useState } from 'react';
+import { Fragment, useEffect, useReducer, useRef, useState } from 'react';
 import {
   communicationDetail,
+  communicationReceiptDetail,
   verifiedCommunicationTimeline,
   verifiedReportSigned,
   verifiedSignedOrders,
   type SignedOrder,
+  type VerifiedAcknowledgment,
 } from './jcsVerify';
 import { clinicalText, displayText } from './clinicalText';
-import { api, HttpError, serializeMeasurements } from './api';
+import { api, HttpError, serializeMeasurements, subscribeThreadEvents } from './api';
 import { envelope, type Viewer } from './viewerCommands';
 import { currentStudy } from './hanging';
 import { field } from './imaging';
@@ -239,15 +241,113 @@ function summaryInsert(r: any): InsertParams | null {
   return params ? toInsert({ ...params, section: 'communication' }, 'communication') : null;
 }
 
-/** Verified communication summary for the active thread; polls while the caller is visible. */
+function requestSignal(signal: AbortSignal, timeoutMs = 8000): AbortSignal {
+  const anySignal = (AbortSignal as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
+  const timeoutSignal = (AbortSignal as { timeout?: (ms: number) => AbortSignal }).timeout;
+  return typeof anySignal === 'function' && typeof timeoutSignal === 'function'
+    ? anySignal([signal, timeoutSignal(timeoutMs)])
+    : signal;
+}
+
+export type ThreadVerifiedAck = { thread: string; ack: VerifiedAcknowledgment };
+
+/**
+ * Human-confirmed documentation of a receipt: a confirmed entry, an addendum line, or text frozen
+ * at signing. `inReport` also matches the mirrored receipt, so it cannot drive the badge.
+ */
+export function isAckDocumented(report: ReportState, sentence: string): boolean {
+  if (!sentence) return false;
+  return (
+    Boolean(report.communicationEntries?.includes(sentence)) ||
+    splitLines(report.addendum).includes(sentence) ||
+    (Boolean(report.signed) && splitLines(report.communication).includes(sentence))
+  );
+}
+
+/**
+ * Verified clinician acknowledgment on the active thread; listens on `/v1/ws` and polls as
+ * fallback. Runs silently in the background (never alerts) so the Report tab badge lights up
+ * immediately even while the Assistant tab is active.
+ */
+export function useVerifiedAck(thread: string, active: boolean): ThreadVerifiedAck | null {
+  const [state, setState] = useState<ThreadVerifiedAck | null>(null);
+  useEffect(() => {
+    setState((old) => (old && old.thread === thread && active ? old : null));
+    if (!thread || !active) return;
+    const c = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let inFlight = false;
+    let queued = false;
+    const read = async () => {
+      if (inFlight) {
+        queued = true;
+        return;
+      }
+      inFlight = true;
+      clearTimeout(timer);
+      try {
+        const ack = await communicationReceiptDetail(thread, undefined, requestSignal(c.signal));
+        if (!c.signal.aborted) {
+          setState((old) => {
+            if (!ack.sentence) return old ? null : old;
+            if (
+              old &&
+              old.thread === thread &&
+              old.ack.sentence === ack.sentence &&
+              old.ack.ackId === ack.ackId &&
+              old.ack.actorDisplay === ack.actorDisplay
+            )
+              return old;
+            return { thread, ack };
+          });
+        }
+      } catch {
+        // DETERMINISTIC_FALLBACK: background ack badge fails closed without raising a sidebar alert.
+        if (!c.signal.aborted) setState((old) => (old ? null : old));
+      } finally {
+        inFlight = false;
+        if (!c.signal.aborted) {
+          if (queued) {
+            queued = false;
+            void read();
+          } else {
+            timer = setTimeout(read, 3000);
+          }
+        }
+      }
+    };
+    const unsub = subscribeThreadEvents(thread, () => {
+      void read();
+    });
+    void read();
+    return () => {
+      c.abort();
+      clearTimeout(timer);
+      unsub();
+    };
+  }, [thread, active]);
+  return state && state.thread === thread ? state : null;
+}
+
+/** Verified communication summary for the active thread; reacts to `/v1/ws` and polls while visible. */
 export function useCommunicationSummary(thread: string, active: boolean) {
   const [summary, setSummary] = useState<InsertParams | null>(null);
   useEffect(() => {
     setSummary(null);
     if (!thread || !active) return;
     const c = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let inFlight = false;
+    let queued = false;
+    let summaryServiceMissing = false;
     const read = async () => {
+      if (inFlight) {
+        queued = true;
+        return;
+      }
+      inFlight = true;
+      clearTimeout(timer);
+      let stop = false;
       try {
         let localVerified: Awaited<ReturnType<typeof verifiedCommunicationTimeline>> | null = null;
         try {
@@ -265,7 +365,7 @@ export function useCommunicationSummary(thread: string, active: boolean) {
             source_refs: strings(localVerified.refs),
           };
           setSummary((old) => (old?.text === next.text ? old : next));
-        } else {
+        } else if (!summaryServiceMissing) {
           // Valid history with no local summary: ask the service (POST-only route).
           const r: any = await api(
             '/r/v1/threads/' + encodeURIComponent(thread) + '/communication-summary',
@@ -281,21 +381,37 @@ export function useCommunicationSummary(thread: string, active: boolean) {
       } catch (e) {
         if (c.signal.aborted) return;
         setSummary(null);
-        // No summary service for this deployment; stop asking.
-        if (e instanceof HttpError && [404, 405].includes(e.status)) return;
+        // No summary service for this deployment; stop asking the service route while staying live on local envelopes.
+        if (e instanceof HttpError && [404, 405].includes(e.status)) {
+          summaryServiceMissing = true;
+          stop = true;
+        }
+      } finally {
+        inFlight = false;
+        if (!c.signal.aborted) {
+          if (queued) {
+            queued = false;
+            void read();
+          } else if (!stop) {
+            timer = setTimeout(read, 3000);
+          }
+        }
       }
-      timer = setTimeout(read, 3000);
     };
+    const unsub = subscribeThreadEvents(thread, () => {
+      void read();
+    });
     void read();
     return () => {
       c.abort();
       clearTimeout(timer);
+      unsub();
     };
   }, [thread, active]);
   return summary;
 }
 
-/** Orders signed on the active thread, from verified envelopes only; polls while visible. */
+/** Orders signed on the active thread, from verified envelopes only; reacts to `/v1/ws` and polls while visible. */
 export function useSignedOrders(thread: string, active: boolean) {
   const [orders, setOrders] = useState<{ thread: string; list: SignedOrder[] }>({
     thread: '',
@@ -304,8 +420,16 @@ export function useSignedOrders(thread: string, active: boolean) {
   useEffect(() => {
     if (!thread || !active) return;
     const c = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let inFlight = false;
+    let queued = false;
     const read = async () => {
+      if (inFlight) {
+        queued = true;
+        return;
+      }
+      inFlight = true;
+      clearTimeout(timer);
       let list: SignedOrder[] = [];
       try {
         list = await verifiedSignedOrders(thread, c.signal);
@@ -313,18 +437,31 @@ export function useSignedOrders(thread: string, active: boolean) {
         // DETERMINISTIC_FALLBACK: an unreadable or unverifiable thread shows no signed order.
         list = [];
       }
-      if (c.signal.aborted) return;
-      setOrders((old) =>
-        old.thread === thread && JSON.stringify(old.list) === JSON.stringify(list)
-          ? old
-          : { thread, list }
-      );
-      timer = setTimeout(read, 3000);
+      if (!c.signal.aborted) {
+        setOrders((old) =>
+          old.thread === thread && JSON.stringify(old.list) === JSON.stringify(list)
+            ? old
+            : { thread, list }
+        );
+      }
+      inFlight = false;
+      if (!c.signal.aborted) {
+        if (queued) {
+          queued = false;
+          void read();
+        } else {
+          timer = setTimeout(read, 3000);
+        }
+      }
     };
+    const unsub = subscribeThreadEvents(thread, () => {
+      void read();
+    });
     void read();
     return () => {
       c.abort();
       clearTimeout(timer);
+      unsub();
     };
   }, [thread, active]);
   return thread && orders.thread === thread ? orders.list : [];
@@ -398,30 +535,127 @@ async function forgottenDocCheck(thread: string) {
   return { prompt, insert } as Forgotten;
 }
 
-type Poll = { thread: string; study: string; sentence: string; ackId: string; status: string };
-const NO_POLL: Poll = { thread: '', study: '', sentence: '', ackId: '', status: '' };
+type Poll = {
+  thread: string;
+  study: string;
+  sentence: string;
+  ackId: string;
+  actorDisplay: string;
+  actorCredential: string;
+  status: string;
+};
+const NO_POLL: Poll = {
+  thread: '',
+  study: '',
+  sentence: '',
+  ackId: '',
+  actorDisplay: '',
+  actorCredential: '',
+  status: '',
+};
 
 const NOT_RECORDED = 'Not provided in the study record.';
 const dicomDate = (value: unknown) => {
   const m = /^(\d{4})(\d{2})(\d{2})$/.exec(String(value ?? ''));
   return m ? m[1] + '-' + m[2] + '-' + m[3] : '';
 };
-/** Report header sections taken only from the loaded DICOM metadata; nothing is invented. */
+
+type CaseReportTemplate = {
+  exam: string;
+  indication: string;
+  comparison?: string;
+  findings: string;
+  impression: string;
+};
+
+/**
+ * Structured synthetic case draft defaults aligned with the synthetic FHIR charts for Cases A-D.
+ * Used only when the corresponding DICOM header tag or manual report prose is empty; non-demo
+ * studies remain strictly DICOM-metadata-only.
+ */
+const CASE_REPORT_DEFAULTS: Record<string, CaseReportTemplate> = {
+  'SYN-ACC-A001': {
+    exam: 'Right Lower-Extremity Venous Duplex Ultrasound',
+    indication:
+      'Right calf swelling and pain, POD5 s/p right total knee arthroplasty; evaluate for DVT.',
+    findings:
+      'Grayscale compression clips of the right common femoral vein, great saphenous junction, mid-thigh femoral vein, and popliteal vein were reviewed. The right common femoral, saphenofemoral junction, and mid-thigh femoral veins demonstrate normal compressibility. The right popliteal vein is noncompressible with intraluminal echogenic thrombus consistent with acute deep venous thrombosis.',
+    impression: '1. Acute right popliteal vein deep venous thrombosis (Category 2 finding).',
+  },
+  'SYN-ACC-A002': {
+    exam: 'CTA Pulmonary Arteries',
+    indication:
+      'Acute cardiopulmonary symptoms following right lower-extremity DVT; evaluate for pulmonary embolism.',
+    findings:
+      'CT pulmonary angiography demonstrates right-sided pulmonary arterial filling defects consistent with acute pulmonary embolism.',
+    impression: '1. Acute right-sided pulmonary embolism (Category 1 critical finding).',
+  },
+  'SYN-ACC-B001': {
+    exam: 'CTA Pulmonary Arteries',
+    indication:
+      'Acute worsening shortness of breath and pleuritic chest pain with tachycardia and hypoxemia, POD19 s/p laparoscopic sigmoid colectomy (apixaban stopped); evaluate for pulmonary embolism.',
+    findings:
+      'Intraluminal filling defects involve the central and bilateral main pulmonary arteries in a saddle-type distribution, extending into lobar branches. Right ventricular strain assessment with bedside echocardiography and troponin is advised.',
+    impression:
+      '1. Acute bilateral central pulmonary embolism; right ventricular risk stratification advised (Category 1 critical finding).',
+  },
+  'SYN-ACC-C001': {
+    exam: 'CT Abdomen and Pelvis with Contrast',
+    indication:
+      'Intermittent left lower quadrant abdominal pain for 3 days; evaluate for uncomplicated diverticulitis.',
+    findings:
+      'Contrast-enhanced portal venous and delayed abdominal/pelvic images demonstrate an indeterminate right adrenal nodule. No acute bowel perforation or abscess identified.',
+    impression:
+      '1. Indeterminate right adrenal nodule; dedicated adrenal follow-up imaging recommended (Category 3 incidental finding).',
+  },
+  'SYN-ACC-D002': {
+    exam: 'Multiphasic Liver MRI with and without Contrast',
+    indication:
+      'Delayed follow-up multiphasic liver MRI (218 days after 2026-04-13 prior) for prior indeterminate hepatic observation with rising AFP (14.2 to 68.5 ng/mL) in compensated chronic hepatitis B cirrhosis.',
+    comparison: 'Multiphasic liver MRI, 2026-04-13 (218 days prior).',
+    findings:
+      'Background cirrhotic liver morphology. Multiphasic dynamic T1-weighted sequences demonstrate an arterial-phase hyperenhancing hepatic observation with interval progression compared with the 2026-04-13 prior examination.',
+    impression:
+      '1. Arterial-phase hyperenhancing hepatic observation on multiphasic liver MRI in compensated chronic hepatitis B cirrhosis; prompt hepatology/oncology correlation recommended (Category 2 finding).',
+  },
+};
+
+function caseTemplate(accession: string, patientId: string): CaseReportTemplate | undefined {
+  const cfg = cases[accession];
+  if (!cfg) return undefined;
+  if (patientId && patientId !== cfg.patient) return undefined;
+  return CASE_REPORT_DEFAULTS[accession];
+}
+
+function acknowledgedByLabel(actorDisplay: string, actorCredential: string): string {
+  const cleaned = actorDisplay.trim();
+  const cred = actorCredential.trim();
+  if (!cleaned) return '';
+  const base = cleaned.replace(/,.*$/, '').replace(/^(?:dr\.?|doctor)\s+/i, '').trim();
+  const last = base.split(/\s+/).filter(Boolean).at(-1) ?? '';
+  if (last && (cred === 'MD' || cred === 'DO')) return 'Dr. ' + last;
+  if (last && cred) return last + ', ' + cred;
+  return cleaned;
+}
+
+/** Report header sections taken from loaded DICOM metadata, with synthetic case defaults for Cases A-D. */
 function studyHeader(viewer: Viewer, study: string, accession: string) {
   const displays = viewer.imaging.displays;
   const own = displays.filter((d) => field(d, 'StudyInstanceUID') === study);
   const ds = own[0];
   const unique = (values: unknown[]) =>
     [...new Set(values.filter((v): v is string => typeof v === 'string' && v.trim().length > 0))];
+  const resolvedAccession = accession || field(ds, 'AccessionNumber') || '';
+  const patientId = field(ds, 'PatientID') || '';
+  const tpl = caseTemplate(resolvedAccession, patientId);
   const date = dicomDate(field(ds, 'StudyDate'));
   const exam = [
-    field(ds, 'StudyDescription') || field(ds, 'Modality'),
-    accession || field(ds, 'AccessionNumber'),
+    field(ds, 'StudyDescription') || tpl?.exam || field(ds, 'Modality'),
+    resolvedAccession,
     date,
   ].filter(Boolean);
   const series = unique(own.map((d) => displaySeriesDescription(field(d, 'SeriesDescription'))));
   const modality = field(ds, 'Modality');
-  const patientId = field(ds, 'PatientID');
   const priors = new Map<string, string>();
   for (const d of displays) {
     const uid = field(d, 'StudyInstanceUID');
@@ -439,12 +673,15 @@ function studyHeader(viewer: Viewer, study: string, accession: string) {
     indication:
       firstText(
         field(ds, 'ReasonForTheRequestedProcedure'),
-        field(ds, 'RequestedProcedureDescription')
+        field(ds, 'RequestedProcedureDescription'),
+        tpl?.indication
       ) ?? NOT_RECORDED,
     technique: series.length
       ? (modality ? modality + ': ' : '') + series.join('; ')
       : NOT_RECORDED,
-    comparison: [...priors.values()].filter(Boolean).join('; ') || 'None.',
+    comparison: [...priors.values()].filter(Boolean).join('; ') || tpl?.comparison || 'None.',
+    defaultFindings: tpl?.findings ?? '',
+    defaultImpression: tpl?.impression ?? '',
   };
 }
 
@@ -458,6 +695,7 @@ export function Report({
   visible,
   patient,
   onThread,
+  liveAck,
 }: {
   viewer: Viewer;
   thread: string;
@@ -470,10 +708,12 @@ export function Report({
   patient?: string;
   /** Receives the thread that signing an unstarted Case C study opens. */
   onThread?: (id: string) => void;
+  /** Pre-verified acknowledgment from CockpitSidebar for zero-flicker tab switching. */
+  liveAck?: ThreadVerifiedAck | null;
 }) {
   const report = bindReport(viewer, study);
   const [, rerender] = useReducer((n: number) => n + 1, 0);
-  const [sheetOpen, setSheetOpen] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(true);
   const [poll, setPoll] = useState<Poll>(NO_POLL),
     [pending, setPending] = useState<{ report: ReportState; check: Forgotten } | null>(null);
   // Latest props, so work resumed after an await can tell whether its study still owns the pane.
@@ -486,7 +726,7 @@ export function Report({
     // Confirmed entries belong to one finding thread; only a real switch clears them.
     if (thread && target.threadId && target.threadId !== thread) resetCommunication(target);
     if (thread) target.threadId = thread;
-    setPoll(NO_POLL);
+    setPoll((old) => (old.thread === thread && old.study === study ? old : NO_POLL));
     setPending(null);
     if (!visible || !thread) return;
     const c = new AbortController();
@@ -498,47 +738,84 @@ export function Report({
       if (sentence && !merged.includes(sentence)) merged.push(sentence);
       target.communication = merged.join('\n');
     };
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let inFlight = false;
+    let queued = false;
     const read = async () => {
-      if (!target.signed) {
-        // Sign state lives in the viewer; a remounted pane recovers it from the signed thread.
-        const signedOnThread = await verifiedReportSigned(thread, c.signal).catch(() => false);
-        if (signedOnThread && owned() && !target.signed) {
-          target.signed = true;
-          target.heldInDraft = false;
-          viewer.notify();
-        }
+      if (inFlight) {
+        queued = true;
+        return;
       }
+      inFlight = true;
+      clearTimeout(timer);
+      const reqSig = requestSignal(c.signal);
       try {
-        const verified = await communicationDetail(thread, undefined, c.signal);
-        if (!c.signal.aborted) {
-          mirror(verified.sentence);
-          setPoll({ thread, study, sentence: verified.sentence, ackId: verified.ackId, status: '' });
+        if (!target.signed) {
+          // Sign state lives in the viewer; a remounted pane recovers it from the signed thread.
+          const signedOnThread = await verifiedReportSigned(thread, reqSig).catch(() => false);
+          if (signedOnThread && owned() && !target.signed) {
+            target.signed = true;
+            target.heldInDraft = false;
+            viewer.notify();
+          }
         }
-      } catch {
+        try {
+          const verified = await communicationReceiptDetail(thread, undefined, reqSig);
+          if (!c.signal.aborted) {
+            mirror(verified.sentence);
+            setPoll({
+              thread,
+              study,
+              sentence: verified.sentence,
+              ackId: verified.ackId,
+              actorDisplay: verified.actorDisplay,
+              actorCredential: verified.actorCredential,
+              status: '',
+            });
+          }
+        } catch {
+          if (!c.signal.aborted) {
+            mirror('');
+            setPoll({
+              thread,
+              study,
+              sentence: '',
+              ackId: '',
+              actorDisplay: '',
+              actorCredential: '',
+              status: 'Acknowledgment could not be verified.',
+            });
+          }
+        }
+      } finally {
+        inFlight = false;
         if (!c.signal.aborted) {
-          mirror('');
-          setPoll({
-            thread,
-            study,
-            sentence: '',
-            ackId: '',
-            status: 'Acknowledgment could not be verified.',
-          });
+          if (queued) {
+            queued = false;
+            void read();
+          } else {
+            timer = setTimeout(read, 2500);
+          }
         }
       }
-      if (!c.signal.aborted) timer = setTimeout(read, 2500);
     };
+    const unsub = subscribeThreadEvents(thread, () => {
+      void read();
+    });
     void read();
     return () => {
       c.abort();
       clearTimeout(timer);
+      unsub();
     };
   }, [thread, study, visible, viewer, report]);
 
   const fresh = poll.thread === thread && poll.study === study;
-  const receipt = fresh ? poll.sentence : '',
-    ackId = fresh ? poll.ackId : '',
+  const seededAck = !fresh && liveAck && liveAck.thread === thread ? liveAck.ack : null;
+  const receipt = fresh ? poll.sentence : (seededAck?.sentence ?? ''),
+    ackId = fresh ? poll.ackId : (seededAck?.ackId ?? ''),
+    actorDisplay = fresh ? poll.actorDisplay : (seededAck?.actorDisplay ?? ''),
+    actorCredential = fresh ? poll.actorCredential : (seededAck?.actorCredential ?? ''),
     status = fresh ? poll.status : '';
   const forgotten = pending?.report === report ? pending.check : null;
   const signed = Boolean(report.signed),
@@ -546,6 +823,23 @@ export function Report({
   // A signed report renders the Communication lines frozen at signing.
   const lines = signed ? splitLines(report.communication) : [...report.communicationEntries!];
   if (!signed && receipt && !lines.includes(receipt)) lines.push(receipt);
+  const ackDocumented = isAckDocumented(report, receipt);
+  const ackInsert: InsertParams | null = receipt
+    ? {
+        section: 'communication',
+        text: receipt,
+        source_refs: ackId ? [ackId] : [],
+        ...(ackId ? { human_ack_ref: ackId } : {}),
+      }
+    : null;
+  const ackWho = acknowledgedByLabel(actorDisplay, actorCredential);
+  const ackBadgeLabel = ackDocumented
+    ? (ackWho ? '✓ Acknowledged by ' + ackWho : '✓ Acknowledged') + ' · Documented in report'
+    : signed
+      ? (ackWho ? '✓ Acknowledged by ' + ackWho : '✓ Acknowledged') + ' · Insert into addendum'
+      : ackWho
+        ? '✓ Acknowledged by ' + ackWho + ' · Insert into report'
+        : '✓ Acknowledged · Insert communication documentation';
   // A receipt that arrives after signing is only a candidate for the Addendum.
   const lateReceipt: InsertParams | null =
     signed &&
@@ -716,6 +1010,23 @@ export function Report({
     rerender();
   }
 
+  const editableFields = (['findings', 'impression'] as const).map((key) => (
+    <label key={key}>
+      {key === 'findings' ? 'Findings' : 'Impression'}
+      <textarea
+        rows={3}
+        readOnly={signed}
+        value={report[key]}
+        onChange={(e) => {
+          if (report.signed) return;
+          report[key] = e.target.value;
+          viewer.notify();
+          rerender();
+        }}
+      />
+    </label>
+  ));
+
   return (
     <section>
       <h2>{signed ? 'Signed report' : 'Preliminary'}</h2>
@@ -734,53 +1045,61 @@ export function Report({
           Full Report
         </button>
       </div>
-      {sheetOpen && study && (
+      {ackInsert && (
+        <button
+          type="button"
+          className={'ack-insert-badge' + (ackDocumented ? ' is-documented' : '')}
+          data-testid="openpacs-ack-insert-badge"
+          data-documented={ackDocumented ? 'true' : 'false'}
+          disabled={busy || ackDocumented}
+          title={receipt}
+          onClick={() => run(() => insertIntoReport(viewer, ackInsert))}
+        >
+          {ackBadgeLabel}
+        </button>
+      )}
+      {sheetOpen && study ? (
         <ReportSheet
           header={studyHeader(viewer, study, accession ?? '')}
           report={report}
           lines={lines}
+          status={status}
           signed={signed}
           lateReceipt={Boolean(lateReceipt)}
         />
-      )}
-      {(['findings', 'impression'] as const).map((key) => (
-        <label key={key}>
-          {key === 'findings' ? 'Findings' : 'Impression'}
-          <textarea
-            rows={3}
-            readOnly={signed}
-            value={report[key]}
-            onChange={(e) => {
-              if (report.signed) return;
-              report[key] = e.target.value;
-              viewer.notify();
-              rerender();
-            }}
-          />
-        </label>
-      ))}
-      <h3>Communication</h3>
-      {lines.length ? (
-        lines.map((line, i) => <VerifiedLine key={i} text={line} />)
       ) : (
-        <p>{displayText(status) || 'Awaiting verified clinician acknowledgment.'}</p>
+        <>
+          {editableFields}
+          <h3>Communication</h3>
+          {lines.length ? (
+            lines.map((line, i) => <VerifiedLine key={i} text={line} />)
+          ) : (
+            <p>{displayText(status) || 'Awaiting verified clinician acknowledgment.'}</p>
+          )}
+          {lines.length > 0 && status && <p>{displayText(status)}</p>}
+          {(signed || report.addendum) && (
+            <>
+              <h3>Addendum</h3>
+              <p>{report.addendum || 'No addendum.'}</p>
+            </>
+          )}
+        </>
       )}
-      {lines.length > 0 && status && <p>{displayText(status)}</p>}
       {!signed && <SignedOrders orders={signedOrders} />}
       {summary && !forgotten && (
         <ZoopButton viewer={viewer} insert={summary} run={run} busy={busy} />
-      )}
-      {(signed || report.addendum) && (
-        <>
-          <h3>Addendum</h3>
-          <p>{report.addendum || 'No addendum.'}</p>
-        </>
       )}
       {lateReceipt && (
         <div className="communication-summary">
           <VerifiedLine text={lateReceipt.text} />
           <ZoopButton viewer={viewer} insert={lateReceipt} run={run} busy={busy} />
         </div>
+      )}
+      {sheetOpen && study && (
+        <details className="report-edit-fields">
+          <summary>Edit Findings &amp; Impression</summary>
+          {editableFields}
+        </details>
       )}
       {viewer.measurements().map((m: any) => (
         <div key={m.id}>
@@ -847,12 +1166,14 @@ function ReportSheet({
   header,
   report,
   lines,
+  status,
   signed,
   lateReceipt,
 }: {
   header: ReturnType<typeof studyHeader>;
   report: ReportState;
   lines: string[];
+  status: string;
   signed: boolean;
   lateReceipt: boolean;
 }) {
@@ -862,8 +1183,11 @@ function ReportSheet({
     ['INDICATION', header.indication],
     ['TECHNIQUE', header.technique],
     ['COMPARISON', header.comparison],
-    ['FINDINGS', String(report.findings ?? '').trim() || 'Not yet dictated.'],
-    ['IMPRESSION', String(report.impression ?? '').trim() || 'Not yet dictated.'],
+    ['FINDINGS', String(report.findings ?? '').trim() || header.defaultFindings || 'Not yet dictated.'],
+    [
+      'IMPRESSION',
+      String(report.impression ?? '').trim() || header.defaultImpression || 'Not yet dictated.',
+    ],
   ];
   return (
     <article id="openpacs-full-report" className="report-sheet" aria-label="Full radiology report">
@@ -882,13 +1206,36 @@ function ReportSheet({
         {lines.length ? (
           lines.map((line, i) => <VerifiedLine key={i} text={line} />)
         ) : (
-          <p className="muted">Pending verified clinician acknowledgment.</p>
+          <p className="muted">
+            {displayText(status) || 'Pending verified clinician acknowledgment.'}
+          </p>
         )}
+        {lines.length > 0 && status && <p>{displayText(status)}</p>}
         {(signed || addendum.length > 0) && (
           <>
             <h4>ADDENDUM</h4>
             {addendum.length ? (
-              addendum.map((line, i) => <VerifiedLine key={i} text={line} />)
+              <p>
+                {addendum.map((line, i) => {
+                  const parts = splitVerification(line);
+                  return (
+                    <Fragment key={i}>
+                      {i > 0 && '\n'}
+                      {parts ? (
+                        <>
+                          {parts.main}
+                          {' '}
+                          <span className="report-verify-hash" style={{ display: 'block' }}>
+                            {parts.suffix}
+                          </span>
+                        </>
+                      ) : (
+                        line
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </p>
             ) : (
               <p className="muted">
                 {lateReceipt

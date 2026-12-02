@@ -448,7 +448,7 @@ export class Imaging {
    * displayed index actually moved. Pane state only changes after a confirmed seek, so a
    * refusing or failing viewport never reports movement that did not happen.
    */
-  async slice(v: Pane, index: number, refs?: FrameRef[]) {
+  async slice(v: Pane, index: number, refs?: FrameRef[], aborted?: () => boolean) {
     const vp = this.live(v.viewportId);
     const read = () => {
       const now = vp?.getCurrentImageIdIndex?.();
@@ -474,6 +474,11 @@ export class Imaging {
       const end = performance.now() + 4000;
       while (read() !== index) {
         if (this.closed) throw new CommandError('VIEWER_CLOSED', 'Viewer closed.');
+        if (aborted?.()) {
+          v.sliceIndex = read() ?? v.sliceIndex;
+          this.locate(v, refs);
+          return;
+        }
         if (performance.now() >= end) {
           v.sliceIndex = read() ?? v.sliceIndex;
           this.locate(v, refs);

@@ -595,7 +595,18 @@ for (const reason of ['completed', 'stopped', 'escape', 'wheel']) {
       if (current !== 2) return;
       if (reason === 'stopped') viewer.stopCine();
       if (reason === 'escape') page.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
-      if (reason === 'wheel') element.dispatchEvent(new Event('wheel'));
+      if (reason === 'wheel') {
+        const wheel = new Event('wheel', { cancelable: true });
+        let stoppedImmediate = false;
+        const origStop = wheel.stopImmediatePropagation.bind(wheel);
+        wheel.stopImmediatePropagation = () => {
+          stoppedImmediate = true;
+          origStop();
+        };
+        element.dispatchEvent(wheel);
+        assert.equal(wheel.defaultPrevented, true, 'Mid-cine wheel interrupt must preventDefault');
+        assert.equal(stoppedImmediate, true, 'Mid-cine wheel interrupt must stopImmediatePropagation');
+      }
     });
     const reply = await viewer.executeAnimated({
       series_instance_uid: series.SeriesInstanceUID, frames, window_preset: 'lung', fps: 60,
@@ -662,6 +673,23 @@ test('Undo requested while the stopped cine seek is in flight restores after tha
   assert.deepEqual(seek.mock.calls.map((c) => c.arguments[0]), [1, 0]);
   assert.deepEqual(viewer.getViewportState(), before);
   assert.equal(viewer.getUndoStackDepth(), 0);
+
+  // If a cine seek is aborted before the viewport reaches the target index, im.slice exits immediately
+  // without waiting 4s or throwing SEEK_FAILED.
+  const stalled = Promise.withResolvers();
+  const stalledSeek = t.mock.method(live, 'setImageIdIndex', async () => {
+    stalled.resolve();
+    // Simulate a viewport that stayed on index 0 (e.g. uncached frame interrupted by wheel).
+  });
+  const t0 = performance.now();
+  const interrupted = viewer.executeAnimated({ series_instance_uid: series.SeriesInstanceUID, start_frame1: 2 });
+  await stalled.promise;
+  viewer.stopCine('wheel');
+  const interruptedReply = await interrupted;
+  stalledSeek.mock.restore();
+  assert.equal(interruptedReply.ok, true);
+  assert.equal(interruptedReply.result.status, 'wheel');
+  assert.ok(performance.now() - t0 < 1000, 'Aborted cine seek must exit immediately without 4s timeout');
 });
 
 function caseD() {
@@ -1248,9 +1276,28 @@ test('Phase-7 (2B): openpacs-island uses flex remaining-height layout and closes
   assert.equal(islandEl.props.style.overflow, 'hidden');
   assert.equal(islandEl.props.style.height, undefined);
 
+  const stackScrollCfg = { invert: true, loop: true, debounceIfNotLoaded: true };
+  let appliedStackScrollCfg = null;
+  context.servicesManager.services.toolGroupService = {
+    EVENTS: { TOOLGROUP_CREATED: 'tg_created' },
+    getToolGroupIds: () => ['default'],
+    getToolGroup: () => ({
+      getToolConfiguration: (name) => (name === 'StackScroll' ? stackScrollCfg : undefined),
+      setToolConfiguration: (name, cfg) => {
+        if (name === 'StackScroll') appliedStackScrollCfg = cfg;
+      },
+    }),
+    subscribe: () => ({ unsubscribe: () => {} }),
+  };
+
   extension.onModeEnter(context);
   assert.equal(cineEnabled, false, 'Idle OHIF cine bar must close on load');
   assert.deepEqual(setCalls, [false]);
+  assert.deepEqual(appliedStackScrollCfg, {
+    invert: false,
+    loop: false,
+    debounceIfNotLoaded: true,
+  });
 
   cineEnabled = true;
   cinePlaying = true;
