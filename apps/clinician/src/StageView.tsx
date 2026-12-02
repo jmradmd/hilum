@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { REPLAY_BADGE } from "../../shared/clinical-strings";
+import { REGULATORY_NOTICE, REPLAY_BADGE, SYNTHETIC_BADGE } from "../../shared/clinical-strings";
 import { AgentWire, type ReadingMode, type WireStats } from "./AgentWire";
 import { api, config, part, personas, providerPath, reason, RequestFailure } from "./api";
 import { CASE_BY_ID, STAGE_CASES, RADIOLOGIST, devLogin, type CaseId, type StageCaseSpec } from "./cases";
@@ -797,7 +797,11 @@ export function StageView() {
           onPointerDown={() => setFocused("pacs")}
         >
           <div className="stage-pane-caption">
-            <span className="stage-caption-label">OpenPACS</span>
+            <span className="stage-caption-title">
+              <span className="stage-role-dot" aria-hidden="true" />
+              <span className="stage-caption-label">OpenPACS</span>
+              <span className="stage-caption-role">Radiologist</span>
+            </span>
             {soloButton("pacs")}
           </div>
           <iframe
@@ -840,7 +844,10 @@ export function StageView() {
           onPointerDown={() => setFocused("clinician")}
         >
           <div className="stage-pane-caption stage-phone-caption">
-            <span className="stage-caption-label">Clinician</span>
+            <span className="stage-caption-title">
+              <span className="stage-role-dot" aria-hidden="true" />
+              <span className="stage-caption-label">Clinician</span>
+            </span>
             {soloButton("clinician")}
           </div>
           <div className="stage-phone">
@@ -860,7 +867,10 @@ export function StageView() {
           onPointerDown={() => setFocused("patient")}
         >
           <div className="stage-pane-caption stage-phone-caption">
-            <span className="stage-caption-label">Patient</span>
+            <span className="stage-caption-title">
+              <span className="stage-role-dot" aria-hidden="true" />
+              <span className="stage-caption-label">Patient</span>
+            </span>
             {soloButton("patient")}
           </div>
           <div className="stage-phone">
@@ -890,47 +900,58 @@ export function StageView() {
           </div>
         </section>
       </div>
-      <nav className="stage-dock" aria-label="Stage panes">
-        {PANES.map((pane) => {
-          const shown = effective[pane];
-          const last = shown && visibleCount === 1;
-          return (
-            <button
-              key={pane}
-              type="button"
-              className={"stage-dock-toggle" + (focused === pane ? " has-focus" : "")}
-              data-testid={`stage-toggle-${pane}`}
-              aria-pressed={shown}
-              disabled={last}
-              title={last ? "At least one pane stays visible" : `${shown ? "Hide" : "Show"} ${PANE_LABEL[pane]}`}
-              onClick={() => togglePane(pane)}
-            >
-              <span className="stage-dock-state" aria-hidden="true" />
-              {PANE_LABEL[pane]}
-              <span className="stage-dock-focus" aria-hidden="true" />
-            </button>
-          );
-        })}
-        <button type="button" className="stage-dock-all" data-testid="stage-show-all" onClick={showAll}>
-          Show All
-        </button>
-        {/* Clinical coordination between Radiology and the ordering team; never part of the patient pane. */}
-        <button
-          type="button"
-          className={"stage-wire-pill" + (stats?.unread ? " has-unread" : "")}
-          data-testid="stage-wire-pill"
-          aria-pressed={feedShown}
-          title={feedShown ? "Hide the coordination feed" : "Show the coordination feed"}
-          onClick={toggleFeed}
-        >
-          <span className="stage-wire-pill-dot" aria-hidden="true" />
-          Coordination Feed
-          {stats?.unread ? <span className="stage-wire-pill-count">{stats.unread}</span> : null}
-        </button>
-        <span className="stage-dock-hint" aria-hidden="true">
-          1 2 3 solo · 0 restore
-        </span>
-      </nav>
+      {/* One slim footer for the whole stage: the notices sit left of the pane dock, so the panes keep their height. */}
+      <footer className="stage-footer" data-testid="stage-footer">
+        <div className="stage-footer-notice" role="region" aria-label="Regulatory and synthetic data notice">
+          <span className="badge synthetic" data-testid="stage-synthetic-badge">
+            {SYNTHETIC_BADGE}
+          </span>
+          <span className="stage-footer-text" data-testid="stage-regulatory-notice">
+            {REGULATORY_NOTICE}
+          </span>
+        </div>
+        <nav className="stage-dock" aria-label="Stage panes">
+          {PANES.map((pane) => {
+            const shown = effective[pane];
+            const last = shown && visibleCount === 1;
+            return (
+              <button
+                key={pane}
+                type="button"
+                className={"stage-dock-toggle" + (focused === pane ? " has-focus" : "")}
+                data-testid={`stage-toggle-${pane}`}
+                aria-pressed={shown}
+                disabled={last}
+                title={last ? "At least one pane stays visible" : `${shown ? "Hide" : "Show"} ${PANE_LABEL[pane]}`}
+                onClick={() => togglePane(pane)}
+              >
+                <span className="stage-dock-state" aria-hidden="true" />
+                {PANE_LABEL[pane]}
+                <span className="stage-dock-focus" aria-hidden="true" />
+              </button>
+            );
+          })}
+          <button type="button" className="stage-dock-all" data-testid="stage-show-all" onClick={showAll}>
+            Show All
+          </button>
+          {/* Clinical coordination between Radiology and the ordering team; never part of the patient pane. */}
+          <button
+            type="button"
+            className={"stage-wire-pill" + (stats?.unread ? " has-unread" : "")}
+            data-testid="stage-wire-pill"
+            aria-pressed={feedShown}
+            title={feedShown ? "Hide the coordination feed" : "Show the coordination feed"}
+            onClick={toggleFeed}
+          >
+            <span className="stage-wire-pill-dot" aria-hidden="true" />
+            Coordination Feed
+            {stats?.unread ? <span className="stage-wire-pill-count">{stats.unread}</span> : null}
+          </button>
+          <span className="stage-dock-hint" aria-hidden="true">
+            1 2 3 solo · 0 restore
+          </span>
+        </nav>
+      </footer>
     </div>
   );
 }

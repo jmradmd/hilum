@@ -12,29 +12,40 @@ function matches(spec: StageCaseSpec, thread: Thread) {
     spec.scenarioId === thread.scenario_id;
 }
 
+export const FOLLOW_UP_NEEDED = "Follow-up needed";
+export const NOT_STARTED_STATUS = "Not started";
+
 function session(spec?: StageCaseSpec, thread?: Thread, patient?: ChartPatient) {
   const category = thread?.open_gates?.some(g => g.category === 1 || g.gate_type === "safety_net_ack")
     ? 1 : thread?.category ?? spec!.category;
   const closed = thread && !isOpenThread(thread);
+  const draft = thread ? thread.state === "CREATED" && !thread.open_gates?.length : spec?.id === "d";
+  // A placeholder chart has no thread and no finding yet, so it stays neutral: no urgency, no preview.
   const status = closed ? humanize(thread.state, true)
-    : category === 1 ? "Urgent"
-    : thread?.open_gates?.length ? "1 click needed"
-    : thread?.state === "CREATED" || (!thread && spec?.id === "d") ? "Draft"
-    : spec?.id === "c" && (!thread || ["DELIVERED", "OPENED", "ESCALATED"].includes(thread.state)) ? "1 click needed"
+    : !thread ? (draft ? "Draft" : NOT_STARTED_STATUS)
+    : draft ? "Draft"
+    : category === 1 || (category === 2 && thread.open_gates?.length) ? "Urgent"
+    : thread.open_gates?.length ? FOLLOW_UP_NEEDED
+    : spec?.id === "c" && ["DELIVERED", "OPENED", "ESCALATED"].includes(thread.state) ? FOLLOW_UP_NEEDED
     : "Active";
   const chart = { ...spec?.patient, ...patient };
   const updated = thread?.updated_at ?? spec?.started;
-  // Cat 1 critical stays on top, an active Cat 2 urgent finding comes next, then everything else.
-  const urgentCat2 = category === 2 && !closed && status !== "Draft";
+  // Active findings lead: Cat 1 critical first, then active Cat 2 (Urgent while its receipt is open),
+  // then follow-up and other active episodes. Drafts and unstarted charts follow; closed sort last.
+  const rank = closed ? 5
+    : !thread || draft ? 4
+    : category === 1 ? 0
+    : category === 2 ? 1
+    : status === FOLLOW_UP_NEEDED ? 2
+    : 3;
   return {
     key: spec?.id ?? thread!.thread_id,
     name: displayPatientName(chart, thread?.patient_ref ?? spec?.patientRef),
-    ageSex: ageSexOf(chart), chart, spec, thread, category, status,
-    rank: status === "Urgent" ? 0 : urgentCat2 ? 1 : status === "1 click needed" ? 2 : status === "Active" ? 3 : 4,
+    ageSex: ageSexOf(chart), chart, spec, thread, category, status, rank,
     updated: Date.parse(updated ?? "") || 0,
     time: clockUtc(updated),
     study: spec?.study ?? readable(thread!.accession),
-    summary: spec?.summary,
+    summary: thread ? spec?.summary : undefined,
   };
 }
 export type ClinicalSession = ReturnType<typeof session>;

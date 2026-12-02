@@ -222,6 +222,14 @@ export function disclosureCards(gates: Gate[], events: Message[], verified: Reco
   });
 }
 
+function LockIcon() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true">
+      <path fill="currentColor" d="M4 7V5a4 4 0 1 1 8 0v2h1v8H3V7h1Zm2 0h4V5a2 2 0 1 0-4 0v2Z" />
+    </svg>
+  );
+}
+
 function clock(iso?: string) {
   if (!iso) return "";
   const d = new Date(iso);
@@ -427,6 +435,10 @@ function WireFeed({
     const el = listRef.current;
     if (el && visible) el.scrollTop = el.scrollHeight;
   }, [shown.length, lane, visible]);
+  // Verified signatures are summarized once for the feed; a failed check stays on its own message.
+  const signatureChecks = shown.map((m) => snapshot?.verified[m.message_id]);
+  const verifiedCount = signatureChecks.filter((v) => v === true).length;
+  const failedCount = signatureChecks.filter((v) => v === false).length;
 
   async function run(kind: string, work: () => Promise<string | void>) {
     if (busy) return;
@@ -586,7 +598,10 @@ function WireFeed({
         <div className="wire-reveal" data-testid="between-studies-reveal">
           <p className="wire-reveal-line">
             While you read {casesRead} cases, your agent completed {exchanges} exchanges --{" "}
-            {pinned.length === 1 ? "1 click needed" : `${pinned.length} clicks needed`}:
+            <span className="wire-followup">
+              {pinned.length === 1 ? "Follow-up needed" : `${pinned.length} clicks needed`}
+            </span>
+            :
           </p>
           {pinned.map((p) => (
             <OptionCard
@@ -612,6 +627,18 @@ function WireFeed({
           Feed update unavailable. {feed.error}
         </p>
       )}
+      {verifiedCount + failedCount > 0 && (
+        <p
+          className={"wire-sig-summary" + (failedCount ? " has-failures" : "")}
+          data-testid="wire-signature-summary"
+        >
+          <LockIcon />
+          <span>
+            {verifiedCount} of {verifiedCount + failedCount} signatures verified
+          </span>
+          {failedCount > 0 && <strong className="wire-sig-failed">{failedCount} not verified</strong>}
+        </p>
+      )}
       {snapshot?.verifyError && <p className="wire-error">Signature check unavailable. {snapshot.verifyError}</p>}
       <OrderSignedReceipts orders={snapshot?.signedOrders ?? []} receiptsByHash={receiptsByHash} />
       <ol className="wire-list" ref={listRef} aria-live="polite">
@@ -634,7 +661,8 @@ function WireFeed({
                 side +
                 (mine ? " is-human" : "") +
                 (m.sender.actor_type === "agent" ? " is-agent" : "") +
-                (m.sender.actor_type === "system" ? " is-system" : "")
+                (m.sender.actor_type === "system" ? " is-system" : "") +
+                (verified === false ? " is-unverified" : "")
               }
               data-lane={laneOf(m, byId) ?? "other"}
             >
@@ -673,17 +701,25 @@ function WireFeed({
               )}
               <div className="wire-meta">
                 {verified === true && (
-                  <span className="wire-verified" title={"Ed25519 key " + (m.signature?.kid ?? "")}>
+                  // A passing check collapses to a lock icon; the key details open on demand.
+                  <details className="wire-sig">
+                    <summary title="Show signature details">
+                      <span className="wire-verified">
+                        <LockIcon />
+                        <span className="sr-only">Verified Signature</span>
+                      </span>
+                    </summary>
+                    <span className="wire-sig-detail">Ed25519 · key {m.signature?.kid || "unlisted"}</span>
+                  </details>
+                )}
+                {verified === false && (
+                  <span className="wire-unverified">
                     <svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true">
-                      <path
-                        fill="currentColor"
-                        d="M4 7V5a4 4 0 1 1 8 0v2h1v8H3V7h1Zm2 0h4V5a2 2 0 1 0-4 0v2Z"
-                      />
+                      <path fill="currentColor" d="M8 1 15 14H1L8 1Zm-1 5v4h2V6H7Zm0 5v2h2v-2H7Z" />
                     </svg>
-                    Verified Signature
+                    Signature not verified
                   </span>
                 )}
-                {verified === false && <span className="wire-unverified">Signature not verified</span>}
                 {engine && <span className="wire-engine">{engine}</span>}
               </div>
             </li>

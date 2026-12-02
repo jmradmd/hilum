@@ -85,9 +85,16 @@ test("Clinical Inbox indexes four synthetic charts, opens each and reuses the ac
   const { posts, threads } = backend(t, [thread("c")]);
   const view = await render(t);
   const rows = view.all(n => n.getAttribute("data-testid")?.startsWith("inbox-row-"));
-  assert.deepEqual(rows.map(n => n.getAttribute("data-testid")), ["b", "a", "c", "d"].map(id => "inbox-row-" + id));
-  for (const [index, pattern] of [/Desmond.*Urgent/, /Maribel.*Active/, /Corinne.*1 click needed/, /Leonard.*Draft/].entries())
+  assert.deepEqual(rows.map(n => n.getAttribute("data-testid")), ["c", "a", "b", "d"].map(id => "inbox-row-" + id));
+  for (const [index, pattern] of [/Corinne.*Follow-up needed/, /Maribel.*Not started/, /Desmond.*Not started/, /Leonard.*Draft/].entries())
     assert.match(rows[index].text, pattern);
+  // Active finding leads; unstarted placeholders stay neutral (never pre-highlighted red or previewing findings).
+  assert.doesNotMatch(rows[0].getAttribute("class"), /\burgent\b/);
+  for (const placeholder of rows.slice(1)) {
+    assert.doesNotMatch(placeholder.getAttribute("class"), /\burgent\b/);
+    assert.ok([...placeholder.descendants()].some(n => n.getAttribute("class")?.includes("cat-pending")));
+  }
+  assert.equal(rows[2].text.includes(CASE_BY_ID.b.summary), false);
 
   for (const key of ["c", "d", "a", "b"]) {
     click(view.byTestId("inbox-row-" + key));
@@ -539,4 +546,68 @@ test("feed signing retains the EHR receipt; verified revisions refresh the chart
   await checkPanels(second);
   assert.ok(chartReads > firstReads);
   assert.equal(actions.length, 1);
+});
+
+test("Phase-7 3A+3B: embedded dispatch stays on Inbox with Maribel Urgent at top, renders structured Modality/Finding on click, and honors focus=assistant", async t => {
+  const maribel = thread("a", {
+    open_gates: [{ gate_type: "finding_ack", category: 2, target_id: "finding-thread-a" }],
+  });
+  const events = [{
+    message_id: "finding-thread-a",
+    thread_id: maribel.thread_id,
+    type: "finding",
+    sender: { role: "radiologist", actor_type: "human" },
+    body: {
+      summary: "Acute occlusive DVT in the **right common femoral vein**.",
+      study_description: "US Lower Extremity Venous Duplex",
+      modality: "US",
+    },
+  }];
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    const url = new URL(path, window.location);
+    const body = init?.body && JSON.parse(init.body);
+    if (url.pathname === "/v1/dev/login") return Response.json({ token: body.participant_id });
+    // Simulate /v1/threads not yet listing the newly dispatched thread; load() must merge /v1/threads/<requested>.
+    if (url.pathname === "/v1/threads") return Response.json({ threads: [] });
+    if (url.pathname === "/v1/threads/" + maribel.thread_id) return Response.json(maribel);
+    if (url.pathname === "/v1/threads/" + maribel.thread_id + "/messages") return Response.json(events);
+    if (url.pathname === "/pr/v1/inbox") return Response.json({ threads: [] });
+    return Response.json({});
+  });
+
+  // 1. Inside /stage on dispatch (?thread_id=...&embed=1): stays on Clinical Inbox with Maribel Urgent at index 0.
+  storage.clear();
+  globalThis.location = window.location = new URL("http://127.0.0.1:3100/?thread_id=" + maribel.thread_id + "&embed=1");
+  const view = mount(createElement(App));
+  try {
+    await flush();
+    assert.equal(view.find(n => n.getAttribute("class") === "patient-header"), undefined, "embed=1 must not auto-open detail");
+    assert.match(view.byTestId("page-shell").getAttribute("class"), /\bembedded\b/);
+    assert.ok(view.byTestId("badge-synthetic"));
+    const rows = view.all(n => n.getAttribute("data-testid")?.startsWith("inbox-row-"));
+    assert.deepEqual(rows.map(n => n.getAttribute("data-testid")), ["a", "b", "c", "d"].map(id => "inbox-row-" + id));
+    assert.match(rows[0].getAttribute("class"), /\burgent\b/);
+    assert.match(rows[0].text, /Maribel.*Urgent/);
+    assert.doesNotMatch(rows[1].getAttribute("class"), /\burgent\b/);
+    assert.match(rows[1].text, /Desmond.*Not started/);
+
+    // 2. Clicking Maribel's row opens CaseView with structured Modality and Finding rows.
+    click(rows[0]);
+    await flush();
+    assert.ok(view.find(n => n.getAttribute("class") === "patient-header"));
+    const findingCard = view.find(n => n.getAttribute("class")?.includes("finding-card"));
+    assert.ok(findingCard);
+    assert.match(findingCard.text, /Urgent imaging finding/);
+    const dts = [...findingCard.descendants()].filter(n => n.tagName === "DT").map(n => n.text.trim());
+    const dds = [...findingCard.descendants()].filter(n => n.tagName === "DD").map(n => n.text.trim());
+    assert.deepEqual(dts, ["Modality", "Finding"]);
+    assert.equal(dds[0], "US Lower Extremity Venous Duplex");
+    assert.match(dds[1], /Acute occlusive DVT in the right common femoral vein\./);
+  } finally {
+    view.unmount();
+  }
+
+  // 3. Explicit ClinicianChat "Open full chart" (?thread_id=...&focus=assistant&embed=1) opens CaseView cleanly.
+  const chartView = await render(t, "?thread_id=" + maribel.thread_id + "&focus=assistant&embed=1");
+  assert.ok(chartView.find(n => n.getAttribute("class") === "patient-header"));
 });

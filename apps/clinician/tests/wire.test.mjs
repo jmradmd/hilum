@@ -141,6 +141,9 @@ for (const category of [2, 3]) {
     assert.doesNotMatch(reveal, /Confirm scheduling/);
     assert.doesNotMatch(timeline, /Confirm positioning|Confirm scanner/);
     assert.match(timeline, /Confirm scheduling/);
+    const singleBetween = renderFeed(category, [positioning], "between").split("<ol ")[0];
+    assert.match(singleBetween, /class="wire-followup">Follow-up needed<\/span>/);
+    assert.doesNotMatch(singleBetween, /1 click needed/i);
 
     const answer = {
       type: "answer", message_id: "human-answer", sender: sender("radiologist", "human"),
@@ -1277,11 +1280,19 @@ test("Stage keeps pane order, captions and branding; only the stage dock toggles
   t.after(() => mounted.unmount());
   await flush();
 
-  // DOM child order inside .stage-grid keeps AgentWire as 2nd child; captions are OpenPACS / Clinician / Patient
+  // DOM child order inside .stage-grid keeps AgentWire as 2nd child; captions are OpenPACS (Radiologist) / Clinician / Patient
   const grid = mounted.find((n) => n.getAttribute("class")?.startsWith("stage-grid"));
   assert.equal(grid.children[1].getAttribute("data-testid"), "stage-wire");
   const captions = mounted.all((n) => n.getAttribute("class") === "stage-caption-label").map((n) => n.text.trim());
   assert.deepEqual(captions, ["OpenPACS", "Clinician", "Patient"]);
+  assert.equal(mounted.all((n) => n.getAttribute("class") === "stage-role-dot").length, 3);
+  assert.equal(mounted.find((n) => n.getAttribute("class") === "stage-caption-role")?.text.trim(), "Radiologist");
+
+  // Single consolidated /stage footer carries SYNTHETIC DATA + regulatory notice alongside the pane dock.
+  const footer = mounted.byTestId("stage-footer");
+  assert.ok(footer);
+  assert.match(mounted.byTestId("stage-synthetic-badge").text, /SYNTHETIC DATA/);
+  assert.match(mounted.byTestId("stage-regulatory-notice").text, /Not FDA-cleared — research and evaluation use\./);
 
   const pill = mounted.byTestId("stage-wire-pill");
   const dock = mounted.find(n => n.tagName === "NAV" && n.getAttribute("aria-label") === "Stage panes");
@@ -1389,10 +1400,13 @@ test("Phase-5 2.3: OptionCard Other... submits 'Other: <custom>' on protocol car
     mounted.unmount();
   }
 
-  // Non-protocol cards (e.g. coordination) must NOT render Other...
+  // Non-protocol cards (e.g. coordination) must NOT render Other... and use clean clinical wording.
   const nonProtocol = mount(createElement(OptionCard, { proposal: proposal("coord-1"), busy: false, onChoose: () => {} }));
   try {
     assert.equal(nonProtocol.byTestId("option-other-toggle"), undefined);
+    assert.match(nonProtocol.container.text, /Recommended action/);
+    assert.doesNotMatch(nonProtocol.container.text, /One-click decision/i);
+    assert.ok(nonProtocol.find((n) => n.getAttribute("aria-label") === "Recommended actions"));
   } finally {
     nonProtocol.unmount();
   }
@@ -1404,7 +1418,8 @@ test("default feed separates internal timer and engine details from clinical mes
   const timers = ["timer_fired", "reminder", "escalated"].map(code =>
     message(code, "status", system, { code, note: "Internal timer note " + code }));
   const update = message("delivery", "status", system, { code: "delivered", note: "Delivery recorded" });
-  const note = message("clinical-note", "answer", sender("radiologist"), { text: "Review **comparison**." });
+  const note = { ...message("clinical-note", "answer", sender("radiologist"), { text: "Review **comparison**." }),
+    signature: { kid: "rad-key-1" } };
   const answer = message("symptom", "answer", sender("patient", "human"), {
     item_id: "pe.symptom_check", selected_option_ids: ["coughing_up_blood"],
   });
@@ -1419,14 +1434,22 @@ test("default feed separates internal timer and engine details from clinical mes
     traces: new Map([["clinical-note", [{ model: "gpt-6.2-sol", duration_ms: 37 }]], ["instruction", [{ model: "policy" }]]]),
   };
   const html = renderFeed(2, events, "between", evidence);
+  // Feed header summarizes signature verification and highlights failures loudly.
+  const sigSummary = html.match(/data-testid="wire-signature-summary">([\s\S]*?)<\/p>/)?.[1] ?? "";
+  assert.match(html, /class="wire-sig-summary has-failures" data-testid="wire-signature-summary"/);
+  assert.match(sigSummary, /1 of 2 signatures verified/);
+  assert.match(sigSummary, /1 not verified/);
   const bubbles = html.match(/<ol class="wire-list"[^>]*>([\s\S]*?)<\/ol>/)[1];
   assert.match(bubbles, /Review <strong>comparison<\/strong>/);
   assert.doesNotMatch(bubbles, /\*\*|timer|reminder|escalated|relay|Deterministic policy|gpt-6\.2-sol|wire-engine/i);
   assert.match(bubbles, /Delivery recorded/);
   assert.match(bubbles, /Reported: Coughing up blood/);
   assert.doesNotMatch(bubbles, /Patient: Answer/);
+  // Passing signature is tucked into expandable <details> (sr-only label + key detail); failure stays loud on its bubble.
+  assert.match(bubbles, /<details class="wire-sig">[\s\S]*?<span class="sr-only">Verified Signature<\/span>[\s\S]*?Ed25519 · key rad-key-1<\/span><\/details>/);
   assert.equal(bubbles.match(/Verified Signature/g)?.length, 1);
-  assert.match(bubbles, /Signature not verified/);
+  assert.match(bubbles, /class="wire-msg side-patient is-human is-unverified"/);
+  assert.match(bubbles, /class="wire-unverified">[\s\S]*?Signature not verified<\/span>/);
   assert.match(bubbles, /<strong[^>]*>Draft Patient Instruction -- Awaiting Clinician Approval<\/strong>/);
   assert.doesNotMatch(renderFeed(2, [...events, approval]), /Draft Patient Instruction -- Awaiting Clinician Approval/);
 
