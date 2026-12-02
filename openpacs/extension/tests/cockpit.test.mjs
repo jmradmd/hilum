@@ -1012,11 +1012,11 @@ test('Zoop, draft hold, signed base and addendum survive report updates and rece
   });
   const ui = mountReport(Report, { viewer, thread: threadId, study: studyUid, visible: true, busy: false });
   try {
-    await t.waitFor(() => { assert.ok(poll); ui.button('Zoop into Report'); });
+    await t.waitFor(() => { assert.ok(poll); ui.button('Document in Report'); });
     ui.click('Hold in draft');
     ui.render();
     assert.equal(ui.button('Sign report').attributes.has('disabled'), true);
-    await ui.click('Zoop into Report');
+    await ui.click('Document in Report');
     assert.deepEqual(approvals, [initial]);
     ui.render();
     assert.equal(ui.button('In report').attributes.has('disabled'), true);
@@ -1035,7 +1035,7 @@ test('Zoop, draft hold, signed base and addendum survive report updates and rece
 
     poll = undefined;
     ui.render({ visible: true });
-    await t.waitFor(() => { assert.ok(poll); ui.button('Zoop into Report'); });
+    await t.waitFor(() => { assert.ok(poll); ui.button('Document in Report'); });
     assert.equal(ui.button('Sign report').attributes.has('disabled'), true);
     ui.click('Hold in draft');
     ui.render();
@@ -1050,10 +1050,10 @@ test('Zoop, draft hold, signed base and addendum survive report updates and rece
     const updated = (await verifiedCommunicationTimeline(threadId)).text;
     assert.notEqual(updated, initial);
     responses.set(messagesPath, messages.with(0, { ...messages[0], sequence: 999 }));
-    await assert.rejects(ui.click('Zoop into Report'), /Communication record could not be verified/);
+    await assert.rejects(ui.click('Document in Report'), /Communication record could not be verified/);
     assert.equal(viewer.report.addendum, '');
     responses.set(messagesPath, messages);
-    await ui.click('Zoop into Report');
+    await ui.click('Document in Report');
     const extra = { section: 'findings', text: 'Synthetic clarification.', source_refs: ['test-reference'] };
     await insertIntoReport(viewer, extra);
     assert.deepEqual(approvals, [initial, updated, updated, extra.text]);
@@ -1209,4 +1209,42 @@ test('serializeMeasurements preserves agent_proposed fail-closed flag and omits 
       accepted: false,
     },
   ]);
+});
+
+test('Phase-7 (2B): openpacs-island uses flex remaining-height layout and closes idle OHIF cine without stopping active playback', (t) => {
+  t.after(() => extension.onModeExit());
+  const { context } = viewerContext(t);
+  let cineEnabled = true;
+  let cinePlaying = false;
+  let cineChangedCb = null;
+  const setCalls = [];
+  context.servicesManager.services.cineService = {
+    EVENTS: { CINE_STATE_CHANGED: 'cine_changed' },
+    getState: () => ({ isCineEnabled: cineEnabled, cines: { 'vp-0': { isPlaying: cinePlaying } } }),
+    setIsCineEnabled: (v) => {
+      cineEnabled = v;
+      setCalls.push(v);
+    },
+    subscribe: (_ev, cb) => {
+      cineChangedCb = cb;
+      return { unsubscribe: () => {} };
+    },
+  };
+
+  const panel = extension.getPanelModule(context)[0];
+  const islandEl = panel.component();
+  assert.equal(islandEl.props.className, 'openpacs-island');
+  assert.equal(islandEl.props.style.flex, '1 1 0%');
+  assert.equal(islandEl.props.style.minHeight, 0);
+  assert.equal(islandEl.props.style.overflow, 'hidden');
+  assert.equal(islandEl.props.style.height, undefined);
+
+  extension.onModeEnter(context);
+  assert.equal(cineEnabled, false, 'Idle OHIF cine bar must close on load');
+  assert.deepEqual(setCalls, [false]);
+
+  cineEnabled = true;
+  cinePlaying = true;
+  cineChangedCb?.();
+  assert.equal(cineEnabled, true, 'Actively playing cine must not be closed');
 });

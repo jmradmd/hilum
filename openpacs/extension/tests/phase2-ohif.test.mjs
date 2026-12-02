@@ -63,10 +63,11 @@ const { sessionsFor } = await import('../src/readingSessions.ts');
 const { Report, bindReport, reportState } = await import('../src/Report.tsx');
 const { Finding, FindingDispatchConfirm, cases } = await import('../src/Finding.tsx');
 const { Viewer, envelope } = await import('../src/viewerCommands.ts');
-const { api, serializeMeasurements } = await import('../src/api.ts');
+const { api, refreshStatus, serializeMeasurements } = await import('../src/api.ts');
 const { communicationDetail, verifiedCommunicationTimeline, verifiedReportSigned, verifiedSignedOrders } = await import('../src/jcsVerify.ts');
+const { displaySeriesDescription, splitVerification } = await import('../src/displayLabels.ts');
 const { computeSubjectHash } = await import(sharedJcs.href);
-const { formatCommunicationReceipt } = await import(clinicalStrings.href);
+const { CHAOS_OFFLINE_BADGE, formatCommunicationReceipt } = await import(clinicalStrings.href);
 hooks.deregister();
 
 const STUDY_A = '2.25.100';
@@ -211,7 +212,7 @@ function mount(Component, props, doc) {
     render,
     button,
     findButton,
-    paragraphs: () => [...container.descendants()].filter((n) => n.tagName === 'P').map((n) => n.textContent),
+    paragraphs: () => [...container.descendants()].filter((n) => n.tagName === 'P').map(renderedText),
     alerts: () =>
       [...container.descendants()]
         .filter((n) => n instanceof SyntheticElement && n.getAttribute('role') === 'alert')
@@ -252,9 +253,10 @@ function assertDispatchCard(card, patientLine, enrolled) {
   assert.equal(finding?.tagName, 'TEXTAREA');
   assert.equal(finding.attributes.has('disabled'), false);
   assert.equal(nodes.some((n) => n.getAttribute?.('type') === 'checkbox'), false);
-  assert.doesNotMatch(renderedText(card), /SYN-ACC-|Include Patient Check-In/);
+  assert.doesNotMatch(renderedText(card), /SYN-ACC-|Include Patient Check-In|Patient Check-In: Included automatically/);
   const status = byAttribute(card, 'role', 'status');
-  assert.equal(status?.textContent, enrolled ? 'Patient Check-In: Included automatically' : undefined);
+  assert.equal(status, undefined);
+  void enrolled;
 }
 
 function displaySet(number, options = {}) {
@@ -562,7 +564,7 @@ test('Report.tsx: POST /communication-summary fallback (F10-2) sends POST {} on 
     await t.waitFor(() => assert.equal(summaryCalls.length, 1));
     assert.equal(summaryCalls[0].method, 'POST');
     assert.deepEqual(summaryCalls[0].body, {});
-    await t.waitFor(() => ui.button('Zoop into Report'));
+    await t.waitFor(() => ui.button('Document in Report'));
   } finally {
     ui.unmount();
   }
@@ -721,7 +723,7 @@ test('Report.tsx (F18): post-sign receipt stays out of signed Communication and 
     // The Communication section paragraphs list must NOT contain the late receipt; it lives only in the late-receipt Addendum candidate card with Zoop
     const commDiv = [...ui.container.descendants()].find((n) => n.tagName === 'DIV' && n.getAttribute('class') === 'communication-summary');
     assert.ok(commDiv, 'Expected late-receipt Addendum candidate block');
-    assert.ok([...commDiv.descendants()].some((n) => n.tagName === 'BUTTON' && n.textContent === 'Zoop into Report'));
+    assert.ok([...commDiv.descendants()].some((n) => n.tagName === 'BUTTON' && n.textContent === 'Document in Report'));
     const outsideCandidate = ui.paragraphs().filter((p) => p === lateStatement);
     assert.equal(outsideCandidate.length, 1);
   } finally {
@@ -1312,12 +1314,12 @@ test('Phase-4 A1 + 4.2 + 4.5 + 3A<->3B: Hilum Reading Partner, Composer at top o
   try {
     await t.waitFor(() => assert.equal(viewer.threadId, 'tid-3a-initial'));
 
-    // 1. Decision 4.5: Hilum Reading Partner in header pill (no legacy Powered by Hilum Protocol).
+    // 1. Decision 4.5 + Phase 7: Hilum Radiologist Agent in header pill (no legacy Powered by Hilum Protocol).
     const pill = [...ui.container.descendants()].find(
       (n) => n.getAttribute && n.getAttribute('class') === 'hilum-protocol-pill'
     );
     assert.ok(pill, 'Expected .hilum-protocol-pill');
-    assert.equal(pill.textContent.trim(), 'Hilum Reading Partner');
+    assert.equal(pill.textContent.trim(), 'Hilum Radiologist Agent');
 
     // 2. Part A1: Composer (#openpacs-input) precedes Viewer shortcuts (.chips) in #cockpit-page-0.
     const page0 = [...ui.container.descendants()].find(
@@ -1398,7 +1400,7 @@ test('Phase-5 (1.1 + 1.6): embedded cockpit starts unbound with zero stale threa
     const sendTab = descendants.find((n) => n.tagName === 'BUTTON' && n.textContent === 'Send finding');
     assert.ok(sendTab && sendTab.attributes.has('hidden'), 'Send finding tab must be hidden when embedded');
     const pill = descendants.find((n) => n.getAttribute?.('class') === 'hilum-protocol-pill');
-    assert.equal(pill?.textContent.trim(), 'Hilum Reading Partner');
+    assert.equal(pill?.textContent.trim(), 'Hilum Radiologist Agent');
     assert.ok(descendants.find((n) => n.getAttribute?.('data-testid') === 'openpacs-more-menu'));
   } finally {
     ui.unmount();
@@ -1937,7 +1939,7 @@ for (const embedded of [false, true]) {
     const launcherUi = mount(PartnerLauncher, { sessions }, doc);
     try {
       const launcher = byAttribute(launcherUi.container, 'data-testid', 'openpacs-partner-launcher');
-      assert.equal(launcher.getAttribute('aria-label'), 'Hilum Reading Partner');
+      assert.equal(launcher.getAttribute('aria-label'), 'Hilum Radiologist Agent');
       assert.equal(launcher.getAttribute('aria-expanded'), 'false');
       assert.ok([...launcher.descendants()].some((n) => n.tagName === 'SVG'));
       assert.doesNotMatch(renderedText(launcher), /Reading Partner/);
@@ -2149,4 +2151,153 @@ test('Reading Partner and the unsigned Report show the verified order while the 
   } finally {
     ui.unmount();
   }
+});
+
+test('Phase-7 (2B): display labels, verification hash split, no-mic Composer, offline badge, island flex, idle cine close, and app-config guards', async (t) => {
+  // 1. Display-layer series label mapping (never alters unknown descriptions).
+  assert.equal(
+    displaySeriesDescription('R common femoral vein, compression'),
+    'RIGHT COMMON FEMORAL VEIN, COMPRESSION'
+  );
+  assert.equal(
+    displaySeriesDescription('R common femoral vein, comp'),
+    'RIGHT COMMON FEMORAL VEIN, COMPRESSION'
+  );
+  assert.equal(displaySeriesDescription('Axial Soft Tissue 3mm'), 'Axial Soft Tissue 3mm');
+
+  // 2. Verification suffix split round-trips byte-identically and renders in a block span.
+  const sentence = formatCommunicationReceipt({
+    cat: 1,
+    name: 'Dr. Rivera',
+    credential: 'MD',
+    role: 'ordering_provider',
+    time: '14:22:00 UTC',
+    date: '2026-12-01',
+    ack_id: 'ack-uuid-1234',
+  });
+  const parts = splitVerification(sentence);
+  assert.ok(parts);
+  assert.equal(parts.main + ' ' + parts.suffix, sentence);
+  assert.equal(parts.suffix, 'verification ack-uuid-1234.');
+  assert.equal(splitVerification('Plain communication line.'), null);
+
+  // 3. Report.tsx renders the verification hash inside a display:block span while keeping full paragraph text.
+  const { doc } = makeDom(t, 'http://localhost:3000/openpacs?StudyInstanceUIDs=' + STUDY_A + '&embed=1&episode=ep-p7');
+  let chaosOffline = false;
+  setTestGlobal(t, 'fetch', async (url) => {
+    const path = String(url);
+    if (path === '/v1/demo/mode') return Response.json({ mode: 'live' });
+    if (path === '/v1/demo/chaos') return Response.json({ llm_chaos_offline: chaosOffline });
+    if (path === '/r/v1/models') return Response.json({ models: [{ id: 'gpt-6.2-sol', label: 'gpt-6.2-sol' }], active: 'gpt-6.2-sol' });
+    if (path === '/v1/dev/login') return Response.json({ token: 'demo-rad-token' });
+    return Response.json({ messages: [], keys: [] });
+  });
+  const { viewer } = makeViewer([displaySet(1)]);
+  viewer.report.communication = sentence;
+  viewer.report.communicationEntries = [sentence];
+  const repUi = mount(Report, { viewer, thread: '', study: STUDY_A, accession: 'SYN-ACC-A001', visible: true, busy: false }, doc);
+  try {
+    assert.ok(repUi.paragraphs().includes(sentence));
+    const hashSpan = byAttribute(repUi.container, 'class', 'report-verify-hash');
+    assert.ok(hashSpan, 'Expected .report-verify-hash span');
+    assert.equal(hashSpan.tagName, 'SPAN');
+    assert.equal(hashSpan.style.display, 'block');
+    assert.equal(renderedText(hashSpan), 'verification ack-uuid-1234.');
+  } finally {
+    repUi.unmount();
+  }
+
+  // 4. Composer hides Talk cleanly when no microphone device exists and never mentions Upload WAV.
+  setTestGlobal(t, 'MediaRecorder', class { static isTypeSupported = () => true; });
+  setTestGlobal(t, 'navigator', {
+    mediaDevices: {
+      getUserMedia: async () => {
+        const err = new Error('no mic');
+        err.name = 'NotFoundError';
+        throw err;
+      },
+      enumerateDevices: async () => [],
+    },
+  });
+  const compUi = mount(
+    Composer,
+    {
+      busy: false,
+      visible: true,
+      modality: 'US',
+      devTools: false,
+      submit: async () => true,
+      onError: () => {},
+      onHint: () => {},
+    },
+    doc
+  );
+  try {
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(compUi.findButton('Talk'), undefined);
+    assert.ok(compUi.button('Send'));
+    assert.doesNotMatch(renderedText(compUi.container), /Alt\+M voice|Upload WAV/);
+  } finally {
+    compUi.unmount();
+  }
+
+  // Verify NotAllowedError / NotFoundError / NotSupportedError never mention Upload WAV.
+  for (const name of ['NotAllowedError', 'NotFoundError', 'NotSupportedError']) {
+    const errList = [];
+    setTestGlobal(t, 'navigator', {
+      mediaDevices: {
+        getUserMedia: async () => {
+          const err = new Error(name);
+          err.name = name;
+          throw err;
+        },
+      },
+    });
+    const cUi = mount(
+      Composer,
+      {
+        busy: false,
+        visible: true,
+        modality: 'US',
+        devTools: false,
+        submit: async () => true,
+        onError: (e) => errList.push(e.message),
+        onHint: () => {},
+      },
+      doc
+    );
+    try {
+      cUi.click('Talk');
+      await t.waitFor(() => assert.equal(errList.length, 1));
+      assert.doesNotMatch(errList[0], /Upload WAV/i);
+    } finally {
+      cUi.unmount();
+    }
+  }
+
+  // 5. CockpitSidebar omits redundant "AI draft · <model>" online while keeping CHAOS_OFFLINE_BADGE offline.
+  await refreshStatus();
+  const sideOnline = mount(CockpitSidebar, { viewer }, doc);
+  try {
+    await refreshStatus();
+    await new Promise((r) => setTimeout(r, 30));
+    const state = byAttribute(sideOnline.container, 'class', 'model-state');
+    assert.ok(state);
+    assert.equal(renderedText(state).trim(), 'Hilum Radiologist Agent');
+    assert.doesNotMatch(renderedText(state), /AI draft/i);
+    chaosOffline = true;
+    await refreshStatus();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(renderedText(state).includes(CHAOS_OFFLINE_BADGE));
+  } finally {
+    chaosOffline = false;
+    sideOnline.unmount();
+  }
+
+  // 6. app-config.js guards: embedded strip suppression, empty top-right overlay widening, and literal uppercase series label.
+  const appConfigSource = readFileSync(new URL('../../viewer/app-config.js', import.meta.url), 'utf8');
+  assert.match(appConfigSource, /if \(!isEmbeddedViewer\)/);
+  assert.match(appConfigSource, /\[data-cy="viewport-overlay-top-left"\]:has\(\+ \[data-cy="viewport-overlay-top-right"\]:empty\)/);
+  assert.match(appConfigSource, /RIGHT COMMON FEMORAL VEIN, COMPRESSION/);
+  assert.doesNotMatch(appConfigSource, /text-transform\s*:\s*uppercase/i);
 });
