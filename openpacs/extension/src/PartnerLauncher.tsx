@@ -5,6 +5,7 @@ import { RADIOLOGIST_AGENT_DISPLAY_NAME } from './displayLabels';
 const sidebar = '[data-testid="openpacs-sidebar"]';
 const header = '[data-cy="side-panel-header-right"]';
 const cockpitTab = '[data-cy="cockpit-btn"]';
+const assistantTab = 'cockpit-tab-0';
 
 export function dockOpen() {
   const panel = document.getElementById('viewerLayoutResizableRightPanel');
@@ -12,6 +13,13 @@ export function dockOpen() {
     (!panel || panel.getBoundingClientRect().width > 40) &&
     (document.querySelector(sidebar)?.getBoundingClientRect().width ?? 0) > 40
   );
+}
+
+export function collapseDock() {
+  const toggle = document.querySelector<HTMLElement>(header);
+  if (!toggle) return false;
+  toggle.click();
+  return true;
 }
 
 // OHIF mounts the tab and React island asynchronously after expanding the dock.
@@ -82,11 +90,18 @@ export function PartnerLauncher({ sessions }: { sessions: ReadingSessions }) {
   }, [sessions]);
 
   /**
-   * Standalone and inside /stage alike, the launcher opens this viewer's own dock, selects the
-   * Assistant tab and focuses its composer. It never collapses the dock or hands off to the host.
+   * Standalone and inside /stage alike: opens this viewer's dock on Assistant when closed,
+   * switches back to Assistant when another tab is active, and collapses the dock when Assistant
+   * is already open so the viewport returns to full width.
    */
-  function openPartner() {
+  function togglePartner() {
     pending.current?.();
+    const assistantSelected =
+      document.getElementById(assistantTab)?.getAttribute('aria-selected') !== 'false';
+    if (dockOpen() && assistantSelected) {
+      if (collapseDock()) setOpen(false);
+      return;
+    }
     sessions.clearUnread();
     pending.current = revealDock(() => sessions.clearUnread());
   }
@@ -108,7 +123,7 @@ export function PartnerLauncher({ sessions }: { sessions: ReadingSessions }) {
       onMouseDown={(event) => {
         if (document.activeElement?.id === 'openpacs-input') event.preventDefault();
       }}
-      onClick={openPartner}
+      onClick={togglePartner}
     >
       <svg width="20" height="20" viewBox="0 0 96 96" aria-hidden="true">
         <path

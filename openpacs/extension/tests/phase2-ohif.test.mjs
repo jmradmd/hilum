@@ -1915,7 +1915,17 @@ for (const embedded of [false, true]) {
       : cockpit && byAttribute(cockpit.container, 'id', id);
     doc.querySelector = (selector) => {
       if (selector === '[data-cy="side-panel-header-right"]') return {
-        click() { dockClicks.push('expand'); width = 420; },
+        click() {
+          if (width <= 40) {
+            dockClicks.push('expand');
+            width = 420;
+          } else {
+            dockClicks.push('collapse');
+            width = 32;
+            cockpit?.unmount();
+            cockpit = undefined;
+          }
+        },
       };
       if (selector === '[data-cy="cockpit-btn"]') return {
         click() {
@@ -1986,6 +1996,18 @@ for (const embedded of [false, true]) {
         assert.equal(turns[index].thread_id, undefined);
       }
       assert.deepEqual(dockClicks, ['expand', 'select']);
+      // Clicking launcher while Assistant is active collapses the dock; clicking again re-opens it.
+      flushSync(() => Simulate.click(launcher));
+      assert.equal(launcher.getAttribute('aria-expanded'), 'false');
+      assert.equal(width, 32);
+      assert.deepEqual(dockClicks, ['expand', 'select', 'collapse']);
+      flushSync(() => Simulate.click(launcher));
+      await t.waitFor(() => {
+        assert.equal(launcher.getAttribute('aria-expanded'), 'true');
+        assert.equal(doc.activeElement?.getAttribute('id'), 'openpacs-input');
+      });
+      assert.equal(width, 420);
+      assert.deepEqual(dockClicks, ['expand', 'select', 'collapse', 'expand', 'select']);
       assert.equal(sent.some((msg) => msg.type === 'hilum:toggle-wire'), false);
       assert.deepEqual(writes, []);
     } finally {
