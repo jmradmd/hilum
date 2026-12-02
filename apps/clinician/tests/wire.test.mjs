@@ -1574,6 +1574,7 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
   assert.match(hwCss, /--hw-on-graphite-3:\s*#828C9C/);
   assert.doesNotMatch(hwCss, /\.hw-yaml-line::before\s*\{[^}]*opacity:\s*0\.6/s, "YAML line-number gutter must not dim with opacity: 0.6");
   assert.match(hwCss, /pre\.hw-yaml \.hw-yaml-line\.is-fresh[^{]*\{[^}]*color:\s*#B8C4D4[^}]*opacity:\s*1/s);
+  assert.match(hwCss, /pre\.hw-yaml \.hw-yaml-line\.is-fresh::before[^{]*\{[^}]*color:\s*#B8C4D4[^}]*opacity:\s*1/s);
   assert.match(hwCss, /pre\.hw-yaml \.hw-yaml-line\.is-fresh \.hw-yc[^{]*\{[^}]*color:\s*#B8C4D4[^}]*opacity:\s*1/s);
   assert.doesNotMatch(hwCss, /text-transform:\s*uppercase/i);
   assert.doesNotMatch(hwCss, /linear-gradient|radial-gradient/i);
@@ -1597,6 +1598,9 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
       assert.doesNotMatch(trig, /\u2014/);
     }
     assert.doesNotMatch(role.name + " " + role.scope, /\u2014/);
+    if (role.family === "md-do" || role.family === "np-pa") {
+      assert.doesNotMatch(role.scope, /^Acknowledges\b/i, `${role.id} scope must not claim the agent itself acknowledges findings`);
+    }
     if (role.family === "radiologist") {
       assert.ok(role.tools.includes("dicomweb") && role.tools.includes("guideline-lookup") && role.tools.includes("draft-report"), `Radiologist parity for ${role.id}`);
       for (const forbidden of ["fhir-read", "hl7-orm", "scheduling", "draft-orders"]) {
@@ -1827,8 +1831,29 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
   assert.equal(mounted.byTestId("tool-row-x-contrast_allergy_registry"), undefined, "Custom capability must not bleed into built-in role");
   assert.doesNotMatch(mounted.byTestId("yaml-preview").text, /custom\.contrast_allergy_registry/);
   assert.doesNotMatch(mounted.byTestId("yaml-preview").text, /order\.draft_and_instructions/);
+  // Adding then unchecking a custom capability on a built-in role must stay unchecked after switching away and returning.
+  flushSync(() => Simulate.change(mounted.byTestId("custom-tool-input"), { target: { value: "Tumor board feed" } }));
+  flushSync(() => Simulate.click(mounted.byTestId("add-tool-btn")));
+  const radExtraCb = [...mounted.byTestId("tool-row-x-tumor_board_feed").descendants()].find((n) => n.tagName === "INPUT");
+  assert.equal(radExtraCb.checked, true);
+  flushSync(() => Simulate.change(radExtraCb, { target: { checked: false } }));
+  assert.equal(radExtraCb.checked, false);
+  assert.doesNotMatch(mounted.byTestId("yaml-preview").text, /custom\.tumor_board_feed/);
+  flushSync(() => Simulate.click(mounted.byTestId("arsenal-role-md-do.ed")));
+  flushSync(() => Simulate.click(mounted.byTestId("arsenal-role-radiologist.abdominal")));
+  const radExtraAfter = [...mounted.byTestId("tool-row-x-tumor_board_feed").descendants()].find((n) => n.tagName === "INPUT");
+  assert.equal(radExtraAfter.checked, false, "Unchecked custom capability must stay unchecked on role return");
+  assert.doesNotMatch(mounted.byTestId("yaml-preview").text, /custom\.tumor_board_feed/);
   flushSync(() => Simulate.click(customBtn));
   assert.ok(mounted.byTestId("tool-row-x-contrast_allergy_registry"), "Returning to custom mode preserves custom-scoped capability");
+  const customExtraCb = [...mounted.byTestId("tool-row-x-contrast_allergy_registry").descendants()].find((n) => n.tagName === "INPUT");
+  assert.equal(customExtraCb.checked, true);
+  flushSync(() => Simulate.change(customExtraCb, { target: { checked: false } }));
+  flushSync(() => Simulate.click(mounted.byTestId("arsenal-role-radiologist.abdominal")));
+  flushSync(() => Simulate.click(customBtn));
+  const customExtraAfter = [...mounted.byTestId("tool-row-x-contrast_allergy_registry").descendants()].find((n) => n.tagName === "INPUT");
+  assert.equal(customExtraAfter.checked, false, "Unchecked custom-mode capability must stay unchecked after role round-trip");
+  assert.doesNotMatch(mounted.byTestId("yaml-preview").text, /custom\.contrast_allergy_registry/);
 
   Object.defineProperty(globalThis.navigator, "clipboard", {
     configurable: true,
