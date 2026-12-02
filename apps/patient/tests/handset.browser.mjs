@@ -144,6 +144,101 @@ test("keyboard submission brings the urgent prompt and emergency heading below t
     assert.deepEqual(companionCalls, []);
     await page.close();
   }
+
+  // Real Chromium regression: Back from DOB + Enter red-flag during in-flight parking lookup preserve the red flag.
+  {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    let verified = false;
+    const companionCalls = [];
+    const reports = [];
+    await page.route("**/*", req => {
+      const url = new URL(req.request().url());
+      assert.equal(url.origin, origin);
+      if (url.pathname.startsWith("/p/v1/demo/active-checkin")) return req.fulfill({ status: 404, json: { error: "not_found" } });
+      if (url.pathname.endsWith("/verify-dob")) {
+        verified = req.request().postDataJSON().dob === "1958-03-14";
+        return req.fulfill({ json: { verified, messages: [] } });
+      }
+      if (url.pathname.endsWith("/answer")) {
+        const body = req.request().postDataJSON();
+        if (body?.type === "symptom_report") reports.push(body.text);
+        return req.fulfill({ status: 202, json: {} });
+      }
+      if (url.pathname.endsWith("/companion")) {
+        companionCalls.push(req.request().postDataJSON().text);
+        return req.fulfill({ json: { answer: "Park in Garage B.", discloses_result: false } });
+      }
+      if (url.pathname.startsWith("/p/v1/link/")) return req.fulfill({ json: { verified, messages: [] } });
+      return serveShell(req, url);
+    });
+    await page.goto(origin + "/");
+    await page.locator("#home-companion-question").fill("I have chest pain");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.locator("#check-code").fill("browser-rf");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.locator("#dob-input").waitFor();
+    await page.goBack();
+    await page.getByTestId("home-urgent-alert").waitFor();
+    await page.locator("#home-companion-question").fill("Where do I park?");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.locator("#dob-input").waitFor();
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await page.getByTestId("home-urgent-alert").waitFor();
+    await page.locator("#home-companion-question").fill("Where do I park?");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.locator("#dob-input").fill("1958-03-14");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.locator("#confirm-prompt").waitFor();
+    assert.deepEqual(companionCalls, []);
+    assert.deepEqual(reports, ["I have chest pain"]);
+    await page.close();
+  }
+
+  {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    let verified = false;
+    let releaseLookup;
+    const lookupReady = new Promise(resolve => { releaseLookup = resolve; });
+    const companionCalls = [];
+    const reports = [];
+    await page.route("**/*", async req => {
+      const url = new URL(req.request().url());
+      assert.equal(url.origin, origin);
+      if (url.pathname.startsWith("/p/v1/demo/active-checkin")) {
+        await lookupReady;
+        return req.fulfill({ json: { ok: true, token: "browser-race", verified: false, messages: [] } });
+      }
+      if (url.pathname.endsWith("/verify-dob")) {
+        verified = req.request().postDataJSON().dob === "1958-03-14";
+        return req.fulfill({ json: { verified, messages: [] } });
+      }
+      if (url.pathname.endsWith("/answer")) {
+        const body = req.request().postDataJSON();
+        if (body?.type === "symptom_report") reports.push(body.text);
+        return req.fulfill({ status: 202, json: {} });
+      }
+      if (url.pathname.endsWith("/companion")) {
+        companionCalls.push(req.request().postDataJSON().text);
+        return req.fulfill({ json: { answer: "Park in Garage B.", discloses_result: false } });
+      }
+      if (url.pathname.startsWith("/p/v1/link/")) return req.fulfill({ json: { verified, messages: [] } });
+      return serveShell(req, url);
+    });
+    await page.goto(origin + "/");
+    const field = page.locator("#home-companion-question");
+    await field.fill("Where do I park?");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await field.fill("I have chest pain");
+    await field.press("Enter");
+    await page.getByTestId("home-urgent-alert").waitFor();
+    releaseLookup();
+    await page.locator("#dob-input").fill("1958-03-14");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.locator("#confirm-prompt").waitFor();
+    assert.deepEqual(companionCalls, []);
+    assert.deepEqual(reports, ["I have chest pain"]);
+    await page.close();
+  }
 });
 
 test("PortalHome and embedded CheckIn keep Care Companion inputs above the fold at scrollTop=0", async t => {
