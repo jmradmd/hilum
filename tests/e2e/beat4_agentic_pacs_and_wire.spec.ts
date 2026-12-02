@@ -719,15 +719,31 @@ test('all four interactive agentic chat inputs sit front-and-center above the fo
       return Math.abs(opacity - (active ? 1 : 0.55)) < 0.02;
     }).toBe(true);
 
-    // 2. Clinician phone (starts on Inbox with Maribel jumped to top in Urgent state, then click-to-open -> Alert tab)
+    // 2. Clinician phone (starts on Inbox with Maribel jumped above unstarted/lower-priority rows, then click-to-open -> Alert tab)
     const clinFrame = page.frameLocator('iframe[title="Clinician Mobile EHR"]');
+    const activeList = clinFrame.getByRole('list', { name: 'Active clinical messages' });
     const maribelRow = clinFrame.getByTestId('inbox-row-a');
     await expect(maribelRow).toBeVisible({ timeout: 20_000 });
-    await expect(maribelRow).toHaveClass(/\burgent\b/);
+    await expect(maribelRow).toHaveClass(/\burgent\b/, { timeout: 20_000 });
     await expect(maribelRow).toContainText('Urgent');
-    await expect(
-      clinFrame.getByRole('list', { name: 'Active clinical messages' }).getByRole('listitem').first().getByTestId('inbox-row-a'),
-    ).toBeVisible();
+    await expect.poll(async () => {
+      const rows = await activeList.locator('button[data-testid^="inbox-row-"]').evaluateAll((els) =>
+        els.map((el) => ({
+          id: el.getAttribute('data-testid') ?? '',
+          urgent: el.classList.contains('urgent'),
+          text: el.textContent ?? '',
+        })),
+      );
+      const maribelIdx = rows.findIndex((r) => r.id === 'inbox-row-a');
+      if (maribelIdx < 0) return false;
+      const before = rows.slice(0, maribelIdx);
+      const allPrecedingAreActiveCat1 = before.every((r) => r.urgent && /\bCat 1\b/.test(r.text));
+      const laterPlaceholderIdx = rows
+        .map((r, i) => ({ r, i }))
+        .filter(({ r }) => r.id === 'inbox-row-c' || r.id === 'inbox-row-d');
+      const aheadOfNonCat1 = laterPlaceholderIdx.every(({ r, i }) => (r.urgent && /\bCat 1\b/.test(r.text)) || maribelIdx < i);
+      return allPrecedingAreActiveCat1 && aheadOfNonCat1;
+    }, { timeout: 15_000 }).toBe(true);
     await maribelRow.click();
     await expect(clinFrame.getByRole('button', { name: 'Acknowledge Receipt', exact: true })).toBeVisible({ timeout: 20_000 });
     expect(await clinFrame.locator('main').evaluate((el) => el.scrollTop)).toBe(0);

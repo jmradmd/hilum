@@ -42,13 +42,14 @@ test('a patient chart isolates its conversation and only releases the separately
 
   const view = await chooseCase(page, 'a');
   const { wire, tid, sidebar } = await startEpisode(page, 'a', view);
+  const activeList = clinician.getByRole('list', { name: 'Active clinical messages' });
   const maribelRow = clinician.getByTestId('inbox-row-a');
   await expect(maribelRow).toBeVisible();
-  await expect(maribelRow).toHaveClass(/\burgent\b/);
+  await expect(maribelRow).toHaveClass(/\burgent\b/, { timeout: 20_000 });
   await expect(maribelRow).toContainText('Urgent');
-  await expect(
-    clinician.getByRole('list', { name: 'Active clinical messages' }).getByRole('listitem').first().getByTestId('inbox-row-a'),
-  ).toBeVisible();
+  // Case B (active Cat 1 from line 13) stays #1; Maribel (active Cat 2) jumps to #2 above unstarted cases.
+  await expect(activeList.getByRole('listitem').nth(0).getByTestId('inbox-row-b')).toBeVisible();
+  await expect(activeList.getByRole('listitem').nth(1).getByTestId('inbox-row-a')).toBeVisible();
   await maribelRow.click();
   const token = await devLogin(page.request, env.clinicianParty);
   const messages = () => getMessages(page.request, token, tid);
