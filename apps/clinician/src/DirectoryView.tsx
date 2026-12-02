@@ -22,7 +22,7 @@ export const roleFamilies = [
     name: "Radiologist",
     roles: ["radiologist"],
     scope:
-      "Built-in study protocoling in every subspecialty, voice hanging layouts and preliminary report receipt.",
+      "Built-in study protocoling across subspecialties, voice hanging layouts, and preliminary report receipt.",
     options: [
       { label: "Abdominal", slug: "abdominal" },
       { label: "Chest", slug: "chest" },
@@ -36,7 +36,7 @@ export const roleFamilies = [
     id: "ordering_provider",
     name: "MD / DO (Ordering & Covering Physician)",
     roles: ["ordering_provider", "covering_provider"],
-    scope: "Named physician accountable receipt, instruction approval and EHR order signing.",
+    scope: "Named physician accountable receipt, instruction approval, and EHR order signing.",
     options: [
       { label: "ED", slug: "ed" },
       { label: "Hospitalist", slug: "hospitalist" },
@@ -63,7 +63,7 @@ export const roleFamilies = [
     name: "Radiology Technologist",
     roles: ["technologist"],
     scope:
-      "Modality preparation, contrast and safety checklist, arrival, exam start and completion. No accountable receipt.",
+      "Modality preparation, contrast and safety checklist, arrival, exam start, and completion. No accountable receipt.",
     options: [
       { label: "CT", slug: "ct" },
       { label: "US", slug: "us" },
@@ -76,7 +76,7 @@ export const roleFamilies = [
     name: "Scheduler",
     roles: ["care_navigator", "scheduler"],
     scope:
-      "Coordinate outpatient and urgent imaging slots, book appointments and record no-shows. No accountable receipt.",
+      "Coordinate outpatient and urgent imaging slots, book appointments, and record no-shows. No accountable receipt.",
     options: [{ label: "Diagnostic Scheduling", slug: "" }],
   },
   {
@@ -84,7 +84,7 @@ export const roleFamilies = [
     name: "Patient Care Coordinator / Navigator",
     roles: ["care_navigator"],
     scope:
-      "Accept delegated handoffs, review clinician-only Patient Advocate barriers and coordinate transport. No accountable receipt.",
+      "Accept delegated handoffs, review clinician-only Patient Advocate barriers, and coordinate transport. No accountable receipt.",
     options: [{ label: "Care Navigation & Barrier Support", slug: "" }],
   },
   {
@@ -92,7 +92,7 @@ export const roleFamilies = [
     name: "Patient / Patient Proxy",
     roles: ["patient", "patient_proxy"],
     scope:
-      "Plain-English check-in without result disclosure, logistics help based on case state and a deterministic 911 emergency card.",
+      "Plain-English check-in without result disclosure, logistics help based on case state, and a deterministic 911 emergency card.",
     options: [
       { label: "Patient", slug: "" },
       { label: "Authorized Proxy", slug: "" },
