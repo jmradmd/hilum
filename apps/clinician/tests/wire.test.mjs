@@ -18,6 +18,7 @@ window.setTimeout ??= setTimeout;
 window.clearTimeout ??= clearTimeout;
 window.setInterval ??= setInterval;
 window.clearInterval ??= clearInterval;
+window.requestAnimationFrame ??= (fn) => setTimeout(fn, 0);
 
 const hooks = registerAppHooks({ "./sync": import.meta.resolve("./wire-feed.mjs") });
 const { Snapshot } = await import("./wire-feed.mjs");
@@ -1456,4 +1457,149 @@ test("default feed separates internal timer and engine details from clinical mes
   const timerHistory = html.match(/data-testid="system-timers">([\s\S]*?)<\/ul>/)[1];
   for (const timer of timers) assert.ok(timerHistory.includes("timer note " + timer.body.code));
   assert.doesNotMatch(html, /\bRelay\b/i);
+});
+
+test("Phase-8: StageView Harness Wizard overlay (Arsenal, Creator, presets, wire check, YAML copy, non-destructive close) and mode-toast auto-clear", async (t) => {
+  // 1. Mock fetch so /v1/demo/chaos fails once (triggering sticky Mode status unavailable + 2s retry) then succeeds.
+  let chaosCalls = 0;
+  const scheduled = [];
+  const origSetTimeout = window.setTimeout;
+  const origClearTimeout = window.clearTimeout;
+  window.setTimeout = (fn, ms, ...args) => {
+    if (ms === 2000) {
+      const id = { fn, ms, cleared: false };
+      scheduled.push(id);
+      return id;
+    }
+    return origSetTimeout(fn, ms, ...args);
+  };
+  window.clearTimeout = (id) => {
+    if (id && typeof id === "object" && "cleared" in id) {
+      id.cleared = true;
+      return;
+    }
+    return origClearTimeout(id);
+  };
+  const copied = [];
+  const origClipboard = globalThis.navigator?.clipboard;
+  Object.defineProperty(globalThis.navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async (text) => { copied.push(text); } },
+  });
+  t.after(() => {
+    window.setTimeout = origSetTimeout;
+    window.clearTimeout = origClearTimeout;
+    Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: origClipboard });
+  });
+
+  t.mock.method(globalThis, "fetch", async (path) => {
+    const p = String(path);
+    if (p === "/v1/demo/mode") return Response.json({ mode: "live" });
+    if (p === "/v1/demo/chaos") {
+      chaosCalls++;
+      if (chaosCalls === 1) return Response.json({ detail: "upstream timeout" }, { status: 503 });
+      return Response.json({ llm_chaos_offline: false });
+    }
+    if (p === "/r/v1/models") return Response.json({ mode: "live", from_replay: false, agent_runtime: "native", models: [] });
+    return Response.json({});
+  });
+
+  const mounted = mount(createElement(Snapshot.Provider, { value: undefined }, createElement(StageView)));
+  t.after(() => mounted.unmount());
+  await flush();
+
+  // Mode status unavailable toast appears on initial 503 and schedules 2s retry; firing retry clears it immediately.
+  assert.match(mounted.container.text, /Mode status unavailable:/);
+  const retryTask = scheduled.find((item) => !item.cleared && item.ms === 2000);
+  assert.ok(retryTask, "Expected 2s retry timeout while modeFailing is true");
+  retryTask.fn();
+  await flush();
+  assert.doesNotMatch(mounted.container.text, /Mode status unavailable:/);
+
+  // Capture live iframe nodes & solo PACS before opening modal to assert non-destructive overlay.
+  const iframesBefore = mounted.all((n) => n.tagName === "IFRAME");
+  assert.equal(iframesBefore.length, 3);
+  flushSync(() => Simulate.click(mounted.byTestId("stage-toggle-clinician")));
+  assert.equal(mounted.byTestId("stage-toggle-clinician").getAttribute("aria-pressed"), "false");
+
+  // 2. Open Harness Wizard -> View 1 (Built-In Role Arsenal: 25 cards, filter pills, search, Clone & Customize).
+  const wizardBtn = mounted.byTestId("stage-harness-wizard-btn");
+  assert.ok(wizardBtn);
+  flushSync(() => Simulate.click(wizardBtn));
+  assert.ok(mounted.byTestId("harness-wizard-modal"));
+  const arsenal = mounted.byTestId("harness-view-arsenal");
+  assert.ok(arsenal);
+  assert.equal(mounted.all((n) => n.getAttribute("data-testid")?.startsWith("arsenal-card-")).length, 25);
+
+  flushSync(() => Simulate.click(mounted.byTestId("harness-filter-radiologist")));
+  assert.equal(mounted.all((n) => n.getAttribute("data-testid")?.startsWith("arsenal-card-")).length, 6);
+  flushSync(() => Simulate.click(mounted.byTestId("harness-filter-all")));
+  assert.equal(mounted.all((n) => n.getAttribute("data-testid")?.startsWith("arsenal-card-")).length, 25);
+
+  const search = mounted.byTestId("harness-arsenal-search");
+  flushSync(() => Simulate.change(search, { target: { value: "adrenal" } }));
+  assert.equal(mounted.all((n) => n.getAttribute("data-testid")?.startsWith("arsenal-card-")).length, 1);
+  assert.ok(mounted.byTestId("arsenal-card-radiologist.abdominal"));
+
+  // Clone into View 2 (Create New Role Harness).
+  flushSync(() => Simulate.click(mounted.byTestId("clone-role-radiologist.abdominal")));
+  assert.ok(mounted.byTestId("harness-view-creator"));
+  assert.equal(mounted.byTestId("field-display-name").value, "Abdominal Radiologist (Copy)");
+
+  // 3. Test all 5 presets, chip toggle, locked prohibition immutability, wire boundary check, and collapsed YAML + copy.
+  for (const key of ["wcm", "yale", "ed", "nppa", "custom"]) {
+    const presetBtn = mounted.byTestId("preset-" + key);
+    assert.ok(presetBtn, "preset-" + key);
+    flushSync(() => Simulate.click(presetBtn));
+    assert.equal(presetBtn.getAttribute("aria-pressed"), "true");
+  }
+  flushSync(() => Simulate.click(mounted.byTestId("preset-wcm")));
+  const allowedChips = [...mounted.byTestId("chips-allowed").descendants()].filter((n) => n.getAttribute("data-chip"));
+  assert.ok(allowedChips.length > 0);
+  const beforeToggle = allowedChips[0].getAttribute("aria-pressed");
+  flushSync(() => Simulate.click(allowedChips[0]));
+  assert.notEqual(allowedChips[0].getAttribute("aria-pressed"), beforeToggle);
+
+  const lockedForbid = [...mounted.byTestId("chips-forbidden").descendants()].find((n) => n.getAttribute("aria-disabled") === "true");
+  assert.ok(lockedForbid);
+  assert.equal(lockedForbid.getAttribute("aria-pressed"), "true");
+  flushSync(() => Simulate.click(lockedForbid));
+  assert.equal(lockedForbid.getAttribute("aria-pressed"), "true");
+
+  assert.equal(mounted.byTestId("wire-status").getAttribute("data-state"), "ok");
+  flushSync(() => Simulate.click(mounted.byTestId("simulated-wire-check")));
+  assert.ok(mounted.byTestId("rejection-banner"));
+  assert.equal(mounted.byTestId("wire-status").getAttribute("data-state"), "refused");
+  flushSync(() => Simulate.click(mounted.byTestId("reset-compliant")));
+  assert.equal(mounted.byTestId("rejection-banner"), undefined);
+  assert.equal(mounted.byTestId("wire-status").getAttribute("data-state"), "ok");
+
+  const yamlDetails = mounted.find((n) => n.tagName === "DETAILS" && n.getAttribute("class")?.includes("hw-yaml"));
+  assert.ok(yamlDetails);
+  assert.equal(yamlDetails.hasAttribute("open"), false, "YAML preview must default collapsed");
+  flushSync(() => Simulate.click(mounted.byTestId("copy-yaml-btn")));
+  await flush();
+  assert.equal(copied.length, 1);
+  assert.match(copied[0], /role_id:/);
+
+  // 4. Close via Close button, Escape (preserving solo state!), and backdrop mousedown; iframes stay mounted throughout.
+  flushSync(() => Simulate.click(mounted.byTestId("harness-wizard-close")));
+  assert.equal(mounted.byTestId("harness-wizard-modal"), undefined);
+  assert.deepEqual(mounted.all((n) => n.tagName === "IFRAME"), iframesBefore);
+
+  flushSync(() => Simulate.click(wizardBtn));
+  assert.ok(mounted.byTestId("harness-wizard-modal"));
+  const esc = new Event("keydown", { cancelable: true });
+  esc.key = "Escape";
+  flushSync(() => window.dispatchEvent(esc));
+  assert.equal(mounted.byTestId("harness-wizard-modal"), undefined);
+  assert.equal(mounted.byTestId("stage-toggle-clinician").getAttribute("aria-pressed"), "false", "Escape in wizard must not reset solo");
+  assert.deepEqual(mounted.all((n) => n.tagName === "IFRAME"), iframesBefore);
+
+  flushSync(() => Simulate.click(wizardBtn));
+  const backdrop = mounted.byTestId("harness-wizard-backdrop");
+  assert.ok(backdrop);
+  flushSync(() => Simulate.mouseDown(backdrop, { target: backdrop, currentTarget: backdrop }));
+  assert.equal(mounted.byTestId("harness-wizard-modal"), undefined);
+  assert.deepEqual(mounted.all((n) => n.tagName === "IFRAME"), iframesBefore);
 });
