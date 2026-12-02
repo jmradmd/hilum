@@ -261,6 +261,10 @@ async def clinical_draft(service, traces, chart, thread, source, backlog, action
         except ValueError:
             if getattr(service.router, "mode", None) == "replay":
                 raise
+            status_hint = (
+                "Include the encounter status ('finished') and disposition. "
+                if facts.get("status") == "finished" else ""
+            )
             repair = await service.router.complete(
                 LLMRequest(
                     [
@@ -270,7 +274,7 @@ async def clinical_draft(service, traces, chart, thread, source, backlog, action
                         Message(
                             "user",
                             f"Rewrite in one short sentence using only {first_name or 'the patient'} and the exact "
-                            f"words from these verified facts: {json.dumps(facts)}. "
+                            f"words from these verified facts: {json.dumps(facts)}. {status_hint}"
                             "Do not add extra nouns, modalities, scanner/table words, or unverified claims.",
                         ),
                     ],
@@ -308,8 +312,11 @@ def check_location_reply(text, facts, first_name=""):
     """.split())
     finished = facts["status"] == "finished"
     # A negation may open with an introductory "No, ..." or deny presence after departure, never negate a verified fact.
-    intro_no = bool(re.match(r"^\s*no\s*,", text, re.I))
-    negation_targets = {"longer", "in", "at", "here", "present", "still", "remaining", "physically"} if finished else set()
+    intro_no = bool(re.match("^\\s*no\\s*[,.;:\\-\u2014]", text, re.I))
+    negation_targets = {
+        "longer", "in", "at", "here", "present", "still", "remaining", "physically",
+        "currently", "now", "presently",
+    } if finished else set()
     require(all((i == 0 and word == "no" and intro_no)
                 or (tokens[i + 1:i + 2] or [""])[0] in negation_targets
                 for i, word in enumerate(tokens) if word in {"no", "not"}),
