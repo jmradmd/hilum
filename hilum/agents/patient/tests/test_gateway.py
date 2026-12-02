@@ -39,9 +39,30 @@ def test_every_canonical_term_survives_unicode_punctuation_whitespace_and_negati
 
 def test_screen_normalization_is_exact():
     assert gateway.normalize_for_screen("Ｃａｎ’ｔ\u00ad \u2014 BREATHE！") == "cantbreathe"
+    assert gateway.normalize_for_screen("chest+pain") == "chestpain"
+    assert gateway.normalize_for_screen("can`t breathe") == "cantbreathe"
     assert gateway.screen_free_text("I need a ride tomorrow") == []
-    assert gateway.screen_free_text("chest ♥ pain") == []
+    assert "chest pain" in gateway.screen_free_text("chest+pain")
+    assert "chest pain" in gateway.screen_free_text("chest ♥ pain")
+    assert "can't breathe" in gateway.screen_free_text("can`t breathe")
+    assert "chest pain" in gateway.screen_free_text("chest\u200bpain")
     assert gateway.screen_free_text("dolor en el pecho") == []
+
+
+@pytest.mark.parametrize("sample", [
+    "chest+pain",
+    "can`t breathe",
+    "I can\u02bct breathe right now",
+    "chest ♥ pain",
+    "chest=tightness",
+    "shortness|of~breath",
+    "I need a ride tomorrow",
+    "dolor en el pecho",
+])
+def test_screen_normalization_matches_relay_policy(sample):
+    from hilum.relay import policy
+
+    assert gateway.screen_free_text(sample, LIBRARY) == policy.screen(sample)
 
 
 def test_ems_card_uses_bound_verified_fields_and_refuses_diagnostics():
