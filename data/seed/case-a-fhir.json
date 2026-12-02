@@ -33,11 +33,11 @@
         "name": "Lakeside Memorial Emergency Department",
         "address": {
           "line": [
-            "250 E Superior St"
+            "100 Synthetic Medical Plaza"
           ],
           "city": "Chicago",
           "state": "IL",
-          "postalCode": "60611",
+          "postalCode": "60699",
           "country": "US"
         }
       },

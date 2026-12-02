@@ -211,7 +211,7 @@ def test_default_deny_matrix(rule):
         elif kind == "patient_instruction":
             slots = {
                 "nearest_er_name": "Lakeside Memorial Emergency Department",
-                "nearest_er_address": "250 E Superior St, Chicago, IL 60611",
+                "nearest_er_address": "100 Synthetic Medical Plaza, Chicago, IL 60699",
             }
             item = "instr.go_to_ed_now"
             body = {

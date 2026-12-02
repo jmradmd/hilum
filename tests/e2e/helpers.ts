@@ -52,7 +52,7 @@ export const CASE_A = {
   clinician: 'Dr. Elena Rostova',
   credential: 'MD',
   emergencyDepartment: 'Lakeside Memorial Emergency Department',
-  emergencyAddress: '250 E Superior St, Chicago, IL 60611',
+  emergencyAddress: '100 Synthetic Medical Plaza, Chicago, IL 60699',
 } as const;
 
 export const SHA256 = /^[a-f0-9]{64}$/;

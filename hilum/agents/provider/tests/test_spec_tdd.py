@@ -479,7 +479,7 @@ async def test_cta_and_ed_instruction_require_separate_approvals_with_versioned_
     instruction_id = "instr.go_to_ed_now"
     slots = {
         "nearest_er_name": "Lakeside Memorial Emergency Department",
-        "nearest_er_address": "250 E Superior St, Chicago, IL 60611",
+        "nearest_er_address": "100 Synthetic Medical Plaza, Chicago, IL 60699",
     }
     instruction_text = (
         "If you called 911, follow paramedics. Otherwise, your doctor wants you to go to your nearest emergency room "

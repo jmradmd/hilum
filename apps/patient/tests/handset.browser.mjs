@@ -74,7 +74,7 @@ test("delivered ER address stays in the first screen on check-in and verified po
   const post = { type: "patient_instruction", visibility: { scope: "all_participants" },
     sender: { actor_type: "human", role: "ordering_provider" }, body: {
       item_id: "instr.go_to_ed_now", discloses_result: false, slots: {
-        nearest_er_name: "Lakeside Memorial Emergency Department", nearest_er_address: "250 E Superior St, Chicago, IL 60611",
+        nearest_er_name: "Lakeside Memorial Emergency Department", nearest_er_address: "100 Synthetic Medical Plaza, Chicago, IL 60699",
       },
     } };
   for (const [width, height, route] of [[390, 844, "/"], [270, 770, "/?embed=1"]]) {

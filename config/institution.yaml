@@ -13,7 +13,7 @@ locations:
 - id: er_lakeside_main
   type: emergency_department
   name: Lakeside Memorial Emergency Department
-  address: 250 E Superior St, Chicago, IL 60611
+  address: 100 Synthetic Medical Plaza, Chicago, IL 60699
 accountable_roles:
 - ordering_provider
 - covering_provider

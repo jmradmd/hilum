@@ -8,7 +8,7 @@ import { api, RequestFailure, type Draft, type Gate, type Message, type Readback
 export const instructionId = "instr.go_to_ed_now";
 const slots = {
   nearest_er_name: "Lakeside Memorial Emergency Department",
-  nearest_er_address: "250 E Superior St, Chicago, IL 60611",
+  nearest_er_address: "100 Synthetic Medical Plaza, Chicago, IL 60699",
 };
 export const instructionSubject = {
   item_id: instructionId,

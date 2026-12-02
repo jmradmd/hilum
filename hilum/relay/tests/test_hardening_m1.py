@@ -43,7 +43,7 @@ def test_patient_instruction_blocked_while_cat1_gate_open_and_rejects_uncurated_
     ok(answer(client, tid, patient, "chest_pain"), 202)
     curated_slots = {
         "nearest_er_name": "Lakeside Memorial Emergency Department",
-        "nearest_er_address": "250 E Superior St, Chicago, IL 60611",
+        "nearest_er_address": "100 Synthetic Medical Plaza, Chicago, IL 60699",
     }
     inst = {
         "item_id": item,

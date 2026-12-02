@@ -234,7 +234,7 @@ test("eligibleDraft requires a versioned CTA proposal with a V/Q caution", () =>
 
 test("the ED instruction fills both location slots and preserves the 911 wording", () => {
   const name = "Lakeside Memorial Emergency Department";
-  const address = "250 E Superior St, Chicago, IL 60611";
+  const address = "100 Synthetic Medical Plaza, Chicago, IL 60699";
   assert.deepEqual(instructionSubject.slots, {
     nearest_er_name: name,
     nearest_er_address: address,

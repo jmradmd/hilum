@@ -11,7 +11,7 @@ const bundle = readFileSync("dist" + html.match(/src="(\/assets\/[^"]+\.js)"/)[1
 const css = readFileSync("dist" + html.match(/href="(\/assets\/[^"]+\.css)"/)[1], "utf8");
 const instructionCard = '[data-testid="care-team-instruction-card"]';
 const edBody = { item_id: "instr.go_to_ed_now", discloses_result: false, slots: {
-  nearest_er_name: "Lakeside Memorial Emergency Department", nearest_er_address: "250 E Superior St, Chicago, IL 60611",
+  nearest_er_name: "Lakeside Memorial Emergency Department", nearest_er_address: "100 Synthetic Medical Plaza, Chicago, IL 60699",
 } };
 const edPost = { type: "patient_instruction", sender: { actor_type: "human", role: "ordering_provider" },
   visibility: { scope: "all_participants" }, body: edBody };
