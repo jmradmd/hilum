@@ -1,0 +1,163 @@
+# 日本語ロケールパック（臨床レビュー済み・有効。2026-12-01 Norio Nakata, MD 承認）
+#
+# このファイルは config/question-library/core.v1.yaml の「文言だけ」を置き換えます。
+# 項目ID・選択肢ID・red_flag・discloses_result などの安全上の構造は英語版から
+# 引き継がれ、ここでは変更できません（hilum/protocol/locales.py が検証します）。
+# {location} などの差し込み枠は英語版と完全に一致させる必要があります。
+#
+# 有効化の条件（両方が必要。いずれも済み）:
+#   1. core.v1.yaml の supported_locales に ja を追加する
+#   2. 下記 review を status: approved とし、approved_by と approved_on を記入する
+# 危険症状語彙（free_text_screen.terms）は医師による監修が必須です。
+locale: ja
+base_library: hilum.core
+base_version: 1.1.0
+# 米国での使用が前提（在米の日本語話者向け）。救急番号は施設設定と同じ 911。
+emergency_number: '911'
+review:
+  status: approved
+  translated_by: machine_draft
+  approved_by: Norio Nakata, MD
+  approved_on: '2026-12-01'
+  notes: >-
+    機械翻訳の初稿を承認者が確認・修正（危険症状語、画面文言、ナビゲーター語彙を含む）。
+    文言を変更した場合は再承認すること。
+items:
+  pe.symptom_check:
+    prompt: いま当てはまる症状をすべて選んでください。
+    options:
+    - id: chest_pain
+      label: 胸の痛み
+    - id: difficulty_breathing
+      label: 息が苦しい
+    - id: fainting
+      label: 気を失った、または気を失いそう
+    - id: coughing_up_blood
+      label: せきと一緒に血が出る
+    - id: racing_heart
+      label: 脈がとても速い、どきどきする
+    - id: none
+      label: どれも当てはまらない
+    free_text_link:
+      label: 自分の言葉で伝える
+      prompt: 緊急の場合は、今すぐ911に電話してください。そうでない場合は、ご自分の言葉で詳しく教えてください。担当の医療チームが読みます。
+    after_text:
+      none: ありがとうございます。回答は担当の医療チームに送られました。胸の痛み、息苦しさ、気を失う、せきと一緒に血が出る、脈がとても速い、といった症状が出たら、すぐに911に電話してください。
+  sn.emergency_now:
+    title: 今すぐ911に電話してください
+    instruction: 911に電話するか、最寄りの救急外来を受診してください。ご自分で運転しないでください。こちらからの連絡を待たないでください。
+    button_label: 911に電話する
+    status_sending: 担当の医療チームに知らせています…
+    status_confirmed: 担当の医療チームに知らせました。
+  pe.symptom_confirm:
+    prompt: 緊急の可能性がある症状が書かれていました。いま、胸の痛み、息苦しさ、気を失う、せきと一緒に血が出る、脈がとても速い、のどれかがありますか？
+    options:
+    - id: 'yes'
+      label: はい、救急の助けが必要です
+    - id: 'no'
+      label: いいえ
+    after_text:
+      'no': ありがとうございます。回答は担当の医療チームに送られました。胸の痛み、息苦しさ、気を失う、せきと一緒に血が出る、脈がとても速い、といった症状が出たら、すぐに911に電話してください。
+  instr.go_for_imaging_now:
+    instruction: '担当医が、今日検査を受けるよう求めています。{location} へ行ってください。到着時刻: {arrive_by}。向かう途中で胸の痛み、息苦しさ、気を失う、せきと一緒に血が出る、脈がとても速い、といった症状が出たら、911に電話してください。'
+  instr.go_to_ed_now:
+    instruction: 911に電話した場合は、救急隊の指示に従ってください。そうでない場合、担当医は今すぐ最寄りの救急外来（{nearest_er_name}、{nearest_er_address}）を受診するよう求めています。ご自分で運転しないでください。具合が悪くなったら911に電話してください。
+  screen.contrast_allergy:
+    prompt: これまでに、レントゲンやCTの造影剤で具合が悪くなったことはありますか？
+    options:
+    - id: 'yes'
+      label: はい
+    - id: 'no'
+      label: いいえ
+    - id: not_sure
+      label: わからない
+  status.scan_complete:
+    text: 検査は終わりました。ご質問があれば 555-0100 にお電話ください。
+  notice.handoff_human:
+    text: 担当の医療チームの者から直接ご連絡します。555-0100 にお電話いただくこともできます。緊急の場合は911に電話してください。
+  notice.thread_closed:
+    text: このやり取りは終了しました。ご質問は 555-0100 にお電話ください。緊急の場合は911に電話してください。
+free_text_screen:
+  # 下書き。部分一致で照合されます（NFKC正規化・小文字化・記号と空白の除去後）。
+  # 否定文（例「胸は痛くない」）でも反応する設計（suppress_negation: false）です。
+  # 語幹の形で書く（例: 「胸が痛」は 胸が痛い・胸が痛くて・胸が痛む・胸が痛かった のすべてに一致）。
+  # 「胸が痛い」のような言い切りの形にすると活用形を見逃すため不可。
+  terms:
+  - 胸が痛
+  - 胸の痛
+  - 胸痛
+  - むねがいた
+  - 胸が苦し
+  - 胸が締め付け
+  - 胸がしめつけ
+  - 胸が圧迫
+  - 胸が重
+  - 息ができな
+  - 息が苦し
+  - 息苦し
+  - いきぐるし
+  - 息がしづら
+  - 息がしにく
+  - 呼吸が苦し
+  - 呼吸困難
+  - 息切れ
+  - 血を吐
+  - 吐血
+  - 喀血
+  - 血痰
+  - 咳に血
+  - せきに血
+  - 咳と一緒に血
+  - 気を失
+  - 失神
+  - 意識が遠
+  - 気が遠く
+  - 倒れた
+  - めまい
+  - 目眩
+  - 動悸
+  - どきどき
+  - 脈が速
+companion_banners:
+  paused_emergency: アシスタントを一時停止しました。上の緊急時の案内に従ってください。
+  offline: アシスタントは利用できません
+ems_summary_card:
+  # 患者が押すボタンの文言だけ日本語。カードの中身（field_templates）は
+  # 英語を話す米国の911指令員が読むため、英語のまま（翻訳不可）。
+  button_label: 911の指令員に見せる・読み上げる（英語で表示されます）
+patient_ui:
+  check_in_title: 体調チェックイン
+  page_heading: 患者さんのチェックイン
+  back: 戻る
+  close: 閉じる
+  large_print_on: 文字を大きくする
+  large_print_off: 文字を標準の大きさにする
+  language: 言語
+  emergency_strip: 緊急の場合は911に電話してください。
+  opening: チェックインを開いています…
+  unavailable_title: チェックインを開けません
+  try_again: もう一度試す
+  dob_title: 生年月日を確認してください
+  dob_label: 生年月日
+  continue: 次へ
+  dob_error: 生年月日を確認して、もう一度入力してください。
+  retry_error: もう一度お試しください。
+  open_error: チェックインを開けませんでした。もう一度お試しください。
+  updates_error: 最新の情報を取得できません。再試行しています。
+  send_response: 回答を送る
+  send_to_care_team: 医療チームに送る
+  response_sent: 回答を送りました。
+  sending: 回答を送っています…
+  waiting_connection: 接続を待っています。このページを開いたままにしてください。
+  storage_issue: このブラウザにチェックインを保存できませんでした。このページを開いたままにしてください。
+  rejected: 回答を送れませんでした。
+  # 以下3項目と companion_hint は、日本語表示ではAIアシスタント欄を隠すため通常は表示されない。
+  companion_label: 受診についての質問
+  companion_hint: 駐車場、受付、当日の流れについて質問できます（英語のみ）。緊急の症状は上のチェックリストを使うか、911に電話してください。
+  ask_button: 質問する
+  asking: 回答を取得しています…
+  question_error: 質問に回答できませんでした。もう一度お試しください。
+regulatory_notice: 医療機器としての承認を受けていません。研究・評価目的での使用に限ります。
+synthetic_badge: 架空データ
+replay_badge: 再生
+chaos_offline_badge: AIオフライン（決定論的動作）

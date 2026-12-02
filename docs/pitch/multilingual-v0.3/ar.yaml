@@ -1,0 +1,147 @@
+# Arabic locale pack (ar). DRAFT: machine translation, held until clinical review.
+#
+# Same rules as locales/ja.yaml: this file replaces wording only. Item ids, option ids,
+# red_flag flags and {slots} come from core.v1.yaml and cannot change here.
+# The app is used in the United States, so the emergency number is 911 in every language.
+# The 911 dispatcher card (ems_summary_card.field_templates) stays English.
+#
+# free_text_screen.terms are matched as substrings after NFKC, lowercase, removal of
+# accents and other combining marks, and removal of spaces and punctuation. Write stems
+# or short phrases so that every inflection still matches.
+#
+# Enable only after a qualified medical translator and a clinician approve it:
+#   1. set review.status: approved, approved_by and approved_on below
+#   2. add "ar" to supported_locales in core.v1.yaml
+locale: ar
+base_library: hilum.core
+base_version: 1.1.0
+emergency_number: '911'
+review:
+  status: draft_pending_clinical_review
+  translated_by: machine_draft
+  approved_by: null
+  approved_on: null
+  notes: Machine draft. Needs review by a qualified medical translator and a clinician, including coverage of the red-flag terms (colloquial and unaccented spellings).
+items:
+  pe.symptom_check:
+    prompt: 'اختر كل الأعراض التي لديك الآن:'
+    options:
+    - id: chest_pain
+      label: ألم في الصدر
+    - id: difficulty_breathing
+      label: صعوبة في التنفس
+    - id: fainting
+      label: إغماء أو شعور بأنك على وشك الإغماء
+    - id: coughing_up_blood
+      label: سعال مصحوب بدم
+    - id: racing_heart
+      label: تسارع شديد في ضربات القلب
+    - id: none
+      label: لا شيء مما سبق
+    free_text_link:
+      label: أشرح بكلماتي الخاصة
+      prompt: إذا كانت حالة طارئة، اتصل بالرقم 911 الآن. وإلا، أخبرنا بمزيد من التفاصيل بكلماتك الخاصة. سيقرأ أحد أفراد فريق الرعاية الخاص بك رسالتك.
+    after_text:
+      none: شكرًا لك. تم إرسال إجابتك إلى فريق الرعاية الخاص بك. إذا شعرت بألم في الصدر أو صعوبة في التنفس أو إغماء أو سعال مصحوب بدم أو تسارع شديد في ضربات القلب، اتصل بالرقم 911 فورًا.
+  sn.emergency_now:
+    title: اتصل بالرقم 911 الآن
+    instruction: اتصل بالرقم 911 أو اذهب إلى أقرب قسم طوارئ. لا تقد السيارة بنفسك. لا تنتظر معاودة الاتصال بك.
+    button_label: اتصل بالرقم 911
+    status_sending: جارٍ تنبيه فريق الرعاية الخاص بك...
+    status_confirmed: تم تنبيه فريق الرعاية الخاص بك.
+  pe.symptom_confirm:
+    prompt: ذكرت أعراضًا قد تكون طارئة. هل لديك الآن ألم في الصدر أو صعوبة في التنفس أو إغماء أو سعال مصحوب بدم أو تسارع شديد في ضربات القلب؟
+    options:
+    - id: 'yes'
+      label: نعم، أحتاج إلى مساعدة طارئة
+    - id: 'no'
+      label: لا
+    after_text:
+      'no': شكرًا لك. تم إرسال إجابتك إلى فريق الرعاية الخاص بك. إذا شعرت بألم في الصدر أو صعوبة في التنفس أو إغماء أو سعال مصحوب بدم أو تسارع شديد في ضربات القلب، اتصل بالرقم 911 فورًا.
+  instr.go_for_imaging_now:
+    instruction: 'يريد طبيبك أن تُجري فحصًا اليوم. يرجى الذهاب إلى {location}. الوصول قبل: {arrive_by}. إذا شعرت في الطريق بألم في الصدر أو صعوبة في التنفس أو إغماء أو سعال مصحوب بدم أو تسارع شديد في ضربات القلب، اتصل بالرقم 911.'
+  instr.go_to_ed_now:
+    instruction: إذا اتصلت بالرقم 911، فاتبع تعليمات المسعفين. وإلا، يريد طبيبك أن تذهب الآن إلى أقرب قسم طوارئ ({nearest_er_name}، {nearest_er_address}). لا تقد السيارة بنفسك. إذا ساءت حالتك، اتصل بالرقم 911.
+  screen.contrast_allergy:
+    prompt: هل سبق أن تعرضت لرد فعل سيئ تجاه صبغة الأشعة (مادة التباين)؟
+    options:
+    - id: 'yes'
+      label: نعم
+    - id: 'no'
+      label: لا
+    - id: not_sure
+      label: لست متأكدًا
+  status.scan_complete:
+    text: انتهى فحصك. إذا كانت لديك أسئلة، اتصل بالرقم 555-0100.
+  notice.handoff_human:
+    text: سيتواصل معك أحد أفراد فريق الرعاية مباشرة. يمكنك أيضًا الاتصال بالرقم 555-0100. إذا كانت حالة طارئة، اتصل بالرقم 911.
+  notice.thread_closed:
+    text: انتهت هذه المحادثة. للاستفسارات اتصل بالرقم 555-0100. إذا كانت حالة طارئة، اتصل بالرقم 911.
+free_text_screen:
+  terms:
+  - ألم في الصدر
+  - ألم بالصدر
+  - وجع في الصدر
+  - ضيق في الصدر
+  - ضغط على الصدر
+  - صدري يؤلمني
+  - ضيق في التنفس
+  - ضيق تنفس
+  - صعوبة في التنفس
+  - لا أستطيع التنفس
+  - نفسي مقطوع
+  - سعال مع دم
+  - سعال مصحوب بدم
+  - أسعل دم
+  - كحة بدم
+  - كحة دم
+  - تقيؤ دم
+  - استفراغ دم
+  - إغماء
+  - أغمي علي
+  - فقدت الوعي
+  - دوخة
+  - دوار
+  - خفقان
+  - تسارع ضربات القلب
+  - قلبي يدق بسرعة
+companion_banners:
+  paused_emergency: تم إيقاف المساعد مؤقتًا. اتبع تعليمات الطوارئ أعلاه.
+  offline: المساعد غير متاح
+patient_ui:
+  check_in_title: تسجيل الحالة الصحية
+  page_heading: تسجيل وصول المريض
+  back: رجوع
+  close: إغلاق
+  large_print_on: استخدام خط كبير
+  large_print_off: استخدام خط عادي
+  language: اللغة
+  emergency_strip: في حالة الطوارئ، اتصل بالرقم 911.
+  opening: جارٍ فتح تسجيلك...
+  unavailable_title: التسجيل غير متاح
+  try_again: حاول مرة أخرى
+  dob_title: أكّد تاريخ ميلادك
+  dob_label: تاريخ الميلاد
+  continue: متابعة
+  dob_error: تحقق من تاريخ ميلادك وحاول مرة أخرى.
+  retry_error: يرجى المحاولة مرة أخرى.
+  open_error: تعذر فتح تسجيلك. يرجى المحاولة مرة أخرى.
+  updates_error: التحديثات غير متاحة. جارٍ إعادة المحاولة.
+  send_response: إرسال الإجابة
+  send_to_care_team: إرسال إلى فريق الرعاية
+  response_sent: تم إرسال الإجابة.
+  sending: جارٍ إرسال إجابتك...
+  waiting_connection: في انتظار الاتصال. أبقِ هذه الصفحة مفتوحة.
+  storage_issue: تعذر على هذا المتصفح حفظ تسجيلك. أبقِ هذه الصفحة مفتوحة.
+  rejected: تعذر إرسال إجابتك.
+  companion_label: هل لديك أسئلة عن زيارتك؟
+  companion_hint: اسأل عن مواقف السيارات أو التسجيل أو ما يمكن توقعه في زيارتك (باللغة الإنجليزية فقط). للأعراض الطارئة، استخدم القائمة أعلاه أو اتصل بالرقم 911.
+  ask_button: اطرح سؤالًا
+  asking: جارٍ الحصول على إجابة...
+  question_error: تعذرت الإجابة عن سؤالك. يرجى المحاولة مرة أخرى.
+ems_summary_card:
+  button_label: اعرضها على موظف استقبال بلاغات 911 أو اقرأها له (تظهر بالإنجليزية)
+regulatory_notice: غير معتمد من إدارة الغذاء والدواء الأمريكية (FDA). للاستخدام في البحث والتقييم فقط.
+synthetic_badge: بيانات اصطناعية
+replay_badge: إعادة تشغيل
+chaos_offline_badge: الذكاء الاصطناعي غير متصل (وضع حتمي)
