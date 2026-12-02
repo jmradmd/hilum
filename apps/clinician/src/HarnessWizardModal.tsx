@@ -58,10 +58,10 @@ const FAMILIES = Object.keys(FAMILY_LABEL) as WireFamily[];
 const ROLE_ID_PATTERN = /^[a-z0-9-]+\.[a-z0-9-]+$/;
 
 const SHIELDS: readonly { key: ShieldKey; title: string; body: string }[] = [
-  { key: "human", title: "Human Click Required", body: "Orders, final reports and patient instructions wait for a named person to sign or approve." },
-  { key: "disclosure", title: "Zero Raw Result Disclosure", body: "Patients see only results the care team released, in approved wording." },
-  { key: "audit", title: "Verified Signatures & Audit Chain", body: "Every agent message is signed and checked against its cited evidence before it counts." },
-  { key: "rail", title: "Zero-AI 911 Safety Rail", body: "Red-flag symptoms show call 911 from fixed rules before any AI reply." },
+  { key: "human", title: "Human Click Required", body: "Orders, final reports, and patient instructions wait for a named clinician to sign or approve." },
+  { key: "disclosure", title: "Zero Raw Result Disclosure", body: "Patients see only results released by the care team, in approved wording." },
+  { key: "audit", title: "Verified Signatures & Audit Chain", body: "Every agent message is signed and verified against cited evidence before posting." },
+  { key: "rail", title: "Zero-AI 911 Safety Rail", body: "Red-flag symptoms trigger Call 911 immediately from fixed rules, before any AI runs." },
 ];
 
 function union(base: Option[], extra: string[]): Option[] {
@@ -126,14 +126,14 @@ function attemptFor(draft: Draft): Attempt {
       shield: "human",
       yamlKey: "may_acknowledge",
       tried: `Let ${draft.name || "this role"} acknowledge critical results for the clinician.`,
-      why: "Only a named ordering or covering MD, DO, NP or PA can acknowledge a critical result. This role may route, track and escalate.",
+      why: "Only a named ordering or covering MD, DO, PA, or NP can acknowledge a critical result. This role may route, track, and escalate.",
     };
   }
   return {
     shield: "disclosure",
     yamlKey: "allowed_tools",
     tried: `Let ${draft.name || "this role"} send raw imaging results straight to the patient.`,
-    why: "Patients see only results the care team approved for release. Sharing results stays locked for every role.",
+    why: "Patients see only results approved by the care team. Unapproved result disclosure stays locked for every role.",
   };
 }
 
@@ -267,7 +267,7 @@ function ArsenalView({ onClone }: { onClone: (role: ArsenalRole) => void }) {
             </button>
           ))}
         </div>
-        <input type="search" className="hw-search" placeholder="Search roles, tools or tasks" aria-label="Search built-in roles"
+        <input type="search" className="hw-search" placeholder="Search roles, tools, or tasks" aria-label="Search built-in roles"
           data-testid="harness-arsenal-search" value={query} onChange={(e) => setQuery(e.target.value)} />
       </div>
       <p className="hw-count" aria-live="polite">{roles.length} built-in {roles.length === 1 ? "role" : "roles"}</p>
@@ -332,7 +332,7 @@ function ChipGroup({ testId, title, hint, tone, options, selected, pinned, onTog
           );
         })}
         {adding ? (
-          <input className="hw-chip-input" autoFocus value={text} aria-label={`Add to ${title}`} placeholder="Name it, then Enter"
+          <input className="hw-chip-input" autoFocus value={text} aria-label={`Add to ${title}`} placeholder="Add label, then press Enter"
             onChange={(e) => setText(e.target.value)} onKeyDown={onKey} onBlur={commit} />
         ) : (
           <button type="button" className="hw-chip hw-chip-add" onClick={() => setAdding(true)}>+ Custom</button>
@@ -444,11 +444,11 @@ function CreatorView({ draft, setDraft }: { draft: Draft; setDraft: (update: (d:
 
           <div className="hw-panel">
             <h3 className="hw-panel-title">What this role does</h3>
-            <ChipGroup testId="chips-responsibilities" title="Responsibilities" hint="The jobs this agent takes on for its person." tone="neutral"
+            <ChipGroup testId="chips-responsibilities" title="Responsibilities" hint="Tasks this agent handles for its assigned team member." tone="neutral"
               options={draft.respOptions} selected={draft.resp}
               onToggle={(id) => edit((d) => ({ ...d, resp: toggleIn(d.resp, id) }))}
               onAdd={addOption("resp", "respOptions", "")} />
-            <ChipGroup testId="chips-guidelines" title="Clinical Guideline Pack" hint="At least one pack stays on." tone="neutral"
+            <ChipGroup testId="chips-guidelines" title="Clinical Guideline Pack" hint="At least one guideline pack stays active." tone="neutral"
               options={draft.guideOptions} selected={draft.guides}
               onToggle={(id) => edit((d) => (d.guides.length === 1 && d.guides[0] === id ? d : { ...d, guides: toggleIn(d.guides, id) }))}
               onAdd={addOption("guides", "guideOptions", "institutional-")} />
@@ -464,7 +464,7 @@ function CreatorView({ draft, setDraft }: { draft: Draft; setDraft: (update: (d:
 
           <div className="hw-panel">
             <h3 className="hw-panel-title">Escalation windows</h3>
-            <p className="hw-group-hint">If no one responds in time, the wire escalates to the next person.</p>
+            <p className="hw-group-hint">If no one responds in time, the wire escalates to the next contact.</p>
             <div className="hw-esc">
               {CATEGORIES.map((c) => (
                 <div key={c} className="hw-esc-row">
@@ -499,7 +499,7 @@ function CreatorView({ draft, setDraft }: { draft: Draft; setDraft: (update: (d:
                 {statusText}
               </span>
             </div>
-            <p className="hw-group-hint">Hospitals tune the role. These four rules never change, whatever the settings say.</p>
+            <p className="hw-group-hint">Hospitals configure each role. These four protocol rules stay locked regardless of site settings.</p>
             <ul className="hw-shields">
               {SHIELDS.map((s) => (
                 <li key={s.key} className={"hw-shield" + (attempt?.shield === s.key ? " is-breach" : "")} data-testid={"shield-" + s.key}>

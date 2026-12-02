@@ -286,11 +286,11 @@ export function NavigatorView({
     <div className="workspace-stack">
       <section className="inset" aria-label="Scope and safety" data-testid="scope-banner">
         <p className="scope-line">
-          Navigators and technologists coordinate scheduling and exams; Cat 1 and 2 receipt stays with a named MD, DO, PA or NP.
+          Navigators and technologists coordinate scheduling and exams; Cat 1 and 2 receipt stays with a named MD, DO, PA, or NP.
         </p>
         {!operatorAllowed && onSwitchPersona && (
           <div className="chip-row">
-            <span className="muted">Switch active persona to execute navigation or exam milestones:</span>
+            <span className="muted">Switch active persona to record navigation or exam milestones:</span>
             <button type="button" onClick={() => onSwitchPersona("demo-navigator")}>
               Switch to Taylor Brooks · care navigator
             </button>

@@ -597,7 +597,8 @@ function WireFeed({
       {mode === "between" && pinned.length > 0 && (
         <div className="wire-reveal" data-testid="between-studies-reveal">
           <p className="wire-reveal-line">
-            While you read {casesRead} cases, your agent completed {exchanges} exchanges --{" "}
+            While you read {casesRead} {casesRead === 1 ? "case" : "cases"}, your agent completed {exchanges}{" "}
+            {exchanges === 1 ? "exchange" : "exchanges"}.{" "}
             <span className="wire-followup">
               {pinned.length === 1 ? "Follow-up needed" : `${pinned.length} clicks needed`}
             </span>
