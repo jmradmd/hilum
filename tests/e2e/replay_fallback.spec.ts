@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { REPLAY_BADGE } from '../../apps/shared/clinical-strings';
-import { activeDemoMode, CASE_A, devLogin, env, findStudy, json, openStudy } from './helpers';
+import { activeDemoMode, CASE_A, devLogin, env, expectPartnerClosed, findStudy, json, openStudy } from './helpers';
 
 type ManifestEntry = { path: string; sha256: string; status?: string };
 type ReplayManifest = { version: string; cassettes: ManifestEntry[]; wav?: ManifestEntry[] };
@@ -59,6 +59,7 @@ test('mode parity and honest replay badges hold across stage, PACS, and patient 
     await expect(page.getByRole('button', { name: 'Live AI', exact: true })).toHaveCount(0);
 
     const studyUid = await openStudy(page, CASE_A.accession);
+    await expectPartnerClosed(page);
     await expect(page.getByText(REPLAY_BADGE, { exact: true }).first()).toBeVisible();
 
     const token = await devLogin(request, env.radiologistParty);

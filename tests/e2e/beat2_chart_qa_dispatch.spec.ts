@@ -3,7 +3,7 @@ import { expect, test, type Locator, type Page, type Request } from '@playwright
 import { CHAOS_OFFLINE_BADGE, CLINICAL_STRINGS, JUDGE_PRESETS } from '../../apps/shared/clinical-strings';
 import {
   actionResponse, activeDemoMode, bearer, CASE_A, clinicianThreadUrl, devLogin, env, expectEd25519,
-  getMessages, isResponse, json, openStudy, patientPath, probe, saveCase, type AskResult, type Envelope,
+  getMessages, isResponse, json, openPartnerSidebar, openStudy, patientPath, probe, saveCase, type AskResult, type Envelope,
 } from './helpers';
 
 async function ask(page: Page, threadId: string, action: Locator, question: string): Promise<AskResult> {
@@ -50,6 +50,7 @@ test('radiologist Send creates a Category 2 check-in and both judge choices run 
   const token = await devLogin(request, env.clinicianParty);
 
   await openStudy(page, CASE_A.accession);
+  await openPartnerSidebar(page, CASE_A.accession);
   await page.getByRole('tab', { name: 'Send finding' }).click();
   await expect(page.getByText(CASE_A.finding, { exact: false }).first()).toBeVisible();
   const sent = actionResponse(page, 'post');

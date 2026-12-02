@@ -5,7 +5,7 @@ import {
 } from '../../apps/shared/clinical-strings';
 import {
   actionResponse, bearer, CASE_A, clinicianThreadUrl, devLogin, env, expectEd25519, expectNoPatientJargon,
-  getMessages, isResponse, json, openStudy, openSymptomChecklist, patientPath, readCase, type AskResult,
+  getMessages, isResponse, json, openPartnerSidebar, openStudy, openSymptomChecklist, patientPath, readCase, type AskResult,
 } from './helpers';
 
 async function expectDobLockout(page: Page, mainPath: string) {
@@ -226,6 +226,7 @@ test('model outage preserves the phone emergency path and named Category 1 recei
 
     const viewer = await clinicianContext.newPage();
     await openStudy(viewer, CASE_A.accession);
+    await openPartnerSidebar(viewer, CASE_A.accession);
     await viewer.getByRole('tab', { name: 'Report', exact: true }).click();
     const fields = {
       cat: String(identity.category),

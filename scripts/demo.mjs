@@ -181,6 +181,10 @@ async function main() {
       await viewerPage.goto(`${URLS.viewer}/openpacs?StudyInstanceUIDs=${caseDUid}`);
       await viewerPage.waitForSelector(`html[data-openpacs-study-ready="${caseDUid}"]`, { timeout: 20_000 });
       const sidebar = viewerPage.getByTestId('openpacs-sidebar');
+      if (!(await sidebar.isVisible())) {
+        await viewerPage.getByTestId('openpacs-partner-launcher').click();
+        await sidebar.waitFor({ state: 'visible', timeout: 10_000 });
+      }
       await sidebar.getByRole('tab', { name: 'Assistant' }).click();
       await sidebar.getByRole('button', { name: /liver mri.*prior/i }).click();
       const undoBtn = viewerPage.getByRole('button', { name: 'Undo', exact: true });
@@ -193,6 +197,11 @@ async function main() {
       caseAUid = await findStudyUid(CASE_A.accession);
       await viewerPage.goto(`${URLS.viewer}/openpacs?StudyInstanceUIDs=${caseAUid}`);
       await viewerPage.waitForSelector(`html[data-openpacs-study-ready="${caseAUid}"]`, { timeout: 20_000 });
+      const sidebarA = viewerPage.getByTestId('openpacs-sidebar');
+      if (!(await sidebarA.isVisible())) {
+        await viewerPage.getByTestId('openpacs-partner-launcher').click();
+        await sidebarA.waitFor({ state: 'visible', timeout: 10_000 });
+      }
       await viewerPage.getByRole('tab', { name: 'Send finding' }).click();
       const sendResp = viewerPage.waitForResponse(
         r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/v1/human/actions' &&

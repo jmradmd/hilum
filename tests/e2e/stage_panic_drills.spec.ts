@@ -27,10 +27,12 @@ import {
   env,
   expectEd25519,
   expectNoPatientJargon,
+  expectPartnerClosed,
   findStudy,
   getMessages,
   isResponse,
   json,
+  openPartnerSidebar,
   openStudy,
   openSymptomChecklist,
   SHA256,
@@ -216,7 +218,7 @@ async function expectPacsWidth(page: Page): Promise<void> {
   const box = await page.locator(PACS_IFRAME).boundingBox();
   expect(box, 'OpenPACS iframe must have a rendered bounding box').not.toBeNull();
   expect(box!.width, 'OpenPACS iframe width at 1600x960').toBeGreaterThanOrEqual(660);
-  await expect(page.frameLocator(PACS_IFRAME).getByTestId('openpacs-sidebar')).toBeVisible();
+  await expect(page.frameLocator(PACS_IFRAME).getByTestId('openpacs-partner-launcher')).toBeVisible();
 }
 
 async function expectHonestReplayStageHeader(page: Page): Promise<void> {
@@ -366,16 +368,17 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
   }) => {
     const egress = await installEgressGuard(page);
     try {
-      const [, studyUid] = await Promise.all([
+      const studyUid = await openStudy(page, CASE_A.accession);
+      await expectPartnerClosed(page);
+      const [, sidebar] = await Promise.all([
         page.waitForResponse(
           (r) =>
             isResponse(r, 'GET', '/v1/threads') &&
             new URL(r.url()).searchParams.get('accession') === CASE_A.accession,
         ),
-        openStudy(page, CASE_A.accession),
+        openPartnerSidebar(page, CASE_A.accession),
       ]);
       await expect(page.getByText(REPLAY_BADGE, { exact: true }).first()).toBeVisible();
-      const sidebar = page.getByTestId('openpacs-sidebar');
       await sidebar.getByRole('tab', { name: 'Assistant' }).click();
 
       const qido = await json<QidoSeriesRow[]>(
@@ -951,7 +954,7 @@ test.describe('Drill B (POST :8100/v1/demo/chaos llm_chaos_offline=true)', () =>
       // 2. OpenPACS Case A US: honest AI offline badge + deterministic Liver window INVALID_PARAMS.
       const pacsPage = await pacsContext.newPage();
       await openStudy(pacsPage, CASE_A.accession);
-      const sidebar = pacsPage.getByTestId('openpacs-sidebar');
+      const sidebar = await openPartnerSidebar(pacsPage, CASE_A.accession);
       await expect(sidebar.locator('.model-state')).toContainText(CHAOS_OFFLINE_BADGE);
       await sidebar.getByRole('tab', { name: 'Assistant' }).click();
 

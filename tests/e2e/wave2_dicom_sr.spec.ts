@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { bearer, CASE_A, devLogin, env, findStudy, isResponse, json, openStudy, probe } from './helpers';
+import { bearer, CASE_A, devLogin, env, findStudy, isResponse, json, openPartnerSidebar, openStudy, probe } from './helpers';
 
 test('Radiologist export produces unsigned preliminary FHIR DiagnosticReport + DICOM SR TID-1500 and fails closed on unaccepted measurements', async ({
   request,
@@ -79,7 +79,7 @@ type ViewerWindow = Window & {
 
 async function openReport(page: Page) {
   const study = await openStudy(page, accession);
-  const sidebar = page.getByTestId('openpacs-sidebar');
+  const sidebar = await openPartnerSidebar(page, accession);
   await sidebar.getByRole('tab', { name: 'Report', exact: true }).click();
   const report = sidebar.getByRole('tabpanel', { name: 'Report', exact: true });
   const button = report.getByRole('button', { name: 'Export DICOM SR', exact: true });

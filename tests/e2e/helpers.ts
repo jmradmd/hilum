@@ -4,6 +4,7 @@ import {
   expect,
   type APIRequestContext,
   type APIResponse,
+  type FrameLocator,
   type Locator,
   type Page,
   type Response,
@@ -232,6 +233,28 @@ export async function openStudy(page: Page, accession: string): Promise<string> 
   await page.goto(`${env.viewerUrl}/openpacs?StudyInstanceUIDs=${uid}`);
   await expect(page.locator('html')).toHaveAttribute('data-openpacs-study-ready', uid);
   return uid;
+}
+
+export async function expectPartnerClosed(root: Page | FrameLocator): Promise<Locator> {
+  const launcher = root.getByTestId('openpacs-partner-launcher');
+  await expect(launcher).toBeVisible();
+  await expect(launcher).toHaveAttribute('aria-expanded', 'false');
+  await expect(root.getByTestId('openpacs-sidebar')).toBeHidden();
+  return launcher;
+}
+
+export async function openPartnerSidebar(root: Page | FrameLocator, accession?: string): Promise<Locator> {
+  const launcher = root.getByTestId('openpacs-partner-launcher');
+  const sidebar = root.getByTestId('openpacs-sidebar');
+  await expect(launcher).toBeVisible();
+  if (!(await sidebar.isVisible())) {
+    await expect(launcher).toHaveAttribute('aria-expanded', 'false');
+    await launcher.click();
+  }
+  await expect(launcher).toHaveAttribute('aria-expanded', 'true');
+  await expect(sidebar).toBeVisible();
+  if (accession) await expect(sidebar).toHaveAttribute('data-accession', accession);
+  return sidebar;
 }
 
 export async function getMessages(
