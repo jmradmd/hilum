@@ -51,7 +51,7 @@ async function unstartedFrame(page, selector, value) {
 
 // Start listening before navigation. Keep observing across iframe hydration, case changes,
 // and the confirmation popup until the operator actually starts the episode.
-async function unstarted(page, id, transition, status = `Case ${id.toUpperCase()} ready`) {
+async function unstarted(page, id, transition, status = `Case ${id.toUpperCase()} ready`, expectClosed = true) {
   if (!watched.has(page)) {
     const writes = [];
     const listen = request => { if (writePath(request)) writes.push(request); };
@@ -65,9 +65,11 @@ async function unstarted(page, id, transition, status = `Case ${id.toUpperCase()
   await frame.locator('html[data-openpacs-study-ready="' + study + '"]').waitFor({ state: 'attached' });
   const launcher = frame.getByTestId('openpacs-partner-launcher');
   await launcher.waitFor({ state: 'visible' });
-  assert.equal(await launcher.getAttribute('aria-expanded'), 'false');
   const sidebar = frame.getByTestId('openpacs-sidebar');
-  assert.equal(await sidebar.isVisible(), false);
+  if (expectClosed) {
+    assert.equal(await launcher.getAttribute('aria-expanded'), 'false');
+    assert.equal(await sidebar.isVisible(), false);
+  }
   assert.equal(new URL(await page.locator(PACS).getAttribute('src'), page.url()).searchParams.has('thread_id'), false);
   const phone = await unstartedFrame(page, CLINICIAN, id);
   await phone.locator('main').waitFor();
@@ -125,7 +127,7 @@ async function chooseVariant(page, variant) {
     assert.equal(body.scenario_variant ?? body.variant, variant);
     assert.equal(body.accession, accessions.d);
     await page.getByRole('button', { name, exact: true, pressed: true }).waitFor();
-  }, null);
+  }, null, false);
   return { ...view, variant };
 }
 

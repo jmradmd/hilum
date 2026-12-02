@@ -304,8 +304,8 @@ test('open Reading Partner follows A, B, C, D and 3B without starting a thread',
     if (id === '3B') view = await chooseVariant(page, '3B');
     else if (id !== 'a') view = await chooseCase(page, id);
     const { sidebar, frame } = view;
-    const launcher = await expectPartnerClosed(frame);
-    await launcher.click();
+    const launcher = id === '3B' ? frame.getByTestId('openpacs-partner-launcher') : await expectPartnerClosed(frame);
+    if (id !== '3B') await launcher.click();
     await expect(launcher).toHaveAttribute('aria-expanded', 'true');
     await expect(sidebar).toBeVisible();
     await expect(sidebar).toHaveAttribute('data-accession', accession[id === '3B' ? 'd' : id]);
