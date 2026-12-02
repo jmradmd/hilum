@@ -297,7 +297,16 @@ test('top-bar Role-Harness Wizard full-viewport overlay edits roles and live YAM
 
     const initial = await expectRealSha256Digest();
     expect(initial.plain).toContain('kind: built_in');
-    expect(initial.plain).not.toContain('fhir.r4.read');
+    expect(initial.plain).toMatch(/"on":\s+[a-z0-9_]+/);
+    expect(initial.plain).not.toMatch(/\{\s+on:/);
+    for (const forbiddenId of ['draft-orders', 'fhir-read', 'hl7-orm', 'scheduling']) {
+      const box = modal.getByTestId(`tool-row-${forbiddenId}`).locator('input[type="checkbox"]');
+      await expect(box).toBeDisabled();
+      await expect(box).not.toBeChecked();
+    }
+    for (const forbiddenYaml of ['order.draft_and_instructions', 'fhir.r4.read', 'hl7v2.orm_oru', 'fhir.r4.slot']) {
+      expect(initial.plain).not.toContain(forbiddenYaml);
+    }
 
     await modal.getByTestId('harness-filter-radiologist').click();
     await expect(roleButtons).toHaveCount(6);
@@ -380,15 +389,50 @@ test('top-bar Role-Harness Wizard full-viewport overlay edits roles and live YAM
     await expect(yamlPreview).not.toContainText('wire_invariants: locked');
     await expect(yamlPreview).toContainText('human_click_required');
     await expect(yamlPreview).toContainText('zero_raw_result_disclosure');
-    await expect(yamlPreview).toContainText('ed25519_audit_chain');
+    await expect(yamlPreview).toContainText('ed25519_envelopes_sha256_audit_chain');
     await expect(yamlPreview).toContainText('zero_ai_911_rail');
+    await expect(yamlPreview).toContainText('audit: { envelopes: ed25519, chain: sha256_append_only }');
 
     const edited = await expectRealSha256Digest();
     expect(edited.expected).not.toBe(afterRoleSwitch.expected);
 
     await modal.getByTestId('copy-yaml-btn').click();
     await expect(modal.getByTestId('copy-yaml-btn')).toHaveText('Copied');
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(edited.plain);
+    const customClipboardYaml = await page.evaluate(() => navigator.clipboard.readText());
+    expect(customClipboardYaml).toBe(edited.plain);
+    expect(customClipboardYaml).toMatch(/"on":\s+[a-z0-9_]+/);
+    expect(customClipboardYaml).not.toMatch(/\{\s+on:/);
+
+    // Switching back from Custom to built-in radiologist.* isolates custom tools and keeps forbidden tools disabled.
+    const abdRadRole = roleList.getByTestId('arsenal-role-radiologist.abdominal');
+    await abdRadRole.click();
+    await expect(abdRadRole).toHaveAttribute('aria-current', 'true');
+    await expect(customBtn).toHaveAttribute('aria-pressed', 'false');
+    await expect(modal.getByTestId('tool-row-x-contrast_allergy_registry')).toHaveCount(0);
+    await expect(modal.getByTestId('tool-row-x-tumor_board_feed')).toHaveCount(0);
+    for (const forbiddenId of ['draft-orders', 'fhir-read', 'hl7-orm', 'scheduling']) {
+      const box = modal.getByTestId(`tool-row-${forbiddenId}`).locator('input[type="checkbox"]');
+      await expect(box).toBeDisabled();
+      await expect(box).not.toBeChecked();
+    }
+    const radReturned = await expectRealSha256Digest();
+    await modal.getByTestId('copy-yaml-btn').click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(radReturned.plain);
+    const radClipboardYaml = await page.evaluate(() => navigator.clipboard.readText());
+    expect(radClipboardYaml).toContain('kind: built_in');
+    expect(radClipboardYaml).toContain('ed25519_envelopes_sha256_audit_chain');
+    expect(radClipboardYaml).toMatch(/"on":\s+[a-z0-9_]+/);
+    expect(radClipboardYaml).not.toMatch(/\{\s+on:/);
+    for (const excluded of [
+      'custom.contrast_allergy_registry',
+      'custom.tumor_board_feed',
+      'order.draft_and_instructions',
+      'fhir.r4.read',
+      'hl7v2.orm_oru',
+      'fhir.r4.slot',
+    ]) {
+      expect(radClipboardYaml).not.toContain(excluded);
+    }
 
     // Escape from inside an input closes cleanly, restores focus, and preserves StageView layout & iframes.
     await customToolInput.focus();
