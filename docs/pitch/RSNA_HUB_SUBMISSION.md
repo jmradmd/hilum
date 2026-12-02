@@ -2,7 +2,7 @@
 
 Copy-paste source for the hackathon.rsna.org project portal.
 
-**How to use:** copy only the text inside each fenced block. Budgets are team targets sized for typical portal fields, and each budget lists its measured count. If the portal enforces a smaller limit, use the shorter variant where one is given.
+**How to use:** copy only the text inside each fenced block. Budgets are team targets sized for typical portal fields, and each budget lists its measured count (alphanumeric words excluding Markdown fence delimiters, pipes, and standalone punctuation; exact character counts for title and tagline). If the portal enforces a smaller limit, use the shorter variant where one is given.
 
 **Source of truth:** the `v0.3.0` release candidate built on top of the `v0.1.0` starter and `v0.2.0` Chicago baseline, https://github.com/jmradmd/hilum. Section 9 lists the `v0.2.0` tagged baseline, reproducible verification commands, and the `v0.3.0` suite inventory; exact pass and skip receipts attach externally to the certified `v0.3.0` commit SHA.
 
@@ -161,21 +161,21 @@ Cures Act scope: discloses_result: false keeps triage and EMS cards from announc
 
 ## 8. Zero-Real-PHI & Open-Data Attestation
 
-Budget: 200 words or fewer (measured: 190 words).
+Budget: 200 words or fewer (measured: 179 words).
 
 ```markdown
-- No real patient data. All demo records use synthetic charts and identifiers, synthetic phantoms, and public de-identified research imaging: Case A Maribel (outpatient DVT to PE), Case B Desmond (critical PE), Case C Corinne (adrenal incidentaloma), Case D Leonard (multiphasic liver MRI). Institution names are fictional; patient-facing emergency destinations use the curated placeholder `Lakeside Memorial Emergency Department, 100 Synthetic Medical Plaza, Chicago, IL 60699`, not real care destinations. Every surface shows a SYNTHETIC DATA badge.
-- Imaging uses synthetic phantoms and public de-identified research imaging only: ThrombUS+ (Zenodo), FUMPE (Figshare), and Adrenal-ACC-Ki67-Seg plus TCGA-LIHC (TCIA). Orthanc holds 1,046 DICOM instances across 8 studies: 7 manifest studies across Cases A-E (Case E is reserve DICOM-only, no FHIR chart) plus 1 bundled sample phantom. All 1,155 prepared instances were audited for burned-in pixel PHI, with 0 found.
-- SIIM compliance: SIIM hackathon FHIR and DICOMweb endpoints are accessed at <=10 req/s, with zero scanning, crawling, fuzzing, or load testing.
+- No real PHI. All demo records use synthetic charts and identifiers, synthetic phantoms, and public de-identified research imaging: Case A Maribel (DVT to PE), Case B Desmond (PE), Case C Corinne (adrenal incidentaloma), Case D Leonard (liver MRI). Institutions are fictional; patient-facing emergency destinations use placeholder `Lakeside Memorial Emergency Department, 100 Synthetic Medical Plaza, Chicago, IL 60699`, not real care destinations. Every surface shows a SYNTHETIC DATA badge.
+- Public imaging datasets: ThrombUS+ (Zenodo), FUMPE (Figshare), Adrenal-ACC-Ki67-Seg and TCGA-LIHC (TCIA). Orthanc holds 1,046 DICOM instances across 8 studies: 7 manifest studies across Cases A-E (Case E reserve DICOM-only, no FHIR chart) plus 1 bundled phantom. All 1,155 prepared instances were audited for burned-in pixel PHI (0 found).
+- SIIM compliance: FHIR and DICOMweb endpoints accessed at <=10 req/s, zero scanning, crawling, fuzzing, or load testing.
 - Secrets: generated .env files and signing keys stay local and git-ignored; gitleaks reports 0 findings.
-- Privacy default: model egress allows on-premises Ollama, vLLM, and MLX unless explicitly opted in. Stage runs use synthetic data only.
+- Privacy default: model egress allows on-premises Ollama, vLLM, and MLX unless opted in. Stage runs use 100% synthetic charts and identifiers paired with public, de-identified research scans (zero real patient PHI).
 ```
 
 ---
 
 ## 9. Verification & Reproducibility
 
-Budget: 300 words or fewer (measured: 231 words).
+Budget: 300 words or fewer (measured: 229 words).
 
 ````markdown
 Clean clone (zero API keys; Python 3.12+, Node 22.18+):
