@@ -4,7 +4,7 @@ Copy-paste source for the hackathon.rsna.org project portal.
 
 **How to use:** copy only the text inside each fenced block. Budgets are team targets sized for typical portal fields, and each budget lists its measured count. If the portal enforces a smaller limit, use the shorter variant where one is given.
 
-**Source of truth:** the accepted `staging` build on top of the `v0.2.0` tag, https://github.com/jmradmd/hilum. `main` is held at `v0.2.0` until the final tag; no newer tag exists yet. No figure below is estimated; Section 9 reports both the `v0.2.0` tagged baseline and the verified `staging` additions.
+**Source of truth:** the accepted `staging` / `v0.3.0-rc*` build on top of the `v0.2.0` baseline tag, https://github.com/jmradmd/hilum. `v0.2.0` remains the immutable RSNA Chicago baseline tag (`compare/v0.1.0...v0.2.0`), while `main` tracks promoted `v0.3.0-rc*` release candidates from `staging`. No figure below is estimated; Section 9 reports both the `v0.2.0` tagged baseline and the verified `staging` additions.
 
 ---
 
@@ -227,6 +227,6 @@ Regulatory: Not FDA-cleared. Research and evaluation use.
 
 - [ ] `v0.2.0` is tagged and pushed, and `https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0` resolves cleanly.
 - [ ] Every Wave 2 capability named above (Whisper ASR `:8150`, bridge `:8130`, navigator & technologist `:8160`, adapters `:8170`/`:2575`, CDS Hooks, SMART, SIIM, MIRA, FHIRcast, IID, unsigned preliminary DICOM SR) is verified on staging before submission.
-- [ ] Verification metrics re-confirmed against the integration owner's final staging receipts. Do not cite a newer tag until it is created and pushed; `main` is held at `v0.2.0`.
+- [ ] Verification metrics re-confirmed against the integration owner's final `staging` / `v0.3.0-rc*` receipts and promoted `origin/main` tip.
 - [ ] Cases A to D and bidirectional signed A2A (key-image verification and pre-finding chart Q&A) verified on staging.
 - [ ] No field pasted with a placeholder or an unmeasured number.

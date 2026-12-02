@@ -6,7 +6,7 @@
 | :--- | :--- |
 | Speaker | Jake Mandel, MD |
 | Venue | RSNA Chicago, Theater 1, Microsoft Teams screen share |
-| Build | Current staging build on the `v0.2.0` tagged baseline (repo: https://github.com/jmradmd/hilum). `main` is held at `v0.2.0` until the final tag; no newer tag exists yet. |
+| Build | Current `staging` / `v0.3.0-rc*` build on the `v0.2.0` tagged baseline (repo: https://github.com/jmradmd/hilum). `v0.2.0` stays immutable as the Chicago baseline tag while `main` tracks promoted `v0.3.0-rc*` release candidates from `staging`. |
 | Story | One synthetic patient, one accession: Maribel SYNTHETIC-CASEA, `SYN-ACC-A001` |
 | Hard stop | 4:15 scripted + 0:45 buffer = 5:00 |
 
