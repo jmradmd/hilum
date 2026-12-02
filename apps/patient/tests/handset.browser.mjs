@@ -173,6 +173,21 @@ test("PortalHome and embedded CheckIn keep Care Companion inputs above the fold 
         scrollTop: scroll?.scrollTop ?? window.scrollY,
         overflowX: document.documentElement.scrollWidth > window.innerWidth,
         innerHeight: window.innerHeight,
+        barHeight: Math.round(document.querySelector(".app-bar")?.getBoundingClientRect().height ?? 0),
+        markRect: (() => {
+          const r = document.querySelector(".bar-lead .brand-mark")?.getBoundingClientRect();
+          return r ? { width: Math.round(r.width), height: Math.round(r.height) } : null;
+        })(),
+        titleMetrics: (() => {
+          const el = document.querySelector(".bar-title");
+          if (!el) return null;
+          const cs = getComputedStyle(el);
+          return {
+            fontSize: cs.fontSize,
+            fontWeight: cs.fontWeight,
+            truncated: el.scrollWidth > el.clientWidth,
+          };
+        })(),
         urgentCta: box(".urgent-cta"),
         homeInput: box("#home-companion-question"),
         homeSend: box(".companion-home-send"),
@@ -181,6 +196,11 @@ test("PortalHome and embedded CheckIn keep Care Companion inputs above the fold 
     });
     assert.equal(homeMetrics.scrollTop, 0, `${label} PortalHome scrollTop`);
     assert.equal(homeMetrics.overflowX, false, `${label} PortalHome horizontal overflow`);
+    assert.equal(homeMetrics.barHeight, 52, `${label} header height`);
+    assert.deepEqual(homeMetrics.markRect, { width: 24, height: 24 }, `${label} Hilum mark 24x24`);
+    assert.equal(homeMetrics.titleMetrics?.fontSize, viewport.width <= 320 ? "13.5px" : "16px", `${label} title font-size`);
+    assert.equal(homeMetrics.titleMetrics?.fontWeight, "700", `${label} title font-weight`);
+    assert.equal(homeMetrics.titleMetrics?.truncated, false, `${label} title must not truncate`);
     assert.ok(homeMetrics.urgentCta && homeMetrics.urgentCta.bottom <= homeMetrics.innerHeight, `${label} urgent CTA above fold`);
     assert.ok(homeMetrics.homeInput && homeMetrics.homeInput.bottom <= homeMetrics.innerHeight, `${label} Care Companion input above fold`);
     assert.ok(homeMetrics.homeSend && homeMetrics.homeSend.bottom <= homeMetrics.innerHeight, `${label} Care Companion Send above fold`);

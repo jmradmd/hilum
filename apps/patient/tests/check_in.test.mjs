@@ -411,6 +411,10 @@ test("bare home route places urgent banner above 2x3 tiles, opens symptom check 
   assert.equal(phone.doc.querySelectorAll(".tile-badge").length, 0);
   const bodyText = phone.text();
   assert.ok(bodyText.includes("Patient Care Portal"));
+  const mark = phone.$(".bar-lead .brand-mark");
+  assert.equal(mark?.getAttribute("width"), "24");
+  assert.equal(mark?.getAttribute("height"), "24");
+  assert.equal(mark?.querySelector("path")?.getAttribute("fill"), "#FFFFFF");
   assert.ok(bodyText.includes("Hi, Maribel"));
   assert.ok(bodyText.includes("Urgent: tell us how you feel right now."));
   assert.ok(!bodyText.includes("Urgent care team message"));

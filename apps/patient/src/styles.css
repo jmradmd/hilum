@@ -111,16 +111,21 @@ main.embedded-shell .phone-scroll {
 /* 1-row 52px Teal header matched to the exact pixel with :3100 */
 .app-bar {
   position: sticky; top: 0; z-index: 10;
-  box-sizing: border-box; height: 52px; flex-shrink: 0;
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 0 12px; background: #1B4D5C; border-bottom: 1px solid #133A46; color: #FFFFFF;
+  box-sizing: border-box; height: 52px; flex: 0 0 52px;
+  display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 8px;
+  min-width: 0; padding: 0 12px; background: #1B4D5C; border-bottom: 1px solid #133A46; color: #FFFFFF;
 }
-.bar-lead { display: flex; align-items: center; gap: 7px; flex: 1 1 auto; min-width: 0; }
+.bar-lead { display: flex; align-items: center; gap: 10px; flex: 1 1 0%; min-width: 0; overflow: hidden; }
 .bar-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .brand-mark { display: block; flex-shrink: 0; }
+.bar-lead .brand-mark {
+  display: block; width: 24px; height: 24px; min-width: 24px; min-height: 24px;
+  flex: 0 0 24px; aspect-ratio: 1 / 1;
+}
 .bar-title {
-  min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  font-size: 15.5px; font-weight: 700; line-height: 1.2; letter-spacing: -.015em; color: #FFFFFF;
+  margin: 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 16px; font-weight: 700; line-height: 1.25; letter-spacing: -0.02em; color: #FFFFFF;
 }
 .bar-back {
   display: inline-flex; align-items: center; gap: 1px; flex-shrink: 0;
@@ -379,18 +384,23 @@ main.embedded-shell .companion-hint { margin: 2px 0 5px; font-size: .76rem; line
 main.embedded-shell [data-testid="companion-drawer"] label { font-size: .88rem; }
 main.embedded-shell #question { min-height: 44px; height: 44px; padding: 6px 8px; margin-top: 4px; font-size: .82rem; }
 
+@media (max-width: 320px) {
+  .app-bar { padding: 0 10px; gap: 6px; }
+  .bar-lead { gap: 8px; }
+  .bar-title { font-size: 13.5px; }
+  .bar-actions { gap: 4px; }
+  .font-toggle { min-width: 26px; height: 26px; padding: 0 4px; font-size: 11.5px; }
+  .patient-avatar { width: 24px; height: 24px; font-size: 11px; }
+}
+
 /* Compact container adaptation for narrow /stage columns (252px-310px) */
 @container shell (max-width: 310px) {
   .phone-scroll { --gutter: 10px; }
-  .bar-lead { gap: 5px; }
-  .bar-title { font-size: 12.2px; }
   .bar-back { padding: 0 4px 0 2px; }
   .bar-back-label {
     position: absolute; width: 1px; height: 1px; overflow: hidden;
     clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
   }
-  .font-toggle { min-width: 32px; height: 28px; padding: 0 5px; font-size: 12.5px; }
-  .patient-avatar { width: 26px; height: 26px; font-size: 11.5px; }
   .home { padding-bottom: 8px; }
   .greeting { font-size: 1.16rem; margin: 6px 0 5px; }
   .care-team-instruction { padding: .6rem; }
