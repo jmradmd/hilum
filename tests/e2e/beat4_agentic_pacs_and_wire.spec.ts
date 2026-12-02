@@ -320,6 +320,7 @@ test('stage keeps PACS open; live acute location check, narrative +10m and confi
     type: 'question', sender: { participant_id: 'radiologist-agent' },
   });
   expectEd25519(answer!);
+  await expect(wire.locator('[data-prompt-kind="acute_location"]').first()).toBeVisible(live);
   const before = clockOffset(tid);
   const [warped] = await withDemoPopover(page, () => Promise.all([
     page.waitForResponse(r => isResponse(r, 'POST', '/v1/demo/time-warp')),
