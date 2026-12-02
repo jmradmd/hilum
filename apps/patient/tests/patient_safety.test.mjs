@@ -24,7 +24,7 @@ test("all phone numbers use the selected dial policy", () => {
       const render = () => renderToStaticMarkup(React.createElement(SafeTelLink, props));
       if (appProfile === "demo") {
         assert.match(render(), /<button type="button"/);
-        assert.doesNotMatch(render(), /tel:|intercepted/);
+        assert.doesNotMatch(render(), /tel:|Simulated call|intercepted/);
       } else {
         assert.throws(render, /prohibited/);
         assert.throws(() => validateSafeDialConfig(appProfile, true), /prohibited/);

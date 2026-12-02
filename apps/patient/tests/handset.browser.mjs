@@ -97,6 +97,9 @@ test("delivered ER address stays in the first screen on check-in and verified po
     await page.goto(origin + route);
     await page.getByRole("button", { name: "Start Urgent Symptom Check" }).click();
     await assertVisibleAddress();
+    await page.getByTestId("symptom-checklist-summary").waitFor();
+    assert.equal(await page.getByRole("checkbox").count(), 0);
+    await page.getByRole("button", { name: "Show checklist", exact: true }).click();
     await page.getByRole("checkbox").first().click();
     await page.locator(".emergency").getByText(SN_EMERGENCY_NOW.title, { exact: true }).waitFor();
     await assertVisibleAddress();

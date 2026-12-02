@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Window } from "happy-dom";
-import { CLINICAL_STRINGS, formatClinicalString, COMPANION_BANNERS, EMS_SUMMARY_CARD, PE_SYMPTOM_CHECK, SN_EMERGENCY_NOW } from "../../shared/clinical-strings.ts";
+import { CLINICAL_STRINGS, formatClinicalString, COMPANION_BANNERS, EMS_SUMMARY_CARD, PE_SYMPTOM_CHECK, REGULATORY_NOTICE, REPLAY_BADGE, SN_EMERGENCY_NOW, SYNTHETIC_BADGE } from "../../shared/clinical-strings.ts";
 import { CASE_A_FACTS } from "../src/emsCard.ts";
 import { optionKey } from "../src/outbox.ts";
 
@@ -95,7 +95,7 @@ test("verified handset latches an emergency before either answer returns", async
   phone.button(SN_EMERGENCY_NOW.button_label).click();
   phone.button(EMS_SUMMARY_CARD.button_label).click();
   await until(() => phone.$('[data-testid="safe-dial-notice"]') && phone.$('[data-testid="ems-summary-card"]'));
-  assert.ok(phone.text().includes("911 call intercepted for stage demonstration."));
+  assert.ok(phone.text().includes("Simulated call to 911 placed (stage demonstration mode)."));
   assert.ok(phone.text().includes("Reporting chest pain, difficulty breathing"));
   assert.ok(!phone.text().includes(EMS_SUMMARY_CARD.field_templates.care_team_alert_receipt));
   deliveries[1]();
@@ -105,6 +105,9 @@ test("verified handset latches an emergency before either answer returns", async
   await until(() => phone.text().includes(SN_EMERGENCY_NOW.status_confirmed));
   assert.ok(phone.text().includes(EMS_SUMMARY_CARD.field_templates.care_team_alert_receipt));
   phone.button("Send response").click();
+  await until(() => phone.$('[data-testid="symptom-checklist-summary"]'));
+  assert.equal(phone.doc.querySelectorAll("[type=checkbox]").length, 0);
+  assert.ok(phone.$('[data-testid="symptom-checklist-summary"]').textContent.includes("Chest pain, Difficulty breathing"));
   phone.window.dispatchEvent(new phone.window.Event("online"));
   await next();
   const answers = phone.calls.filter(c => c.path.endsWith("/answer"));
@@ -126,7 +129,7 @@ test("DOB is required before the checklist and lockout guards both clinic and em
   await until(() => phone.text().includes(CLINICAL_STRINGS.items["notice.handoff_human"].text));
   assert.equal(phone.$('[href^="tel:"]'), null);
   phone.button("555-0100").click();
-  await until(() => phone.text().includes("555-0100 call intercepted"));
+  await until(() => phone.text().includes("Simulated call to 555-0100 placed (stage demonstration mode)."));
   assert.deepEqual(phone.calls.at(-1).body, { dob: "1958-03-14" });
   assert.ok(phone.calls.every(c => c.path.startsWith("/p/v1/link/code")));
 });
@@ -656,4 +659,57 @@ test("a new reply received while away lights the launcher until the patient retu
   phone.$(".companion-launcher").click();
   await until(() => !phone.$(".companion-launcher-badge"));
   assert.equal(phone.doc.activeElement, phone.$("#question"));
+});
+
+test("symptom checklist collapses on Send response and when an approved care-team instruction arrives", async t => {
+  const messages = [];
+  const phone = handset(t, { initial: { verified: true, messages }, handler: () => ({ json: { verified: true, messages } }) });
+  await until(() => phone.doc.querySelectorAll("[type=checkbox]").length === 6);
+  phone.doc.querySelectorAll("[type=checkbox]")[0].click();
+  await until(() => phone.$(".emergency"));
+  assert.equal(phone.doc.querySelectorAll("[type=checkbox]").length, 6);
+
+  // Arrival of a clinician-approved ER instruction collapses the checklist without requiring a click on Send response.
+  messages.push(edPost);
+  phone.window.dispatchEvent(new phone.window.Event("online"));
+  await until(() => phone.$(instructionCard) && phone.$('[data-testid="symptom-checklist-summary"]'));
+  assert.equal(phone.doc.querySelectorAll("[type=checkbox]").length, 0);
+  const summary = phone.$('[data-testid="symptom-checklist-summary"]');
+  assert.ok(summary.textContent.includes("Symptoms submitted"));
+  assert.ok(summary.textContent.includes("Chest pain"));
+
+  // Patient can expand via Update, add a symptom, and re-collapse via Send response.
+  phone.button("Update").click();
+  await until(() => phone.doc.querySelectorAll("[type=checkbox]").length === 6);
+  phone.doc.querySelectorAll("[type=checkbox]")[1].click();
+  await next();
+  phone.button("Send response").click();
+  await until(() => phone.$('[data-testid="symptom-checklist-summary"]'));
+  assert.equal(phone.doc.querySelectorAll("[type=checkbox]").length, 0);
+  assert.ok(phone.$('[data-testid="symptom-checklist-summary"]').textContent.includes("Chest pain, Difficulty breathing"));
+});
+
+test("embed=1 hides duplicate FDA footer prose while keeping SYNTHETIC pill and leaving standalone untouched", async t => {
+  const embedded = handset(t, { route: "/?embed=1", initial: { verified: true, demo_mode: "replay" } });
+  await until(() => embedded.$(".app-footer"));
+  const embeddedFooter = embedded.$(".app-footer").textContent;
+  assert.ok(embeddedFooter.includes(SYNTHETIC_BADGE));
+  assert.ok(!embeddedFooter.includes(REGULATORY_NOTICE));
+
+  const embeddedCheckIn = handset(t, { route: "/l/synthetic?embed=1", initial: { verified: true, demo_mode: "replay" } });
+  await until(() => embeddedCheckIn.$(".badge.replay"));
+  const embeddedCheckInFooter = embeddedCheckIn.$(".app-footer").textContent;
+  assert.ok(embeddedCheckInFooter.includes(SYNTHETIC_BADGE));
+  assert.ok(embeddedCheckInFooter.includes(REPLAY_BADGE));
+  assert.ok(!embeddedCheckInFooter.includes(REGULATORY_NOTICE));
+
+  const standaloneHome = handset(t, { route: "/" });
+  await until(() => standaloneHome.$(".app-footer"));
+  assert.ok(standaloneHome.$(".app-footer").textContent.includes(SYNTHETIC_BADGE));
+  assert.ok(standaloneHome.$(".app-footer").textContent.includes(REGULATORY_NOTICE));
+
+  const standaloneCheckIn = handset(t, { route: "/l/synthetic", initial: { verified: true } });
+  await until(() => standaloneCheckIn.$(".app-footer"));
+  assert.ok(standaloneCheckIn.$(".app-footer").textContent.includes(SYNTHETIC_BADGE));
+  assert.ok(standaloneCheckIn.$(".app-footer").textContent.includes(REGULATORY_NOTICE));
 });

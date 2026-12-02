@@ -342,13 +342,31 @@ main.embedded-shell .phone-scroll {
 .companion-a { margin: 0; }
 .inline-phone { display: inline; min-height: auto; font: inherit; color: var(--primary); border: 0;
   background: transparent; padding: 0; text-decoration: underline; }
-.dial-notice { display: block; background: #FEE2E2; color: #7F1D1D; border-radius: .4rem; padding: .6rem; margin-top: .5rem; }
+.dial-notice {
+  display: block; background: #EFF6FF; color: #1E3A5F; border: 1px solid #BFDBFE;
+  border-radius: .45rem; padding: .5rem .65rem; margin-top: .5rem; font-size: .85rem; line-height: 1.35;
+}
+.checklist-summary { padding: .75rem .95rem; }
+.checklist-summary-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.checklist-summary-head h2 { font-size: .95rem; font-weight: 700; color: var(--teal); margin: 0; }
+.checklist-toggle {
+  min-height: 30px; padding: 3px 9px; border-radius: 999px;
+  background: var(--surface); border: 1px solid #CBD5E1; color: var(--primary);
+  font-size: .78rem; font-weight: 600; line-height: 1.2; flex-shrink: 0;
+}
+.checklist-toggle:hover { background: #EFF6FF; border-color: #93C5FD; }
+.checklist-summary-items { margin: .35rem 0 0; font-size: .88rem; color: var(--muted); line-height: 1.35; }
+.checklist-summary p[role="status"] { margin: .35rem 0 0; font-size: .85rem; color: var(--muted); }
 
 /* Compact embedded /stage check-in rhythm so Care Companion stays above the fold */
 main.embedded-shell .subhead { padding: 7px var(--gutter) 5px; }
 main.embedded-shell .subhead h1 { font-size: 1.08rem; line-height: 1.15; }
 main.embedded-shell .emergency-strip { margin: 4px 0 0; padding: 4px 8px; font-size: .76rem; line-height: 1.25; }
 main.embedded-shell .sheet { padding: 9px 10px; margin: 0 var(--gutter) 7px; border-radius: 11px; }
+main.embedded-shell .checklist-summary { padding: 7px 10px; }
+main.embedded-shell .checklist-summary-head h2 { font-size: .84rem; }
+main.embedded-shell .checklist-summary-items { margin-top: 3px; font-size: .78rem; }
+main.embedded-shell .app-footer { padding: 4px var(--gutter) 5px; gap: 4px; }
 main.embedded-shell .sheet legend, main.embedded-shell .sheet h2 { font-size: .92rem; line-height: 1.22; }
 main.embedded-shell .options { gap: 4px; margin-top: 6px; }
 main.embedded-shell .option { min-height: 30px; gap: 7px; padding: 4px 7px; font-size: .8rem; line-height: 1.22; }

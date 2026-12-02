@@ -16,7 +16,7 @@ export type Phone = "911" | "555-0100";
 export function resolveTelAction(phone: Phone, config: DialConfig) {
   validateSafeDialConfig(config.appProfile, config.demoSafeDial);
   return config.demoSafeDial
-    ? { kind: "button" as const, message: `Demo safety lock active: ${phone} call intercepted for stage demonstration.` }
+    ? { kind: "button" as const, message: `Simulated call to ${phone} placed (stage demonstration mode).` }
     : { kind: "link" as const, href: `tel:${phone}` };
 }
 
