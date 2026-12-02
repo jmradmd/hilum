@@ -199,7 +199,7 @@ Verification (v0.2.0 tagged baseline and accepted staging build):
 | Live WintEHR & SIIM | HAPI R4 readback + SIIM R4/R5/DICOMweb OK |
 | Playwright E2E | 14/14 at v0.2.0; 26/26 on staging (tests/e2e, Replay and Live AI) |
 | Replay bundle | 25 verified replay assets (23 JSON cassettes + 2 WAV fixtures) |
-| Python & JS suites | 865+ at v0.2.0; on staging: 1,481 offline unit pytest, 219 golden-path pytest, 214 JS/TS (77 extension + 86 clinician + 38 patient + 13 SDK) |
+| Python & JS suites | 865+ at v0.2.0; on staging: 1,500 offline unit pytest, 220 golden-path pytest, 215 JS/TS (77 extension + 86 clinician + 39 patient + 13 SDK) |
 | Anti-stub AST / UI lint / gitleaks | 0 violations / 0 leaks |
 | Source size | ~39.7k source lines at v0.2.0 |
 
