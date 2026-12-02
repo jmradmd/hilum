@@ -44,6 +44,7 @@ class World:
         self.clicks = []
         self.sent = []
         self.model_text = "Still in ED CT Bay 2 with IV access and technologist supervision."
+        self.repair_text = None
         self.on_completion = None
         self.resources = {}
         self.reads = []
@@ -84,6 +85,8 @@ class World:
             if self.on_completion:
                 self.on_completion()
             message = {"content": self.model_text}
+        elif not payload.get("tools") and self.repair_text is not None:
+            message = {"content": self.repair_text}
         else:
             message = {"tool_calls": [{"id": "read-context", "type": "function", "function": {
                 "name": payload["tools"][0]["function"]["name"], "arguments": "{}"}}]}
@@ -414,9 +417,22 @@ FACTS_CASE_A = {
     (FACTS_CASE_A, "No, the patient is not still here and has departed."),
     (FACTS_CASE_A, "The patient is no longer present; the outpatient encounter finished and the patient departed for home."),
     (FACTS_CASE_A, "No, the patient is not physically in the imaging department; outpatient encounter finished."),
+    (FACTS_CASE_A, "No. The patient is not currently in the imaging department; encounter finished, disposition Home."),
+    (FACTS_CASE_A, "No; the patient is not now in the imaging department; encounter finished, disposition Home."),
+    (FACTS_CASE_A, "No: the patient is not presently in the imaging department; encounter finished, disposition Home."),
+    (FACTS_CASE_A, "No - the patient is not currently here; encounter finished, disposition Home."),
+    (FACTS_CASE_A, "No \u2014 the patient is not currently present; encounter finished, disposition Home."),
 ])
 def test_check_location_reply_accepts_natural_logistics_wording(facts, text):
     check_location_reply(text, facts)
+
+
+def test_check_location_reply_accepts_named_patient_period_intro_and_currently():
+    check_location_reply(
+        "No. Maribel is not currently in the imaging department; encounter finished, disposition Home.",
+        FACTS_CASE_A,
+        "Maribel",
+    )
 
 
 @pytest.mark.parametrize(("facts", "text", "expected_error"), [
@@ -425,6 +441,8 @@ def test_check_location_reply_accepts_natural_logistics_wording(facts, text):
     (FACTS_CASE_B, "Not in ED CT Bay 2.", "negates verified location facts"),
     (FACTS_CASE_B, "No IV access in ED CT Bay 2.", "negates verified location facts"),
     (FACTS_CASE_B, "The patient is not in ED CT Bay 2.", "negates verified location facts"),
+    (FACTS_CASE_B, "No. The patient is not currently in ED CT Bay 2.", "negates verified location facts"),
+    (FACTS_CASE_B, "The patient is not now in ED CT Bay 2.", "negates verified location facts"),
     (FACTS_CASE_B, "Patient in ED CT Bay 2 with no IV access.", "negates verified location facts"),
     (FACTS_CASE_B, "The patient is remaining on the scanner table in ED CT Bay 2 with peripheral IV access maintained.", "verified location scope"),
     (FACTS_CASE_B, "The chart shows patient in ED CT Bay 2 with working IV access.", "verified location scope"),
@@ -435,6 +453,7 @@ def test_check_location_reply_accepts_natural_logistics_wording(facts, text):
     (FACTS_CASE_B, "Patient in ED CT Bay 2 started heparin.", "verified location scope"),
     (FACTS_CASE_B, "The patient remains in ED CT Bay 2. Order a contrast-enhanced chest protocol.", "verified location scope"),
     (FACTS_CASE_A, "The patient is verified in the chart.", "Missing encounter disposition"),
+    (FACTS_CASE_A, "Home.", "Missing encounter disposition"),
 ])
 def test_check_location_reply_rejects_out_of_scope_and_negated_claims(facts, text, expected_error):
     with pytest.raises(ValueError, match=expected_error):
@@ -728,3 +747,38 @@ async def test_clinical_draft_passes_patient_first_name_concise_style_and_keeps_
     check_location_reply("Desmond is still in ED CT Bay 2 with IV access and tech supervision.", FACTS_CASE_B, "Desmond")
     with pytest.raises(ValueError, match="verified location scope"):
         check_location_reply("Maribel is still in ED CT Bay 2 with IV access and tech supervision.", FACTS_CASE_B, "Desmond")
+
+
+async def test_tech_location_check_finished_repair_prompt_requires_status_and_disposition(world):
+    w = world
+    w.case("A")
+    w.online = True
+    # Initial draft includes out-of-scope modality word ("ultrasound") to trigger 1-shot repair.
+    w.model_text = "No. Maribel finished her ultrasound and went home."
+    w.repair_text = "Maribel: encounter finished, disposition Home."
+    resp = await w.post("tech-location-check")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["body"]["text"] == w.repair_text
+    assert len(w.requests) == 3
+    repair_prompt = w.requests[2]["messages"][-1]["content"]
+    assert "Include the encounter status ('finished') and disposition." in repair_prompt
+
+    # Direct natural reply without out-of-scope words passes on the first try without invoking repair.
+    w.requests.clear()
+    w.model_text = "No. Maribel is not currently in the imaging department; encounter finished, disposition Home."
+    w.repair_text = None
+    direct = await w.post("tech-location-check")
+    assert direct.status_code == 200, direct.text
+    assert direct.json()["body"]["text"] == w.model_text
+    assert len(w.requests) == 2
+
+    # In-progress encounter (Case B) repair prompt omits the finished-status hint.
+    w.case("B")
+    w.requests.clear()
+    w.model_text = "Desmond is on the scanner table in ED CT Bay 2."
+    w.repair_text = "Desmond is in ED CT Bay 2 with IV access and technologist supervision."
+    resp_b = await w.post("tech-location-check")
+    assert resp_b.status_code == 200, resp_b.text
+    assert len(w.requests) == 3
+    repair_prompt_b = w.requests[2]["messages"][-1]["content"]
+    assert "('finished')" not in repair_prompt_b
