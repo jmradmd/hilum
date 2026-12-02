@@ -170,6 +170,28 @@ def test_proactive_natural_finding_phrasings(client, service, repo_root, accessi
 
 
 @pytest.mark.live
+def test_popliteal_images_switches_series_and_plays_cine(client, service, repo_root):
+    studies = json.loads((repo_root / "data/seed/manifest.json").read_bytes())["studies"]
+    study = next(s for s in studies if s["accession_number"] == "SYN-ACC-A001")
+    turn = json_response(client.post(
+        f"{service('radiologist')}/r/v1/pacs-agent/turn",
+        json={
+            "study_instance_uid": study["study_instance_uid"],
+            "accession": "SYN-ACC-A001",
+            "text": "open right popliteal vein images",
+            "origin": "typed",
+        },
+        timeout=60,
+    ))
+    assert turn["ok"] is True, turn.get("error")
+    assert turn["grounding_gate"] == "UNLOCKED"
+    selects = [c for c in turn.get("commands") or [] if c.get("command") == "selectSeries"]
+    assert selects, turn.get("commands")
+    cine_frames = (turn.get("cine_plan") or {}).get("frames") or []
+    assert len(cine_frames) == 104
+
+
+@pytest.mark.live
 @pytest.mark.parametrize("name,prefix", [("provider", "pr"), ("radiologist", "r")])
 @pytest.mark.parametrize("caller", [None, "patient"])
 def test_private_trace_sse(service, client, thread_id, auth, name, prefix, caller):

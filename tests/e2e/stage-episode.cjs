@@ -63,9 +63,11 @@ async function unstarted(page, id, transition, status = `Case ${id.toUpperCase()
   const study = studies.find(s => s.accession_number === accessions[id]).study_instance_uid;
   const frame = page.frameLocator(PACS);
   await frame.locator('html[data-openpacs-study-ready="' + study + '"]').waitFor({ state: 'attached' });
+  const launcher = frame.getByTestId('openpacs-partner-launcher');
+  await launcher.waitFor({ state: 'visible' });
+  assert.equal(await launcher.getAttribute('aria-expanded'), 'false');
   const sidebar = frame.getByTestId('openpacs-sidebar');
-  await sidebar.waitFor();
-  await frame.locator('[data-testid="openpacs-sidebar"][data-accession="' + accessions[id] + '"]').waitFor();
+  assert.equal(await sidebar.isVisible(), false);
   assert.equal(new URL(await page.locator(PACS).getAttribute('src'), page.url()).searchParams.has('thread_id'), false);
   const phone = await unstartedFrame(page, CLINICIAN, id);
   await phone.locator('main').waitFor();
@@ -131,8 +133,22 @@ function assertNoEpisodeWrites(page) {
   assert.deepEqual(watched.get(page).writes.map(writePath), [], 'Episode wrote before human confirmation');
 }
 
+async function openPartnerSidebar(frame, id) {
+  const launcher = frame.getByTestId('openpacs-partner-launcher');
+  const sidebar = frame.getByTestId('openpacs-sidebar');
+  await launcher.waitFor({ state: 'visible' });
+  if (!(await sidebar.isVisible())) {
+    assert.equal(await launcher.getAttribute('aria-expanded'), 'false');
+    await launcher.click();
+  }
+  await sidebar.waitFor({ state: 'visible' });
+  await frame.locator('[data-testid="openpacs-sidebar"][data-accession="' + accessions[id] + '"]').waitFor();
+  return sidebar;
+}
+
 async function startEpisode(page, id, view, click = target => target.click()) {
   const { sidebar, wire } = view;
+  await openPartnerSidebar(view.frame, id);
   let trigger;
   if (id === 'c') {
     await sidebar.getByRole('tab', { name: 'Report', exact: true }).click();
@@ -227,4 +243,4 @@ async function startEpisode(page, id, view, click = target => target.click()) {
   }
 }
 
-module.exports = { openStage, reloadCase, resetCase, chooseCase, chooseVariant, startEpisode, assertNoEpisodeWrites };
+module.exports = { openStage, reloadCase, resetCase, chooseCase, chooseVariant, openPartnerSidebar, startEpisode, assertNoEpisodeWrites };

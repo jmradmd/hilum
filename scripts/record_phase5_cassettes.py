@@ -133,6 +133,24 @@ def drive():
             or dispatches[0].get("notify_patient") is not expect_patient
         ):
             raise RuntimeError(f"Live PACS proactive finding failed for {accession} {text!r}: {turn}")
+    case_a = by_accession["SYN-ACC-A001"]
+    pop_req = Request("http://127.0.0.1:8110/r/v1/pacs-agent/turn", method="POST",
+                      headers={"Content-Type": "application/json"}, data=json.dumps({
+                          "study_instance_uid": case_a["study_instance_uid"], "accession": "SYN-ACC-A001",
+                          "text": "open right popliteal vein images", "origin": "typed",
+                      }).encode())
+    with _LOCAL_OPENER.open(pop_req, timeout=60) as response:
+        pop_turn = json.load(response)
+    pop_frames = (pop_turn.get("cine_plan") or {}).get("frames") or []
+    pop_selects = [c for c in pop_turn.get("commands") or [] if c.get("command") == "selectSeries"]
+    if (
+        not pop_turn.get("ok")
+        or pop_turn.get("grounding_gate") != "UNLOCKED"
+        or pop_turn.get("provenance", {}).get("from_replay")
+        or len(pop_frames) != 104
+        or not pop_selects
+    ):
+        raise RuntimeError(f"Live PACS popliteal cine failed: {pop_turn}")
 
 
 def recover_import(directory: Path):

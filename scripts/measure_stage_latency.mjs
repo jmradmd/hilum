@@ -197,6 +197,10 @@ async function measurePacs1Turn(context) {
     await page.goto(`${URLS.viewer}/openpacs?StudyInstanceUIDs=${studyUid}`);
     await page.waitForSelector(`html[data-openpacs-study-ready="${studyUid}"]`, { timeout: 20_000 });
     const sidebar = page.getByTestId('openpacs-sidebar');
+    if (!(await sidebar.isVisible())) {
+      await page.getByTestId('openpacs-partner-launcher').click();
+      await sidebar.waitFor({ state: 'visible', timeout: 10_000 });
+    }
     await sidebar.getByRole('tab', { name: 'Assistant' }).click();
     await teeNextPacsTurn(sidebar);
     await sidebar.getByRole('textbox').fill('open the right great saphenous vein');

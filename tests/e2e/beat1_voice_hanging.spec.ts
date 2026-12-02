@@ -1,7 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { activeDemoMode, CASE_A, env, expectBanners, findStudy, json, openStudy, probe } from './helpers';
+import {
+  activeDemoMode, CASE_A, env, expectBanners, expectPartnerClosed, findStudy, json, openPartnerSidebar, openStudy, probe,
+} from './helpers';
 
 const currentAccession = 'SYN-ACC-D002';
 const priorAccession = 'SYN-ACC-D001';
@@ -92,6 +94,7 @@ test('mandatory notices are visible on all three surfaces', async ({ page, conte
     patient.goto(env.patientUrl),
   ]);
   await Promise.all([page, clinician, patient].map((surface) => expectBanners(surface, mode)));
+  await expectPartnerClosed(page);
 });
 
 test('the ASR proxy transcribes both replay fixtures within cold and warm budgets', async ({ request }) => {
@@ -119,7 +122,8 @@ test('OHIF applies the prior comparison and CT window immediately and undoes eac
     phaseSeries(page.request, priorUid),
   ]);
 
-  const sidebar = page.getByTestId('openpacs-sidebar');
+  await expectPartnerClosed(page);
+  const sidebar = await openPartnerSidebar(page, currentAccession);
   await expect(sidebar).toHaveCSS('width', '420px');
   await expect(sidebar).toHaveCSS('background-color', 'rgb(15, 23, 42)');
   await sidebar.getByRole('tab', { name: 'Assistant' }).click();
@@ -146,6 +150,7 @@ test('OHIF applies the prior comparison and CT window immediately and undoes eac
     });
 
   await openStudy(page, ctAccession);
+  await openPartnerSidebar(page, ctAccession);
   await sidebar.getByRole('tab', { name: 'Assistant' }).click();
   await undoable(page,
     () => sidebar.getByRole('button', { name: /liver window/i }).click(),
@@ -157,9 +162,10 @@ test('OHIF applies the prior comparison and CT window immediately and undoes eac
 
 test('OHIF refuses a CT window on the Case A ultrasound', async ({ page }) => {
   await openStudy(page, CASE_A.accession);
-  await page.getByRole('tab', { name: 'Assistant' }).click();
+  const sidebar = await openPartnerSidebar(page, CASE_A.accession);
+  await sidebar.getByRole('tab', { name: 'Assistant' }).click();
   const before = await viewportState(page);
-  const composer = page.getByTestId('openpacs-sidebar').getByRole('textbox');
+  const composer = sidebar.getByRole('textbox');
   await composer.fill('Liver window');
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(page.getByRole('alert')).toHaveText('CT windows are unavailable on ultrasound');

@@ -5,8 +5,8 @@ import { withDemoPopover } from './stage-demo.cjs';
 import { expect, test, type FrameLocator, type Locator, type Page } from '@playwright/test';
 import { REPLAY_BADGE } from '../../apps/shared/clinical-strings';
 import {
-  actionResponse, activeDemoMode, bearer, CASE_A, devLogin, env, expectEd25519, getMessages,
-  isResponse, json, openStudy, SHA256,
+  actionResponse, activeDemoMode, bearer, CASE_A, devLogin, env, expectEd25519, expectPartnerClosed, getMessages,
+  isResponse, json, openPartnerSidebar, openStudy, SHA256,
 } from './helpers';
 
 const MODEL = 'gpt-6.2-sol';
@@ -204,12 +204,13 @@ test.beforeEach(async ({ request }) => {
 });
 
 test('typed PACS selection, cine, single Undo, US modality block and verified WADO navigation', async ({ page }) => {
-  await Promise.all([
+  await openStudy(page, CASE_A.accession);
+  await expectPartnerClosed(page);
+  const [, sidebar] = await Promise.all([
     page.waitForResponse(r => isResponse(r, 'GET', '/v1/threads') &&
       new URL(r.url()).searchParams.get('accession') === CASE_A.accession),
-    openStudy(page, CASE_A.accession),
+    openPartnerSidebar(page, CASE_A.accession),
   ]);
-  const sidebar = page.getByTestId('openpacs-sidebar');
   await sidebar.getByRole('tab', { name: 'Assistant' }).click();
   const original = await viewport(sidebar);
   await submit(sidebar, 'Liver window');
@@ -239,6 +240,28 @@ test('typed PACS selection, cine, single Undo, US modality block and verified WA
   await expect.poll(() => viewport(sidebar), live).toMatchObject({ frame1: 100, undo: before.undo + 1 });
   await button(sidebar, 'Undo').click();
   await expect.poll(() => viewport(sidebar)).toEqual(before);
+
+  const beforePop = await viewport(sidebar);
+  const popCine = verified(await readTurn(page, sidebar, 'open right popliteal vein images', { accession: CASE_A.accession }));
+  const popSeries = popCine.commands.find(c => c.command === 'selectSeries')?.params.series_instance_uid;
+  expect(popSeries).toBeTruthy();
+  const popMeta = qido.find(row => row['0020000E'].Value[0] === popSeries);
+  expect(Number(popMeta?.['00200011'].Value[0])).toBe(4);
+  expect(popMeta?.['0008103E'].Value[0]).toMatch(/R popliteal vein/i);
+  expect(popCine.cine_plan.frames).toHaveLength(104);
+  const popFrames = new Set<number>();
+  await expect.poll(async () => {
+    const state = await viewport(sidebar);
+    if (state.series_instance_uid === popSeries && state.frame1 > 1) popFrames.add(state.frame1);
+    return state.series_instance_uid === popSeries && state.slice_count === 104 && popFrames.size >= 2;
+  }, { intervals: [75], timeout: 20_000 }).toBe(true);
+  await expect(page.locator('[data-cy="viewport-overlay-top-left"]')).toContainText('RIGHT POPLITEAL VEIN, COMPRESSION');
+  const stopPop = button(sidebar, 'Stop');
+  if (await stopPop.isVisible()) await stopPop.click();
+  await expect(sidebar.locator('.cine')).toHaveCount(0);
+  await expect.poll(() => viewport(sidebar), live).toMatchObject({ undo: beforePop.undo + 1 });
+  await button(sidebar, 'Undo').click();
+  await expect.poll(() => viewport(sidebar)).toEqual(beforePop);
 
   await openStage(page, `${env.clinicianUrl}/stage`);
   const d = await selectCase(page, 'd');
@@ -281,9 +304,11 @@ test('open Reading Partner follows A, B, C, D and 3B without starting a thread',
     if (id === '3B') view = await chooseVariant(page, '3B');
     else if (id !== 'a') view = await chooseCase(page, id);
     const { sidebar, frame } = view;
+    const launcher = await expectPartnerClosed(frame);
+    await launcher.click();
+    await expect(launcher).toHaveAttribute('aria-expanded', 'true');
     await expect(sidebar).toBeVisible();
     await expect(sidebar).toHaveAttribute('data-accession', accession[id === '3B' ? 'd' : id]);
-    const launcher = frame.getByTestId('openpacs-partner-launcher');
     await sidebar.getByRole('tab', { name: 'Report' }).click();
     if (id === 'a') {
       await frame.locator('[data-cy="side-panel-header-right"]').click();
@@ -323,7 +348,7 @@ test('stage keeps PACS open; live acute location check, narrative +10m and confi
   await expect(page.locator('.stage-grid')).toHaveCSS('display', 'flex');
   await expect(page.locator('.stage-grid > section.stage-wire:nth-child(2)')).toBeVisible();
   expect((await page.locator(pacs).boundingBox())!.width).toBeGreaterThanOrEqual(660);
-  await expect(page.frameLocator(pacs).getByTestId('openpacs-sidebar')).toBeVisible();
+  await expectPartnerClosed(page.frameLocator(pacs));
   const { tid, sidebar, wire } = await selectCase(page, 'b');
   await idlePatient(page);
   const token = await devLogin(page.request, env.clinicianParty);
@@ -666,13 +691,13 @@ test('all four interactive agentic chat inputs sit front-and-center above the fo
     const clinicianBox = await page.locator('.pane-clinician').boundingBox();
     expect(pacsBox!.x).toBeLessThan(patientBox!.x);
     expect(patientBox!.x).toBeLessThan(clinicianBox!.x);
-    for (const control of [
-      curtain.sidebar.getByRole('tab', { name: 'Send finding' }),
-      curtain.sidebar.getByRole('button', { name: 'Chaos off' }),
-      curtain.sidebar.getByRole('heading', { name: 'Viewer shortcuts' }),
-      curtain.sidebar.getByRole('button', { name: 'Play WAV command' }),
-    ]) await expect(control).toBeHidden();
     const episode = await startEpisode(page, 'a', curtain);
+    for (const control of [
+      episode.sidebar.getByRole('tab', { name: 'Send finding' }),
+      episode.sidebar.getByRole('button', { name: 'Chaos off' }),
+      episode.sidebar.getByRole('heading', { name: 'Viewer shortcuts' }),
+      episode.sidebar.getByRole('button', { name: 'Play WAV command' }),
+    ]) await expect(control).toBeHidden();
     const options = episode.wire.locator('[data-prompt-kind="acute_location"]').first();
     await expect(options).toBeAttached(live);
     await expect(episode.wire).not.toContainText(/Bay 2|ED CT/i);
