@@ -239,6 +239,144 @@ test("keyboard submission brings the urgent prompt and emergency heading below t
     assert.deepEqual(reports, ["I have chest pain"]);
     await page.close();
   }
+
+  // Real Chromium R2.1 regressions: (i) Back -> browser Forward on same token preserves red flag;
+  // (ii) token-A Back -> "I feel faint" (401) -> manual token-B sends 0 reports to token-B;
+  // (iii) token-B home red flag (401) -> history back to /l/token-A sends 0 reports to token-A;
+  // (iv) token-A red flag -> Back -> "Where do I park?" (401) -> manual token-B sends parking to token-B & 0 reports.
+  {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    let verified = false;
+    const companionCalls = [];
+    const reports = [];
+    await page.route("**/*", req => {
+      const url = new URL(req.request().url());
+      assert.equal(url.origin, origin);
+      if (url.pathname.startsWith("/p/v1/demo/active-checkin")) return req.fulfill({ status: 404, json: { error: "not_found" } });
+      if (url.pathname.endsWith("/verify-dob")) {
+        verified = req.request().postDataJSON().dob === "1958-03-14";
+        return req.fulfill({ json: { verified, messages: [] } });
+      }
+      if (url.pathname.endsWith("/answer")) {
+        const body = req.request().postDataJSON();
+        if (body?.type === "symptom_report") reports.push(body.text);
+        return req.fulfill({ status: 202, json: {} });
+      }
+      if (url.pathname.endsWith("/companion")) {
+        companionCalls.push(req.request().postDataJSON().text);
+        return req.fulfill({ json: { answer: "Park in Garage B.", discloses_result: false } });
+      }
+      if (url.pathname.startsWith("/p/v1/link/")) return req.fulfill({ json: { verified, messages: [] } });
+      return serveShell(req, url);
+    });
+    await page.goto(origin + "/");
+    await page.locator("#home-companion-question").fill("I have chest pain");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.locator("#check-code").fill("browser-fwd");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.locator("#dob-input").waitFor();
+    await page.goBack();
+    await page.getByTestId("home-urgent-alert").waitFor();
+    await page.goForward();
+    await page.locator("#dob-input").fill("1958-03-14");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.locator("#confirm-prompt").waitFor();
+    assert.deepEqual(companionCalls, []);
+    assert.deepEqual(reports, ["I have chest pain"]);
+    await page.close();
+  }
+
+  {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const verified = new Set();
+    const companionByToken = [];
+    const reportsByToken = [];
+    await page.route("**/*", req => {
+      const url = new URL(req.request().url());
+      assert.equal(url.origin, origin);
+      if (url.pathname.startsWith("/p/v1/demo/active-checkin")) return req.fulfill({ status: 404, json: { error: "not_found" } });
+      const match = url.pathname.match(/^\/p\/v1\/link\/([^/]+)/);
+      const tok = match?.[1] ?? "";
+      if (url.pathname === `/p/v1/link/${tok}` && !verified.has(tok)) {
+        return req.fulfill({ status: 401, json: { verified: false } });
+      }
+      if (url.pathname.endsWith("/verify-dob")) {
+        if (req.request().postDataJSON().dob === "1958-03-14") verified.add(tok);
+        return req.fulfill({ json: { verified: verified.has(tok), messages: [] } });
+      }
+      if (url.pathname.endsWith("/answer")) {
+        const body = req.request().postDataJSON();
+        if (body?.type === "symptom_report") reportsByToken.push([tok, body.text]);
+        return req.fulfill({ status: 202, json: {} });
+      }
+      if (url.pathname.endsWith("/companion")) {
+        companionByToken.push([tok, req.request().postDataJSON().text]);
+        return req.fulfill({ json: { answer: `Garage info for ${tok}`, discloses_result: false } });
+      }
+      if (url.pathname.startsWith("/p/v1/link/")) return req.fulfill({ json: { verified: verified.has(tok), messages: [] } });
+      return serveShell(req, url);
+    });
+
+    // (ii) tok-a DOB -> Back -> "I feel faint" (401) -> manual tok-b sends 0 reports to tok-b.
+    await page.goto(origin + "/");
+    await page.getByRole("button", { name: "Have a code?", exact: true }).click();
+    await page.locator("#check-code").fill("tok-a");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.locator("#dob-input").waitFor();
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await page.locator("#home-companion-question").fill("I feel faint");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByTestId("home-urgent-alert").waitFor();
+    await page.locator("#check-code").fill("tok-b");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.locator("#dob-input").fill("1958-03-14");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.locator("#question").waitFor();
+    assert.deepEqual(reportsByToken.filter(([t]) => t === "tok-b"), []);
+
+    // (iii) tok-c home red flag (401) -> history back to /l/tok-a (still unverified) sends 0 reports to tok-a.
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await page.getByRole("button", { name: "Have a code?", exact: true }).click();
+    await page.locator("#check-code").fill("tok-d");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.locator("#dob-input").waitFor();
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await page.getByRole("button", { name: "Have a code?", exact: true }).click();
+    await page.locator("#check-code").fill("tok-c");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.locator("#dob-input").waitFor();
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await page.locator("#home-companion-question").fill("I have chest pain");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByTestId("home-urgent-alert").waitFor();
+    await page.goBack();
+    await page.goBack();
+    await page.goBack();
+    await page.locator("#dob-input").fill("1958-03-14");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.locator("#question").waitFor();
+    assert.deepEqual(reportsByToken.filter(([t]) => t === "tok-d"), []);
+
+    // (iv) tok-e red flag -> Back -> "Where do I park?" (401) -> manual tok-f sends parking to tok-f & 0 reports to tok-f.
+    await page.goto(origin + "/");
+    await page.locator("#home-companion-question").fill("I have chest pain");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.locator("#check-code").fill("tok-e");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.locator("#dob-input").waitFor();
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await page.getByTestId("home-urgent-alert").waitFor();
+    await page.locator("#home-companion-question").fill("Where do I park?");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.locator("#check-code").fill("tok-f");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.locator("#dob-input").fill("1958-03-14");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.getByText("Garage info for tok-f").waitFor();
+    assert.deepEqual(reportsByToken.filter(([t]) => t === "tok-f"), []);
+    assert.deepEqual(companionByToken.filter(([t]) => t === "tok-f"), [["tok-f", "Where do I park?"]]);
+    await page.close();
+  }
 });
 
 test("PortalHome and embedded CheckIn keep Care Companion inputs above the fold at scrollTop=0", async t => {

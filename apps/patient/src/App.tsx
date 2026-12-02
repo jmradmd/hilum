@@ -155,9 +155,12 @@ function usePatientUpdates(path: string | undefined, receive: (data: CheckInData
   }, [path, receive, onAccess, onUnavailable]);
 }
 
-function PortalHome({ onOpen, caseKey, config, sessionToken, pendingRedFlag, pendingRedFlagToken }: {
+function PortalHome({ onOpen, caseKey, config, sessionToken, redFlagsByToken, unattachedRedFlag, unattachedRedFlagCase, lastEnrollmentToken }: {
   onOpen: OpenCheckIn; caseKey: CaseKey; config: Config; sessionToken: string;
-  pendingRedFlag: MutableRefObject<string>; pendingRedFlagToken: MutableRefObject<string>;
+  redFlagsByToken: MutableRefObject<Map<string, string>>;
+  unattachedRedFlag: MutableRefObject<string>;
+  unattachedRedFlagCase: MutableRefObject<CaseKey | null>;
+  lastEnrollmentToken: MutableRefObject<string>;
 }) {
   const query = new URLSearchParams(window.location.search);
   const unstarted = query.get("unstarted") === "1";
@@ -176,9 +179,11 @@ function PortalHome({ onOpen, caseKey, config, sessionToken, pendingRedFlag, pen
   const [notice, setNotice] = useState("");
   const [codeMessage, setCodeMessage] = useState("");
   const [homeQuestion, setHomeQuestion] = useState("");
-  const [homeUrgentAlert, setHomeUrgentAlert] = useState(() =>
-    Boolean(pendingRedFlag.current && (!sessionToken || !pendingRedFlagToken.current || pendingRedFlagToken.current === sessionToken)),
-  );
+  const [homeUrgentAlert, setHomeUrgentAlert] = useState(() => {
+    const boundToken = sessionToken || lastEnrollmentToken.current;
+    if (boundToken) return Boolean(redFlagsByToken.current.get(boundToken));
+    return Boolean(unattachedRedFlag.current && (!unattachedRedFlagCase.current || unattachedRedFlagCase.current === caseKey));
+  });
   const [companionCollapsed, setCompanionCollapsed] = useState(false);
   const [opening, setOpening] = useState(false);
   const [focusCode, setFocusCode] = useState(0);
@@ -204,9 +209,25 @@ function PortalHome({ onOpen, caseKey, config, sessionToken, pendingRedFlag, pen
     setFocusCode(n => n + 1);
   }
 
+  function recordPortalRedFlag(text: string) {
+    const boundToken = sessionToken || lastEnrollmentToken.current;
+    if (boundToken) {
+      redFlagsByToken.current.set(boundToken, text);
+    } else {
+      unattachedRedFlag.current = text;
+      unattachedRedFlagCase.current = caseKey;
+    }
+    pendingQuestion.current = "";
+  }
+
   function resolveHandoffQuestion(targetToken: string) {
-    const sameEnrollment = !pendingRedFlagToken.current || pendingRedFlagToken.current === targetToken;
-    return sameEnrollment ? (pendingRedFlag.current || pendingQuestion.current) : pendingQuestion.current;
+    const tokenRed = redFlagsByToken.current.get(targetToken);
+    if (tokenRed) return tokenRed;
+    const bareHomeRed = !sessionToken && !lastEnrollmentToken.current && (!unattachedRedFlagCase.current || unattachedRedFlagCase.current === caseKey)
+      ? unattachedRedFlag.current
+      : "";
+    if (bareHomeRed) return bareHomeRed;
+    return pendingQuestion.current;
   }
 
   async function openActiveCheckIn(focusCompanion = false, initialQuestion = "") {
@@ -214,10 +235,8 @@ function PortalHome({ onOpen, caseKey, config, sessionToken, pendingRedFlag, pen
     companionIntent.current = focusCompanion;
     const isRed = screenFreeTextRedFlags(initialQuestion).matched;
     if (isRed) {
-      pendingRedFlag.current = initialQuestion;
-      pendingRedFlagToken.current = "";
-      pendingQuestion.current = initialQuestion;
-    } else if (!screenFreeTextRedFlags(pendingRedFlag.current).matched && !screenFreeTextRedFlags(pendingQuestion.current).matched) {
+      recordPortalRedFlag(initialQuestion);
+    } else {
       pendingQuestion.current = initialQuestion;
     }
     if (unstarted) {
@@ -251,9 +270,7 @@ function PortalHome({ onOpen, caseKey, config, sessionToken, pendingRedFlag, pen
     const isRed = screenFreeTextRedFlags(trimmed).matched;
     if (isRed) {
       setHomeUrgentAlert(true);
-      pendingRedFlag.current = trimmed;
-      pendingRedFlagToken.current = "";
-      pendingQuestion.current = trimmed;
+      recordPortalRedFlag(trimmed);
     }
     if (inFlight.current) {
       if (isRed) setHomeQuestion("");
@@ -504,15 +521,18 @@ export default function App() {
   const [replay, setReplay] = useState(config.demoMode === "replay");
   const [large, setLarge] = useState(false);
   const onReplay = useCallback(() => setReplay(true), []);
-  const pendingRedFlag = useRef("");
-  const pendingRedFlagToken = useRef("");
-  const pendingRedFlagCase = useRef<CaseKey | null>(null);
+  const redFlagsByTokenRef = useRef<Map<string, string>>(new Map());
+  const unattachedRedFlagRef = useRef("");
+  const unattachedRedFlagCaseRef = useRef<CaseKey | null>(null);
+  const lastEnrollmentTokenRef = useRef<string>(parseToken() || homeSessionToken());
   const clearInitialQuestion = useCallback(() => {
     setInitialQuestion("");
-    pendingRedFlag.current = "";
-    pendingRedFlagToken.current = "";
-    pendingRedFlagCase.current = null;
-  }, []);
+    if (token) redFlagsByTokenRef.current.delete(token);
+    if (!lastEnrollmentTokenRef.current && unattachedRedFlagRef.current) {
+      unattachedRedFlagRef.current = "";
+      unattachedRedFlagCaseRef.current = null;
+    }
+  }, [token]);
   const scrollArea = useRef<HTMLDivElement>(null);
 
   const resetScroll = useCallback(() => {
@@ -547,18 +567,18 @@ export default function App() {
       const nextCase = parseCaseKey();
       const nextToken = parseToken();
       const nextHomeToken = homeSessionToken();
-      const activeTok = nextToken || nextHomeToken;
-      if (
-        (pendingRedFlagToken.current && activeTok && activeTok !== pendingRedFlagToken.current) ||
-        (pendingRedFlagCase.current && nextCase && nextCase !== pendingRedFlagCase.current)
-      ) {
-        pendingRedFlag.current = "";
-        pendingRedFlagToken.current = "";
-        pendingRedFlagCase.current = null;
+      if (unattachedRedFlagCaseRef.current && nextCase && nextCase !== unattachedRedFlagCaseRef.current) {
+        unattachedRedFlagRef.current = "";
+        unattachedRedFlagCaseRef.current = null;
+      }
+      if (nextToken) {
+        lastEnrollmentTokenRef.current = nextToken;
+      } else if (nextHomeToken) {
+        lastEnrollmentTokenRef.current = nextHomeToken;
       }
       setInitialData(undefined);
       setFocusCompanion(false);
-      setInitialQuestion("");
+      setInitialQuestion(nextToken ? (redFlagsByTokenRef.current.get(nextToken) ?? "") : "");
       setCaseKey(nextCase);
       setToken(nextToken);
       setHomeToken(nextHomeToken);
@@ -569,21 +589,24 @@ export default function App() {
 
   const openCheckIn = useCallback<OpenCheckIn>((next, data, companion = false, question = "") => {
     const incomingRed = screenFreeTextRedFlags(question).matched;
-    const sameEnrollment = !pendingRedFlagToken.current || pendingRedFlagToken.current === next;
+    const unattachedRed = !lastEnrollmentTokenRef.current && (!unattachedRedFlagCaseRef.current || unattachedRedFlagCaseRef.current === caseKey)
+      ? unattachedRedFlagRef.current
+      : "";
     let resolvedQuestion = question;
     if (incomingRed) {
-      pendingRedFlag.current = question;
-      pendingRedFlagToken.current = next;
-      pendingRedFlagCase.current = caseKey;
+      redFlagsByTokenRef.current.set(next, question);
+      unattachedRedFlagRef.current = "";
+      unattachedRedFlagCaseRef.current = null;
       resolvedQuestion = question;
-    } else if (pendingRedFlag.current && sameEnrollment && (!pendingRedFlagCase.current || pendingRedFlagCase.current === caseKey)) {
-      resolvedQuestion = pendingRedFlag.current;
-      pendingRedFlagToken.current = next;
-    } else if (pendingRedFlag.current && !sameEnrollment) {
-      pendingRedFlag.current = "";
-      pendingRedFlagToken.current = "";
-      pendingRedFlagCase.current = null;
+    } else if (redFlagsByTokenRef.current.has(next)) {
+      resolvedQuestion = redFlagsByTokenRef.current.get(next)!;
+    } else if (unattachedRed) {
+      redFlagsByTokenRef.current.set(next, unattachedRed);
+      unattachedRedFlagRef.current = "";
+      unattachedRedFlagCaseRef.current = null;
+      resolvedQuestion = unattachedRed;
     }
+    lastEnrollmentTokenRef.current = next;
     window.history.replaceState({ ...window.history.state, checkInToken: next }, "");
     window.history.pushState({ fromPortal: true }, "", keepQuery("/l/" + encodeURIComponent(next), caseKey ?? "a", isEmbedded));
     setInitialData(data);
@@ -595,6 +618,7 @@ export default function App() {
 
   const goHome = () => {
     if (!caseKey) return;
+    if (token) lastEnrollmentTokenRef.current = token;
     window.history.pushState({ checkInToken: token }, "", keepQuery("/", caseKey, isEmbedded));
     setHomeToken(token);
     setInitialData(undefined);
@@ -638,7 +662,8 @@ export default function App() {
               onConsumeInitialQuestion={clearInitialQuestion} />
           </>
         : <PortalHome key={homeToken} sessionToken={homeToken} onOpen={openCheckIn} caseKey={caseKey ?? "a"} config={config}
-            pendingRedFlag={pendingRedFlag} pendingRedFlagToken={pendingRedFlagToken} />}
+            redFlagsByToken={redFlagsByTokenRef} unattachedRedFlag={unattachedRedFlagRef}
+            unattachedRedFlagCase={unattachedRedFlagCaseRef} lastEnrollmentToken={lastEnrollmentTokenRef} />}
       <footer className="app-footer">
         <span className="badge synthetic">{SYNTHETIC_BADGE}</span>
         {replay && <span className="badge replay">{REPLAY_BADGE}</span>}
