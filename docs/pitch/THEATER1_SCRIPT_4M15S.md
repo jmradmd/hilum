@@ -10,7 +10,7 @@
 | Story | One synthetic patient, one accession: Maribel SYNTHETIC-CASEA, `SYN-ACC-A001` |
 | Hard stop | 4:15 scripted + 0:45 buffer = 5:00 |
 
-> Not FDA-cleared — research and evaluation use. Every chart, image and phone screen shown is SYNTHETIC DATA.
+> Not FDA-cleared. Research and evaluation use. Every chart, image, and phone screen shown is SYNTHETIC DATA.
 
 **Rules on stage**
 
@@ -73,7 +73,7 @@ Pace target: about 150 spoken words per minute, with deliberate silence while th
 
 | Time | SAY | DO / on screen |
 | :--- | :--- | :--- |
-| 0:00 | "DICOM made medical imaging scanner-agnostic. FHIR made medical records EMR-agnostic. Hilum makes clinical AI app-agnostic, LLM-agnostic, and institution-agnostic: an open-source, infinite-role protocol for generating role-specific agentic personal assistants for healthcare, and OpenPACS is the live end-to-end proof running across Orthanc/OHIF, WintEHR, SIIM, and a real patient phone." | Hands off. All 3 panes visible. Eyes on the room. |
+| 0:00 | "DICOM made medical imaging scanner-agnostic. FHIR made medical records EMR-agnostic. Hilum makes clinical AI app-agnostic, LLM-agnostic, and institution-agnostic: an open-source, extensible-role protocol for role-specific clinical AI agents, and OpenPACS is the working proof across Orthanc/OHIF, WintEHR, SIIM, and a real patient phone." | Hands off. All 3 panes visible. Eyes on the room. |
 | 0:16 | "Meet Maribel. Synthetic patient, 68, at home, five days after a right total knee replacement." | Cursor rests on the `:3000` patient banner. |
 | 0:22 | "Her outpatient ultrasound shows an acute right popliteal DVT. Her blood thinner was stopped on day two for a surgical hematoma." | Point to the right popliteal compression clip in OHIF (`SYN-ACC-A001`). |
 | 0:30 | "One patient. Three screens. Watch the loop close." | Sweep cursor left to right across the 3 panes. |
@@ -117,7 +117,7 @@ Pace target: about 150 spoken words per minute, with deliberate silence while th
 | Time | SAY | DO / on screen |
 | :--- | :--- | :--- |
 | 1:45 | "Now I turn the AI off. Every worker." | `:3000` sidebar: Chaos toggle to on. |
-| 1:49 | (silence) | Badge reads "AI offline — deterministic". |
+| 1:49 | (silence) | Badge switches to AI offline (deterministic). |
 | 1:51 | "Maribel sees an urgent message from her care team and taps once." | `:3200`: tap "Start Urgent Symptom Check" (already signed in to her portal, so no DOB prompt). |
 | 1:55 | "She reports chest pain." | `:3200`: "Select any symptoms you have right now:" > tap Chest pain, submit. |
 | 1:58 | "'Call 911 now.' Under ten milliseconds, decided on the phone itself. No model, no round trip." | `:3200` shows "Call 911 now"; status goes "Alerting your care team..." then "Your care team has been alerted." Dial is intercepted on stage (`DEMO_SAFE_DIAL=1`). |

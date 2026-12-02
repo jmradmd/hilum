@@ -2,7 +2,7 @@
 
 Copy-paste source for the hackathon.rsna.org project portal.
 
-**How to use:** copy only the text inside each fenced block. Budgets are team targets sized for typical portal fields; the measured count sits next to each budget. If the portal enforces a smaller limit, use the shorter variant where one is given.
+**How to use:** copy only the text inside each fenced block. Budgets are team targets sized for typical portal fields, and each budget lists its measured count. If the portal enforces a smaller limit, use the shorter variant where one is given.
 
 **Source of truth:** the accepted `staging` build on top of the `v0.2.0` tag, https://github.com/jmradmd/hilum. `main` is held at `v0.2.0` until the final tag; no newer tag exists yet. No figure below is estimated; Section 9 reports both the `v0.2.0` tagged baseline and the verified `staging` additions.
 
@@ -38,20 +38,20 @@ DICOM for images. FHIR for records. Hilum for clinical AI agents: an open protoc
 
 ### 3a. Short Summary
 
-Budget: 60 words or fewer (measured: 60 words).
+Budget: 60 words or fewer (measured: 58 words).
 
 ```text
-Hilum is an open-source interoperability protocol for closed-loop clinical communication and coordination via human-led, role-specific AI agents. Every message is signed, verified and audited. OpenPACS proves it end to end: a radiologist's critical finding reaches the accountable clinician and a synthetic patient's phone, escalates on a patient red flag, and closes with a named human acknowledgment, even with AI offline.
+Hilum is an open-source interoperability protocol for closed-loop clinical communication and coordination via human-led, role-specific AI agents. Every message is signed, verified, and audited. OpenPACS runs the full loop live: a radiologist's critical finding reaches the accountable clinician and a synthetic patient's phone, escalates on a red flag, and closes on named human acknowledgment, even with AI offline.
 ```
 
 ### 3b. Elevator Pitch
 
-Budget: 150 words or fewer (measured: 144 words).
+Budget: 150 words or fewer (measured: 145 words).
 
 ```text
-DICOM made medical imaging scanner-agnostic. FHIR made medical records EMR-agnostic. Hilum makes clinical AI app-agnostic, LLM-agnostic, and institution-agnostic: an open-source interoperability protocol for closed-loop clinical communication and coordination via human-led, role-specific AI agents. OpenPACS is the live end-to-end proof running across Orthanc/OHIF, WintEHR, SIIM, and a real phone.
+DICOM made medical imaging scanner-agnostic. FHIR made medical records EMR-agnostic. Hilum makes clinical AI app-agnostic, LLM-agnostic, and institution-agnostic: an open-source interoperability protocol for closed-loop clinical communication and coordination via human-led, role-specific AI agents. OpenPACS is the working proof across Orthanc/OHIF, WintEHR, SIIM, and a real phone.
 
-In our demo, a synthetic patient five days after knee replacement has an outpatient DVT. The radiologist's agent and the ordering provider's agent exchange signed, evidence-checked answers in both directions. The patient reports chest pain, her phone shows "Call 911 now" instantly, and a named MD acknowledges the escalated Category 1 finding. Even with AI offline, that safety path still closes. The critical-result communication line is generated from the verified acknowledgment and inserted after a 2-click Document in Report, Insert confirmation.
+In our demo, a synthetic patient five days after knee replacement has an outpatient DVT. The radiologist's agent and the ordering provider's agent exchange signed, evidence-checked answers in both directions. The patient reports chest pain, her phone shows "Call 911 now" instantly, and a named MD acknowledges the escalated Category 1 finding. Even with AI offline, that safety path still closes. From the verified acknowledgment, Hilum drafts the critical-result communication line and inserts it only after a two-click confirmation (Document in Report, then Insert).
 
 Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them.
 ```
@@ -60,20 +60,20 @@ Apps host the agents, the hospital owns the rules, and the Hilum wire enforces t
 
 ## 4. Clinical Problem
 
-Budget: 250 words or fewer (measured: 225 words).
+Budget: 250 words or fewer (measured: 227 words).
 
 ```markdown
-Even after an image is interpreted accurately, critical and actionable findings still break down in post-report follow-through. In Mashar et al. (J Am Coll Radiol. 2025;22(8):912-916; DOI: 10.1016/j.jacr.2025.04.030), lack of closed-loop communication accounted for 69 of 302 communication errors (22.8%) across 285 radiology safety incidents. The ACR Actionable Findings framework (Larson et al., J Am Coll Radiol. 2014;11(6):552-558) defines urgency-tiered communication categories, and Joint Commission NPSG.02.03.01 requires timely reporting of critical results.
+An accurate read does not guarantee follow-through. Critical and actionable findings still break down after the report is signed. In Mashar et al. (J Am Coll Radiol. 2025;22(8):912-916; DOI: 10.1016/j.jacr.2025.04.030), lack of closed-loop communication accounted for 69 of 302 communication errors (22.8%) across 285 radiology safety incidents. The ACR Actionable Findings framework (Larson et al., J Am Coll Radiol. 2014;11(6):552-558) defines urgency-tiered communication categories, and Joint Commission NPSG.02.03.01 requires timely reporting of critical results.
 
-Today the loop runs on phone calls, hold queues and free-text notes. It breaks when the result reaches the wrong person, when nobody acknowledges it, when the acknowledgment is never documented, or when the patient, already home, is never reached. AI assistants add a new risk: confident, uncited answers.
+Today the loop runs on phone calls, hold queues, and free-text notes. It breaks when the result reaches the wrong person, when nobody acknowledges it, when the acknowledgment is never documented, or when the patient, already home, is never reached. AI assistants add a new risk: confident, uncited answers.
 
 Across four clinical communication archetypes framed with Elizabeth M. Hecht, MD (Weill Cornell Medicine), we cite only Mashar et al.'s aggregate 22.8% figure and claim no per-bucket counts.
 
 | Failure point | Hilum control |
 | :--- | :--- |
 | Wrong or unreachable recipient | Role directory routes to the named ordering or covering provider; Category timers escalate on silence |
-| Acknowledgment never captured | Only a named MD, DO, PA or NP can close; a new Category 1 needs its own acknowledgment |
-| Acknowledgment never documented | Critical-result communication line generated from the verified acknowledgment, inserted after a 2-click confirmation |
+| Acknowledgment never captured | Only a named MD, DO, PA, or NP can close; a new Category 1 needs its own acknowledgment |
+| Acknowledgment never documented | Critical-result communication line built from the verified acknowledgment, inserted after a 2-click confirmation |
 | Patient never reached | Patient link and QR, symptom check, deterministic "Call 911 now", clinician-approved nearest-ER instruction |
 ```
 
@@ -81,25 +81,25 @@ Across four clinical communication archetypes framed with Elizabeth M. Hecht, MD
 
 ## 5. Solution: DICOM -> FHIR -> Hilum + OpenPACS + 7-Family Role Hierarchy
 
-Budget: 300 words or fewer (measured: 283 words).
+Budget: 300 words or fewer (measured: 284 words).
 
 ```markdown
-DICOM standardized the image. FHIR standardized the record. Hilum standardizes the clinical AI agent: a signed, role-aware message protocol (contract 1.1.0, closed JSON schemas) that any app, any model and any institution can speak.
+DICOM standardized the image. FHIR standardized the record. Hilum standardizes the clinical AI agent: a signed, role-aware message protocol (contract 1.1.0, closed JSON schemas) that any app, any model, and any institution can speak.
 
-OpenPACS proves it across four synthetic cases (A to D) on `/stage` with AgentWire and above-the-fold chat across all three screens. Agents coordinate in the background across Radiologist (`Hilum Radiologist Agent`), Technologist (ED bay check), Ordering Clinician (chart Q&A and adrenal MRI protocoling), and Scheduler/Navigator (open-bore slot, prior-auth prep, and illustrative institutional policy presets), plus multimodal WADO-RS viewer navigation with 1-click Cine Undo and clean Case D 3A/3B oncology continuity vs draft hold switching. Models only draft; a deterministic gate re-fetches every cited record before signing.
+OpenPACS runs four synthetic cases (A to D) on `/stage` with AgentWire and above-the-fold chat across all three screens. Role agents coordinate in the background across Radiologist (`Hilum Radiologist Agent`), Technologist (ED bay check), Ordering Clinician (chart Q&A and adrenal MRI protocoling), and Scheduler/Navigator (open-bore slot, prior-auth prep, and illustrative institutional policy presets). The viewer adds multimodal WADO-RS navigation with 1-click Cine Undo and clean Case D 3A/3B switching between oncology continuity and a draft hold. Models only draft; a deterministic gate re-fetches every cited record before signing.
 
-On the patient's phone, a symptom check and a 34-term free-text screen run before any model. Tapping chest pain shows "Call 911 now" in under 10 ms with a non-diagnostic dispatcher card, and the companion circuit breaker opens. Typed red flags first ask the patient to confirm. The finding escalates to Category 1 atomically. A named MD acknowledges; separate human approvals release a nearest-ER instruction and sign a CTA PE draft carrying her contrast allergy, read back live from WintEHR.
+On the patient's phone, a symptom check and a 34-term free-text screen run before any model. Tapping chest pain shows "Call 911 now" in under 10 ms with a non-diagnostic dispatcher card, and the companion circuit breaker opens. Typed red flags ask the patient to confirm first. Escalation to Category 1 commits atomically. A named MD acknowledges; separate human approvals release a nearest-ER instruction and sign a CTA PE draft carrying her contrast allergy, read back live from WintEHR.
 
 Beyond DVT, Hilum ships 20 subspecialty harnesses across 7 role families (28 registry YAML files): Radiologist (Abdominal, Chest, Neuro, MSK, IR, Breast, protocoling built in); MD/DO and NP/PA (ED, Hospitalist, Ortho, Oncology, PCP); Radiology Technologist (CT, US, MRI, X-Ray/Fluoro); Scheduler; Care Coordinator/Navigator; Patient/Proxy. Roles are registry data.
 
-Built for community, rural and low-resource global health systems (LMICs): Hilum is Apache-2.0 and vendor-neutral on free Orthanc/OHIF and FHIR/HL7v2, runs small local models, keeps its deterministic safety path working offline, and needs no patient app.
+Built for community, rural, and low-resource global health systems (LMICs): Hilum is Apache-2.0 and vendor-neutral on free Orthanc/OHIF and FHIR/HL7v2, runs small local models, keeps its deterministic safety path working offline, and needs no patient app.
 ```
 
 ---
 
 ## 6. Technical Architecture & Interoperability
 
-Budget: 400 words or fewer (measured: 379 words).
+Budget: 400 words or fewer (measured: 377 words).
 
 ```markdown
 Services (OpenPACS and Hilum host ports bind to 127.0.0.1 by default):
@@ -119,7 +119,7 @@ Services (OpenPACS and Hilum host ports bind to 127.0.0.1 by default):
 | 8170 / 2575 | Adapters gateway | SMART PKCE, CDS Hooks, HL7v2 MLLP, FHIRcast, IID, MIRA (Wave 2 profile) |
 | 3400 / 8888 | WintEHR / HAPI FHIR | Live EHR readback |
 
-Agent runtime: a lean 341-LOC native Python 3.12 async ReAct tool-calling loop (ToolRegistry + AgentRunner; max_turns=3, max_peer_hops=1, 8 s per call, 14 s end to end; 25 s for PACS navigation) behind a 1-method AgentRuntime seam, with zero heavy framework overhead. Six model adapters: OpenAI, Anthropic, Gemini, Ollama, vLLM, MLX. Modes: DEMO_MODE=live, local or replay (or AGENT_RUNTIME=replay override, switchable in under 15 s).
+Agent runtime: a 341-LOC native Python 3.12 async ReAct tool-calling loop (ToolRegistry + AgentRunner; max_turns=3, max_peer_hops=1, 8 s per call, 14 s end to end; 25 s for PACS navigation) behind a 1-method AgentRuntime seam, with no framework wrapper. Six model adapters: OpenAI, Anthropic, Gemini, Ollama, vLLM, MLX. Modes: DEMO_MODE=live, local, or replay (or AGENT_RUNTIME=replay override, switchable in under 15 s).
 
 Deployment levels:
 
@@ -137,21 +137,21 @@ Wire: Ed25519-signed JSON envelopes over RFC 8785 JCS canonicalization; distinct
 
 ## 7. Clinical Safety Invariants & Regulatory Posture
 
-Budget: 350 words or fewer (measured: 348 words).
+Budget: 350 words or fewer (measured: 349 words).
 
 ```markdown
-Regulatory status: Not FDA-cleared — research and evaluation use. Standalone views display the full notice; /stage shows a single persistent footer plus per-pane SYNTHETIC badges. All demo data is synthetic.
+Regulatory status: Not FDA-cleared. Research and evaluation use. Standalone views display the full notice; /stage shows a single persistent footer plus per-pane SYNTHETIC badges. All demo data is synthetic.
 
 Safety invariants enforced in code and tests:
 
 1. Models never sign. AgentRuntime.run_turn() returns an unsigned draft. Only the deterministic ClinicalGroundingGate holds the clinical signing handle. It re-fetches every cited FHIR and DICOM reference, rejects entered-in-error records, applies a fail-closed RxNorm anticoagulant value set (version 0.2.0), records UNLOCKED, then signs. Unverifiable evidence means refusal.
-2. Trace binding. Agent messages carry idempotency_key tr:<sha256(JCS(trace_hashes))[:32]>:<trigger_id[:16]>, cross-checked against an append-only SHA-256 audit chain. Database triggers block UPDATE, DELETE and TRUNCATE on the audit table.
+2. Trace binding. Agent messages carry idempotency_key tr:<sha256(JCS(trace_hashes))[:32]>:<trigger_id[:16]>, cross-checked against an append-only SHA-256 audit chain. Database triggers block UPDATE, DELETE, and TRUNCATE on the audit table.
 3. Zero-LLM safety rails. The relay and the patient gateway import no LLM or outbound HTTP client, enforced by AST tests. Patient free text passes a 34-term normalized red-flag screen, without negation suppression, before any model call. A red flag opens the companion circuit breaker immediately.
 4. Deterministic emergency path. "Call 911 now" renders on the phone with no model and no server round trip. The dispatcher card discloses verified facts only and never an unreleased result (discloses_result: false). On stage, DEMO_SAFE_DIAL=1 intercepts dialing and fails closed outside APP_PROFILE=demo.
 5. Atomic escalation. Category 2 to Category 1 escalation and Category 2 timer cancellation commit in one Postgres transaction. A prior Category 2 acknowledgment cannot clear a new Category 1.
-6. Accountable closure. Only a named MD, DO, PA or NP can acknowledge. A radiologist's phone readback is recorded as a non-closing "result_communicated" status. Care navigators cannot acknowledge.
+6. Accountable closure. Only a named MD, DO, PA, or NP can acknowledge. A radiologist's phone readback is recorded as a non-closing "result_communicated" status. Care navigators cannot acknowledge.
 7. Separate human approvals. Order signature and patient-instruction approval are distinct human actions, each bound to the exact versioned subject.
-8. Privacy by default. Production PHI egress (.env.example, egress.py) allows only on-premises Ollama, vLLM and MLX unless a hospital opts a cloud provider in. Patient-side agents are denied by default; consent revocation is immediate.
+8. Privacy by default. Production PHI egress (.env.example, egress.py) allows only on-premises Ollama, vLLM, and MLX unless a hospital opts a cloud provider in. Patient-side agents are denied by default; consent revocation is immediate.
 
 Cures Act scope: discloses_result: false keeps triage and the EMS card from announcing a diagnosis. Finalized reports are never indefinitely blocked; for a first-time suspected malignancy (3B), agent outreach waits for a brief, policy-bounded clinician-contact window with a tracked callback.
 ```
@@ -165,9 +165,9 @@ Budget: 200 words or fewer (measured: 157 words).
 ```markdown
 - No real patient data. All four enriched charts are synthetic: Case A Maribel (outpatient DVT to PE), Case B Desmond (critical PE), Case C Corinne (adrenal incidentaloma), Case D Leonard (multiphasic liver MRI). Every clinician and patient surface shows a SYNTHETIC DATA badge.
 - Imaging is synthetic or public de-identified datasets only (ThrombUS+, FUMPE, Adrenal-ACC-Ki67-Seg, TCGA-LIHC via TCIA). Orthanc holds 1,046 DICOM instances across 8 synthetic DICOM studies (7 Case A-D clinical studies + 1 reserve study). All 1,155 prepared instances were audited for burned-in pixel PHI, with 0 found.
-- SIIM compliance: the SIIM hackathon FHIR and DICOMweb endpoints are accessed at 10 requests per second or less. We never scan, crawl, fuzz or load-test SIIM.
+- SIIM compliance: the SIIM hackathon FHIR and DICOMweb endpoints are accessed at 10 requests per second or less. We never scan, crawl, fuzz, or load-test SIIM.
 - Secrets: generated .env files and signing keys stay local and git-ignored. gitleaks reports 0 findings.
-- No PHI leaves the host by default: model egress is limited to on-premises Ollama, vLLM and MLX unless explicitly opted in. The stage demo uses synthetic data only.
+- No PHI leaves the host by default: model egress is limited to on-premises Ollama, vLLM, and MLX unless explicitly opted in. The stage demo uses synthetic data only.
 ```
 
 ---
@@ -218,7 +218,7 @@ Repository access remains private until the maintainer releases it.
 RSNA Chicago build diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0
 Baseline: v0.1.0 (commit 0d2ee56), a minimal Postgres 16 + Orthanc + OHIF v3 PACS with a synthetic phantom.
 License: Apache-2.0 for all OpenPACS and Hilum source. Orthanc runs as the unmodified official container (GPLv3) in its own container boundary. OHIF v3 runs from the official prebuilt image (MIT).
-Regulatory: Not FDA-cleared — research and evaluation use.
+Regulatory: Not FDA-cleared. Research and evaluation use.
 ```
 
 ---

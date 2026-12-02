@@ -1,10 +1,10 @@
 # Multilingual Patient Check-In Locale Packs (v0.3 Roadmap)
 
-**Status:** Staged roadmap artifact for the planned v0.3 multilingual rollout. **Not loaded by the v0.2 / `contract_version: "1.1.0"` runtime.**
+**Status:** Roadmap pack set for the planned v0.3 multilingual rollout. **Not loaded by the v0.2 / `contract_version: "1.1.0"` runtime.**
 
 ## Scope & Frozen Runtime Boundary
 
-- These 13 locale YAML packs are extracted verbatim from PR `#13` (`origin/patient-multilingual`, commit `d7fea475`) authored by Norio Nakata, MD, so they can be reviewed and referenced during RSNA pitch and v0.3 roadmap discussions.
+- These 13 locale YAML packs come verbatim from PR `#13` (`origin/patient-multilingual`, commit `d7fea475`), authored by Norio Nakata, MD, for RSNA pitch and v0.3 roadmap review.
 - The active v0.2 / `contract_version: "1.1.0"` runtime stays frozen and untouched: `hilum/protocol/`, `config/question-library/core.v1.yaml`, and `apps/shared/clinical-strings.ts` are not modified here.
 - PR `#13` remains open for the full v0.3 runtime, schema, and patient-gateway integration.
 
