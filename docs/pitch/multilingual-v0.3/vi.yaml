@@ -1,0 +1,144 @@
+# Vietnamese locale pack (vi). DRAFT: machine translation, held until clinical review.
+#
+# Same rules as locales/ja.yaml: this file replaces wording only. Item ids, option ids,
+# red_flag flags and {slots} come from core.v1.yaml and cannot change here.
+# The app is used in the United States, so the emergency number is 911 in every language.
+# The 911 dispatcher card (ems_summary_card.field_templates) stays English.
+#
+# free_text_screen.terms are matched as substrings after NFKC, lowercase, removal of
+# accents and other combining marks, and removal of spaces and punctuation. Write stems
+# or short phrases so that every inflection still matches.
+#
+# Enable only after a qualified medical translator and a clinician approve it:
+#   1. set review.status: approved, approved_by and approved_on below
+#   2. add "vi" to supported_locales in core.v1.yaml
+locale: vi
+base_library: hilum.core
+base_version: 1.1.0
+emergency_number: '911'
+review:
+  status: draft_pending_clinical_review
+  translated_by: machine_draft
+  approved_by: null
+  approved_on: null
+  notes: Machine draft. Needs review by a qualified medical translator and a clinician, including coverage of the red-flag terms (colloquial and unaccented spellings).
+items:
+  pe.symptom_check:
+    prompt: 'Hãy chọn tất cả các triệu chứng bạn đang có:'
+    options:
+    - id: chest_pain
+      label: Đau ngực
+    - id: difficulty_breathing
+      label: Khó thở
+    - id: fainting
+      label: Ngất xỉu hoặc cảm thấy sắp ngất
+    - id: coughing_up_blood
+      label: Ho ra máu
+    - id: racing_heart
+      label: Tim đập rất nhanh
+    - id: none
+      label: Không có triệu chứng nào ở trên
+    free_text_link:
+      label: Giải thích bằng lời của tôi
+      prompt: Nếu là trường hợp khẩn cấp, hãy gọi 911 ngay. Nếu không, hãy cho chúng tôi biết thêm bằng lời của bạn. Nhóm chăm sóc của bạn sẽ đọc.
+    after_text:
+      none: Cảm ơn bạn. Câu trả lời của bạn đã được gửi đến nhóm chăm sóc. Nếu bạn bị đau ngực, khó thở, ngất xỉu, ho ra máu hoặc tim đập rất nhanh, hãy gọi 911 ngay.
+  sn.emergency_now:
+    title: Hãy gọi 911 ngay
+    instruction: Hãy gọi 911 hoặc đến phòng cấp cứu gần nhất. Không tự lái xe. Không chờ được gọi lại.
+    button_label: Gọi 911
+    status_sending: Đang báo cho nhóm chăm sóc của bạn...
+    status_confirmed: Nhóm chăm sóc của bạn đã được báo.
+  pe.symptom_confirm:
+    prompt: Bạn đã nhắc đến các triệu chứng có thể khẩn cấp. Hiện bạn có bị đau ngực, khó thở, ngất xỉu, ho ra máu hoặc tim đập rất nhanh không?
+    options:
+    - id: 'yes'
+      label: Có, tôi cần trợ giúp khẩn cấp
+    - id: 'no'
+      label: Không
+    after_text:
+      'no': Cảm ơn bạn. Câu trả lời của bạn đã được gửi đến nhóm chăm sóc. Nếu bạn bị đau ngực, khó thở, ngất xỉu, ho ra máu hoặc tim đập rất nhanh, hãy gọi 911 ngay.
+  instr.go_for_imaging_now:
+    instruction: 'Bác sĩ muốn bạn làm xét nghiệm hình ảnh hôm nay. Hãy đến {location}. Đến trước: {arrive_by}. Nếu trên đường đi bạn bị đau ngực, khó thở, ngất xỉu, ho ra máu hoặc tim đập rất nhanh, hãy gọi 911.'
+  instr.go_to_ed_now:
+    instruction: Nếu bạn đã gọi 911, hãy làm theo hướng dẫn của nhân viên cấp cứu. Nếu không, bác sĩ muốn bạn đến ngay phòng cấp cứu gần nhất ({nearest_er_name}, {nearest_er_address}). Không tự lái xe. Nếu thấy tệ hơn, hãy gọi 911.
+  screen.contrast_allergy:
+    prompt: Bạn đã từng bị phản ứng xấu với thuốc cản quang khi chụp X-quang hoặc CT chưa?
+    options:
+    - id: 'yes'
+      label: Có
+    - id: 'no'
+      label: Không
+    - id: not_sure
+      label: Không chắc
+  status.scan_complete:
+    text: Việc chụp của bạn đã xong. Nếu có câu hỏi, hãy gọi 555-0100.
+  notice.handoff_human:
+    text: Một thành viên trong nhóm chăm sóc sẽ liên lạc trực tiếp với bạn. Bạn cũng có thể gọi 555-0100. Nếu là trường hợp khẩn cấp, hãy gọi 911.
+  notice.thread_closed:
+    text: Cuộc trò chuyện này đã kết thúc. Nếu có câu hỏi, hãy gọi 555-0100. Nếu là trường hợp khẩn cấp, hãy gọi 911.
+free_text_screen:
+  terms:
+  - đau ngực
+  - dau nguc
+  - tức ngực
+  - nặng ngực
+  - khó thở
+  - không thở được
+  - thở không nổi
+  - hụt hơi
+  - ho ra máu
+  - khạc ra máu
+  - nôn ra máu
+  - ngất xỉu
+  - bị ngất
+  - ngất đi
+  - ngat di
+  - bất tỉnh
+  - chóng mặt
+  - choáng
+  - tim đập nhanh
+  - tim dap nhanh
+  - hồi hộp
+  - đánh trống ngực
+  - danh trong nguc
+companion_banners:
+  paused_emergency: Trợ lý đã tạm dừng. Hãy làm theo hướng dẫn khẩn cấp ở trên.
+  offline: Trợ lý không khả dụng
+patient_ui:
+  check_in_title: Khai báo sức khỏe
+  page_heading: Bệnh nhân khai báo
+  back: Quay lại
+  close: Đóng
+  large_print_on: Dùng chữ lớn
+  large_print_off: Dùng chữ cỡ thường
+  language: Ngôn ngữ
+  emergency_strip: Nếu là trường hợp khẩn cấp, hãy gọi 911.
+  opening: Đang mở trang khai báo của bạn...
+  unavailable_title: Không mở được trang khai báo
+  try_again: Thử lại
+  dob_title: Xác nhận ngày sinh của bạn
+  dob_label: Ngày sinh
+  continue: Tiếp tục
+  dob_error: Hãy kiểm tra ngày sinh và thử lại.
+  retry_error: Vui lòng thử lại.
+  open_error: Không thể mở trang khai báo của bạn. Vui lòng thử lại.
+  updates_error: Không thể cập nhật. Đang thử lại.
+  send_response: Gửi câu trả lời
+  send_to_care_team: Gửi cho nhóm chăm sóc
+  response_sent: Đã gửi câu trả lời.
+  sending: Đang gửi câu trả lời của bạn...
+  waiting_connection: Đang chờ kết nối. Hãy giữ trang này mở.
+  storage_issue: Trình duyệt này không lưu được thông tin khai báo của bạn. Hãy giữ trang này mở.
+  rejected: Không gửi được câu trả lời của bạn.
+  companion_label: Bạn có câu hỏi về buổi khám?
+  companion_hint: Hỏi về chỗ đậu xe, thủ tục tiếp nhận hoặc quy trình khám (chỉ bằng tiếng Anh). Nếu có triệu chứng khẩn cấp, hãy dùng danh sách ở trên hoặc gọi 911.
+  ask_button: Đặt câu hỏi
+  asking: Đang lấy câu trả lời...
+  question_error: Không thể trả lời câu hỏi của bạn. Vui lòng thử lại.
+ems_summary_card:
+  button_label: Cho nhân viên tổng đài 911 xem hoặc đọc cho họ nghe (hiển thị bằng tiếng Anh)
+regulatory_notice: Chưa được FDA phê duyệt. Chỉ dùng cho nghiên cứu và đánh giá.
+synthetic_badge: DỮ LIỆU GIẢ LẬP
+replay_badge: PHÁT LẠI
+chaos_offline_badge: AI ngoại tuyến (chế độ xác định)

@@ -86,7 +86,7 @@ Budget: 300 words or fewer (measured: 283 words).
 ```markdown
 DICOM standardized the image. FHIR standardized the record. Hilum standardizes the clinical AI agent: a signed, role-aware message protocol (contract 1.1.0, closed JSON schemas) that any app, any model and any institution can speak.
 
-OpenPACS proves it across four synthetic cases (A to D) on `/stage` with AgentWire and above-the-fold chat across all three screens. Agents coordinate in the background across Radiologist (`Hilum Reading Partner`), Technologist (ED bay check), Ordering Clinician (chart Q&A and adrenal MRI protocoling), and Scheduler/Navigator (open-bore slot, prior-auth prep, and illustrative institutional policy presets), plus multimodal WADO-RS viewer navigation with 1-click Cine Undo and clean Case D 3A/3B oncology continuity vs draft hold switching. Models only draft; a deterministic gate re-fetches every cited record before signing.
+OpenPACS proves it across four synthetic cases (A to D) on `/stage` with AgentWire and above-the-fold chat across all three screens. Agents coordinate in the background across Radiologist (`Hilum Radiologist Agent`), Technologist (ED bay check), Ordering Clinician (chart Q&A and adrenal MRI protocoling), and Scheduler/Navigator (open-bore slot, prior-auth prep, and illustrative institutional policy presets), plus multimodal WADO-RS viewer navigation with 1-click Cine Undo and clean Case D 3A/3B oncology continuity vs draft hold switching. Models only draft; a deterministic gate re-fetches every cited record before signing.
 
 On the patient's phone, a symptom check and a 34-term free-text screen run before any model. Tapping chest pain shows "Call 911 now" in under 10 ms with a non-diagnostic dispatcher card, and the companion circuit breaker opens. Typed red flags first ask the patient to confirm. The finding escalates to Category 1 atomically. A named MD acknowledges; separate human approvals release a nearest-ER instruction and sign a CTA PE draft carrying her contrast allergy, read back live from WintEHR.
 
@@ -110,7 +110,7 @@ Services (OpenPACS and Hilum host ports bind to 127.0.0.1 by default):
 | 3100 | Clinician Inbox & `/stage` | Daylight PWA; `/stage` AgentWire, Inbox, Level 0 lookup, Navigator and 7-family Agent Directory |
 | 3200 | Patient Care Portal | Mobile check-in; DOB verification; offline outbox |
 | 8100 | Hilum relay | Signed thread store, policy, append-only audit; zero LLM imports |
-| 8110 | Radiologist agent | Hilum Reading Partner (radiologist-agent): DICOMweb, 3 guidelines, viewer tools, unsigned preliminary DICOM SR, signed A2A chart Q&A |
+| 8110 | Radiologist agent | Hilum Radiologist Agent (radiologist-agent): DICOMweb, 3 guidelines, viewer tools, unsigned preliminary DICOM SR, signed A2A chart Q&A |
 | 8120 | Ordering provider agent | FHIR/EHR tools only; signed chart Q&A, selective order staging and follow-up |
 | 8130 | Viewer bridge WS | Schema-validated openpacs.viewer/1 WebSocket bridge (Wave 2 profile) |
 | 8140 | Patient gateway | Deterministic red-flag screen; zero LLM imports (fenced Wave 2 companion) |
@@ -137,10 +137,10 @@ Wire: Ed25519-signed JSON envelopes over RFC 8785 JCS canonicalization; distinct
 
 ## 7. Clinical Safety Invariants & Regulatory Posture
 
-Budget: 350 words or fewer (measured: 333 words).
+Budget: 350 words or fewer (measured: 343 words).
 
 ```markdown
-Regulatory status: Not FDA-cleared — research and evaluation use. Every surface carries this notice. All demo data is synthetic.
+Regulatory status: Not FDA-cleared — research and evaluation use. Standalone views display the full notice; /stage shows a single persistent footer plus per-pane SYNTHETIC badges. All demo data is synthetic.
 
 Safety invariants enforced in code and tests:
 

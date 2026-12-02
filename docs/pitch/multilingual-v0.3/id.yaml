@@ -1,0 +1,147 @@
+# Indonesian locale pack (id). DRAFT: machine translation, held until clinical review.
+#
+# Same rules as locales/ja.yaml: this file replaces wording only. Item ids, option ids,
+# red_flag flags and {slots} come from core.v1.yaml and cannot change here.
+# The app is used in the United States, so the emergency number is 911 in every language.
+# The 911 dispatcher card (ems_summary_card.field_templates) stays English.
+#
+# free_text_screen.terms are matched as substrings after NFKC, lowercase, removal of
+# accents and other combining marks, and removal of spaces and punctuation. Write stems
+# or short phrases so that every inflection still matches.
+#
+# Enable only after a qualified medical translator and a clinician approve it:
+#   1. set review.status: approved, approved_by and approved_on below
+#   2. add "id" to supported_locales in core.v1.yaml
+locale: id
+base_library: hilum.core
+base_version: 1.1.0
+emergency_number: '911'
+review:
+  status: draft_pending_clinical_review
+  translated_by: machine_draft
+  approved_by: null
+  approved_on: null
+  notes: Machine draft. Needs review by a qualified medical translator and a clinician, including coverage of the red-flag terms (colloquial and unaccented spellings).
+items:
+  pe.symptom_check:
+    prompt: 'Pilih semua gejala yang Anda alami sekarang:'
+    options:
+    - id: chest_pain
+      label: Nyeri dada
+    - id: difficulty_breathing
+      label: Sulit bernapas
+    - id: fainting
+      label: Pingsan atau merasa akan pingsan
+    - id: coughing_up_blood
+      label: Batuk berdarah
+    - id: racing_heart
+      label: Jantung berdebar sangat cepat
+    - id: none
+      label: Tidak ada yang sesuai
+    free_text_link:
+      label: Jelaskan dengan kata-kata saya sendiri
+      prompt: Jika ini keadaan darurat, segera hubungi 911. Jika tidak, ceritakan lebih lanjut dengan kata-kata Anda sendiri. Seseorang dari tim perawatan Anda akan membacanya.
+    after_text:
+      none: Terima kasih. Jawaban Anda telah dikirim ke tim perawatan Anda. Jika Anda mengalami nyeri dada, sulit bernapas, pingsan, batuk berdarah, atau jantung berdebar sangat cepat, segera hubungi 911.
+  sn.emergency_now:
+    title: Segera hubungi 911
+    instruction: Hubungi 911 atau pergi ke unit gawat darurat terdekat. Jangan menyetir sendiri. Jangan menunggu ditelepon kembali.
+    button_label: Hubungi 911
+    status_sending: Sedang memberi tahu tim perawatan Anda...
+    status_confirmed: Tim perawatan Anda sudah diberi tahu.
+  pe.symptom_confirm:
+    prompt: Anda menyebutkan gejala yang mungkin darurat. Apakah sekarang Anda mengalami nyeri dada, sulit bernapas, pingsan, batuk berdarah, atau jantung berdebar sangat cepat?
+    options:
+    - id: 'yes'
+      label: Ya, saya butuh bantuan darurat
+    - id: 'no'
+      label: Tidak
+    after_text:
+      'no': Terima kasih. Jawaban Anda telah dikirim ke tim perawatan Anda. Jika Anda mengalami nyeri dada, sulit bernapas, pingsan, batuk berdarah, atau jantung berdebar sangat cepat, segera hubungi 911.
+  instr.go_for_imaging_now:
+    instruction: 'Dokter Anda ingin Anda menjalani pemeriksaan hari ini. Silakan pergi ke {location}. Tiba paling lambat: {arrive_by}. Jika di perjalanan Anda mengalami nyeri dada, sulit bernapas, pingsan, batuk berdarah, atau jantung berdebar sangat cepat, hubungi 911.'
+  instr.go_to_ed_now:
+    instruction: Jika Anda sudah menghubungi 911, ikuti petunjuk petugas medis darurat. Jika belum, dokter Anda ingin Anda segera pergi ke unit gawat darurat terdekat ({nearest_er_name}, {nearest_er_address}). Jangan menyetir sendiri. Jika Anda merasa lebih buruk, hubungi 911.
+  screen.contrast_allergy:
+    prompt: Apakah Anda pernah mengalami reaksi buruk terhadap zat kontras untuk rontgen atau CT?
+    options:
+    - id: 'yes'
+      label: Ya
+    - id: 'no'
+      label: Tidak
+    - id: not_sure
+      label: Tidak yakin
+  status.scan_complete:
+    text: Pemeriksaan Anda sudah selesai. Jika ada pertanyaan, hubungi 555-0100.
+  notice.handoff_human:
+    text: Seseorang dari tim perawatan Anda akan menghubungi Anda secara langsung. Anda juga dapat menghubungi 555-0100. Jika ini keadaan darurat, hubungi 911.
+  notice.thread_closed:
+    text: Percakapan ini telah ditutup. Jika ada pertanyaan, hubungi 555-0100. Jika ini keadaan darurat, hubungi 911.
+free_text_screen:
+  terms:
+  - nyeri dada
+  - sakit dada
+  - dada sakit
+  - dada saya sakit
+  - dada terasa
+  - sakit di dada
+  - nyeri di dada
+  - dada sesak
+  - sesak napas
+  - sesak nafas
+  - sulit bernapas
+  - sulit bernafas
+  - susah napas
+  - susah nafas
+  - tidak bisa bernapas
+  - tidak bisa bernafas
+  - napas pendek
+  - batuk darah
+  - batuk berdarah
+  - muntah darah
+  - pingsan
+  - tidak sadar
+  - pusing
+  - jantung berdebar
+  - berdebar
+  - detak jantung cepat
+companion_banners:
+  paused_emergency: Asisten dijeda. Ikuti petunjuk darurat di atas.
+  offline: Asisten tidak tersedia
+patient_ui:
+  check_in_title: Laporan kesehatan
+  page_heading: Check-in pasien
+  back: Kembali
+  close: Tutup
+  large_print_on: Gunakan huruf besar
+  large_print_off: Gunakan huruf standar
+  language: Bahasa
+  emergency_strip: Jika darurat, hubungi 911.
+  opening: Membuka check-in Anda...
+  unavailable_title: Check-in tidak tersedia
+  try_again: Coba lagi
+  dob_title: Konfirmasi tanggal lahir Anda
+  dob_label: Tanggal lahir
+  continue: Lanjut
+  dob_error: Periksa tanggal lahir Anda dan coba lagi.
+  retry_error: Silakan coba lagi.
+  open_error: Check-in Anda tidak dapat dibuka. Silakan coba lagi.
+  updates_error: Pembaruan tidak tersedia. Mencoba lagi.
+  send_response: Kirim jawaban
+  send_to_care_team: Kirim ke tim perawatan
+  response_sent: Jawaban terkirim.
+  sending: Mengirim jawaban Anda...
+  waiting_connection: Menunggu koneksi. Biarkan halaman ini tetap terbuka.
+  storage_issue: Browser ini tidak dapat menyimpan check-in Anda. Biarkan halaman ini tetap terbuka.
+  rejected: Jawaban Anda tidak dapat dikirim.
+  companion_label: Ada pertanyaan tentang kunjungan Anda?
+  companion_hint: Tanyakan tentang parkir, pendaftaran, atau apa yang akan terjadi saat kunjungan (hanya dalam bahasa Inggris). Untuk gejala darurat, gunakan daftar di atas atau hubungi 911.
+  ask_button: Ajukan pertanyaan
+  asking: Mencari jawaban...
+  question_error: Pertanyaan Anda tidak dapat dijawab. Silakan coba lagi.
+ems_summary_card:
+  button_label: Tunjukkan atau bacakan kepada petugas 911 (ditampilkan dalam bahasa Inggris)
+regulatory_notice: Belum disetujui FDA. Hanya untuk penelitian dan evaluasi.
+synthetic_badge: DATA SINTETIS
+replay_badge: PUTAR ULANG
+chaos_offline_badge: AI offline (mode deterministik)

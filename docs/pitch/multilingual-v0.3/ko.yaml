@@ -1,0 +1,145 @@
+# Korean locale pack (ko). DRAFT: machine translation, held until clinical review.
+#
+# Same rules as locales/ja.yaml: this file replaces wording only. Item ids, option ids,
+# red_flag flags and {slots} come from core.v1.yaml and cannot change here.
+# The app is used in the United States, so the emergency number is 911 in every language.
+# The 911 dispatcher card (ems_summary_card.field_templates) stays English.
+#
+# free_text_screen.terms are matched as substrings after NFKC, lowercase, removal of
+# accents and other combining marks, and removal of spaces and punctuation. Write stems
+# or short phrases so that every inflection still matches.
+#
+# Enable only after a qualified medical translator and a clinician approve it:
+#   1. set review.status: approved, approved_by and approved_on below
+#   2. add "ko" to supported_locales in core.v1.yaml
+locale: ko
+base_library: hilum.core
+base_version: 1.1.0
+emergency_number: '911'
+review:
+  status: draft_pending_clinical_review
+  translated_by: machine_draft
+  approved_by: null
+  approved_on: null
+  notes: Machine draft. Needs review by a qualified medical translator and a clinician, including coverage of the red-flag terms (colloquial and unaccented spellings).
+items:
+  pe.symptom_check:
+    prompt: '지금 있는 증상을 모두 선택하세요:'
+    options:
+    - id: chest_pain
+      label: 가슴 통증
+    - id: difficulty_breathing
+      label: 숨쉬기 어려움
+    - id: fainting
+      label: 기절했거나 기절할 것 같음
+    - id: coughing_up_blood
+      label: 기침할 때 피가 나옴
+    - id: racing_heart
+      label: 심장이 매우 빨리 뜀
+    - id: none
+      label: 해당 없음
+    free_text_link:
+      label: 내 말로 설명하기
+      prompt: 응급 상황이면 지금 바로 911에 전화하세요. 그렇지 않으면 직접 자세히 적어 주세요. 담당 의료진이 읽습니다.
+    after_text:
+      none: 감사합니다. 답변이 담당 의료진에게 전송되었습니다. 가슴 통증, 호흡 곤란, 기절, 기침할 때 피가 나옴, 심장이 매우 빨리 뜀 증상이 생기면 즉시 911에 전화하세요.
+  sn.emergency_now:
+    title: 지금 바로 911에 전화하세요
+    instruction: 911에 전화하거나 가장 가까운 응급실로 가세요. 직접 운전하지 마세요. 회신 전화를 기다리지 마세요.
+    button_label: 911에 전화하기
+    status_sending: 담당 의료진에게 알리는 중...
+    status_confirmed: 담당 의료진에게 알렸습니다.
+  pe.symptom_confirm:
+    prompt: 긴급할 수 있는 증상을 말씀하셨습니다. 지금 가슴 통증, 호흡 곤란, 기절, 기침할 때 피가 나옴, 심장이 매우 빨리 뜀 중 하나라도 있나요?
+    options:
+    - id: 'yes'
+      label: 예, 응급 도움이 필요합니다
+    - id: 'no'
+      label: 아니요
+    after_text:
+      'no': 감사합니다. 답변이 담당 의료진에게 전송되었습니다. 가슴 통증, 호흡 곤란, 기절, 기침할 때 피가 나옴, 심장이 매우 빨리 뜀 증상이 생기면 즉시 911에 전화하세요.
+  instr.go_for_imaging_now:
+    instruction: '담당 의사가 오늘 검사를 받기를 원합니다. 다음 장소로 가세요: {location}. 도착 시간: {arrive_by}. 가는 도중 가슴 통증, 호흡 곤란, 기절, 기침할 때 피가 나옴, 심장이 매우 빨리 뜀 증상이 생기면 911에 전화하세요.'
+  instr.go_to_ed_now:
+    instruction: 911에 전화했다면 구급대원의 안내를 따르세요. 그렇지 않다면 담당 의사는 지금 바로 가장 가까운 응급실({nearest_er_name}, {nearest_er_address})로 가기를 원합니다. 직접 운전하지 마세요. 상태가 나빠지면 911에 전화하세요.
+  screen.contrast_allergy:
+    prompt: 엑스레이나 CT 조영제에 나쁜 반응을 보인 적이 있나요?
+    options:
+    - id: 'yes'
+      label: 예
+    - id: 'no'
+      label: 아니요
+    - id: not_sure
+      label: 잘 모르겠음
+  status.scan_complete:
+    text: 검사가 끝났습니다. 궁금한 점이 있으면 555-0100으로 전화하세요.
+  notice.handoff_human:
+    text: 담당 의료진이 직접 연락드릴 것입니다. 555-0100으로 전화하셔도 됩니다. 응급 상황이면 911에 전화하세요.
+  notice.thread_closed:
+    text: 이 대화는 종료되었습니다. 궁금한 점은 555-0100으로 전화하세요. 응급 상황이면 911에 전화하세요.
+free_text_screen:
+  terms:
+  - 가슴
+  - 흉통
+  - 숨이 차
+  - 숨쉬기 어려
+  - 숨을 못 쉬
+  - 숨이 막혀
+  - 호흡 곤란
+  - 호흡이 곤란
+  - 피를 토
+  - 각혈
+  - 객혈
+  - 기침에 피
+  - 피가 섞인 가래
+  - 혈담
+  - 기절
+  - 실신
+  - 정신을 잃
+  - 의식을 잃
+  - 어지러
+  - 현기증
+  - 심장이 빨리
+  - 심장이 두근
+  - 두근거
+  - 심계항진
+companion_banners:
+  paused_emergency: 도우미가 일시 중지되었습니다. 위의 응급 안내를 따르세요.
+  offline: 도우미를 사용할 수 없습니다
+patient_ui:
+  check_in_title: 건강 상태 체크인
+  page_heading: 환자 체크인
+  back: 뒤로
+  close: 닫기
+  large_print_on: 큰 글씨 사용
+  large_print_off: 기본 글씨 사용
+  language: 언어
+  emergency_strip: 응급 상황이면 911에 전화하세요.
+  opening: 체크인을 여는 중...
+  unavailable_title: 체크인을 열 수 없습니다
+  try_again: 다시 시도
+  dob_title: 생년월일을 확인하세요
+  dob_label: 생년월일
+  continue: 계속
+  dob_error: 생년월일을 확인하고 다시 시도하세요.
+  retry_error: 다시 시도하세요.
+  open_error: 체크인을 열 수 없습니다. 다시 시도하세요.
+  updates_error: 업데이트를 가져올 수 없습니다. 다시 시도하는 중입니다.
+  send_response: 답변 보내기
+  send_to_care_team: 의료진에게 보내기
+  response_sent: 답변을 보냈습니다.
+  sending: 답변을 보내는 중...
+  waiting_connection: 연결을 기다리는 중입니다. 이 페이지를 열어 두세요.
+  storage_issue: 이 브라우저에 체크인을 저장할 수 없습니다. 이 페이지를 열어 두세요.
+  rejected: 답변을 보내지 못했습니다.
+  companion_label: 진료에 관해 궁금한 점이 있나요?
+  companion_hint: 주차, 접수, 진료 절차에 대해 질문할 수 있습니다(영어만 가능). 긴급한 증상이 있으면 위의 목록을 사용하거나 911에 전화하세요.
+  ask_button: 질문하기
+  asking: 답변을 가져오는 중...
+  question_error: 질문에 답변하지 못했습니다. 다시 시도하세요.
+ems_summary_card:
+  button_label: 911 상황실 직원에게 보여 주거나 읽어 주기(영어로 표시됨)
+regulatory_notice: FDA 승인을 받지 않았습니다. 연구 및 평가 목적으로만 사용합니다.
+synthetic_badge: 합성 데이터
+replay_badge: 재생
+chaos_offline_badge: AI 오프라인(결정론적 모드)

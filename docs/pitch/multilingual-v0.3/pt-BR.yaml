@@ -1,0 +1,148 @@
+# Portuguese (Brazil) locale pack (pt-BR). DRAFT: machine translation, held until clinical review.
+#
+# Same rules as locales/ja.yaml: this file replaces wording only. Item ids, option ids,
+# red_flag flags and {slots} come from core.v1.yaml and cannot change here.
+# The app is used in the United States, so the emergency number is 911 in every language.
+# The 911 dispatcher card (ems_summary_card.field_templates) stays English.
+#
+# free_text_screen.terms are matched as substrings after NFKC, lowercase, removal of
+# accents and other combining marks, and removal of spaces and punctuation. Write stems
+# or short phrases so that every inflection still matches.
+#
+# Enable only after a qualified medical translator and a clinician approve it:
+#   1. set review.status: approved, approved_by and approved_on below
+#   2. add "pt-BR" to supported_locales in core.v1.yaml
+locale: pt-BR
+base_library: hilum.core
+base_version: 1.1.0
+emergency_number: '911'
+review:
+  status: draft_pending_clinical_review
+  translated_by: machine_draft
+  approved_by: null
+  approved_on: null
+  notes: Machine draft. Needs review by a qualified medical translator and a clinician, including coverage of the red-flag terms (colloquial and unaccented spellings).
+items:
+  pe.symptom_check:
+    prompt: 'Selecione todos os sintomas que você tem agora:'
+    options:
+    - id: chest_pain
+      label: Dor no peito
+    - id: difficulty_breathing
+      label: Dificuldade para respirar
+    - id: fainting
+      label: Desmaio ou sensação de que vai desmaiar
+    - id: coughing_up_blood
+      label: Tosse com sangue
+    - id: racing_heart
+      label: Coração acelerado
+    - id: none
+      label: Nenhum destes
+    free_text_link:
+      label: Explicar com minhas próprias palavras
+      prompt: Se for uma emergência, ligue para o 911 agora. Caso contrário, conte mais com suas próprias palavras. Alguém da sua equipe de cuidados vai ler.
+    after_text:
+      none: Obrigado. Sua resposta foi enviada para sua equipe de cuidados. Se você tiver dor no peito, dificuldade para respirar, desmaio, tosse com sangue ou coração acelerado, ligue para o 911 imediatamente.
+  sn.emergency_now:
+    title: Ligue para o 911 agora
+    instruction: Ligue para o 911 ou vá ao pronto-socorro mais próximo. Não dirija. Não espere por uma ligação de retorno.
+    button_label: Ligar para o 911
+    status_sending: Avisando sua equipe de cuidados...
+    status_confirmed: Sua equipe de cuidados foi avisada.
+  pe.symptom_confirm:
+    prompt: Você mencionou sintomas que podem ser urgentes. Você está com dor no peito, dificuldade para respirar, desmaio, tosse com sangue ou coração acelerado agora?
+    options:
+    - id: 'yes'
+      label: Sim, preciso de ajuda de emergência
+    - id: 'no'
+      label: Não
+    after_text:
+      'no': Obrigado. Sua resposta foi enviada para sua equipe de cuidados. Se você tiver dor no peito, dificuldade para respirar, desmaio, tosse com sangue ou coração acelerado, ligue para o 911 imediatamente.
+  instr.go_for_imaging_now:
+    instruction: 'Seu médico quer que você faça um exame hoje. Vá para {location}. Chegue até: {arrive_by}. Se tiver dor no peito, dificuldade para respirar, desmaio, tosse com sangue ou coração acelerado no caminho, ligue para o 911.'
+  instr.go_to_ed_now:
+    instruction: Se você ligou para o 911, siga as orientações dos paramédicos. Caso contrário, seu médico quer que você vá agora ao pronto-socorro mais próximo ({nearest_er_name}, {nearest_er_address}). Não dirija. Se piorar, ligue para o 911.
+  screen.contrast_allergy:
+    prompt: Você já teve alguma reação ruim ao contraste usado em raio-X ou tomografia?
+    options:
+    - id: 'yes'
+      label: Sim
+    - id: 'no'
+      label: Não
+    - id: not_sure
+      label: Não tenho certeza
+  status.scan_complete:
+    text: Seu exame terminou. Se tiver dúvidas, ligue para 555-0100.
+  notice.handoff_human:
+    text: Um membro da sua equipe de cuidados vai entrar em contato diretamente com você. Você também pode ligar para 555-0100. Se for uma emergência, ligue para o 911.
+  notice.thread_closed:
+    text: Esta conversa foi encerrada. Se tiver dúvidas, ligue para 555-0100. Se for uma emergência, ligue para o 911.
+free_text_screen:
+  terms:
+  - dor no peito
+  - dores no peito
+  - no peito
+  - peito apertado
+  - aperto no peito
+  - pressão no peito
+  - falta de ar
+  - não consigo respirar
+  - dificuldade para respirar
+  - dificuldade de respirar
+  - fiquei sem ar
+  - estou sem ar
+  - tosse com sangue
+  - tossindo sangue
+  - tossi sangue
+  - escarro com sangue
+  - vomitei sangue
+  - desmai
+  - perdi a consciência
+  - tontura
+  - estou tonto
+  - estou tonta
+  - coração acelerado
+  - coração disparado
+  - palpitaç
+  - palpitac
+  - taquicardia
+companion_banners:
+  paused_emergency: Assistente pausado. Siga as instruções de emergência acima.
+  offline: Assistente indisponível
+patient_ui:
+  check_in_title: Check-in de saúde
+  page_heading: Check-in do paciente
+  back: Voltar
+  close: Fechar
+  large_print_on: Usar letras grandes
+  large_print_off: Usar letras normais
+  language: Idioma
+  emergency_strip: Em caso de emergência, ligue para o 911.
+  opening: Abrindo seu check-in...
+  unavailable_title: Check-in indisponível
+  try_again: Tentar novamente
+  dob_title: Confirme sua data de nascimento
+  dob_label: Data de nascimento
+  continue: Continuar
+  dob_error: Verifique sua data de nascimento e tente novamente.
+  retry_error: Tente novamente.
+  open_error: Não foi possível abrir seu check-in. Tente novamente.
+  updates_error: As atualizações não estão disponíveis. Tentando novamente.
+  send_response: Enviar resposta
+  send_to_care_team: Enviar para a equipe de cuidados
+  response_sent: Resposta enviada.
+  sending: Enviando sua resposta...
+  waiting_connection: Aguardando conexão. Mantenha esta página aberta.
+  storage_issue: Este navegador não conseguiu salvar seu check-in. Mantenha esta página aberta.
+  rejected: Não foi possível enviar sua resposta.
+  companion_label: Dúvidas sobre sua consulta?
+  companion_hint: Pergunte sobre estacionamento, check-in ou o que esperar na consulta (somente em inglês). Para sintomas urgentes, use a lista acima ou ligue para o 911.
+  ask_button: Fazer uma pergunta
+  asking: Buscando resposta...
+  question_error: Não foi possível responder à sua pergunta. Tente novamente.
+ems_summary_card:
+  button_label: Mostrar ou ler para o atendente do 911 (exibido em inglês)
+regulatory_notice: Não aprovado pela FDA. Uso apenas para pesquisa e avaliação.
+synthetic_badge: DADOS SINTÉTICOS
+replay_badge: REPRODUÇÃO
+chaos_offline_badge: IA offline (modo determinístico)

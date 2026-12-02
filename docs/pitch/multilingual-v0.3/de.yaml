@@ -1,0 +1,151 @@
+# German locale pack (de). DRAFT: machine translation, held until clinical review.
+#
+# Same rules as locales/ja.yaml: this file replaces wording only. Item ids, option ids,
+# red_flag flags and {slots} come from core.v1.yaml and cannot change here.
+# The app is used in the United States, so the emergency number is 911 in every language.
+# The 911 dispatcher card (ems_summary_card.field_templates) stays English.
+#
+# free_text_screen.terms are matched as substrings after NFKC, lowercase, removal of
+# accents and other combining marks, and removal of spaces and punctuation. Write stems
+# or short phrases so that every inflection still matches.
+#
+# Enable only after a qualified medical translator and a clinician approve it:
+#   1. set review.status: approved, approved_by and approved_on below
+#   2. add "de" to supported_locales in core.v1.yaml
+locale: de
+base_library: hilum.core
+base_version: 1.1.0
+emergency_number: '911'
+review:
+  status: draft_pending_clinical_review
+  translated_by: machine_draft
+  approved_by: null
+  approved_on: null
+  notes: Machine draft. Needs review by a qualified medical translator and a clinician, including coverage of the red-flag terms (colloquial and unaccented spellings).
+items:
+  pe.symptom_check:
+    prompt: 'Wählen Sie alle Beschwerden aus, die Sie gerade haben:'
+    options:
+    - id: chest_pain
+      label: Schmerzen in der Brust
+    - id: difficulty_breathing
+      label: Atemnot
+    - id: fainting
+      label: Ohnmacht oder das Gefühl, ohnmächtig zu werden
+    - id: coughing_up_blood
+      label: Bluthusten
+    - id: racing_heart
+      label: Herzrasen
+    - id: none
+      label: Nichts davon
+    free_text_link:
+      label: In eigenen Worten beschreiben
+      prompt: Wenn es ein Notfall ist, rufen Sie jetzt die 911 an. Andernfalls beschreiben Sie uns bitte mehr in Ihren eigenen Worten. Jemand aus Ihrem Behandlungsteam wird es lesen.
+    after_text:
+      none: Danke. Ihre Antwort wurde an Ihr Behandlungsteam gesendet. Wenn Sie Schmerzen in der Brust, Atemnot, eine Ohnmacht, Bluthusten oder Herzrasen bekommen, rufen Sie sofort die 911 an.
+  sn.emergency_now:
+    title: Rufen Sie jetzt die 911 an
+    instruction: Rufen Sie die 911 an oder gehen Sie in die nächste Notaufnahme. Fahren Sie nicht selbst. Warten Sie nicht auf einen Rückruf.
+    button_label: 911 anrufen
+    status_sending: Ihr Behandlungsteam wird benachrichtigt...
+    status_confirmed: Ihr Behandlungsteam wurde benachrichtigt.
+  pe.symptom_confirm:
+    prompt: Sie haben Beschwerden genannt, die dringend sein könnten. Haben Sie gerade Schmerzen in der Brust, Atemnot, eine Ohnmacht, Bluthusten oder Herzrasen?
+    options:
+    - id: 'yes'
+      label: Ja, ich brauche Notfallhilfe
+    - id: 'no'
+      label: Nein
+    after_text:
+      'no': Danke. Ihre Antwort wurde an Ihr Behandlungsteam gesendet. Wenn Sie Schmerzen in der Brust, Atemnot, eine Ohnmacht, Bluthusten oder Herzrasen bekommen, rufen Sie sofort die 911 an.
+  instr.go_for_imaging_now:
+    instruction: 'Ihr Arzt möchte, dass Sie heute untersucht werden. Bitte gehen Sie zu {location}. Ankunft bis: {arrive_by}. Wenn Sie unterwegs Schmerzen in der Brust, Atemnot, eine Ohnmacht, Bluthusten oder Herzrasen bekommen, rufen Sie die 911 an.'
+  instr.go_to_ed_now:
+    instruction: Wenn Sie die 911 angerufen haben, folgen Sie den Rettungskräften. Andernfalls möchte Ihr Arzt, dass Sie jetzt in die nächste Notaufnahme gehen ({nearest_er_name}, {nearest_er_address}). Fahren Sie nicht selbst. Wenn es Ihnen schlechter geht, rufen Sie die 911 an.
+  screen.contrast_allergy:
+    prompt: Hatten Sie schon einmal eine schlechte Reaktion auf Röntgenkontrastmittel?
+    options:
+    - id: 'yes'
+      label: Ja
+    - id: 'no'
+      label: Nein
+    - id: not_sure
+      label: Weiß nicht
+  status.scan_complete:
+    text: Ihre Untersuchung ist abgeschlossen. Bei Fragen rufen Sie 555-0100 an.
+  notice.handoff_human:
+    text: Ein Mitglied Ihres Behandlungsteams wird sich direkt bei Ihnen melden. Sie können auch 555-0100 anrufen. Im Notfall rufen Sie die 911 an.
+  notice.thread_closed:
+    text: Dieses Gespräch ist beendet. Bei Fragen rufen Sie 555-0100 an. Im Notfall rufen Sie die 911 an.
+free_text_screen:
+  terms:
+  - brustschmerz
+  - in der brust
+  - brust tut weh
+  - brustenge
+  - engegefühl
+  - druck auf der brust
+  - atemnot
+  - luftnot
+  - kurzatmig
+  - keine luft
+  - kann nicht atmen
+  - atembeschwerden
+  - schwer zu atmen
+  - blut gehustet
+  - blut husten
+  - huste blut
+  - bluthusten
+  - blut im auswurf
+  - blut gespuckt
+  - blut erbrochen
+  - ohnmacht
+  - ohnmaecht
+  - engegefuehl
+  - bewusstlos
+  - umgekippt
+  - schwindel
+  - herzrasen
+  - herzklopfen
+  - herz rast
+  - herzstolpern
+companion_banners:
+  paused_emergency: Assistent pausiert. Folgen Sie den Notfallhinweisen oben.
+  offline: Assistent nicht verfügbar
+patient_ui:
+  check_in_title: Gesundheits-Check-in
+  page_heading: Patienten-Check-in
+  back: Zurück
+  close: Schließen
+  large_print_on: Große Schrift verwenden
+  large_print_off: Normale Schrift verwenden
+  language: Sprache
+  emergency_strip: Im Notfall rufen Sie die 911 an.
+  opening: Ihr Check-in wird geöffnet...
+  unavailable_title: Check-in nicht verfügbar
+  try_again: Erneut versuchen
+  dob_title: Bestätigen Sie Ihr Geburtsdatum
+  dob_label: Geburtsdatum
+  continue: Weiter
+  dob_error: Prüfen Sie Ihr Geburtsdatum und versuchen Sie es erneut.
+  retry_error: Bitte versuchen Sie es erneut.
+  open_error: Ihr Check-in konnte nicht geöffnet werden. Bitte versuchen Sie es erneut.
+  updates_error: Aktualisierungen sind nicht verfügbar. Neuer Versuch läuft.
+  send_response: Antwort senden
+  send_to_care_team: An das Behandlungsteam senden
+  response_sent: Antwort gesendet.
+  sending: Ihre Antwort wird gesendet...
+  waiting_connection: Warten auf Verbindung. Lassen Sie diese Seite geöffnet.
+  storage_issue: Dieser Browser konnte Ihren Check-in nicht speichern. Lassen Sie diese Seite geöffnet.
+  rejected: Ihre Antwort konnte nicht gesendet werden.
+  companion_label: Fragen zu Ihrem Termin?
+  companion_hint: Fragen Sie nach Parken, Anmeldung oder dem Ablauf Ihres Termins (nur auf Englisch). Bei dringenden Beschwerden nutzen Sie die Liste oben oder rufen Sie die 911 an.
+  ask_button: Frage stellen
+  asking: Antwort wird geladen...
+  question_error: Ihre Frage konnte nicht beantwortet werden. Bitte versuchen Sie es erneut.
+ems_summary_card:
+  button_label: Der 911-Leitstelle zeigen oder vorlesen (auf Englisch angezeigt)
+regulatory_notice: Nicht von der FDA zugelassen. Nur für Forschung und Evaluation.
+synthetic_badge: SYNTHETISCHE DATEN
+replay_badge: WIEDERGABE
+chaos_offline_badge: KI offline (deterministischer Modus)
