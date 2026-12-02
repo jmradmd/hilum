@@ -3669,6 +3669,7 @@ pre.hw-yaml {
 pre.hw-yaml .hw-yaml-line { display: block; padding-left: 38px; position: relative; border-radius: 3px; white-space: pre-wrap; word-break: break-word; }
 pre.hw-yaml .hw-yaml-line::before { counter-increment: hw-ln; content: counter(hw-ln); position: absolute; left: 0; width: 26px; text-align: right; color: var(--hw-on-graphite-3); }
 pre.hw-yaml .hw-yaml-line.is-fresh, pre.hw-yaml .hw-yaml-line.fresh { color: #B8C4D4; opacity: 1; animation: hw-fresh 1400ms var(--hw-ease); }
+pre.hw-yaml .hw-yaml-line.is-fresh::before, pre.hw-yaml .hw-yaml-line.fresh::before { color: #B8C4D4; opacity: 1; }
 pre.hw-yaml .hw-yaml-line.is-fresh .hw-yc, pre.hw-yaml .hw-yaml-line.fresh .hw-yc { color: #B8C4D4; opacity: 1; }
 @keyframes hw-fresh { 0% { background-color: var(--hw-fresh); } 100% { background-color: transparent; } }
 .hw-yk { color: var(--hw-y-key); }

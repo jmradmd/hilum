@@ -2,7 +2,7 @@
 
 OpenPACS + Hilum (`jmradmd/hilum`) source code, configuration, schemas, and scripts authored in this repository are licensed under the **Apache License 2.0** (see [`LICENSE`](LICENSE)).
 
-> **Regulatory & Data Notice:** Not FDA-cleared — research and evaluation use. All clinical scenarios (`SYNTHETIC-CASEA` through `SYNTHETIC-CASED`, plus reserve DICOM-only Case E using `SYN-MRN-000005` / `SYN-ACC-E001` / `SYNTHETIC^CASE_E`), patient records, identifiers, dates, and clinical narratives in this repository are **100% synthetic** (`SYNTHETIC DATA`) with zero protected health information (PHI). Prepared medical imaging studies are sourced exclusively from public, de-identified research datasets under Creative Commons Attribution licenses (`CC BY 4.0` and `CC BY 3.0`) and have been audited (`0/1,155` `BurnedInAnnotation=YES`, `0/1,155` `OverlayData`, visual contact-sheet review) to verify zero burned-in patient identifiers.
+> **Regulatory & Data Notice:** Not FDA-cleared — research and evaluation use. All clinical scenarios (`SYNTHETIC-CASEA` through `SYNTHETIC-CASED`, plus reserve DICOM-only Case E using `SYN-MRN-000005` / `SYN-ACC-E001` / `SYNTHETIC-CASEE^Imogen`), patient records, identifiers, dates, and clinical narratives in this repository are **100% synthetic** (`SYNTHETIC DATA`) with zero protected health information (PHI). Prepared medical imaging studies are sourced exclusively from public, de-identified research datasets under Creative Commons Attribution licenses (`CC BY 4.0` and `CC BY 3.0`) and have been audited (`0/1,155` `BurnedInAnnotation=YES`, `0/1,155` `OverlayData`, visual contact-sheet review) to verify zero burned-in patient identifiers.
 
 ---
 
@@ -160,6 +160,16 @@ Copyright (C) 2008
 Licensed under the MIT license.
 
   http://www.opensource.org/licenses/mit-license.php
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,

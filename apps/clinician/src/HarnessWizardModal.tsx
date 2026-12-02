@@ -256,8 +256,8 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
   const [model, setModel] = useState<ModelBackendId>(initialRole.model);
   const [customEndpoint, setCustomEndpoint] = useState(MODEL_BACKENDS.custom.endpoint);
   const [extraToolsByRole, setExtraToolsByRole] = useState<Record<string, WizardTool[]>>({});
+  const [selectedToolsByRole, setSelectedToolsByRole] = useState<Record<string, readonly string[]>>({});
   const [lastAddedToolId, setLastAddedToolId] = useState<string | null>(null);
-  const [selectedTools, setSelectedTools] = useState<Set<string>>(() => new Set(initialRole.tools));
   const [toolInput, setToolInput] = useState("");
   const [escRules, setEscRules] = useState<MutableEscRule[]>(() => cloneEsc(initialRole.esc));
 
@@ -308,8 +308,13 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
   const activeRole = ROLE_BY_ID[activeRoleId] ?? initialRole;
   const activeBackend = MODEL_BACKENDS[model];
   const roleScopeKey = isCustom ? "__custom__" : activeRole.id;
+  const defaultToolsForRole = isCustom ? DEFAULT_CUSTOM_ROLE.tools : activeRole.tools;
   const roleExtraTools = extraToolsByRole[roleScopeKey] ?? [];
   const allTools = useMemo(() => [...WIZARD_TOOLS, ...roleExtraTools], [roleExtraTools]);
+  const selectedTools = useMemo(
+    () => new Set(selectedToolsByRole[roleScopeKey] ?? defaultToolsForRole),
+    [selectedToolsByRole, roleScopeKey, defaultToolsForRole],
+  );
 
   const filteredRoles = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -398,22 +403,18 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
   const selectRole = (id: string) => {
     const role = ROLE_BY_ID[id];
     if (!role) return;
-    const savedExtras = extraToolsByRole[id] ?? [];
     setIsCustom(false);
     setActiveRoleId(id);
     setModel(role.model);
     setLastAddedToolId(null);
-    setSelectedTools(new Set([...role.tools, ...savedExtras.map((t) => t.id)]));
     setEscRules(cloneEsc(role.esc));
     benchRef.current?.scrollTo?.({ top: 0 });
   };
 
   const startCustomRole = () => {
-    const savedExtras = extraToolsByRole["__custom__"] ?? [];
     setIsCustom(true);
     setModel(DEFAULT_CUSTOM_ROLE.model);
     setLastAddedToolId(null);
-    setSelectedTools(new Set([...DEFAULT_CUSTOM_ROLE.tools, ...savedExtras.map((t) => t.id)]));
     setEscRules(cloneEsc(DEFAULT_CUSTOM_ROLE.esc));
     benchRef.current?.scrollTo?.({ top: 0 });
     window.requestAnimationFrame(() => {
@@ -424,11 +425,13 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
 
   const toggleTool = (id: string, checked: boolean) => {
     if (!isToolAllowedForRole(id, activeRole.family, isCustom)) return;
-    setSelectedTools((prev) => {
-      const next = new Set(prev);
+    const scopeKey = roleScopeKey;
+    const fallback = defaultToolsForRole;
+    setSelectedToolsByRole((prev) => {
+      const next = new Set(prev[scopeKey] ?? fallback);
       if (checked) next.add(id);
       else next.delete(id);
-      return next;
+      return { ...prev, [scopeKey]: [...next] };
     });
   };
 
@@ -438,16 +441,21 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
     const keySlug = slug(label);
     if (!keySlug) return;
     const id = `x-${keySlug}`;
+    const scopeKey = roleScopeKey;
+    const fallback = defaultToolsForRole;
     const alreadyExists = WIZARD_TOOLS.some((t) => t.id === id) || roleExtraTools.some((t) => t.id === id);
     if (!alreadyExists) {
-      const scopeKey = roleScopeKey;
       setExtraToolsByRole((prev) => ({
         ...prev,
         [scopeKey]: [...(prev[scopeKey] ?? []), { id, name: label, proto: "custom API", yamlName: `custom.${keySlug}` }],
       }));
       setLastAddedToolId(id);
     }
-    setSelectedTools((prev) => new Set([...prev, id]));
+    setSelectedToolsByRole((prev) => {
+      const next = new Set(prev[scopeKey] ?? fallback);
+      next.add(id);
+      return { ...prev, [scopeKey]: [...next] };
+    });
     setToolInput("");
   };
 
