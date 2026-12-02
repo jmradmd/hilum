@@ -479,6 +479,7 @@ def test_audit_verify_detects_tampered_trace_row(client, actors, signer, databas
         (seq,) = conn.execute(
             "SELECT seq FROM relay_audit WHERE hash=%s", (receipt["audit_hash"],)
         ).fetchone()
+        conn.execute("SET LOCAL session_replication_role = replica")
         assert (
             conn.execute(
                 "UPDATE agent_traces SET tool_result_sha256=%s WHERE trace_id=%s",

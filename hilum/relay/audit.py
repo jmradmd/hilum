@@ -1,6 +1,7 @@
 from collections import defaultdict
-import re
 from datetime import datetime
+import re
+import threading
 
 from psycopg.types.json import Jsonb
 
@@ -13,16 +14,19 @@ GENESIS = "0" * 64
 MESSAGE_EVENTS = {"message_emitted", "message_accepted"}
 _VALID_AUDIT_DIGESTS = set()
 _VALID_MESSAGE_DIGESTS = set()
+_VALID_CACHE_LOCK = threading.Lock()
 _MAX_VALID_CACHE = 100_000
 
 
 def _validate_cached(kind, obj, key, cache_set):
-    if key in cache_set:
-        return
+    with _VALID_CACHE_LOCK:
+        if key in cache_set:
+            return
     validate(kind, obj)
-    if len(cache_set) >= _MAX_VALID_CACHE:
-        cache_set.clear()
-    cache_set.add(key)
+    with _VALID_CACHE_LOCK:
+        if len(cache_set) >= _MAX_VALID_CACHE:
+            cache_set.clear()
+        cache_set.add(key)
 
 
 def prepare(c, tid, kind, details):
@@ -85,6 +89,31 @@ def signing_jwk(c, envelope, relay_jwk, historical=False, directory=None):
     return key["jwk_json"]
 
 
+def verify_agent_traces(envelope, traces):
+    key = envelope["idempotency_key"]
+    match = re.fullmatch(r"tr:([0-9a-f]{32}):(.{16})", key)
+    if not match:
+        return "TRACE_HASH_MISMATCH"
+    if (
+        not traces
+        or subject_hash([t["tool_result_sha256"] for t in traces])[:32] != match[1]
+        or not any(t["tool_name"] == "grounding_gate" and t["status"] == "UNLOCKED" for t in traces)
+    ):
+        return "TRACE_HASH_MISMATCH"
+    triggers = {str(t["in_reply_to"]) for t in traces if t["in_reply_to"]}
+    if envelope.get("in_reply_to"):
+        triggers.add(envelope["in_reply_to"])
+    if len(triggers) != 1 or triggers.pop()[:16] != match[2]:
+        return "TRACE_HASH_MISMATCH"
+    expected_role = policy.canonical_role(envelope["sender"]["role"])
+    if any(
+        policy.canonical_role(t["role"]) != expected_role or t["kid"] != envelope["signature"]["kid"]
+        for t in traces
+    ):
+        return "TRACE_HASH_MISMATCH"
+    return None
+
+
 def check_message(c, row, relay_jwk, cache=None):
     details = row["details"]
     if cache is not None:
@@ -114,11 +143,7 @@ def check_message(c, row, relay_jwk, cache=None):
         or any(m[k] != envelope[k] for k in ("type", "sequence", "nonce", "idempotency_key"))
     ):
         return "MESSAGE_BINDING_MISMATCH"
-    key = envelope["idempotency_key"]
     if envelope["sender"]["actor_type"] == "agent":
-        match = re.fullmatch(r"tr:([0-9a-f]{32}):(.{16})", key)
-        if not match:
-            return "TRACE_HASH_MISMATCH"
         if traces_by_msg is not None:
             traces = traces_by_msg.get((str(row["thread_id"]), str(m["message_id"])), [])
         else:
@@ -127,22 +152,7 @@ def check_message(c, row, relay_jwk, cache=None):
                                   WHERE thread_id=%s AND message_id=%s ORDER BY created_at,trace_id""",
                 (row["thread_id"], m["message_id"]),
             ).fetchall()
-        if (
-            not traces
-            or subject_hash([t["tool_result_sha256"] for t in traces])[:32] != match[1]
-            or not any(t["tool_name"] == "grounding_gate" and t["status"] == "UNLOCKED" for t in traces)
-        ):
-            return "TRACE_HASH_MISMATCH"
-        triggers = {str(t["in_reply_to"]) for t in traces if t["in_reply_to"]}
-        if envelope.get("in_reply_to"):
-            triggers.add(envelope["in_reply_to"])
-        if len(triggers) != 1 or triggers.pop()[:16] != match[2]:
-            return "TRACE_HASH_MISMATCH"
-        if any(
-            t["role"] != envelope["sender"]["role"] or t["kid"] != envelope["signature"]["kid"]
-            for t in traces
-        ):
-            return "TRACE_HASH_MISMATCH"
+        return verify_agent_traces(envelope, traces)
     return None
 
 

@@ -77,4 +77,37 @@ CREATE TABLE IF NOT EXISTS agent_traces (
  status text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS traces_by_message ON agent_traces(thread_id,message_id,created_at,trace_id);
+CREATE OR REPLACE FUNCTION forbid_agent_traces_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'agent_traces is append-only'; END;
+$$;
+CREATE OR REPLACE FUNCTION guard_agent_traces_update() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.trace_id IS NOT DISTINCT FROM OLD.trace_id
+  AND NEW.thread_id IS NOT DISTINCT FROM OLD.thread_id
+  AND NEW.in_reply_to IS NOT DISTINCT FROM OLD.in_reply_to
+  AND NEW.role IS NOT DISTINCT FROM OLD.role
+  AND NEW.runtime IS NOT DISTINCT FROM OLD.runtime
+  AND NEW.model IS NOT DISTINCT FROM OLD.model
+  AND NEW.tool_name IS NOT DISTINCT FROM OLD.tool_name
+  AND NEW.tool_result_sha256 IS NOT DISTINCT FROM OLD.tool_result_sha256
+  AND NEW.duration_ms IS NOT DISTINCT FROM OLD.duration_ms
+  AND NEW.cited_refs IS NOT DISTINCT FROM OLD.cited_refs
+  AND NEW.status IS NOT DISTINCT FROM OLD.status
+  AND NEW.created_at IS NOT DISTINCT FROM OLD.created_at
+  AND (
+   (OLD.message_id IS NULL AND NEW.message_id IS NOT NULL AND (OLD.kid IS NULL OR NEW.kid IS NOT DISTINCT FROM OLD.kid))
+   OR (NEW.message_id IS NOT DISTINCT FROM OLD.message_id AND NEW.kid IS NOT DISTINCT FROM OLD.kid)
+  )
+ THEN
+  RETURN NEW;
+ END IF;
+ RAISE EXCEPTION 'agent_traces is append-only';
+END;
+$$;
+CREATE OR REPLACE TRIGGER trg_agent_traces_no_delete BEFORE DELETE ON agent_traces
+ FOR EACH ROW EXECUTE FUNCTION forbid_agent_traces_mutation();
+CREATE OR REPLACE TRIGGER trg_agent_traces_no_truncate BEFORE TRUNCATE ON agent_traces
+ FOR EACH STATEMENT EXECUTE FUNCTION forbid_agent_traces_mutation();
+CREATE OR REPLACE TRIGGER trg_agent_traces_immutable BEFORE UPDATE ON agent_traces
+ FOR EACH ROW EXECUTE FUNCTION guard_agent_traces_update();
 

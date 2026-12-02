@@ -60,7 +60,7 @@ def role_member(thread, identity):
     return (
         identity["side"] == "clinical"
         and identity.get("actor_type") == "agent"
-        and any(canonical_role(p["role"]) == identity["role"] for p in thread["participants_json"])
+        and any(canonical_role(p["role"]) == canonical_role(identity["role"]) for p in thread["participants_json"])
     )
 
 
