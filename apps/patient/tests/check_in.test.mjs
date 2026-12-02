@@ -787,6 +787,160 @@ test("PortalHome Care Companion screens red-flag text before any /companion call
     shortcutPhone.calls.filter(c => c.body?.type === "symptom_report").map(c => c.body.text),
     ["I have chest pain"],
   );
+
+  // 7. Browser Back -> Forward (popstate) on the same enrollment restores the pending red flag through DOB verify.
+  let fwdVerified = false;
+  const fwdPhone = handset(t, {
+    route: "/",
+    handler: (path, body) => {
+      if (path.startsWith("/p/v1/demo/active-checkin")) return { status: 404, json: { error: "not_found" } };
+      if (path.endsWith("/verify-dob")) {
+        fwdVerified = body.dob === "1958-03-14";
+        return { json: { verified: fwdVerified, messages: [] } };
+      }
+      if (path.endsWith("/companion")) return { json: { answer: "Park in Garage B.", discloses_result: false } };
+      return { json: { verified: fwdVerified, messages: [] } };
+    },
+  });
+  await until(() => fwdPhone.$("#home-companion-question"));
+  await fwdPhone.input("#home-companion-question", "I have chest pain");
+  fwdPhone.button("Send").click();
+  await until(() => fwdPhone.$("#check-code"));
+  await fwdPhone.input("#check-code", "rf-fwd");
+  fwdPhone.button("Continue").click();
+  await until(() => fwdPhone.$("#dob-input"));
+  fwdPhone.window.history.back();
+  fwdPhone.window.dispatchEvent(new fwdPhone.window.PopStateEvent("popstate", { state: fwdPhone.window.history.state }));
+  await until(() => fwdPhone.$("#home-companion-question") && fwdPhone.$('[data-testid="home-urgent-alert"]'));
+  fwdPhone.window.history.forward();
+  fwdPhone.window.dispatchEvent(new fwdPhone.window.PopStateEvent("popstate", { state: fwdPhone.window.history.state }));
+  await until(() => fwdPhone.$("#dob-input"));
+  await fwdPhone.input("#dob-input", "1958-03-14");
+  fwdPhone.button("Continue").click();
+  await until(() => fwdPhone.$("#confirm-prompt"));
+  assert.equal(fwdPhone.calls.filter(c => c.path.endsWith("/companion")).length, 0);
+  assert.deepEqual(
+    fwdPhone.calls.filter(c => c.body?.type === "symptom_report").map(c => c.body.text),
+    ["I have chest pain"],
+  );
+
+  // 8. Token A DOB -> Back -> new red flag ("I feel faint", 401) -> manual Token B sends 0 symptom reports to Token B.
+  const crossVerified = new Set();
+  const crossRedFlag = handset(t, {
+    route: "/",
+    handler: (path, body) => {
+      if (path.startsWith("/p/v1/demo/active-checkin")) return { status: 404, json: { error: "not_found" } };
+      if (path === "/p/v1/link/tok-a" && !crossVerified.has("tok-a")) return { status: 401, json: { verified: false } };
+      const match = path.match(/^\/p\/v1\/link\/([^/]+)/);
+      const tok = match?.[1] ?? "";
+      if (path.endsWith("/verify-dob")) {
+        if (body.dob === "1958-03-14") crossVerified.add(tok);
+        return { json: { verified: crossVerified.has(tok), messages: [] } };
+      }
+      return { json: { verified: crossVerified.has(tok), messages: [] } };
+    },
+  });
+  await until(() => crossRedFlag.button("Have a code?"));
+  crossRedFlag.button("Have a code?").click();
+  await until(() => crossRedFlag.$("#check-code"));
+  await crossRedFlag.input("#check-code", "tok-a");
+  crossRedFlag.button("Continue").click();
+  await until(() => crossRedFlag.$("#dob-input"));
+  crossRedFlag.button("Back").click();
+  await until(() => crossRedFlag.$("#home-companion-question"));
+  await crossRedFlag.input("#home-companion-question", "I feel faint");
+  crossRedFlag.button("Send").click();
+  await until(() => crossRedFlag.$("#check-code") && crossRedFlag.$('[data-testid="home-urgent-alert"]'));
+  await crossRedFlag.input("#check-code", "tok-b");
+  crossRedFlag.button("Continue").click();
+  await until(() => crossRedFlag.$("#dob-input"));
+  await crossRedFlag.input("#dob-input", "1958-03-14");
+  crossRedFlag.button("Continue").click();
+  await until(() => crossRedFlag.$("#question"));
+  assert.equal(crossRedFlag.calls.filter(c => c.path === "/p/v1/link/tok-b/answer" && c.body?.type === "symptom_report").length, 0);
+
+  // 9. Token B home red flag (401) -> history back (popstate) to /l/tok-a -> DOB verify sends 0 symptom reports to Token A.
+  const histVerified = new Set();
+  const histCross = handset(t, {
+    route: "/",
+    handler: (path, body) => {
+      if (path.startsWith("/p/v1/demo/active-checkin")) return { status: 404, json: { error: "not_found" } };
+      if (path === "/p/v1/link/tok-b" && !histVerified.has("tok-b")) return { status: 401, json: { verified: false } };
+      const match = path.match(/^\/p\/v1\/link\/([^/]+)/);
+      const tok = match?.[1] ?? "";
+      if (path.endsWith("/verify-dob")) {
+        if (body.dob === "1958-03-14") histVerified.add(tok);
+        return { json: { verified: histVerified.has(tok), messages: [] } };
+      }
+      return { json: { verified: histVerified.has(tok), messages: [] } };
+    },
+  });
+  await until(() => histCross.button("Have a code?"));
+  histCross.button("Have a code?").click();
+  await until(() => histCross.$("#check-code"));
+  await histCross.input("#check-code", "tok-a");
+  histCross.button("Continue").click();
+  await until(() => histCross.$("#dob-input"));
+  histCross.button("Back").click();
+  await until(() => histCross.button("Have a code?"));
+  histCross.button("Have a code?").click();
+  await until(() => histCross.$("#check-code"));
+  await histCross.input("#check-code", "tok-b");
+  histCross.button("Continue").click();
+  await until(() => histCross.$("#dob-input"));
+  histCross.button("Back").click();
+  await until(() => histCross.$("#home-companion-question"));
+  await histCross.input("#home-companion-question", "I have chest pain");
+  histCross.button("Send").click();
+  await until(() => histCross.$("#check-code") && histCross.$('[data-testid="home-urgent-alert"]'));
+  histCross.window.history.replaceState({ fromPortal: true }, "", "/l/tok-a");
+  histCross.window.dispatchEvent(new histCross.window.PopStateEvent("popstate", { state: { fromPortal: true } }));
+  await until(() => histCross.$("#dob-input"));
+  await histCross.input("#dob-input", "1958-03-14");
+  histCross.button("Continue").click();
+  await until(() => histCross.$("#question"));
+  assert.equal(histCross.calls.filter(c => c.path === "/p/v1/link/tok-a/answer" && c.body?.type === "symptom_report").length, 0);
+
+  // 10. Token A red flag -> Back -> benign "Where do I park?" (401) -> manual Token B sends parking to B and 0 reports to B.
+  const splitVerified = new Set();
+  const splitPhone = handset(t, {
+    route: "/",
+    handler: (path, body) => {
+      if (path.startsWith("/p/v1/demo/active-checkin")) return { status: 404, json: { error: "not_found" } };
+      if (path === "/p/v1/link/tok-a" && !splitVerified.has("tok-a")) return { status: 401, json: { verified: false } };
+      const match = path.match(/^\/p\/v1\/link\/([^/]+)/);
+      const tok = match?.[1] ?? "";
+      if (path.endsWith("/verify-dob")) {
+        if (body.dob === "1958-03-14") splitVerified.add(tok);
+        return { json: { verified: splitVerified.has(tok), messages: [] } };
+      }
+      if (path.endsWith("/companion")) return { json: { answer: `Garage info for ${tok}`, discloses_result: false } };
+      return { json: { verified: splitVerified.has(tok), messages: [] } };
+    },
+  });
+  await until(() => splitPhone.$("#home-companion-question"));
+  await splitPhone.input("#home-companion-question", "I have chest pain");
+  splitPhone.button("Send").click();
+  await until(() => splitPhone.$("#check-code"));
+  await splitPhone.input("#check-code", "tok-a");
+  splitPhone.button("Continue").click();
+  await until(() => splitPhone.$("#dob-input"));
+  splitPhone.button("Back").click();
+  await until(() => splitPhone.$("#home-companion-question") && splitPhone.$('[data-testid="home-urgent-alert"]'));
+  await splitPhone.input("#home-companion-question", "Where do I park?");
+  splitPhone.button("Send").click();
+  await until(() => splitPhone.$("#check-code"));
+  await splitPhone.input("#check-code", "tok-b");
+  splitPhone.button("Continue").click();
+  await until(() => splitPhone.$("#dob-input"));
+  await splitPhone.input("#dob-input", "1958-03-14");
+  splitPhone.button("Continue").click();
+  await until(() => splitPhone.text().includes("Garage info for tok-b"));
+  assert.equal(splitPhone.calls.filter(c => c.path === "/p/v1/link/tok-b/answer" && c.body?.type === "symptom_report").length, 0);
+  assert.deepEqual(
+    splitPhone.calls.filter(c => c.path === "/p/v1/link/tok-b/companion").map(c => c.body.text),
+    ["Where do I park?"],
+  );
 });
 
 test("scrolling reveals the companion shortcut and clicking focuses the current question", async t => {
