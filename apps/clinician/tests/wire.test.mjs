@@ -1484,7 +1484,7 @@ test("default feed separates internal timer and engine details from clinical mes
   assert.doesNotMatch(html, /\bRelay\b/i);
 });
 
-test("Phase-8: StageView Harness Wizard overlay (Arsenal, Creator, presets, wire check, YAML copy, non-destructive close) and mode-toast auto-clear", async (t) => {
+test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role directory, custom workbench, live YAML, 4 invariants, non-destructive close) and mode-toast auto-clear", async (t) => {
   // 1. Mock fetch so /v1/demo/chaos fails once (triggering sticky Mode status unavailable + 2s retry) then succeeds.
   let chaosCalls = 0;
   const scheduled = [];
@@ -1547,69 +1547,173 @@ test("Phase-8: StageView Harness Wizard overlay (Arsenal, Creator, presets, wire
   flushSync(() => Simulate.click(mounted.byTestId("stage-toggle-clinician")));
   assert.equal(mounted.byTestId("stage-toggle-clinician").getAttribute("aria-pressed"), "false");
 
-  // 2. Open Harness Wizard -> View 1 (Built-In Role Arsenal: 25 cards, filter pills, search, Clone & Customize).
+  // 2. Open full-viewport Impeccable v4 Role-Harness Wizard overlay and verify top bar chrome.
   const wizardBtn = mounted.byTestId("stage-harness-wizard-btn");
   assert.ok(wizardBtn);
   flushSync(() => Simulate.click(wizardBtn));
-  assert.ok(mounted.byTestId("harness-wizard-modal"));
-  const arsenal = mounted.byTestId("harness-view-arsenal");
-  assert.ok(arsenal);
-  assert.equal(mounted.all((n) => n.getAttribute("data-testid")?.startsWith("arsenal-card-")).length, 25);
+  const modal = mounted.byTestId("harness-wizard-modal");
+  assert.ok(modal);
+  assert.match(modal.getAttribute("class") ?? "", /\bhw-overlay\b/);
+  assert.equal(modal.getAttribute("role"), "dialog");
+  assert.equal(modal.getAttribute("aria-modal"), "true");
+
+  const closeBtn = mounted.byTestId("harness-wizard-close");
+  assert.ok(closeBtn);
+  assert.match(closeBtn.text, /Back to Live Stage/);
+  const topBar = mounted.byTestId("hw-top");
+  assert.ok(topBar);
+  const markImg = [...topBar.descendants()].find((n) => n.tagName === "IMG" && n.getAttribute("src") === "/mark.svg");
+  assert.ok(markImg, "Expected /mark.svg inside wizard top bar");
+  assert.match(topBar.text, /Hilum/);
+  assert.match(topBar.text, /Role-Harness Wizard/);
+
+  // 3. Left Role Directory: 25 built-in roles, family filter (6 radiologist -> 25 all), search ("adrenal"), and selection.
+  const roleButtons = () => mounted.all((n) => n.getAttribute("data-testid")?.startsWith("arsenal-role-"));
+  assert.equal(roleButtons().length, 25);
+  assert.equal(mounted.byTestId("arsenal-role-radiologist.abdominal").getAttribute("aria-current"), "true");
 
   flushSync(() => Simulate.click(mounted.byTestId("harness-filter-radiologist")));
-  assert.equal(mounted.all((n) => n.getAttribute("data-testid")?.startsWith("arsenal-card-")).length, 6);
+  assert.equal(mounted.byTestId("harness-filter-radiologist").getAttribute("aria-pressed"), "true");
+  assert.equal(roleButtons().length, 6);
+
   flushSync(() => Simulate.click(mounted.byTestId("harness-filter-all")));
-  assert.equal(mounted.all((n) => n.getAttribute("data-testid")?.startsWith("arsenal-card-")).length, 25);
+  assert.equal(mounted.byTestId("harness-filter-all").getAttribute("aria-pressed"), "true");
+  assert.equal(roleButtons().length, 25);
 
   const search = mounted.byTestId("harness-arsenal-search");
   flushSync(() => Simulate.change(search, { target: { value: "adrenal" } }));
-  assert.equal(mounted.all((n) => n.getAttribute("data-testid")?.startsWith("arsenal-card-")).length, 1);
-  assert.ok(mounted.byTestId("arsenal-card-radiologist.abdominal"));
+  assert.equal(roleButtons().length, 1);
+  assert.ok(mounted.byTestId("arsenal-role-radiologist.abdominal"));
 
-  // Clone into View 2 (Create New Role Harness).
-  flushSync(() => Simulate.click(mounted.byTestId("clone-role-radiologist.abdominal")));
-  assert.ok(mounted.byTestId("harness-view-creator"));
-  assert.equal(mounted.byTestId("field-display-name").value, "Abdominal Radiologist (Copy)");
+  flushSync(() => Simulate.change(search, { target: { value: "" } }));
+  assert.equal(roleButtons().length, 25);
 
-  // 3. Test all 5 presets, chip toggle, locked prohibition immutability, wire boundary check, and collapsed YAML + copy.
-  for (const key of ["wcm", "yale", "ed", "nppa", "custom"]) {
-    const presetBtn = mounted.byTestId("preset-" + key);
-    assert.ok(presetBtn, "preset-" + key);
-    flushSync(() => Simulate.click(presetBtn));
-    assert.equal(presetBtn.getAttribute("aria-pressed"), "true");
-  }
-  flushSync(() => Simulate.click(mounted.byTestId("preset-wcm")));
-  const allowedChips = [...mounted.byTestId("chips-allowed").descendants()].filter((n) => n.getAttribute("data-chip"));
-  assert.ok(allowedChips.length > 0);
-  const beforeToggle = allowedChips[0].getAttribute("aria-pressed");
-  flushSync(() => Simulate.click(allowedChips[0]));
-  assert.notEqual(allowedChips[0].getAttribute("aria-pressed"), beforeToggle);
+  const edRoleBtn = mounted.byTestId("arsenal-role-md-do.ed");
+  assert.ok(edRoleBtn);
+  flushSync(() => Simulate.click(edRoleBtn));
+  assert.equal(edRoleBtn.getAttribute("aria-current"), "true");
+  assert.equal(mounted.byTestId("arsenal-role-radiologist.abdominal").getAttribute("aria-current"), "false");
+  assert.equal(mounted.byTestId("active-role-title").text, "Physician · Emergency Medicine");
+  assert.equal(mounted.byTestId("active-harness-id").text, "ord.ed");
+  assert.match(mounted.byTestId("yaml-preview").text, /id: ord\.ed/);
+  assert.match(mounted.byTestId("yaml-preview").text, /backend: foundry_commercial/);
 
-  const lockedForbid = [...mounted.byTestId("chips-forbidden").descendants()].find((n) => n.getAttribute("aria-disabled") === "true");
-  assert.ok(lockedForbid);
-  assert.equal(lockedForbid.getAttribute("aria-pressed"), "true");
-  flushSync(() => Simulate.click(lockedForbid));
-  assert.equal(lockedForbid.getAttribute("aria-pressed"), "true");
+  // 4. Custom role harness creation: custom · draft, identity edits, 01 backend, 02 capabilities, 03 escalation, YAML copy.
+  const customBtn = mounted.byTestId("btn-custom-harness");
+  assert.equal(customBtn.getAttribute("aria-pressed"), "false");
+  flushSync(() => Simulate.click(customBtn));
+  assert.equal(customBtn.getAttribute("aria-pressed"), "true");
+  const bench = mounted.byTestId("hw-bench");
+  assert.ok(bench);
+  assert.match(bench.getAttribute("class") ?? "", /\bis-custom\b/);
+  assert.match(bench.text, /custom · draft/);
+  assert.equal(roleButtons().some((b) => b.getAttribute("aria-current") === "true"), false);
 
-  assert.equal(mounted.byTestId("wire-status").getAttribute("data-state"), "ok");
-  flushSync(() => Simulate.click(mounted.byTestId("simulated-wire-check")));
-  assert.ok(mounted.byTestId("rejection-banner"));
-  assert.equal(mounted.byTestId("wire-status").getAttribute("data-state"), "refused");
-  flushSync(() => Simulate.click(mounted.byTestId("reset-compliant")));
-  assert.equal(mounted.byTestId("rejection-banner"), undefined);
-  assert.equal(mounted.byTestId("wire-status").getAttribute("data-state"), "ok");
+  const nameInput = mounted.byTestId("field-display-name");
+  const scopeInput = mounted.byTestId("field-role-scope");
+  flushSync(() => Simulate.change(nameInput, { target: { value: "Thoracic Nurse Navigator" } }));
+  flushSync(() => Simulate.change(scopeInput, { target: { value: "Coordinates lung nodule follow-up and biopsy prep." } }));
+  assert.equal(mounted.byTestId("active-harness-id").text, "custom.thoracic_nurse_navigator");
 
-  const yamlDetails = mounted.find((n) => n.tagName === "DETAILS" && n.getAttribute("class")?.includes("hw-yaml"));
-  assert.ok(yamlDetails);
-  assert.equal(yamlDetails.hasAttribute("open"), false, "YAML preview must default collapsed");
+  // 01 Model backend: foundry -> custom + endpoint edit.
+  flushSync(() => Simulate.click(mounted.byTestId("model-seg-foundry")));
+  assert.equal(mounted.byTestId("model-seg-foundry").getAttribute("aria-pressed"), "true");
+  assert.match(mounted.byTestId("yaml-preview").text, /backend: foundry_commercial/);
+
+  flushSync(() => Simulate.click(mounted.byTestId("model-seg-custom")));
+  assert.equal(mounted.byTestId("model-seg-custom").getAttribute("aria-pressed"), "true");
+  const endpointInput = mounted.byTestId("field-custom-endpoint");
+  assert.ok(endpointInput);
+  flushSync(() => Simulate.change(endpointInput, { target: { value: "https://vllm.hospital.internal:8443/v1" } }));
+
+  // 02 Capabilities: toggle checkbox + add custom capability.
+  const schedCheckbox = [...mounted.byTestId("tool-row-scheduling").descendants()].find((n) => n.tagName === "INPUT");
+  assert.ok(schedCheckbox);
+  flushSync(() => Simulate.change(schedCheckbox, { target: { checked: true } }));
+  assert.match(mounted.byTestId("yaml-preview").text, /fhir\.r4\.slot/);
+
+  const pagerCheckbox = [...mounted.byTestId("tool-row-pager").descendants()].find((n) => n.tagName === "INPUT");
+  assert.ok(pagerCheckbox);
+  flushSync(() => Simulate.change(pagerCheckbox, { target: { checked: false } }));
+  assert.doesNotMatch(mounted.byTestId("yaml-preview").text, /paging\.secure/);
+
+  const customToolInput = mounted.byTestId("custom-tool-input");
+  flushSync(() => Simulate.change(customToolInput, { target: { value: "Contrast allergy registry" } }));
+  flushSync(() => Simulate.click(mounted.byTestId("add-tool-btn")));
+  assert.ok(mounted.byTestId("tool-row-x-contrast_allergy_registry"));
+  assert.equal(customToolInput.value, "");
+
+  // 03 Escalation timeout & fallback recipient.
+  const escMin0 = mounted.byTestId("esc-min-0");
+  const escTo0 = mounted.byTestId("esc-to-0");
+  flushSync(() => Simulate.change(escMin0, { target: { value: "45" } }));
+  flushSync(() => Simulate.change(escTo0, { target: { value: "On-call Radiologist" } }));
+
+  const liveYamlText = mounted.byTestId("yaml-preview").text;
+  assert.match(liveYamlText, /id: custom\.thoracic_nurse_navigator/);
+  assert.match(liveYamlText, /role: "Thoracic Nurse Navigator"/);
+  assert.match(liveYamlText, /kind: custom/);
+  assert.match(liveYamlText, /scope: "Coordinates lung nodule follow-up and biopsy prep\."/);
+  assert.match(liveYamlText, /backend: custom_endpoint/);
+  assert.match(liveYamlText, /endpoint: "https:\/\/vllm\.hospital\.internal:8443\/v1"/);
+  assert.match(liveYamlText, /fhir\.r4\.slot/);
+  assert.match(liveYamlText, /custom\.contrast_allergy_registry/);
+  assert.match(liveYamlText, /after_min: 45, to: on_call_radiologist/);
+  assert.match(liveYamlText, /wire_invariants: locked/);
+
   flushSync(() => Simulate.click(mounted.byTestId("copy-yaml-btn")));
   await flush();
   assert.equal(copied.length, 1);
-  assert.match(copied[0], /role_id:/);
+  assert.match(copied[0], /harness:/);
+  assert.match(copied[0], /id: custom\.thoracic_nurse_navigator/);
+  assert.match(copied[0], /backend: custom_endpoint/);
+  assert.match(copied[0], /custom\.contrast_allergy_registry/);
+  assert.match(copied[0], /after_min: 45, to: on_call_radiologist/);
+  assert.match(copied[0], /wire_invariants: locked/);
+  assert.match(copied[0], /human_click_required/);
+  assert.match(copied[0], /zero_raw_result_disclosure/);
+  assert.match(copied[0], /ed25519_audit_chain/);
+  assert.match(copied[0], /zero_ai_911_rail/);
 
-  // 4. Close via Close button, Escape (preserving solo state!), and backdrop mousedown; iframes stay mounted throughout.
-  flushSync(() => Simulate.click(mounted.byTestId("harness-wizard-close")));
+  // 5. Right rail: 4 Immutable wire invariants expand on click & focus; zero deprecated card-grid/pill/Can-do artifacts.
+  const wireRail = mounted.byTestId("hw-wire");
+  assert.ok(wireRail);
+  const invariantIds = ["human-click", "raw-result", "ed25519", "zero-ai-911"];
+  for (const invId of invariantIds) {
+    const invBtn = mounted.byTestId("invariant-" + invId);
+    assert.ok(invBtn, "Expected invariant-" + invId);
+    assert.equal(invBtn.getAttribute("aria-expanded"), "false");
+    assert.match(invBtn.text, /Immutable/);
+  }
+  const firstInv = mounted.byTestId("invariant-human-click");
+  flushSync(() => Simulate.click(firstInv));
+  assert.equal(firstInv.getAttribute("aria-expanded"), "true");
+  flushSync(() => Simulate.click(firstInv));
+  assert.equal(firstInv.getAttribute("aria-expanded"), "false");
+
+  const thirdInv = mounted.byTestId("invariant-ed25519");
+  flushSync(() => Simulate.focus(thirdInv));
+  assert.equal(thirdInv.getAttribute("aria-expanded"), "true");
+  flushSync(() => Simulate.blur(thirdInv));
+  assert.equal(thirdInv.getAttribute("aria-expanded"), "false");
+
+  assert.doesNotMatch(modal.text, /Can do/i);
+  assert.doesNotMatch(modal.text, /Never does/i);
+  assert.equal(
+    mounted.all((n) => (n.getAttribute("class") ?? "").split(/\s+/).includes("hw-grid")).length,
+    0,
+    "Deprecated .hw-grid must not exist",
+  );
+  assert.equal(
+    mounted.all((n) => (n.getAttribute("class") ?? "").split(/\s+/).includes("hw-pill")).length,
+    0,
+    "Deprecated .hw-pill must not exist",
+  );
+
+  // 6. Close via "Back to Live Stage" button and via Escape: iframes & solo pane state stay preserved.
+  flushSync(() => Simulate.click(closeBtn));
   assert.equal(mounted.byTestId("harness-wizard-modal"), undefined);
+  assert.equal(mounted.byTestId("stage-toggle-clinician").getAttribute("aria-pressed"), "false");
   assert.deepEqual(mounted.all((n) => n.tagName === "IFRAME"), iframesBefore);
 
   flushSync(() => Simulate.click(wizardBtn));
@@ -1619,12 +1723,5 @@ test("Phase-8: StageView Harness Wizard overlay (Arsenal, Creator, presets, wire
   flushSync(() => window.dispatchEvent(esc));
   assert.equal(mounted.byTestId("harness-wizard-modal"), undefined);
   assert.equal(mounted.byTestId("stage-toggle-clinician").getAttribute("aria-pressed"), "false", "Escape in wizard must not reset solo");
-  assert.deepEqual(mounted.all((n) => n.tagName === "IFRAME"), iframesBefore);
-
-  flushSync(() => Simulate.click(wizardBtn));
-  const backdrop = mounted.byTestId("harness-wizard-backdrop");
-  assert.ok(backdrop);
-  flushSync(() => Simulate.mouseDown(backdrop, { target: backdrop, currentTarget: backdrop }));
-  assert.equal(mounted.byTestId("harness-wizard-modal"), undefined);
   assert.deepEqual(mounted.all((n) => n.tagName === "IFRAME"), iframesBefore);
 });
