@@ -378,7 +378,16 @@ def create_app(
                 # Private pre-sign review, not a second wire reply to the finding.
                 result = await consult.compose(state.turns, rows[-1], finding, 1, authn, thread["patient_ref"],
                     task=consult.documentation_task(rows), variant=variant, policy=policy, request_id=str(uuid4()),
-                    history=[m["body"] for m in rows if m["type"] in {"status", "safety_net"}][-8:])
+                    history=[
+                        {
+                            "sender": consult.verified_sender(m),
+                            "type": m["type"],
+                            "verified_signed": True,
+                            "body": m["body"],
+                        }
+                        for m in rows
+                        if m["type"] in {"status", "safety_net"}
+                    ][-8:])
             if result is None:
                 if await recorder.is_chaos_offline():
                     return {"ok": False, "badge": DETERMINISTIC_FALLBACK, "chaos_offline": True}

@@ -435,7 +435,12 @@ class RoleWorker:
                         )
                     )
                     history = [
-                        {"sender": m["sender"]["role"], "type": m["type"], "body": m["body"]}
+                        {
+                            "sender": consult.verified_sender(m),
+                            "type": m["type"],
+                            "verified_signed": True,
+                            "body": m["body"],
+                        }
                         for m in clinical_prior[-8:]
                     ]
                     context = dict(compose=consult.compose, task=task, variant=variant, policy=policy, history=history)

@@ -27,6 +27,43 @@ ORDERS = {
     for o in yaml.safe_load((ROOT / "config/ordersets/adrenal_incidentaloma.yaml").read_text())["protocol_choices"]
 }
 SYSTEM_SENDER = {"participant_id": "hilum-relay", "role": "relay", "actor_type": "system"}
+MISSING_TECH_ANSWER_RE = re.compile(
+    r"\b(?:"
+    r"(?:no|without(?:\s+a)?)\s+(?:verified\s+)?signed\s+(?:technologist\s+)?(?:answer|reply|response|confirmation)"
+    r"|(?:is|was)\s+not\s+(?:a\s+)?(?:verified\s+)?signed\s+(?:technologist\s+)?(?:answer|reply|response|confirmation)"
+    r"|not\s+(?:a\s+)?signed\s+technologist\s+(?:answer|reply|response|confirmation)"
+    r"|(?:verify|obtain|await(?:ing)?|pending|missing|lack(?:s|ing)?|need(?:s|ed)?)\s+(?:a\s+)?signed\s+(?:technologist\s+)?(?:answer|reply|response|confirmation)"
+    r"|unsigned\s+technologist\s+(?:answer|reply|response|confirmation)"
+    r"|technologist\s+(?:answer|reply|response|confirmation)\s+(?:is|was)\s+(?:not\s+signed|unsigned|missing|unavailable)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def verified_sender(msg):
+    """Extract verified sender attribution from an already signature-verified envelope."""
+    sender = msg["sender"]
+    body = msg.get("body") or {}
+    name = (
+        (sender.get("display") or "").strip()
+        or (body.get("actor_display") or "").strip()
+        or sender["participant_id"]
+    )
+    return {
+        "role": sender["role"],
+        "actor_type": sender["actor_type"],
+        "participant_id": sender["participant_id"],
+        "name": name,
+        "verified_signed": True,
+    }
+
+
+def _check_signed_tech_answer(reply, task_kind):
+    if task_kind != "acute_location":
+        return
+    wording = "\n".join([reply.text, *(sanitize_agent_prose(o) for o in reply.options)])
+    if MISSING_TECH_ANSWER_RE.search(wording):
+        raise ValueError("Contradictory claim of missing signed technologist answer")
 
 
 def addressed(message):
@@ -83,7 +120,7 @@ def documentation_task(rows):
         "Ask for missing communication documentation or contact. Distinguish "
         "actual contact from an outstanding obligation; offer human verbal attestation.",
         details={
-            "option_a": "Zoop into Report" if has_contact(rows) else "Contact the ordering clinician",
+            "option_a": "Document in Report" if has_contact(rows) else "Contact the ordering clinician",
             "option_b": "Log a verbal consultation",
         },
     )
@@ -130,7 +167,10 @@ def route(msg, finding, thread, rows, sender, variant):
         ):
             return Task(
                 "acute_location",
-                "Use the signed technologist answer and the study encounter's class, status and disposition. "
+                "The trigger envelope is a cryptographically verified signed technologist answer "
+                "(even when body.answered_by is agent_proposed); never claim no signed technologist "
+                "answer was supplied. Use that signed technologist answer and the study encounter's "
+                "class, status and disposition. "
                 "Only if the answer confirms the patient is still in imaging and the observations in "
                 "active_location_refs document an ED or inpatient imaging location, offer to hold there "
                 "and page the covering clinician. Cite the location observations. For an outpatient, "
@@ -382,7 +422,12 @@ async def compose(
         "task": task.instruction,
         "patient_first_name": src.patient_first_name(records[patient], finding["body"]["accession"]),
         "prompt_kind": task.kind,
-        "trigger": msg["body"],
+        "trigger": {
+            "type": msg["type"],
+            "sender": verified_sender(msg),
+            "verified_signed": True,
+            "body": msg["body"],
+        },
         "finding": finding["body"],
         "recent_clinical_context": history,
         "records": src.chart_fields(records),
@@ -419,6 +464,7 @@ async def compose(
         raise ValueError(f"Consultation unavailable: {draft.fallback_reason}")
     try:
         reply = parse_composition(draft.body["text"], task.kind)
+        _check_signed_tech_answer(reply, task.kind)
     except (ValidationError, ValueError):
         if getattr(turns.router, "mode", None) == "replay" or (time.monotonic() - start) >= REPAIR_BUDGET_ELAPSED_S:
             raise
@@ -430,7 +476,11 @@ async def compose(
             else ""
         )
         if task.kind == "acute_location":
-            line_hint = " Omit any imaging location claim unsupported by the signed answer and cited active_location_refs."
+            line_hint = (
+                " The trigger IS a verified signed technologist answer; do not claim no signed "
+                "technologist answer was supplied. Omit any imaging location claim unsupported by "
+                "the signed answer and cited active_location_refs."
+            )
         repair = await router.complete(
             LLMRequest(
                 [
@@ -452,6 +502,7 @@ async def compose(
         if repair.tool_calls or not (repair.text or "").strip():
             raise ValueError("Incomplete clinical card summary")
         reply = parse_composition(repair.text, task.kind)
+        _check_signed_tech_answer(reply, task.kind)
     if task.kind == "acute_location":
         wording = "\n".join([reply.text, *(sanitize_agent_prose(o) for o in reply.options)])
         claim = r"\b(?:bay\s*\d*|ed\s+ct|ct\s+bay|hold(?:ing)?\s+(?:in|there|at)|in\s+(?:the\s+)?scanner)\b"
