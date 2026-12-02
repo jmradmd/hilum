@@ -246,8 +246,13 @@ class Sources:
             if ref_of(r) not in OUTSIDE_REFS
             and not (
                 r.get("resourceType") == "ServiceRequest"
-                and r.get("status") == "draft"
-                and r.get("intent") == "proposal"
+                and (
+                    (r.get("status") == "draft" and r.get("intent") == "proposal")
+                    or any(
+                        i.get("system") == "urn:hilum:provider:service-request"
+                        for i in r.get("identifier", [])
+                    )
+                )
             )
         }
         # PractitionerRole is not in the patient compartment. Follow only this

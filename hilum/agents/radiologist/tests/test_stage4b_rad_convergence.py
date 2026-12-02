@@ -268,6 +268,15 @@ async def test_sources_chart_excludes_unsigned_proposal_draft_service_requests(s
                         "subject": {"reference": "Patient/syn-patient-casec"},
                         "code": {"text": "MR abdomen without IV contrast, chemical-shift adrenal protocol"},
                     },
+                    {
+                        "resourceType": "ServiceRequest",
+                        "id": "1735",
+                        "status": "active",
+                        "intent": "order",
+                        "identifier": [{"system": "urn:hilum:provider:service-request", "value": "prior-episode"}],
+                        "subject": {"reference": "Patient/syn-patient-casec"},
+                        "code": {"text": "CTA Pulmonary Arteries"},
+                    },
                 ]
             return rows
 
@@ -276,3 +285,4 @@ async def test_sources_chart_excludes_unsigned_proposal_draft_service_requests(s
         sr_ids = [r["id"] for r in chart_rows if r["resourceType"] == "ServiceRequest"]
         assert "syn-sr-c001" in sr_ids
         assert "1427" not in sr_ids
+        assert "1735" not in sr_ids
