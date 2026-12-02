@@ -8,9 +8,9 @@
 
 > **Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them.**
 
-**[Watch the Live RSNA 2026 Demo Video (YouTube)](https://youtu.be/tO65PDnCQvY)** · **[RSNA Chicago Build Diff (`v0.1.0...v0.3.1`)](https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.1)** · **[Latest Release (`v0.3.1`)](https://github.com/jmradmd/hilum/releases/tag/v0.3.1)**
+**[Watch the Live RSNA 2026 Demo Video (YouTube)](https://youtu.be/AM0qH3uA-sE)** · **[RSNA Chicago Build Diff (`v0.1.0...v0.3.1`)](https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.1)** · **[Latest Release (`v0.3.1`)](https://github.com/jmradmd/hilum/releases/tag/v0.3.1)**
 
-[![OpenPACS + Hilum RSNA V3 Live Stage Cockpit](docs/pitch/deck/v3/stage-live-v3.png)](https://youtu.be/tO65PDnCQvY)
+[![OpenPACS + Hilum RSNA V3 Live Stage Cockpit](docs/pitch/deck/v3/stage-live-v3.png)](https://youtu.be/AM0qH3uA-sE)
 
 *Prepared Live AI capture of `/stage`: OpenPACS OHIF v3 with the `Hilum Radiologist Agent` sidebar, `Coordination feed` (`3 of 3 signatures verified`), Patient Care Portal, and Clinical Inbox.*
 
@@ -22,7 +22,7 @@
 
 | Check | Command or Artifact | What It Shows |
 | :--- | :--- | :--- |
-| **Live demo video (YouTube)** | **[https://youtu.be/tO65PDnCQvY](https://youtu.be/tO65PDnCQvY)** | End-to-end RSNA 2026 live `/stage` walkthrough: OpenPACS WADO-RS + Cine, bidirectional signed A2A, `<10 ms` patient `Call 911 now` rail, named MD receipt, and WintEHR readback |
+| **Live demo video (YouTube)** | **[https://youtu.be/AM0qH3uA-sE](https://youtu.be/AM0qH3uA-sE)** | End-to-end RSNA 2026 live `/stage` walkthrough: OpenPACS WADO-RS + Cine, bidirectional signed A2A, `<10 ms` patient `Call 911 now` rail, named MD receipt, and WintEHR readback |
 | **Offline replay verifier** (`Python 3.12+`; min `3.10+`) | `python3 -B scripts/preflight_stage.py --offline-only --expect-mode replay` | Runs on a clean clone with zero API keys or installs; prints `PREFLIGHT PASS (mode=replay, ..., checks={'replay_assets_verified': 25})` after verifying all `25` SHA-256 replay hashes, cassette pixel/`data_b64` sentinels, and `PATIENT_BIND` PIN posture |
 | **Live V3 stage capture** | [`docs/pitch/deck/v3/stage-live-v3.png`](docs/pitch/deck/v3/stage-live-v3.png) | Prepared 4-panel `/stage` cockpit (OpenPACS OHIF v3, `Coordination feed`, Patient Care Portal, Clinical Inbox) |
 | **5-slide Theater 1 deck** | [`docs/pitch/deck/hilum-rsna-2026-v3-5slide.pdf`](docs/pitch/deck/hilum-rsna-2026-v3-5slide.pdf) | Concise RSNA Theater 1 architecture and clinical impact deck |
