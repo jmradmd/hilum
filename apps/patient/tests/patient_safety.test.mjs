@@ -241,8 +241,11 @@ test("isPatientText blocks V0.3 Case C and D diagnostic terms while preserving s
   }
 });
 
-test("nginx config enforces frame-ancestors without SAMEORIGIN, forwards client IP, and honors AGENT_RUNTIME=replay", () => {
+test("nginx config enforces frame-ancestors without SAMEORIGIN, disables access logs, forwards client IP, and honors AGENT_RUNTIME=replay", () => {
   const conf = readFileSync("nginx.conf", "utf8");
+  const serverHead = conf.slice(0, conf.indexOf("location "));
+  assert.match(serverHead, /^\s*access_log\s+off;/m);
+  assert.doesNotMatch(conf, /^\s*access_log\s+(?!off;)/m);
   assert.match(conf, /Content-Security-Policy\s+"frame-ancestors \$\{PATIENT_FRAME_ANCESTORS\};"\s+always;/);
   assert.doesNotMatch(conf, /X-Frame-Options\s+SAMEORIGIN/i);
   assert.match(conf, /proxy_set_header\s+X-Real-IP\s+\$remote_addr;/);
