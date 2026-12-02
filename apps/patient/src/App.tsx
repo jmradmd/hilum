@@ -310,7 +310,7 @@ function PortalHome({ onOpen, caseKey, config, sessionToken }: {
         disabled={opening && tile.target === "checkin"} onClick={() => {
           if (tile.target === "checkin") void openActiveCheckIn(tile.id === "companion");
           else if (tile.target === "results") setNotice(RESULTS_NOTE);
-          else setNotice(`${tile.label} details are available after opening your check-in.`);
+          else setNotice(`Open your check-in to view ${tile.label.toLowerCase()}.`);
         }}>
         <span className="tile-icon">
           <svg aria-hidden="true" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -433,7 +433,7 @@ function Enrollment({ token, initialData, config, onReplay, focusCompanion, init
       apply(reply);
       setDob("");
       setStage("ready");
-    } catch { setError("Your check-in could not be opened. Please try again."); }
+    } catch { setError("We could not open your check-in. Please try again."); }
     finally { setBusy(false); }
   }
 
