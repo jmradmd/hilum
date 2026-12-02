@@ -86,13 +86,15 @@ test("Clinical Inbox indexes four synthetic charts, opens each and reuses the ac
   const view = await render(t);
   const rows = view.all(n => n.getAttribute("data-testid")?.startsWith("inbox-row-"));
   assert.deepEqual(rows.map(n => n.getAttribute("data-testid")), ["c", "a", "b", "d"].map(id => "inbox-row-" + id));
-  for (const [index, pattern] of [/Corinne.*Follow-up needed/, /Maribel.*Not started/, /Desmond.*Not started/, /Leonard.*Draft/].entries())
+  for (const [index, pattern] of [/Corinne.*Follow-up needed/, /Maribel.*In review/, /Desmond.*In review/, /Leonard.*In review/].entries())
     assert.match(rows[index].text, pattern);
-  // Active finding leads; unstarted placeholders stay neutral (never pre-highlighted red or previewing findings).
+  // Active finding leads with its colored Cat badge; unstarted placeholders stay neutral with no Cat badge or preview.
   assert.doesNotMatch(rows[0].getAttribute("class"), /\burgent\b/);
+  assert.ok([...rows[0].descendants()].some(n => n.getAttribute("class") === "category cat3" && n.text.trim() === "Cat 3"));
   for (const placeholder of rows.slice(1)) {
     assert.doesNotMatch(placeholder.getAttribute("class"), /\burgent\b/);
-    assert.ok([...placeholder.descendants()].some(n => n.getAttribute("class")?.includes("cat-pending")));
+    assert.equal([...placeholder.descendants()].some(n => n.getAttribute("class")?.includes("category")), false);
+    assert.doesNotMatch(placeholder.text, /Pending radiology read|Cat [123]/);
   }
   assert.equal(rows[2].text.includes(CASE_BY_ID.b.summary), false);
 
@@ -156,7 +158,7 @@ test("urgent inbox chat selects, posts and opens a chart with unique controls", 
   assert.equal(launcher.getAttribute("aria-expanded"), "true");
   assert.ok([...launcher.descendants()].some(n => n.getAttribute("class") === "chat-dot"));
   assert.equal(view.button("DesmondUrgent").getAttribute("aria-pressed"), "true");
-  click(view.button("LeonardDraft"));
+  click(view.button("LeonardIn review"));
   const note = view.find(n => n.getAttribute("aria-label") === "Message care team");
   flushSync(() => Simulate.change(note, { target: { value: "Please review the comparison." } }));
   flushSync(() => Simulate.submit(note.parentNode));
@@ -199,7 +201,7 @@ test("Phase-5 1.1: embedded /?embed=1 ClinicianChat allows active threads withou
   assert.ok(posts.some(p => p.path === "/v1/human/actions" && p.body.body?.text === "Checking CTPA status."));
 
   // Unstarted case (Leonard) disables posting and refuses radiology impersonation on Open full chart.
-  click(view.button("LeonardDraft"));
+  click(view.button("LeonardIn review"));
   const waitingInput = view.find(n => n.getAttribute("aria-label") === "Message care team");
   assert.equal(waitingInput.disabled, true);
   assert.match(drawer.text, /Not started yet\./);
@@ -232,18 +234,19 @@ test("Phase-5 1.1 + 1.6: embedded unstarted case writes nothing, hides Agents ta
   const personaLabel = (v) => v.find(n => n.getAttribute("class") === "persona-pill-label")?.text.trim();
   const personaSelect = (v) => v.find(n => n.tagName === "SELECT" && n.getAttribute("aria-label") === "Clinical persona");
 
-  // 1. Fresh unstarted Case A episode: calm card, zero thread fetches/writes, Agents tab hidden, persona = Dr. Rostova.
+  // 1. Fresh unstarted Case A episode: single clean patient list (no duplicate UnstartedCase banner),
+  // zero thread fetches/writes, Agents tab hidden, persona = Dr. Rostova.
   storage.clear();
   globalThis.location = window.location = new URL("http://127.0.0.1:3100/?embed=1&unstarted=a&episode=101");
   const view1 = mount(createElement(App));
   try {
     await flush();
-    assert.ok(view1.byTestId("unstarted-case"));
-    assert.match(view1.byTestId("unstarted-case").text, /Maribel/);
+    assert.equal(view1.byTestId("unstarted-case"), undefined);
     for (const spec of Object.values(CASE_BY_ID)) {
       const card = view1.byTestId("inbox-row-" + spec.id);
-      assert.match(card.text, /Not started/);
-      assert.equal([...card.descendants()].find(n => n.getAttribute("class") === "inbox-finding").text, "Pending radiology read");
+      assert.match(card.text, /In review/);
+      assert.equal([...card.descendants()].some(n => n.getAttribute("class")?.includes("category")), false);
+      assert.doesNotMatch(card.text, /Pending radiology read|Cat [123]/);
       assert.equal(card.text.includes(spec.summary), false);
     }
     assert.equal(seenUrls.some(u => u.includes("/v1/threads") || u.includes("/v1/human/actions")), false);
@@ -590,8 +593,10 @@ test("Phase-7 3A+3B: embedded dispatch stays on Inbox with Maribel Urgent at top
     assert.deepEqual(rows.map(n => n.getAttribute("data-testid")), ["a", "b", "c", "d"].map(id => "inbox-row-" + id));
     assert.match(rows[0].getAttribute("class"), /\burgent\b/);
     assert.match(rows[0].text, /Maribel.*Urgent/);
+    assert.ok([...rows[0].descendants()].some(n => n.getAttribute("class") === "category cat2" && n.text.trim() === "Cat 2"));
     assert.doesNotMatch(rows[1].getAttribute("class"), /\burgent\b/);
-    assert.match(rows[1].text, /Desmond.*Not started/);
+    assert.match(rows[1].text, /Desmond.*In review/);
+    assert.equal([...rows[1].descendants()].some(n => n.getAttribute("class")?.includes("category")), false);
 
     // 2. Clicking Maribel's row opens CaseView with structured Modality and Finding rows.
     click(rows[0]);

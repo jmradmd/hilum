@@ -537,10 +537,11 @@ test("ClinicalText renders bold as text nodes, including literal HTML and unmatc
 test("Cat 1 stays solid red, Cat 2 has a red outline and the Hilum launcher is circular", () => {
   const css = readFileSync(new URL("../src/style.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const rule = selector => {
-    const block = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-      .find(([, selectors]) => selectors.split(",").some(s => s.trim() === selector));
-    assert.ok(block, selector);
-    return block[2];
+    const blocks = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(([, selectors]) => selectors.split(",").some(s => s.trim() === selector))
+      .map(([, , body]) => body);
+    assert.ok(blocks.length > 0, selector);
+    return blocks.join("\n");
   };
   assert.match(rule(".category.cat1"), /background-color:\s*#B91C1C/i);
   assert.match(rule(".category.cat2"), /border:\s*1px solid #DC2626/i);
@@ -563,6 +564,12 @@ test("Cat 1 stays solid red, Cat 2 has a red outline and the Hilum launcher is c
   // dl.finding-rows must explicitly override generic 2-column `dl` grid so Modality/Finding rows stack cleanly.
   assert.match(rule("dl.finding-rows"), /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   assert.match(rule(".finding-row"), /grid-template-columns:\s*64px\s+minmax\(0,\s*1fr\)/);
+  // Clinical Inbox de-slop: right-aligned status/category pills on both rows and bottom scroll clearance for launcher.
+  assert.match(rule(".inbox-card-top"), /justify-content:\s*space-between/);
+  assert.match(rule(".inbox-card-top"), /align-items:\s*center/);
+  assert.match(rule(".inbox-study"), /justify-content:\s*space-between/);
+  assert.match(rule(".inbox-study"), /align-items:\s*center/);
+  assert.match(rule(".inbox-list"), /padding-bottom:\s*76px/);
 });
 
 test("signed order receipts require two verified envelopes bound to the same thread, order key and revision", async () => {

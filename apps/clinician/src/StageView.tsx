@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { REGULATORY_NOTICE, REPLAY_BADGE, SYNTHETIC_BADGE } from "../../shared/clinical-strings";
 import { AgentWire, type ReadingMode, type WireStats } from "./AgentWire";
 import { api, config, part, personas, providerPath, reason, RequestFailure } from "./api";
+import { HarnessWizardModal } from "./HarnessWizardModal";
 import { CASE_BY_ID, STAGE_CASES, RADIOLOGIST, devLogin, type CaseId, type StageCaseSpec } from "./cases";
 // StageView no longer creates threads; OpenPACS does on a confirmed dispatch. The helpers stay exported.
 export { createStageThread, stageThreadParticipants } from "./cases";
@@ -18,6 +19,9 @@ const VARIANTS: readonly { id: ScenarioVariant; label: string }[] = [
   { id: "3B", label: "3B: First-Time Cancer" },
 ];
 const MODE_POLL_MS = 10_000;
+// While mode status is unreadable, retry fast so a brief reconnect clears the error within seconds.
+const MODE_RETRY_MS = 2_000;
+const MODE_UNAVAILABLE = "Mode status unavailable: ";
 let stageBootSeq = 0;
 
 function freshEpisodeNonce() {
@@ -42,11 +46,11 @@ export function agentRuntimeOf(res: unknown): AgentRuntimeMode {
   return "unknown";
 }
 
-// Relay mode and agent runtime disagree: an agent answers from replay while the relay claims live
-// (or cannot be read), or the relay replays while the agent runs live.
-export function modesDisagree(relayMode: string, agent: AgentRuntimeMode) {
-  if (relayMode === "live") return agent === "replay" || agent === "unavailable";
-  if (relayMode === "replay") return agent === "live";
+// Coordination service mode and agent runtime disagree: an agent answers from replay while the
+// service claims live (or cannot be read), or the service replays while the agent runs live.
+export function modesDisagree(serviceMode: string, agent: AgentRuntimeMode) {
+  if (serviceMode === "live") return agent === "replay" || agent === "unavailable";
+  if (serviceMode === "replay") return agent === "live";
   return false;
 }
 
@@ -172,6 +176,16 @@ export function StageView() {
   const [agentMode, setAgentMode] = useState<AgentRuntimeMode>("unknown");
   const [modeTick, setModeTick] = useState(0);
   const [demoOpen, setDemoOpen] = useState(false);
+  // The Harness Wizard overlays the stage. Every pane stays mounted underneath, so closing it
+  // returns to the exact live case state.
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const wizardOpenRef = useRef(false);
+  wizardOpenRef.current = wizardOpen;
+  const wizardButton = useRef<HTMLButtonElement>(null);
+  const closeWizard = useCallback(() => {
+    setWizardOpen(false);
+    window.requestAnimationFrame(() => wizardButton.current?.focus());
+  }, []);
   const demoWrap = useRef<HTMLDivElement>(null);
   const demoButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -211,6 +225,8 @@ export function StageView() {
         : "layout-pacs-only";
 
   const applyKey = useCallback((key: string) => {
+    // Pane shortcuts never act on the stage hidden under the Harness Wizard.
+    if (wizardOpenRef.current) return;
     if (key === "1") setSolo("pacs");
     else if (key === "2") setSolo("clinician");
     else if (key === "3") setSolo("patient");
@@ -239,6 +255,7 @@ export function StageView() {
   // Keyboard shortcuts: 1/2/3 solo a pane, 0 or Escape restores. Alt+digit also works (macOS Option).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (wizardOpenRef.current) return; // The wizard handles its own keys, including Escape.
       if (demoOpen && e.key === "Escape") {
         setDemoOpen(false);
         demoButton.current?.focus();
@@ -510,12 +527,14 @@ export function StageView() {
     }
   }
 
-  // Relay mode, chaos state and the radiologist agent's runtime, re-read every 10 seconds so the
-  // badge never claims Live AI while an agent answers from replay.
+  // Coordination service mode, chaos state and the radiologist agent's runtime, re-read every 10
+  // seconds so the badge never claims Live AI while an agent answers from replay.
   const modeFailing = useRef(false);
   useEffect(() => {
     const ctl = new AbortController();
+    let retry: number | undefined;
     const poll = async () => {
+      window.clearTimeout(retry);
       const [modeRes, chaosRes, modelsRes] = await Promise.allSettled([
         api<{ mode?: string; demo_mode?: string }>("/v1/demo/mode", "", undefined, ctl.signal),
         api<{ llm_chaos_offline?: boolean; offline?: boolean }>("/v1/demo/chaos", "", undefined, ctl.signal),
@@ -527,18 +546,25 @@ export function StageView() {
       }
       if (chaosRes.status === "fulfilled") {
         setChaosOffline(Boolean(chaosRes.value.llm_chaos_offline || chaosRes.value.offline));
-        modeFailing.current = false;
+        if (modeFailing.current) {
+          modeFailing.current = false;
+          // Clear only our own sticky error; any newer status stays.
+          setStatusText((s) => (s.error && s.text.startsWith(MODE_UNAVAILABLE) ? { text: "", error: false } : s));
+        }
       } else if (!modeFailing.current) {
         modeFailing.current = true;
-        setStatus("Mode status unavailable: " + reason(chaosRes.reason), true);
+        setStatus(MODE_UNAVAILABLE + reason(chaosRes.reason), true);
       }
       setAgentMode(modelsRes.status === "fulfilled" ? agentRuntimeOf(modelsRes.value) : "unavailable");
+      window.clearTimeout(retry);
+      if (modeFailing.current) retry = window.setTimeout(() => void poll(), MODE_RETRY_MS);
     };
     void poll();
     const timer = window.setInterval(() => void poll(), MODE_POLL_MS);
     return () => {
       ctl.abort();
       window.clearInterval(timer);
+      window.clearTimeout(retry);
     };
   }, [modeTick]);
 
@@ -671,6 +697,20 @@ export function StageView() {
             {casesRead} read · {handled.size} handled
             {mode === "reading" && Boolean(stats?.held) && <span className="stage-counter-held">{stats?.held} waiting</span>}
           </span>
+          <button
+            type="button"
+            ref={wizardButton}
+            className="stage-btn stage-btn-wizard"
+            data-testid="stage-harness-wizard-btn"
+            aria-haspopup="dialog"
+            aria-expanded={wizardOpen}
+            onClick={() => {
+              setDemoOpen(false);
+              setWizardOpen(true);
+            }}
+          >
+            Harness Wizard
+          </button>
           <div className="stage-demo-wrap" ref={demoWrap}>
             <button type="button" ref={demoButton} className="stage-btn stage-btn-demo" data-testid="stage-demo-popover-btn"
               aria-expanded={demoOpen} aria-controls="stage-demo-popover" onClick={() => setDemoOpen(!demoOpen)}>
@@ -952,6 +992,7 @@ export function StageView() {
           </span>
         </nav>
       </footer>
+      {wizardOpen && <HarnessWizardModal onClose={closeWizard} />}
     </div>
   );
 }

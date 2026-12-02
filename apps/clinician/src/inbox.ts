@@ -13,7 +13,7 @@ function matches(spec: StageCaseSpec, thread: Thread) {
 }
 
 export const FOLLOW_UP_NEEDED = "Follow-up needed";
-export const NOT_STARTED_STATUS = "Not started";
+export const NOT_STARTED_STATUS = "In review";
 // Relay public thread open_gates only carries may_approve gates (not finding_ack), so unacknowledged
 // Cat 2 findings arrive with open_gates: [] and one of these states until ACKNOWLEDGED.
 const UNACKNOWLEDGED_STATES = ["DELIVERED", "OPENED", "ESCALATED"];
@@ -22,7 +22,7 @@ function session(spec?: StageCaseSpec, thread?: Thread, patient?: ChartPatient) 
   const category = thread?.open_gates?.some(g => g.category === 1 || g.gate_type === "safety_net_ack")
     ? 1 : thread?.category ?? spec!.category;
   const closed = thread && !isOpenThread(thread);
-  const draft = thread ? thread.state === "CREATED" && !thread.open_gates?.length : spec?.id === "d";
+  const draft = Boolean(thread && thread.state === "CREATED" && !thread.open_gates?.length);
   // A placeholder chart has no thread and no finding yet, so it stays neutral: no urgency, no preview.
   const status = closed ? humanize(thread.state, true)
     : !thread ? (draft ? "Draft" : NOT_STARTED_STATUS)

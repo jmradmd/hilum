@@ -22,7 +22,7 @@ import {
   type Persona,
   type Thread,
 } from "./api";
-import { CASE_BY_ID, type CaseId } from "./cases";
+import { type CaseId } from "./cases";
 import { caseResolver, indexSessions, NOT_STARTED_STATUS, type ClinicalSession } from "./inbox";
 import { ClinicianChat } from "./ClinicianChat";
 import { CaseView } from "./CaseView";
@@ -54,22 +54,6 @@ function unstartedCase(params: URLSearchParams): CaseId | undefined {
   return params.get("embed") === "1" && (raw === "a" || raw === "b" || raw === "c" || raw === "d") ? raw : undefined;
 }
 
-// Calm placeholder for the selected stage case: nothing is created, acknowledged or alerted yet.
-function UnstartedCase({ caseId }: { caseId: CaseId }) {
-  const spec = CASE_BY_ID[caseId];
-  const row = indexSessions([]).sessions.find((s) => s.key === caseId);
-  return (
-    <section className="panel unstarted-case" data-testid="unstarted-case" aria-label="Upcoming study">
-      <div className="unstarted-head">
-        <strong>{row?.name ?? "Patient"}</strong>
-        {row?.ageSex && <small> · {row.ageSex}</small>}
-      </div>
-      <p className="unstarted-study">{spec.study}</p>
-      <p className="muted">Radiology read in progress. Results appear here once the radiologist sends them.</p>
-    </section>
-  );
-}
-
 function InboxCard({ row, unread, open }: { row: ClinicalSession; unread: boolean; open: () => void }) {
   return (
     <div role="listitem">
@@ -82,10 +66,11 @@ function InboxCard({ row, unread, open }: { row: ClinicalSession; unread: boolea
           </strong>
           <span className={"inbox-chip priority-" + row.rank}>{row.status}</span>
         </span>
-        <span className="inbox-study">{row.study} <span className={"category " + (row.thread ? "cat" + row.category : "cat-pending")}>Cat {row.category}</span></span>
-        {row.summary ? <span className="inbox-finding">{row.summary}</span>
-          : row.status === NOT_STARTED_STATUS && <span className="inbox-finding">Pending radiology read</span>}
-        {row.time && <small className="inbox-card-meta">{row.thread ? "Updated" : "Study"} · {row.time}</small>}
+        <span className="inbox-study">
+          <span className="inbox-study-label">{row.study}{row.time ? ` · ${row.time}` : ""}</span>
+          {row.thread && <span className={"category cat" + row.category}>Cat {row.category}</span>}
+        </span>
+        {row.thread && row.summary && <span className="inbox-finding">{row.summary}</span>}
       </button>
     </div>
   );
@@ -291,7 +276,6 @@ function Inbox({
   else content = (
     <>
       {status}
-      {unstarted && <UnstartedCase caseId={unstarted} />}
       {err && <p role={unstarted ? "status" : "alert"}>{err}</p>}
       <div className="inbox-list" role="list" aria-label="Active clinical messages" aria-busy={creating}>
         {sessions.map(row => <InboxCard key={row.key} row={row} unread={unread(row)} open={() => void openRow(row)} />)}
