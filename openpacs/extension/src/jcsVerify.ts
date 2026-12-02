@@ -88,11 +88,28 @@ async function resolveIdentityKeyId(
   return registry.find((k) => !agentKids.has(k.kid))?.kid;
 }
 
-export async function communicationDetail(
+export type VerifiedAcknowledgment = {
+  sentence: string;
+  ackId: string;
+  actorDisplay: string;
+  actorCredential: string;
+  actorRole: string;
+  acknowledgedAt: string;
+};
+const EMPTY_ACKNOWLEDGMENT: VerifiedAcknowledgment = {
+  sentence: '',
+  ackId: '',
+  actorDisplay: '',
+  actorCredential: '',
+  actorRole: '',
+  acknowledgedAt: '',
+};
+
+export async function communicationReceiptDetail(
   threadId: string,
   requiredId?: string,
   signal?: AbortSignal
-): Promise<{ sentence: string; ackId: string }> {
+): Promise<VerifiedAcknowledgment> {
   const path = '/v1/threads/' + encodeURIComponent(threadId);
   const [backlog, thread] = await Promise.all([
     api(path + '/messages', undefined, signal),
@@ -112,7 +129,7 @@ export async function communicationDetail(
     : undefined;
   const expectedCat1AckId =
     typeof thread.cat1_ack_id === 'string' && thread.cat1_ack_id ? thread.cat1_ack_id : undefined;
-  if (openCat1Gate && !requiredId && !expectedCat1AckId) return { sentence: '', ackId: '' };
+  if (openCat1Gate && !requiredId && !expectedCat1AckId) return { ...EMPTY_ACKNOWLEDGMENT };
   const candidateSlice =
     latestSafetyNetIndex >= 0 ? messages.slice(latestSafetyNetIndex + 1) : messages;
   const ack = [...candidateSlice]
@@ -132,7 +149,7 @@ export async function communicationDetail(
           !m.body?.target_message_id ||
           m.body.target_message_id === latestSafetyNet.message_id)
     );
-  if (!ack) return { sentence: '', ackId: '' };
+  if (!ack) return { ...EMPTY_ACKNOWLEDGMENT };
   const id = ack.message_id;
   const [proof, keys] = await Promise.all([
     api(
@@ -182,7 +199,23 @@ export async function communicationDetail(
     (proof.report_statement && sentence !== proof.report_statement)
   )
     throw Error('Communication statement differs from the signed acknowledgment.');
-  return { sentence, ackId: id };
+  return {
+    sentence,
+    ackId: id,
+    actorDisplay: proof.actor_display.trim(),
+    actorCredential: proof.actor_credential,
+    actorRole: proof.actor_role,
+    acknowledgedAt: stamp,
+  };
+}
+
+export async function communicationDetail(
+  threadId: string,
+  requiredId?: string,
+  signal?: AbortSignal
+): Promise<{ sentence: string; ackId: string }> {
+  const { sentence, ackId } = await communicationReceiptDetail(threadId, requiredId, signal);
+  return { sentence, ackId };
 }
 export async function communication(threadId: string, requiredId?: string, signal?: AbortSignal) {
   return (await communicationDetail(threadId, requiredId, signal)).sentence;

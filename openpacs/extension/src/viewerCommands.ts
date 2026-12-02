@@ -615,20 +615,36 @@ export class Viewer extends EventTarget {
       const onKey = (event: KeyboardEvent) => {
         if (event.key === 'Escape') stop('escape');
       };
-      const onWheel = () => stop('wheel');
+      const onWheel = (event: WheelEvent) => {
+        // Swallow the interrupting wheel event so Cornerstone's debounced scroll cannot race
+        // with an in-flight cine seek; listeners.abort() removes this hook immediately.
+        event?.preventDefault?.();
+        event?.stopImmediatePropagation?.();
+        stop('wheel');
+      };
       const page = typeof window !== 'undefined' ? window : undefined;
       // Wheel on the playing viewport stops playback; scrolling the cockpit does not.
       const element = im.live(pane.viewportId)?.element;
-      const listen = (target: any, type: string, handler: (event: any) => void) => {
+      const listen = (
+        target: any,
+        type: string,
+        handler: (event: any) => void,
+        passive = true
+      ) => {
         if (typeof target?.addEventListener === 'function')
           target.addEventListener(type, handler, {
             capture: true,
-            passive: true,
+            passive,
             signal: listeners.signal,
           });
       };
-      listen(page, 'keydown', onKey);
-      listen(typeof element?.addEventListener === 'function' ? element : page, 'wheel', onWheel);
+      listen(page, 'keydown', onKey, true);
+      listen(
+        typeof element?.addEventListener === 'function' ? element : page,
+        'wheel',
+        onWheel,
+        false
+      );
       this.cineStatus = { playing: true, current: 0, total: targets.length };
       this.notify();
     }
@@ -660,12 +676,14 @@ export class Viewer extends EventTarget {
           if (!bound()) return;
           if ((im.currentIndex(pane) ?? pane.sliceIndex) !== index) {
             seeking = true;
-            await im.slice(pane, index);
+            await im.slice(pane, index, undefined, () => Boolean(stopReason));
             changed = true;
           }
           seeking = false;
-          expected = index;
-          played = i + 1;
+          if (!stopReason || (im.currentIndex(pane) ?? pane.sliceIndex) === index) {
+            expected = index;
+            played = i + 1;
+          }
         });
         if (stopReason) break;
         this.cineStatus = { playing: true, current: i + 1, total: targets.length };

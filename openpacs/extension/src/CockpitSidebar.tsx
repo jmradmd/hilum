@@ -62,6 +62,7 @@ import {
   SignedOrders,
   ZoopButton,
   inReport,
+  isAckDocumented,
   bindReport,
   insertIntoReport,
   reportState,
@@ -69,6 +70,7 @@ import {
   toInsert,
   useCommunicationSummary,
   useSignedOrders,
+  useVerifiedAck,
   type InsertParams,
 } from './Report';
 
@@ -402,6 +404,13 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   liveContext.current = { study, variant, episodeId, proposal: proposal?.id ?? '' };
   const summary = useCommunicationSummary(thread, tab === 'Assistant');
   const signedOrders = useSignedOrders(thread, tab === 'Assistant');
+  const liveAck = useVerifiedAck(thread, Boolean(thread));
+  const approvalRef = useRef<HTMLElement>(null);
+  const approval = viewer.approval;
+  useEffect(() => {
+    // Keep the human-confirm insert card visible above the tab panels with zero scrolling.
+    if (approval) approvalRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [approval]);
   const onError = useCallback(
     (e) => setError(e instanceof Error ? e.message : 'Request unavailable.'),
     []
@@ -1057,6 +1066,12 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   const selectedKey = status.models.some((m) => m.key === currentKey) ? currentKey : '';
   const chips = shortcutChips(context());
   const cine = (viewer as any).cineStatus as CineStatus | null | undefined;
+  const ackTabState =
+    liveAck && liveAck.thread === thread && liveAck.ack.sentence
+      ? isAckDocumented(reportState(viewer), liveAck.ack.sentence)
+        ? 'documented'
+        : 'ready'
+      : undefined;
   return (
     <aside
       data-testid="openpacs-sidebar"
@@ -1182,6 +1197,14 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
             id={'cockpit-tab-' + i}
             aria-controls={'cockpit-page-' + i}
             aria-selected={tab === t}
+            data-ack={t === 'Report' ? ackTabState : undefined}
+            title={
+              t === 'Report' && ackTabState
+                ? ackTabState === 'documented'
+                  ? 'Clinician acknowledgment documented in report'
+                  : 'Clinician acknowledgment verified'
+                : undefined
+            }
             key={t}
             onClick={() => setTab(t)}
           >
@@ -1213,7 +1236,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         />
       )}
       {viewer.approval && (
-        <section className="approval">
+        <section className="approval" ref={approvalRef}>
           <h3>
             {viewer.approval.command === 'saveHangingProtocol'
               ? 'Save hanging protocol?'
@@ -1418,6 +1441,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
           run={run}
           busy={busy}
           onThread={bindThread}
+          liveAck={liveAck}
         />
       </div>
       <div
