@@ -200,6 +200,9 @@ test("negative confirmation preserves the report and circuit while displaying th
   await until(() => phone.text().includes(CLINICAL_STRINGS.items["pe.symptom_confirm"].after_text.no));
   assert.equal(phone.$(".emergency"), null);
   assert.equal(phone.$("#question"), null);
+  assert.ok(!phone.text().includes(COMPANION_BANNERS.paused_emergency));
+  assert.equal(phone.$('[data-testid="companion-status"]').textContent,
+    "Assistant paused while your care team reviews your response.");
   const [report, reply] = phone.calls.filter(c => c.body).map(c => c.body);
   assert.equal(report.possible_red_flag, true);
   assert.equal(report.text, "My chest hurts");
@@ -712,4 +715,32 @@ test("embed=1 hides duplicate FDA footer prose while keeping SYNTHETIC pill and 
   await until(() => standaloneCheckIn.$(".app-footer"));
   assert.ok(standaloneCheckIn.$(".app-footer").textContent.includes(SYNTHETIC_BADGE));
   assert.ok(standaloneCheckIn.$(".app-footer").textContent.includes(REGULATORY_NOTICE));
+});
+
+test("after typed-flag No dismissal, paused_emergency stays cleared across reload until an emergency occurs", async t => {
+  const messages = [
+    { message_id: "m-rpt-1", type: "symptom_report", visibility: { scope: "all_participants" },
+      body: { item_id: "pe.symptom_check", text: "My chest hurts", possible_red_flag: true } },
+    { message_id: "m-ans-1", type: "answer", visibility: { scope: "all_participants" },
+      body: { item_id: "pe.symptom_confirm", selected_option_id: "no", red_flag: false } },
+  ];
+  const phone = handset(t, {
+    initial: {
+      verified: true,
+      messages,
+      circuit_breaker_open: true,
+      companion_banner: COMPANION_BANNERS.paused_emergency,
+    },
+  });
+  await until(() => phone.$('[data-testid="companion-status"]'));
+  assert.equal(phone.$(".emergency"), null);
+  assert.equal(phone.$("#question"), null);
+  assert.ok(!phone.text().includes(COMPANION_BANNERS.paused_emergency));
+  assert.equal(phone.$('[data-testid="companion-status"]').textContent,
+    "Assistant paused while your care team reviews your response.");
+
+  // Once a real emergency checkbox is tapped, .emergency renders above and paused_emergency appears.
+  phone.doc.querySelectorAll("[type=checkbox]")[0].click();
+  await until(() => phone.$(".emergency"));
+  assert.equal(phone.$('[data-testid="companion-status"]').textContent, COMPANION_BANNERS.paused_emergency);
 });

@@ -50,6 +50,12 @@ export function confirmedReportSymptoms(data: Record<string, unknown>): string[]
   return confirmed;
 }
 
+export function hasNegativeConfirm(data: Record<string, unknown>) {
+  return messages(data).some(
+    m => m.type === "answer" && record(m.body).item_id === "pe.symptom_confirm" && record(m.body).selected_option_id === "no",
+  );
+}
+
 export function pendingConfirmId(data: Record<string, unknown>): string | undefined {
   let pending: string | undefined;
   for (const envelope of messages(data)) {

@@ -5,7 +5,7 @@ import { CompanionLauncher } from "./CompanionLauncher";
 import { ContactText, SafeTelLink } from "./SafeTelLink";
 import type { Config } from "./config";
 import { buildEmsSummaryLines, namedSymptom, record } from "./emsCard";
-import { checkInClosed, confirmedReportSymptoms, deliveredInstructions, hasEmergency, notices, pendingConfirmId, readReply, reportedOptions } from "./gateway";
+import { checkInClosed, confirmedReportSymptoms, deliveredInstructions, hasEmergency, hasNegativeConfirm, notices, pendingConfirmId, readReply, reportedOptions } from "./gateway";
 import { linkPath, optionKey, OutboxQueue } from "./outbox";
 import { isPatientText, screenFreeTextRedFlags } from "./safety";
 
@@ -71,10 +71,12 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
     : confirm ?? (serverConfirm && !outbox.history.some(e => e.after === "server:" + serverConfirm)
       ? "server:" + serverConfirm : undefined);
   const chaosOffline = data.chaos_offline === true || data.llm_chaos_offline === true || networkOffline || serverOffline;
-  const pausedForEmergency = localCircuit || emergency || serverPaused || Boolean(serverConfirm)
+  const negativeConfirm = !emergency && !activeConfirm
+    && (outbox.history.some(e => e.item === "pe.symptom_confirm" && e.option === "no") || hasNegativeConfirm(data));
+  const pausedForEmergency = !negativeConfirm && (localCircuit || emergency || serverPaused || Boolean(serverConfirm)
     || data.companion_banner === COMPANION_BANNERS.paused_emergency
-    || (data.circuit_breaker_open === true && data.companion_banner !== COMPANION_BANNERS.offline && !chaosOffline);
-  const circuitBreakerOpen = pausedForEmergency || data.circuit_breaker_open === true;
+    || (data.circuit_breaker_open === true && data.companion_banner !== COMPANION_BANNERS.offline && !chaosOffline));
+  const circuitBreakerOpen = pausedForEmergency || negativeConfirm || localCircuit || data.circuit_breaker_open === true;
   const delivered = notices(data);
   const instructions = deliveredInstructions(data);
   const closed = checkInClosed(delivered);
@@ -273,7 +275,13 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
     </>, urgentCard)}
     <CareTeamInstructionCard instructions={instructions} config={config} />
     {pausedForEmergency || circuitBreakerOpen || chaosOffline ? <p className="assistant-status" role="status" data-testid="companion-status">
-      {pausedForEmergency ? COMPANION_BANNERS.paused_emergency : COMPANION_BANNERS.offline}</p> : null}
+      {pausedForEmergency
+        ? COMPANION_BANNERS.paused_emergency
+        : chaosOffline
+          ? COMPANION_BANNERS.offline
+          : negativeConfirm
+            ? "Assistant paused while your care team reviews your response."
+            : COMPANION_BANNERS.offline}</p> : null}
     {delivered.map(text => <section className="sheet" key={text}><ContactText text={text} config={config} /></section>)}
     {activeConfirm && <section className="sheet" aria-labelledby="confirm-prompt">
       <h2 ref={confirmPrompt} id="confirm-prompt">{confirmItem.prompt}</h2>
