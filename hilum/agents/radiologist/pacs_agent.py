@@ -301,7 +301,17 @@ class PacsTools(ToolRegistry):
         self.active = uid
 
     async def select_series(self, args):
-        self.select(args["series_uid"], args.get("viewport_index", 0))
+        uid = args["series_uid"]
+        if (
+            not args.get("viewport_index")
+            and self.rows[uid]["modality"] == "US"
+            and re.search(r"\b(?:images|clips?|cine|loop|play|scroll)\b", self.req.text or "", re.I)
+            and (self.sources.orthanc or self.renderer.seed_allowed)
+            and 1 < sum(i["frames"] for i in self.rows[uid]["instances"]) <= 65536
+        ):
+            cine = await self.play_cine({"series_uid": uid})
+            return {"selected": self.active, **cine}
+        self.select(uid, args.get("viewport_index", 0))
         return {"selected": self.active, "fhir_refs": [self.study_ref]}
 
     def frames(self, uid):
