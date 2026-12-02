@@ -160,11 +160,11 @@ Cures Act scope: discloses_result: false keeps triage and the EMS card from anno
 
 ## 8. Zero-Real-PHI & Open-Data Attestation
 
-Budget: 200 words or fewer (measured: 157 words).
+Budget: 200 words or fewer (measured: 160 words).
 
 ```markdown
 - No real patient data. All four enriched charts are synthetic: Case A Maribel (outpatient DVT to PE), Case B Desmond (critical PE), Case C Corinne (adrenal incidentaloma), Case D Leonard (multiphasic liver MRI). Every clinician and patient surface shows a SYNTHETIC DATA badge.
-- Imaging is synthetic or public de-identified datasets only (ThrombUS+, FUMPE, Adrenal-ACC-Ki67-Seg, TCGA-LIHC via TCIA). Orthanc holds 1,046 DICOM instances across 8 synthetic DICOM studies (7 Case A-D clinical studies + 1 reserve study). All 1,155 prepared instances were audited for burned-in pixel PHI, with 0 found.
+- Imaging is synthetic or public de-identified datasets only (ThrombUS+, FUMPE, Adrenal-ACC-Ki67-Seg, TCGA-LIHC via TCIA). Orthanc holds 1,046 DICOM instances across 8 synthetic DICOM studies (7 manifest studies across Cases A-E plus 1 bundled sample study). All 1,155 prepared instances were audited for burned-in pixel PHI, with 0 found.
 - SIIM compliance: the SIIM hackathon FHIR and DICOMweb endpoints are accessed at 10 requests per second or less. We never scan, crawl, fuzz, or load-test SIIM.
 - Secrets: generated .env files and signing keys stay local and git-ignored. gitleaks reports 0 findings.
 - No PHI leaves the host by default: model egress is limited to on-premises Ollama, vLLM, and MLX unless explicitly opted in. The stage demo uses synthetic data only.
@@ -174,7 +174,7 @@ Budget: 200 words or fewer (measured: 157 words).
 
 ## 9. Verification & Reproducibility
 
-Budget: 300 words or fewer (measured: 236 words).
+Budget: 300 words or fewer (measured: 235 words).
 
 ````markdown
 Three-command quickstart (local Docker Compose v2 host):
@@ -194,7 +194,7 @@ Verification (v0.2.0 tagged baseline and accepted staging build):
 | Check | Result |
 | :--- | :--- |
 | Containers healthy | 13/13 services healthy (Wave 2 profile) |
-| Orthanc DICOM | 8 synthetic DICOM studies (7 Case A-D clinical + 1 reserve), 1,046 instances |
+| Orthanc DICOM | 8 synthetic DICOM studies (7 manifest + 1 sample study), 1,046 instances |
 | Pixel-PHI audit | 1,155 prepared instances, 0 burned-in PHI |
 | Live WintEHR & SIIM | HAPI R4 readback + SIIM R4/R5/DICOMweb OK |
 | Playwright E2E | 14/14 at v0.2.0; 26/26 on staging (tests/e2e, Replay and Live AI) |
