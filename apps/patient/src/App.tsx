@@ -580,7 +580,7 @@ export default function App() {
       <footer className="app-footer">
         <span className="badge synthetic">{SYNTHETIC_BADGE}</span>
         {replay && <span className="badge replay">{REPLAY_BADGE}</span>}
-        <span>{REGULATORY_NOTICE}</span>
+        {!isEmbedded && <span>{REGULATORY_NOTICE}</span>}
       </footer>
     </div>
   </main>;

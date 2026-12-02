@@ -41,6 +41,8 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
   const [confirm, setConfirm] = useState(() => outbox.history.filter(e => e.possible && !outbox.history.some(choice => choice.after === e.key)).at(-1)?.key);
   const [summary, setSummary] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [checklistSubmitted, setChecklistSubmitted] = useState(false);
+  const [editingChecklist, setEditingChecklist] = useState(false);
   const [report, setReport] = useState("");
   const [question, setQuestion] = useState("");
   const [companionHistory, setCompanionHistory] = useState<CompanionEntry[]>([]);
@@ -74,8 +76,17 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
     || (data.circuit_breaker_open === true && data.companion_banner !== COMPANION_BANNERS.offline && !chaosOffline);
   const circuitBreakerOpen = pausedForEmergency || data.circuit_breaker_open === true;
   const delivered = notices(data);
+  const instructions = deliveredInstructions(data);
   const closed = checkInClosed(delivered);
   const canAsk = !circuitBreakerOpen && !chaosOffline && !closed && data.companion_enabled !== false;
+  const prevInstructionCount = useRef(instructions.length);
+
+  useEffect(() => {
+    if (instructions.length > prevInstructionCount.current) {
+      setEditingChecklist(false);
+    }
+    prevInstructionCount.current = instructions.length;
+  }, [instructions.length]);
 
   useEffect(() => {
     if (focusCompanion && !initialCompanionQuestion?.trim()) {
@@ -151,10 +162,13 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
   }
 
   function submitSelection() {
+    if (!selected.length) return;
     for (const option of PE_SYMPTOM_CHECK.options.filter(opt => selected.includes(opt.id))) {
       const key = outbox.enqueue({ item_id: "pe.symptom_check", selected_option_id: option.id, red_flag: option.red_flag }, option.id);
       if (!option.red_flag) { setLastSent(key); setAfterText(PE_SYMPTOM_CHECK.after_text.none); }
     }
+    setChecklistSubmitted(true);
+    setEditingChecklist(false);
     outbox.retry();
   }
 
@@ -245,6 +259,8 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
     if (symptom) symptomLabels.push(symptom);
   }
   const sent = lastSent && outbox.history.some(e => e.key === lastSent && !e.body);
+  const summarySymptoms = [...new Set(symptomLabels)];
+  const checklistCollapsed = !editingChecklist && (checklistSubmitted || instructions.length > 0);
   return <>
     <div ref={cardSlot} />
     {createPortal(<>
@@ -255,7 +271,7 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
       <button className="summary-toggle" aria-expanded={summary} onClick={() => setSummary(!summary)}>{EMS_SUMMARY_CARD.button_label}</button>
       {summary && <ul data-testid="ems-summary-card">{buildEmsSummaryLines(facts, symptomLabels, receipt).map(line => <li key={line}>{line}</li>)}</ul>}
     </>, urgentCard)}
-    <CareTeamInstructionCard instructions={deliveredInstructions(data)} config={config} />
+    <CareTeamInstructionCard instructions={instructions} config={config} />
     {pausedForEmergency || circuitBreakerOpen || chaosOffline ? <p className="assistant-status" role="status" data-testid="companion-status">
       {pausedForEmergency ? COMPANION_BANNERS.paused_emergency : COMPANION_BANNERS.offline}</p> : null}
     {delivered.map(text => <section className="sheet" key={text}><ContactText text={text} config={config} /></section>)}
@@ -264,23 +280,35 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
       {confirmItem.options.map(opt => <button className={opt.red_flag ? "primary" : "secondary"} key={opt.id}
         onClick={() => answerConfirm(opt)}>{opt.label}</button>)}
     </section>}
-    {!closed && <section className="sheet">
-      <fieldset><legend>{PE_SYMPTOM_CHECK.prompt}</legend>
-        <div className="options">{PE_SYMPTOM_CHECK.options.map(option => <label className="option" key={option.id}>
-          <input type="checkbox" checked={selected.includes(option.id)} onChange={e => choose(option, e.target.checked)} />
-          {option.label}</label>)}</div>
-      </fieldset>
-      <button className="primary" onClick={submitSelection} disabled={!selected.length}>Send response</button>
-      <button type="button" className="explain" role="link" aria-controls="own-words" aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}>{PE_SYMPTOM_CHECK.free_text_link.label}</button>
-      {expanded && <form id="own-words" onSubmit={e => { e.preventDefault(); if (report.trim()) submitReport(report.trim()); }}>
-        <label htmlFor="report">{PE_SYMPTOM_CHECK.free_text_link.prompt}</label>
-        <textarea id="report" required value={report} enterKeyHint="send" onKeyDown={submitOnEnter} onChange={e => setReport(e.target.value)} />
-        <button className="secondary" disabled={!report.trim()}>Send to care team</button>
-      </form>}
-      {sent && (afterText || !emergency && !activeConfirm) && <p role="status">{afterText || "Response sent."}</p>}
-      {lastSent && !sent && !emergency && <p role="status">Sending your response...</p>}
-    </section>}
+    {!closed && (checklistCollapsed
+      ? <section className="sheet checklist-summary" data-testid="symptom-checklist-summary">
+          <div className="checklist-summary-head">
+            <h2>{summarySymptoms.length ? "Symptoms submitted" : "Symptom check-in"}</h2>
+            <button type="button" className="checklist-toggle" onClick={() => setEditingChecklist(true)}>
+              {summarySymptoms.length ? "Update" : "Show checklist"}
+            </button>
+          </div>
+          {summarySymptoms.length > 0 && <p className="checklist-summary-items">{summarySymptoms.join(", ")}</p>}
+          {sent && (afterText || !emergency && !activeConfirm) && <p role="status">{afterText || "Response sent."}</p>}
+          {lastSent && !sent && !emergency && <p role="status">Sending your response...</p>}
+        </section>
+      : <section className="sheet">
+          <fieldset><legend>{PE_SYMPTOM_CHECK.prompt}</legend>
+            <div className="options">{PE_SYMPTOM_CHECK.options.map(option => <label className="option" key={option.id}>
+              <input type="checkbox" checked={selected.includes(option.id)} onChange={e => choose(option, e.target.checked)} />
+              {option.label}</label>)}</div>
+          </fieldset>
+          <button className="primary" onClick={submitSelection} disabled={!selected.length}>Send response</button>
+          <button type="button" className="explain" role="link" aria-controls="own-words" aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}>{PE_SYMPTOM_CHECK.free_text_link.label}</button>
+          {expanded && <form id="own-words" onSubmit={e => { e.preventDefault(); if (report.trim()) submitReport(report.trim()); }}>
+            <label htmlFor="report">{PE_SYMPTOM_CHECK.free_text_link.prompt}</label>
+            <textarea id="report" required value={report} enterKeyHint="send" onKeyDown={submitOnEnter} onChange={e => setReport(e.target.value)} />
+            <button className="secondary" disabled={!report.trim()}>Send to care team</button>
+          </form>}
+          {sent && (afterText || !emergency && !activeConfirm) && <p role="status">{afterText || "Response sent."}</p>}
+          {lastSent && !sent && !emergency && <p role="status">Sending your response...</p>}
+        </section>)}
     {outbox.deliveryDelayed && !outbox.allConfirmed && <p role="status">Waiting for a connection. Keep this page open.</p>}
     {outbox.storageIssue && <p role="status">This browser could not save your check-in. Keep this page open.</p>}
     {outbox.rejected && <p role="alert">Your response could not be sent. <ContactText text={CLINICAL_STRINGS.items["notice.handoff_human"].text} config={config} /></p>}
