@@ -84,10 +84,10 @@ export const WIZARD_TOOLS: readonly WizardTool[] = [
   { id: "interpreter", name: "Interpreter services", proto: "on-demand", yamlName: "interpreter.request" },
   { id: "priorauth", name: "Prior auth status", proto: "X12 278", yamlName: "payer.x12_278" },
   { id: "bedboard", name: "Bed board & patient flow", proto: "ADT A02", yamlName: "adt.bed_board" },
-  { id: "measure-compare", name: "Measure & prior compare", proto: "OpenPACS, RTSS", yamlName: "viewer.measure_compare" },
+  { id: "measure-compare", name: "Measure & priors", proto: "OpenPACS", yamlName: "viewer.measure_compare" },
   { id: "guideline-lookup", name: "Guideline lookup", proto: "ACR, Fleischner", yamlName: "guideline.lookup" },
-  { id: "draft-report", name: "Draft preliminary report", proto: "unsigned draft", yamlName: "report.draft_preliminary" },
-  { id: "draft-orders", name: "Draft orders & patient instructions", proto: "human sign-off", yamlName: "order.draft_and_instructions" },
+  { id: "draft-report", name: "Draft prelim report", proto: "unsigned draft", yamlName: "report.draft_preliminary" },
+  { id: "draft-orders", name: "Draft orders & guidance", proto: "human sign-off", yamlName: "order.draft_and_instructions" },
 ];
 
 export const MODEL_BACKEND_ORDER: readonly ModelBackendId[] = ["local-vllm", "foundry", "custom"];
@@ -124,17 +124,17 @@ export const WIRE_INVARIANTS: readonly WireInvariant[] = [
     id: "human-click",
     title: "Human click required",
     yamlName: "human_click_required",
-    noteBefore: "Agents draft orders, messages and releases. ",
-    noteEmphasis: "A named clinician clicks to send.",
+    noteBefore: "Agents draft orders, reports, and patient notices. ",
+    noteEmphasis: "A named clinician signs or approves.",
     noteAfter: " No role can bypass this.",
   },
   {
     id: "raw-result",
     title: "Zero raw result disclosure",
     yamlName: "zero_raw_result_disclosure",
-    noteBefore: "Unreleased report text, measurements and impressions ",
-    noteEmphasis: "never reach patient-facing roles",
-    noteAfter: " before sign-off.",
+    noteBefore: "Raw report text, measurements, and impressions ",
+    noteEmphasis: "never reach patients without care-team release",
+    noteAfter: " in approved wording.",
   },
   {
     id: "ed25519",
@@ -148,15 +148,16 @@ export const WIRE_INVARIANTS: readonly WireInvariant[] = [
     id: "zero-ai-911",
     title: "Zero-AI 911 safety rail",
     yamlName: "zero_ai_911_rail",
-    noteBefore: "Emergency language bypasses every model and ",
-    noteEmphasis: "pages a human on a deterministic path",
-    noteAfter: ".",
+    noteBefore: "Red-flag symptoms bypass every model, ",
+    noteEmphasis: "trigger Call 911 immediately",
+    noteAfter: ", and alert the care team deterministically.",
   },
 ];
 
 export const FALLBACK_RECIPIENTS: readonly string[] = [
   "Radiologist",
   "Ordering Provider",
+  "Covering Clinician",
   "CT / US / MRI Tech",
   "Care Navigator",
   "Scheduler",
@@ -178,7 +179,7 @@ export const ARSENAL: readonly ArsenalRole[] = [
     scope: "Measures incidental adrenal nodules, compares prior CT exams, and drafts ACR follow-up recommendations.",
     keywords: ["adrenal", "liver", "renal", "pancreas", "ACR", "CT", "incidental", "abdomen"],
     model: "local-vllm",
-    tools: ["fhir-read", "dicomweb", "hl7-orm", "worklist", "pager", "measure-compare", "guideline-lookup", "draft-report"],
+    tools: ["dicomweb", "worklist", "pager", "measure-compare", "guideline-lookup", "draft-report"],
     esc: [
       ["Critical finding not acknowledged", 15, "Reading Room Coordinator"],
       ["Draft report idle in queue", 60, "On-call Radiologist"],
@@ -194,7 +195,7 @@ export const ARSENAL: readonly ArsenalRole[] = [
     scope: "Drafts acute pulmonary embolism reads and Fleischner lung nodule follow-up against prior studies.",
     keywords: ["PE", "pulmonary embolism", "lung", "nodule", "Fleischner", "CTPA", "thoracic", "chest"],
     model: "local-vllm",
-    tools: ["fhir-read", "dicomweb", "hl7-orm", "worklist", "pager", "measure-compare", "guideline-lookup", "draft-report"],
+    tools: ["dicomweb", "worklist", "pager", "measure-compare", "guideline-lookup", "draft-report"],
     esc: [
       ["Acute PE not acknowledged", 15, "Reading Room Coordinator"],
       ["STAT chest read idle in queue", 30, "On-call Radiologist"],
@@ -210,7 +211,7 @@ export const ARSENAL: readonly ArsenalRole[] = [
     scope: "Segments subdural hematomas, tracks midline shift against priors, and escalates acute bleeds.",
     keywords: ["subdural", "hematoma", "stroke", "ICH", "brain", "spine", "head CT", "MRI"],
     model: "local-vllm",
-    tools: ["fhir-read", "dicomweb", "hl7-orm", "worklist", "pager", "measure-compare", "guideline-lookup", "draft-report"],
+    tools: ["dicomweb", "worklist", "pager", "measure-compare", "guideline-lookup", "draft-report"],
     esc: [
       ["Acute hemorrhage not acknowledged", 10, "Reading Room Coordinator"],
       ["Stroke protocol read delayed", 20, "On-call Radiologist"],
@@ -226,7 +227,7 @@ export const ARSENAL: readonly ArsenalRole[] = [
     scope: "Flags occult hip fractures and hardware loosening on MRI and CT for weight-bearing decisions.",
     keywords: ["fracture", "hip", "knee", "shoulder", "hardware", "orthopedic", "musculoskeletal", "MRI"],
     model: "local-vllm",
-    tools: ["fhir-read", "dicomweb", "hl7-orm", "worklist", "pager", "measure-compare", "draft-report"],
+    tools: ["dicomweb", "worklist", "pager", "measure-compare", "guideline-lookup", "draft-report"],
     esc: [
       ["Occult fracture not acknowledged", 20, "Ordering Provider"],
       ["Draft MSK report idle in queue", 60, "On-call Radiologist"],
@@ -242,11 +243,11 @@ export const ARSENAL: readonly ArsenalRole[] = [
     scope: "Plans image-guided biopsy routes, checks coagulation labs, and drafts consent for physician signature.",
     keywords: ["biopsy", "interventional", "ablation", "drainage", "consent", "coagulation", "INR", "IR"],
     model: "local-vllm",
-    tools: ["fhir-read", "dicomweb", "hl7-orm", "worklist", "pager", "scheduling", "measure-compare", "draft-report"],
+    tools: ["dicomweb", "worklist", "pager", "measure-compare", "guideline-lookup", "draft-report"],
     esc: [
-      ["Abnormal INR before procedure", 15, "Charge Nurse"],
+      ["Abnormal INR before procedure", 15, "Ordering Provider"],
       ["Post-biopsy bleed alert open", 10, "On-call Radiologist"],
-      ["Procedure consent unsigned", 30, "Ordering Provider"],
+      ["Procedure consent unsigned", 30, "Charge Nurse"],
     ],
   },
   {
@@ -258,11 +259,11 @@ export const ARSENAL: readonly ArsenalRole[] = [
     scope: "Drafts BI-RADS assessments and patient notification letters for final radiologist approval.",
     keywords: ["BI-RADS", "mammogram", "breast", "ultrasound", "MQSA", "screening", "diagnostic"],
     model: "local-vllm",
-    tools: ["fhir-read", "dicomweb", "hl7-orm", "worklist", "pager", "measure-compare", "guideline-lookup", "draft-report"],
+    tools: ["dicomweb", "worklist", "pager", "measure-compare", "guideline-lookup", "draft-report"],
     esc: [
       ["BI-RADS 4 or 5 unacknowledged", 60, "Ordering Provider"],
       ["Diagnostic recall unscheduled", 1440, "Care Navigator"],
-      ["Prior mammogram films missing", 45, "Reading Room Coordinator"],
+      ["Prior mammograms missing", 45, "Reading Room Coordinator"],
     ],
   },
   {
@@ -276,9 +277,9 @@ export const ARSENAL: readonly ArsenalRole[] = [
     model: "foundry",
     tools: ["fhir-read", "hl7-orm", "priorauth", "pager", "guideline-lookup", "draft-orders"],
     esc: [
-      ["Critical ED result unacknowledged", 10, "Charge Nurse"],
+      ["Critical ED result unacknowledged", 10, "Covering Clinician"],
       ["Order needs clinical indication", 30, "Ordering Provider"],
-      ["Anticoagulation order unsigned", 20, "Department Manager"],
+      ["Anticoagulation order unsigned", 15, "Ordering Provider"],
     ],
   },
   {
@@ -292,7 +293,7 @@ export const ARSENAL: readonly ArsenalRole[] = [
     model: "foundry",
     tools: ["fhir-read", "hl7-orm", "bedboard", "pager", "draft-orders"],
     esc: [
-      ["Inpatient critical result unread", 15, "Charge Nurse"],
+      ["Inpatient critical result unread", 15, "Covering Clinician"],
       ["Order needs clinical indication", 120, "Care Navigator"],
       ["Discharge follow-up unassigned", 480, "Care Navigator"],
     ],
@@ -306,9 +307,9 @@ export const ARSENAL: readonly ArsenalRole[] = [
     scope: "Reviews key fracture and hardware images and drafts weight-bearing instructions for approval.",
     keywords: ["orthopedic", "surgery", "fracture", "hardware", "weight-bearing", "joint", "MD", "DO"],
     model: "foundry",
-    tools: ["fhir-read", "dicomweb", "hl7-orm", "priorauth", "pager", "draft-orders"],
+    tools: ["fhir-read", "hl7-orm", "priorauth", "pager", "draft-orders"],
     esc: [
-      ["Acute fracture result unread", 30, "On-call Radiologist"],
+      ["Acute fracture result unread", 30, "Reading Room Coordinator"],
       ["Prior auth denied for MRI", 240, "Scheduler"],
       ["Weight-bearing plan unapproved", 120, "Care Navigator"],
     ],
@@ -324,7 +325,7 @@ export const ARSENAL: readonly ArsenalRole[] = [
     model: "foundry",
     tools: ["fhir-read", "hl7-orm", "priorauth", "pager", "guideline-lookup", "draft-orders"],
     esc: [
-      ["Incidental PE unacknowledged", 15, "Department Manager"],
+      ["Incidental PE unacknowledged", 15, "Reading Room Coordinator"],
       ["Prior auth denied for CT", 240, "Scheduler"],
       ["Restaging result unread", 720, "Care Navigator"],
     ],
@@ -463,12 +464,12 @@ export const ARSENAL: readonly ArsenalRole[] = [
     name: "Ultrasound Technologist",
     family: "rad-tech",
     sub: "us",
-    scope: "Confirms prep and fasting status, acquires Doppler studies, and flags acute DVT exams for priority read.",
+    scope: "Confirms prep and fasting status, acquires Doppler studies, and flags suspected DVT exams for priority read.",
     keywords: ["ultrasound", "US", "Doppler", "DVT", "popliteal", "sonographer", "fasting", "tech"],
     model: "local-vllm",
-    tools: ["dicomweb", "worklist", "hl7-orm", "pager", "transport"],
+    tools: ["dicomweb", "worklist", "hl7-orm", "fhir-read", "pager", "transport"],
     esc: [
-      ["Acute DVT preliminary flag", 10, "On-call Radiologist"],
+      ["Suspected DVT priority flag", 10, "On-call Radiologist"],
       ["Protocol question unanswered", 15, "On-call Radiologist"],
       ["Patient not arrived for scan", 20, "Transporter"],
     ],
@@ -482,7 +483,7 @@ export const ARSENAL: readonly ArsenalRole[] = [
     scope: "Confirms fluoroscopy contrast choice with the radiologist and updates bedside radiography exam status.",
     keywords: ["x-ray", "radiography", "fluoroscopy", "portable", "bedside", "contrast", "tech"],
     model: "local-vllm",
-    tools: ["dicomweb", "worklist", "hl7-orm", "pager", "transport", "bedboard"],
+    tools: ["dicomweb", "worklist", "hl7-orm", "fhir-read", "pager", "transport", "bedboard"],
     esc: [
       ["Fluoro contrast query open", 15, "On-call Radiologist"],
       ["Bedside unit access blocked", 15, "Charge Nurse"],
@@ -514,7 +515,7 @@ export const ARSENAL: readonly ArsenalRole[] = [
     scope: "Books, reschedules, and confirms imaging appointments from signed orders with approved prep guidance.",
     keywords: ["scheduling", "appointment", "slots", "prior auth", "prep", "no-show", "access"],
     model: "foundry",
-    tools: ["scheduling", "priorauth", "fhir-read", "interpreter"],
+    tools: ["scheduling", "priorauth", "interpreter"],
     esc: [
       ["No slot within SLA", 240, "Department Manager"],
       ["Prior auth pending at T-24h", 1440, "Ordering Provider"],
@@ -527,14 +528,14 @@ export const ARSENAL: readonly ArsenalRole[] = [
     name: "Patient Care Advocate",
     family: "navigator",
     sub: "patient-care-advocate",
-    scope: "Resolves insurance, accessibility, and patient concerns using only care-team approved language.",
+    scope: "Resolves insurance, accessibility, and patient concerns using only care-team-approved language.",
     keywords: ["advocate", "patient", "grievance", "accessibility", "insurance", "interpreter", "billing"],
     model: "local-vllm",
     tools: ["fhir-read", "interpreter", "pager", "scheduling"],
     esc: [
       ["Grievance unacknowledged", 60, "Department Manager"],
       ["Accessibility request open", 120, "Care Navigator"],
-      ["Billing question on result", 1440, "Care Navigator"],
+      ["Insurance or billing barrier", 1440, "Care Navigator"],
     ],
   },
   {
@@ -565,7 +566,7 @@ export const ARSENAL: readonly ArsenalRole[] = [
     tools: ["worklist", "pager", "hl7-orm", "fhir-read", "bedboard"],
     esc: [
       ["STAT unread past target", 20, "On-call Radiologist"],
-      ["Critical call not completed", 15, "Department Manager"],
+      ["Critical call not completed", 15, "On-call Radiologist"],
       ["Subspecialty reader absent", 30, "On-call Radiologist"],
     ],
   },
@@ -581,13 +582,13 @@ export const DEFAULT_CUSTOM_ROLE: {
   readonly esc: readonly EscalationRule[];
 } = {
   name: "Interventional Nurse Liaison",
-  scope: "Coordinates IR pre-procedure checks, consent status and recovery bed handoff.",
+  scope: "Coordinates IR pre-procedure checks, consent status, and recovery bed handoff.",
   model: "local-vllm",
   tools: ["fhir-read", "pager"],
   esc: [
     ["Task not accepted", 15, "Charge Nurse"],
     ["Handoff unacknowledged", 30, "Care Navigator"],
-    ["Patient safety concern raised", 5, "Department Manager"],
+    ["Patient safety concern raised", 5, "On-call Radiologist"],
   ],
 };
 

@@ -28,6 +28,7 @@ const { STAGE_CASES } = await import("../src/cases.ts");
 const { chooseOption, OptionCard } = await import("../src/OptionCards.tsx");
 const { ReadbackCard } = await import("../src/ReadbackCard.tsx");
 const { agentRuntimeOf, modesDisagree, StageView, stageThreadParticipants, trustedLocalOrigin } = await import("../src/StageView.tsx");
+const { ARSENAL, FALLBACK_RECIPIENTS, FAMILY_FILTER, MODEL_BACKENDS, WIRE_INVARIANTS, WIZARD_TOOLS } = await import("../src/harnessData.ts");
 const { REFERRER_OUTCOMES, TimeWarpBar } = await import("../src/TimeWarpBar.tsx");
 const { engineLabel, engineOf, laneOf, loadTraces, optionsOf } = await import("../src/wire.ts");
 hooks.deregister();
@@ -1547,7 +1548,76 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
   flushSync(() => Simulate.click(mounted.byTestId("stage-toggle-clinician")));
   assert.equal(mounted.byTestId("stage-toggle-clinician").getAttribute("aria-pressed"), "false");
 
-  // 2. Open full-viewport Impeccable v4 Role-Harness Wizard overlay and verify top bar chrome.
+  // 2. Static CSS cascade/specificity & WCAG AA contract + 25-role ARSENAL clinical policy parity.
+  const styleCss = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+  const hwStart = styleCss.indexOf(".hw-overlay {");
+  assert.ok(hwStart > 0, "Expected .hw-overlay block in style.css");
+  const hwCss = styleCss.slice(hwStart);
+  assert.doesNotMatch(hwCss, /:where\(\.hw-overlay\s+(button|input|select)/, "Zero-specificity :where() loses to global button/input rules");
+  assert.match(hwCss, /\.hw-overlay button\s*\{[^}]*color:\s*inherit[^}]*background-color:\s*transparent[^}]*border:\s*0/s);
+  for (const btnSel of [
+    "\\.hw-overlay \\.hw-back-btn",
+    "\\.hw-overlay \\.hw-filter-btn",
+    "\\.hw-overlay \\.hw-role",
+    "\\.hw-overlay \\.hw-btn-new",
+    "\\.hw-overlay \\.hw-seg button",
+    "\\.hw-overlay \\.hw-add button",
+    "\\.hw-overlay \\.hw-inv-row",
+    "\\.hw-overlay \\.hw-copy-btn",
+  ]) {
+    assert.match(hwCss, new RegExp(`${btnSel}\\b[^}]*\\{`), `Expected .hw-overlay scoped base rule for ${btnSel}`);
+    assert.match(hwCss, new RegExp(`${btnSel}:hover`), `Expected (0,3,0)+ :hover rule beating global button:hover:not(:disabled) for ${btnSel}`);
+    assert.match(hwCss, new RegExp(`${btnSel}:active`), `Expected (0,3,0)+ :active rule beating global button:active:not(:disabled) for ${btnSel}`);
+  }
+  assert.match(hwCss, /\.hw-overlay \.hw-inv-row\s*\{[^}]*color:\s*var\(--hw-on-graphite\)[^}]*background-color:\s*transparent/s);
+  assert.match(hwCss, /--hw-ink-3:\s*#606A78/);
+  assert.match(hwCss, /--hw-on-graphite-3:\s*#828C9C/);
+  assert.doesNotMatch(hwCss, /text-transform:\s*uppercase/i);
+  assert.doesNotMatch(hwCss, /linear-gradient|radial-gradient/i);
+  assert.doesNotMatch(hwCss, /border-radius:\s*(999|100)px/);
+  assert.doesNotMatch(hwCss, /\.hw-(grid|pill)\b/);
+
+  assert.equal(ARSENAL.length, 25);
+  assert.equal(new Set(ARSENAL.map((r) => r.id)).size, 25);
+  assert.equal(new Set(ARSENAL.map((r) => r.hid)).size, 25);
+  const toolIds = new Set(WIZARD_TOOLS.map((tool) => tool.id));
+  const recipientSet = new Set(FALLBACK_RECIPIENTS);
+  const filterCounts = { radiologist: 0, ordering: 0, nppa: 0, tech: 0, navigation: 0 };
+  for (const role of ARSENAL) {
+    filterCounts[FAMILY_FILTER[role.family]]++;
+    assert.ok(MODEL_BACKENDS[role.model], `Unknown model for ${role.id}`);
+    assert.equal(role.esc.length, 3, `Expected 3 escalation rules for ${role.id}`);
+    for (const toolId of role.tools) assert.ok(toolIds.has(toolId), `Unknown tool ${toolId} in ${role.id}`);
+    for (const [trig, mins, to] of role.esc) {
+      assert.ok(mins >= 1, `Escalation timeout must be >= 1 for ${role.id}`);
+      assert.ok(recipientSet.has(to), `Unknown fallback recipient ${to} in ${role.id}`);
+      assert.doesNotMatch(trig, /\u2014/);
+    }
+    assert.doesNotMatch(role.name + " " + role.scope, /\u2014/);
+    if (role.family === "radiologist") {
+      assert.ok(role.tools.includes("dicomweb") && role.tools.includes("guideline-lookup") && role.tools.includes("draft-report"), `Radiologist parity for ${role.id}`);
+      for (const forbidden of ["fhir-read", "hl7-orm", "scheduling", "draft-orders"]) {
+        assert.equal(role.tools.includes(forbidden), false, `Radiologist ${role.id} must maintain asymmetric isolation (no ${forbidden})`);
+      }
+    } else {
+      assert.equal(role.tools.includes("draft-report"), false, `Non-radiologist ${role.id} must not enable draft-report`);
+      if (role.family === "rad-tech") {
+        assert.ok(role.tools.includes("fhir-read"), `Rad-tech ${role.id} must enable fhir-read`);
+      } else {
+        assert.equal(role.tools.includes("dicomweb"), false, `Clinical/access role ${role.id} must not enable diagnostic dicomweb`);
+        if (role.family === "scheduler") {
+          assert.equal(role.tools.includes("fhir-read"), false, `Scheduler ${role.id} must not enable fhir-read`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(filterCounts, { radiologist: 6, ordering: 5, nppa: 5, tech: 4, navigation: 5 });
+  assert.equal(WIRE_INVARIANTS.length, 4);
+  assert.ok(FALLBACK_RECIPIENTS.includes("Covering Clinician"));
+  const rail911 = WIRE_INVARIANTS.find((inv) => inv.id === "zero-ai-911");
+  assert.match(`${rail911.noteBefore}${rail911.noteEmphasis}${rail911.noteAfter}`, /Call 911/);
+
+  // 3. Open full-viewport Impeccable v4 Role-Harness Wizard overlay and verify top bar chrome.
   const wizardBtn = mounted.byTestId("stage-harness-wizard-btn");
   assert.ok(wizardBtn);
   flushSync(() => Simulate.click(wizardBtn));
@@ -1567,14 +1637,18 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
   assert.match(topBar.text, /Hilum/);
   assert.match(topBar.text, /Role-Harness Wizard/);
 
-  // 3. Left Role Directory: 25 built-in roles, family filter (6 radiologist -> 25 all), search ("adrenal"), and selection.
+  // 4. Left Role Directory: 25 built-in roles, family filter (6 -> 25), search ("adrenal" -> empty state -> clear), and selection.
   const roleButtons = () => mounted.all((n) => n.getAttribute("data-testid")?.startsWith("arsenal-role-"));
+  const dirCount = mounted.find((n) => n.tagName === "SMALL" && n.getAttribute("aria-live") === "polite");
+  assert.ok(dirCount, "Expected aria-live=polite count in Role directory header");
+  assert.equal(dirCount.text, "25 built-in");
   assert.equal(roleButtons().length, 25);
   assert.equal(mounted.byTestId("arsenal-role-radiologist.abdominal").getAttribute("aria-current"), "true");
 
   flushSync(() => Simulate.click(mounted.byTestId("harness-filter-radiologist")));
   assert.equal(mounted.byTestId("harness-filter-radiologist").getAttribute("aria-pressed"), "true");
   assert.equal(roleButtons().length, 6);
+  assert.equal(dirCount.text, "6 built-in");
 
   flushSync(() => Simulate.click(mounted.byTestId("harness-filter-all")));
   assert.equal(mounted.byTestId("harness-filter-all").getAttribute("aria-pressed"), "true");
@@ -1584,6 +1658,11 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
   flushSync(() => Simulate.change(search, { target: { value: "adrenal" } }));
   assert.equal(roleButtons().length, 1);
   assert.ok(mounted.byTestId("arsenal-role-radiologist.abdominal"));
+
+  flushSync(() => Simulate.change(search, { target: { value: "zzzz-nonexistent" } }));
+  assert.equal(roleButtons().length, 0);
+  assert.equal(dirCount.text, "0 built-in");
+  assert.ok(mounted.find((n) => n.getAttribute("class") === "hw-roles-empty"));
 
   flushSync(() => Simulate.change(search, { target: { value: "" } }));
   assert.equal(roleButtons().length, 25);
@@ -1598,7 +1677,7 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
   assert.match(mounted.byTestId("yaml-preview").text, /id: ord\.ed/);
   assert.match(mounted.byTestId("yaml-preview").text, /backend: foundry_commercial/);
 
-  // 4. Custom role harness creation: custom · draft, identity edits, 01 backend, 02 capabilities, 03 escalation, YAML copy.
+  // 5. Custom role harness creation: custom · draft, YAML 1.2 escaping, 01 backend, 02 tools/empty/Enter/dedupe, 03 Backspace/clamp, SHA-256 & copy.
   const customBtn = mounted.byTestId("btn-custom-harness");
   assert.equal(customBtn.getAttribute("aria-pressed"), "false");
   flushSync(() => Simulate.click(customBtn));
@@ -1611,6 +1690,10 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
 
   const nameInput = mounted.byTestId("field-display-name");
   const scopeInput = mounted.byTestId("field-role-scope");
+  // Verify YAML 1.2 scalar escaping for quotes and backslashes before setting final custom identity.
+  flushSync(() => Simulate.change(nameInput, { target: { value: 'IR "STAT" \\ Liaison' } }));
+  assert.ok(mounted.byTestId("yaml-preview").text.includes('role: "IR \\"STAT\\" \\\\ Liaison"'));
+
   flushSync(() => Simulate.change(nameInput, { target: { value: "Thoracic Nurse Navigator" } }));
   flushSync(() => Simulate.change(scopeInput, { target: { value: "Coordinates lung nodule follow-up and biopsy prep." } }));
   assert.equal(mounted.byTestId("active-harness-id").text, "custom.thoracic_nurse_navigator");
@@ -1626,30 +1709,52 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
   assert.ok(endpointInput);
   flushSync(() => Simulate.change(endpointInput, { target: { value: "https://vllm.hospital.internal:8443/v1" } }));
 
-  // 02 Capabilities: toggle checkbox + add custom capability.
+  // 02 Capabilities: unchecking all emits typed `tools: []`, checkbox toggles, blank rejection, Enter-to-add & deduplication.
+  const fhirCheckbox = [...mounted.byTestId("tool-row-fhir-read").descendants()].find((n) => n.tagName === "INPUT");
+  const pagerCheckbox = [...mounted.byTestId("tool-row-pager").descendants()].find((n) => n.tagName === "INPUT");
+  assert.ok(fhirCheckbox && pagerCheckbox);
+  flushSync(() => Simulate.change(fhirCheckbox, { target: { checked: false } }));
+  flushSync(() => Simulate.change(pagerCheckbox, { target: { checked: false } }));
+  assert.match(mounted.byTestId("yaml-preview").text, /tools: \[\]/);
+  flushSync(() => Simulate.change(fhirCheckbox, { target: { checked: true } }));
+
   const schedCheckbox = [...mounted.byTestId("tool-row-scheduling").descendants()].find((n) => n.tagName === "INPUT");
   assert.ok(schedCheckbox);
   flushSync(() => Simulate.change(schedCheckbox, { target: { checked: true } }));
   assert.match(mounted.byTestId("yaml-preview").text, /fhir\.r4\.slot/);
-
-  const pagerCheckbox = [...mounted.byTestId("tool-row-pager").descendants()].find((n) => n.tagName === "INPUT");
-  assert.ok(pagerCheckbox);
-  flushSync(() => Simulate.change(pagerCheckbox, { target: { checked: false } }));
   assert.doesNotMatch(mounted.byTestId("yaml-preview").text, /paging\.secure/);
 
   const customToolInput = mounted.byTestId("custom-tool-input");
-  flushSync(() => Simulate.change(customToolInput, { target: { value: "Contrast allergy registry" } }));
+  const toolsBeforeBlank = mounted.all((n) => n.getAttribute("data-testid")?.startsWith("tool-row-")).length;
+  flushSync(() => Simulate.change(customToolInput, { target: { value: "   " } }));
   flushSync(() => Simulate.click(mounted.byTestId("add-tool-btn")));
+  assert.equal(mounted.all((n) => n.getAttribute("data-testid")?.startsWith("tool-row-")).length, toolsBeforeBlank);
+
+  flushSync(() => Simulate.change(customToolInput, { target: { value: "Contrast allergy registry" } }));
+  flushSync(() => Simulate.keyDown(customToolInput, { key: "Enter" }));
   assert.ok(mounted.byTestId("tool-row-x-contrast_allergy_registry"));
   assert.equal(customToolInput.value, "");
+  // Duplicate submission via button must not duplicate DOM row or YAML entry.
+  flushSync(() => Simulate.change(customToolInput, { target: { value: "Contrast allergy registry" } }));
+  flushSync(() => Simulate.click(mounted.byTestId("add-tool-btn")));
+  assert.equal(mounted.all((n) => n.getAttribute("data-testid") === "tool-row-x-contrast_allergy_registry").length, 1);
 
-  // 03 Escalation timeout & fallback recipient.
+  // 03 Escalation: Backspace empty-draft allowed without snap-to-1 trap, YAML clamps safely, blur commits, then valid edit.
   const escMin0 = mounted.byTestId("esc-min-0");
   const escTo0 = mounted.byTestId("esc-to-0");
+  flushSync(() => Simulate.change(escMin0, { target: { value: "" } }));
+  assert.equal(escMin0.value, "", "Clearing timeout with Backspace must stay empty while typing");
+  assert.match(mounted.byTestId("yaml-preview").text, /after_min: 1,/);
+  flushSync(() => Simulate.blur(escMin0));
+  assert.equal(escMin0.value, "1", "Blurring empty timeout must commit clamped 1");
+  flushSync(() => Simulate.change(escMin0, { target: { value: "-5" } }));
+  assert.equal(escMin0.value, "1");
   flushSync(() => Simulate.change(escMin0, { target: { value: "45" } }));
   flushSync(() => Simulate.change(escTo0, { target: { value: "On-call Radiologist" } }));
 
-  const liveYamlText = mounted.byTestId("yaml-preview").text;
+  const yamlEl = mounted.byTestId("yaml-preview");
+  assert.equal(yamlEl.getAttribute("aria-live"), null, "35-line YAML preview must not flood screen readers with aria-live");
+  const liveYamlText = yamlEl.text;
   assert.match(liveYamlText, /id: custom\.thoracic_nurse_navigator/);
   assert.match(liveYamlText, /role: "Thoracic Nurse Navigator"/);
   assert.match(liveYamlText, /kind: custom/);
@@ -1657,29 +1762,49 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
   assert.match(liveYamlText, /backend: custom_endpoint/);
   assert.match(liveYamlText, /endpoint: "https:\/\/vllm\.hospital\.internal:8443\/v1"/);
   assert.match(liveYamlText, /fhir\.r4\.slot/);
-  assert.match(liveYamlText, /custom\.contrast_allergy_registry/);
+  assert.equal((liveYamlText.match(/custom\.contrast_allergy_registry/g) ?? []).length, 1);
   assert.match(liveYamlText, /after_min: 45, to: on_call_radiologist/);
-  assert.match(liveYamlText, /wire_invariants: locked/);
+  assert.match(liveYamlText, /wire_invariants:\s+# locked, immutable/);
 
   flushSync(() => Simulate.click(mounted.byTestId("copy-yaml-btn")));
   await flush();
   assert.equal(copied.length, 1);
+  assert.doesNotMatch(copied[0], /^([ ]*)[a-z0-9_]+:[ \t]+[^#\s][^\n]*\n\1  - /m, "YAML key before block sequence must not carry a scalar value");
   assert.match(copied[0], /harness:/);
   assert.match(copied[0], /id: custom\.thoracic_nurse_navigator/);
   assert.match(copied[0], /backend: custom_endpoint/);
   assert.match(copied[0], /custom\.contrast_allergy_registry/);
   assert.match(copied[0], /after_min: 45, to: on_call_radiologist/);
-  assert.match(copied[0], /wire_invariants: locked/);
+  assert.match(copied[0], /wire_invariants:\s+# locked, immutable/);
   assert.match(copied[0], /human_click_required/);
   assert.match(copied[0], /zero_raw_result_disclosure/);
   assert.match(copied[0], /ed25519_audit_chain/);
   assert.match(copied[0], /zero_ai_911_rail/);
 
-  const shaBuf = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(copied[0]));
-  const shaHex = Array.from(new Uint8Array(shaBuf), (b) => b.toString(16).padStart(2, "0")).join("");
-  assert.equal(mounted.byTestId("yaml-digest").text, `sha256 · ${shaHex.slice(0, 4)}...${shaHex.slice(-4)}`);
+  const shaFor = async (text) => {
+    const buf = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    const hex = Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+    return `sha256 · ${hex.slice(0, 4)}...${hex.slice(-4)}`;
+  };
+  const digestBefore = mounted.byTestId("yaml-digest").text;
+  assert.equal(digestBefore, await shaFor(copied[0]));
 
-  // 5. Right rail: 4 Immutable wire invariants expand on click & focus; zero deprecated card-grid/pill/Can-do artifacts.
+  // Live SHA-256 recalculation on edit + graceful clipboard failure fallback.
+  flushSync(() => Simulate.change(escMin0, { target: { value: "60" } }));
+  await flush();
+  const digestAfter = mounted.byTestId("yaml-digest").text;
+  assert.notEqual(digestAfter, digestBefore);
+  assert.equal(digestAfter, await shaFor(copied[0].replace("after_min: 45", "after_min: 60")));
+
+  Object.defineProperty(globalThis.navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async () => { throw new Error("denied"); } },
+  });
+  flushSync(() => Simulate.click(mounted.byTestId("copy-yaml-btn")));
+  await flush();
+  assert.equal(mounted.byTestId("copy-yaml-btn").text, "Copy unavailable");
+
+  // 6. Right rail: 4 Immutable wire invariants expand on click & focus; zero deprecated card-grid/pill/Can-do artifacts.
   const wireRail = mounted.byTestId("hw-wire");
   assert.ok(wireRail);
   const invariantIds = ["human-click", "raw-result", "ed25519", "zero-ai-911"];
@@ -1714,7 +1839,15 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
     "Deprecated .hw-pill must not exist",
   );
 
-  // 6. Close via "Back to Live Stage" button and via Escape: iframes & solo pane state stay preserved.
+  // 7. StageView digit shortcuts must not leak while wizard is open; close via Back to Live Stage & Escape preserves iframes & solo state.
+  for (const k of ["1", "2", "3", "0"]) {
+    const ev = new Event("keydown", { cancelable: true });
+    ev.key = k;
+    ev.code = `Digit${k}`;
+    flushSync(() => window.dispatchEvent(ev));
+  }
+  assert.equal(mounted.byTestId("stage-toggle-clinician").getAttribute("aria-pressed"), "false");
+
   flushSync(() => Simulate.click(closeBtn));
   assert.equal(mounted.byTestId("harness-wizard-modal"), undefined);
   assert.equal(mounted.byTestId("stage-toggle-clinician").getAttribute("aria-pressed"), "false");
