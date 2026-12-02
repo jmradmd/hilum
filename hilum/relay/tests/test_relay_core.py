@@ -558,7 +558,13 @@ def test_trace_binding_and_historical_revocation(client, sessions, tid, database
     assert ok(client.get(verify))["ok"]
     error(client.post(f"/v1/threads/{tid}/messages", json=msg), 401, "BAD_SIGNATURE")
     assert keys[1] not in [j["kid"] for j in ok(client.get("/v1/jwks"))["keys"]]
-    with db.connect() as c:
+    with pytest.raises(psycopg.errors.RaiseException, match="append-only"):
+        with db.connect() as c:
+            c.execute(
+                "UPDATE agent_traces SET tool_result_sha256=%s WHERE trace_id='0'", (subject_hash("changed"),)
+            )
+    with psycopg.connect(database[1]) as c:
+        c.execute("SET LOCAL session_replication_role = replica")
         c.execute(
             "UPDATE agent_traces SET tool_result_sha256=%s WHERE trace_id='0'", (subject_hash("changed"),)
         )

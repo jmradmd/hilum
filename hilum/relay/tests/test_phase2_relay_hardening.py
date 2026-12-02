@@ -412,7 +412,7 @@ def test_r6_ws_subscribe_timeout_and_benign_client_frame(client, sessions, tid, 
         assert event["envelope"]["message_id"] == posted["message_id"]
 
 
-def test_r7_audit_verify_bulk_prefetch_b9_negatives_and_query_count(client, sessions, tid):
+def test_r7_audit_verify_bulk_prefetch_b9_negatives_and_query_count(client, sessions, tid, database):
     agent_keys = register(client, AGENT)
     first_msg = ok(action(client, tid, sessions["ordering"], type="question", body={"text": "Initial"}), 202)
     for seq in range(1, 9):
@@ -469,20 +469,196 @@ def test_r7_audit_verify_bulk_prefetch_b9_negatives_and_query_count(client, sess
         c.execute("UPDATE agent_directory SET jwk_json=%s WHERE kid=%s", (db.Jsonb(orig_jwk), agent_keys[1]))
 
     # B9 Negative 3: tampered agent_traces tool_result_sha256 (tr: mismatch) -> TRACE_HASH_MISMATCH
+    import psycopg
+
     with db.connect() as c:
         tr = c.execute(
             "SELECT trace_id, tool_result_sha256 FROM agent_traces WHERE thread_id=%s LIMIT 1",
             (tid,),
         ).fetchone()
         orig_tr_sha = tr["tool_result_sha256"]
+    with pytest.raises(psycopg.errors.RaiseException, match="append-only"):
+        with db.connect() as c:
+            c.execute(
+                "UPDATE agent_traces SET tool_result_sha256=%s WHERE trace_id=%s",
+                ("f" * 64, tr["trace_id"]),
+            )
+    with psycopg.connect(database[1]) as c:
+        c.execute("SET LOCAL session_replication_role = replica")
         c.execute(
             "UPDATE agent_traces SET tool_result_sha256=%s WHERE trace_id=%s",
             ("f" * 64, tr["trace_id"]),
         )
     assert ok(client.get("/v1/audit/verify", params={"thread_id": tid}))["reason"] == "TRACE_HASH_MISMATCH"
-    with db.connect() as c:
+    with psycopg.connect(database[1]) as c:
+        c.execute("SET LOCAL session_replication_role = replica")
         c.execute(
             "UPDATE agent_traces SET tool_result_sha256=%s WHERE trace_id=%s",
             (orig_tr_sha, tr["trace_id"]),
         )
     assert ok(client.get("/v1/audit/verify", params={"thread_id": tid}))["ok"] is True
+
+
+def test_o1a_agent_traces_append_only_triggers_and_one_time_attach(client, sessions, tid):
+    import psycopg
+
+    trace_id = f"tr-o1a-{uuid4().hex[:8]}"
+    trigger_id = str(uuid4())
+    msg_id = str(uuid4())
+    other_msg_id = str(uuid4())
+    digest = subject_hash({"step": "tool"})
+    with db.connect() as c:
+        c.execute(
+            """INSERT INTO agent_traces
+               (trace_id, thread_id, message_id, in_reply_to, role, kid, runtime, tool_name,
+                tool_result_sha256, duration_ms, status)
+               VALUES (%s,%s,NULL,%s,'radiologist',NULL,'native','read_chart',%s,5,'OK')""",
+            (trace_id, tid, trigger_id, digest),
+        )
+    # 1. One-time message_id + kid attachment from NULL -> bound succeeds.
+    with db.connect() as c:
+        assert (
+            c.execute(
+                "UPDATE agent_traces SET message_id=%s, kid=%s WHERE trace_id=%s AND message_id IS NULL",
+                (msg_id, "kid-rad-1", trace_id),
+            ).rowcount
+            == 1
+        )
+    # 2. Idempotent re-attach with identical (message_id, kid) succeeds.
+    with db.connect() as c:
+        assert (
+            c.execute(
+                "UPDATE agent_traces SET message_id=%s, kid=%s WHERE trace_id=%s",
+                (msg_id, "kid-rad-1", trace_id),
+            ).rowcount
+            == 1
+        )
+    # 3. Rebinding message_id, changing kid, mutating hash/status, DELETE, and TRUNCATE all fail.
+    for sql_stmt, params in [
+        ("UPDATE agent_traces SET message_id=%s WHERE trace_id=%s", (other_msg_id, trace_id)),
+        ("UPDATE agent_traces SET message_id=NULL WHERE trace_id=%s", (trace_id,)),
+        ("UPDATE agent_traces SET kid=%s WHERE trace_id=%s", ("kid-other", trace_id)),
+        ("UPDATE agent_traces SET tool_result_sha256=%s WHERE trace_id=%s", ("0" * 64, trace_id)),
+        ("UPDATE agent_traces SET status='REFUSED' WHERE trace_id=%s", (trace_id,)),
+        ("DELETE FROM agent_traces WHERE trace_id=%s", (trace_id,)),
+        ("TRUNCATE agent_traces", None),
+    ]:
+        with pytest.raises(psycopg.errors.RaiseException, match="append-only"):
+            with db.connect() as c:
+                c.execute(sql_stmt, params)
+
+
+@pytest.mark.parametrize("bad_status", ["REFUSED", "DENIED", "LOCKED"])
+def test_o1a_engine_submit_rejects_ungrounded_or_mismatched_agent_traces(client, sessions, tid, bad_status):
+    agent_keys = register(client, AGENT)
+    trigger = ok(action(client, tid, sessions["ordering"], type="question", body={"text": "Review?"}), 202)[
+        "message_id"
+    ]
+    digest = subject_hash({"status": bad_status})
+
+    # 1. Bound grounding_gate row with REFUSED/DENIED/LOCKED is rejected at ingest before storage.
+    env_bad_status = signed(
+        tid,
+        AGENT,
+        agent_keys,
+        in_reply_to=trigger,
+        idempotency_key=f"tr:{subject_hash([digest])[:32]}:{trigger[:16]}",
+        sequence=1,
+    )
+    with db.connect() as c:
+        c.execute(
+            """INSERT INTO agent_traces
+               (trace_id, thread_id, message_id, in_reply_to, role, kid, runtime, tool_name,
+                tool_result_sha256, duration_ms, status)
+               VALUES (%s,%s,%s,%s,%s,%s,'native','grounding_gate',%s,2,%s)""",
+            (f"tr-bad-{uuid4().hex[:8]}", tid, env_bad_status["message_id"], trigger, AGENT["role"], agent_keys[1], digest, bad_status),
+        )
+    error(client.post(f"/v1/threads/{tid}/messages", json=env_bad_status), 422, "TRACE_HASH_MISMATCH")
+    with db.connect() as c:
+        assert not c.execute(
+            "SELECT 1 FROM thread_messages WHERE message_id=%s", (env_bad_status["message_id"],)
+        ).fetchone()
+
+    # 2. Bound UNLOCKED row whose hash does NOT match tr:<hash32>:<trig16> is rejected at ingest.
+    env_bad_hash = signed(
+        tid,
+        AGENT,
+        agent_keys,
+        in_reply_to=trigger,
+        idempotency_key=f"tr:{'a' * 32}:{trigger[:16]}",
+        sequence=1,
+    )
+    with db.connect() as c:
+        c.execute(
+            """INSERT INTO agent_traces
+               (trace_id, thread_id, message_id, in_reply_to, role, kid, runtime, tool_name,
+                tool_result_sha256, duration_ms, status)
+               VALUES (%s,%s,%s,%s,%s,%s,'native','grounding_gate',%s,2,'UNLOCKED')""",
+            (f"tr-hash-{uuid4().hex[:8]}", tid, env_bad_hash["message_id"], trigger, AGENT["role"], agent_keys[1], digest),
+        )
+    error(client.post(f"/v1/threads/{tid}/messages", json=env_bad_hash), 422, "TRACE_HASH_MISMATCH")
+
+    # 3. Unbound REFUSED row for (thread_id, trigger, role) blocks a forged envelope with a fresh message_id.
+    trigger_unbound = ok(action(client, tid, sessions["ordering"], type="question", body={"text": "Review 2?"}), 202)[
+        "message_id"
+    ]
+    with db.connect() as c:
+        c.execute(
+            """INSERT INTO agent_traces
+               (trace_id, thread_id, message_id, in_reply_to, role, kid, runtime, tool_name,
+                tool_result_sha256, duration_ms, status)
+               VALUES (%s,%s,NULL,%s,%s,%s,'native','grounding_gate',%s,2,%s)""",
+            (f"tr-unb-{uuid4().hex[:8]}", tid, trigger_unbound, AGENT["role"], agent_keys[1], digest, bad_status),
+        )
+    env_forged = signed(
+        tid,
+        AGENT,
+        agent_keys,
+        in_reply_to=trigger_unbound,
+        idempotency_key=f"tr:{subject_hash([digest])[:32]}:{trigger_unbound[:16]}",
+        sequence=1,
+    )
+    error(client.post(f"/v1/threads/{tid}/messages", json=env_forged), 422, "TRACE_HASH_MISMATCH")
+
+
+def test_o1a_canonical_role_trace_verification_and_threaded_digest_cache(client, sessions, tid):
+    from concurrent.futures import ThreadPoolExecutor
+
+    prov_canonical = {"participant_id": "provider-agent-alias", "actor_type": "agent", "role": "ordering_provider"}
+    prov_keys = register(client, prov_canonical)
+    prov_alias = {**prov_canonical, "role": "provider"}
+    trigger = ok(action(client, tid, sessions["reader"], type="question", body={"text": "Protocol?"}), 202)[
+        "message_id"
+    ]
+    digest = subject_hash({"status": "UNLOCKED", "alias": True})
+    env = signed(
+        tid,
+        prov_alias,
+        prov_keys,
+        in_reply_to=trigger,
+        idempotency_key=f"tr:{subject_hash([digest])[:32]}:{trigger[:16]}",
+        sequence=1,
+    )
+    # Trace recorded under canonical role 'ordering_provider' must verify against deprecated alias 'provider'.
+    with db.connect() as c:
+        c.execute(
+            """INSERT INTO agent_traces
+               (trace_id, thread_id, message_id, in_reply_to, role, kid, runtime, tool_name,
+                tool_result_sha256, duration_ms, status)
+               VALUES (%s,%s,%s,%s,'ordering_provider',%s,'native','grounding_gate',%s,3,'UNLOCKED')""",
+            (f"tr-alias-{uuid4().hex[:8]}", tid, env["message_id"], trigger, prov_keys[1], digest),
+        )
+    ok(client.post(f"/v1/threads/{tid}/messages", json=env), 202)
+    assert ok(client.get("/v1/audit/verify", params={"thread_id": tid}))["ok"] is True
+
+    # Concurrent _validate_cached calls must remain thread-safe under _VALID_CACHE_LOCK.
+    cache_set = set()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futs = [
+            pool.submit(audit._validate_cached, "thread-message", env, f"k-{i % 4}", cache_set)
+            for i in range(40)
+        ]
+        for fut in futs:
+            fut.result()
+    assert cache_set == {"k-0", "k-1", "k-2", "k-3"}
+
