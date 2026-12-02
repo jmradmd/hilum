@@ -3,9 +3,13 @@ title = "OpenPACS gitleaks config"
 [extend]
 useDefault = true
 
-# Exclude local-only git-ignored files and git internals.
+# Exclude local-only git-ignored files, git internals, and the literal sequential 0..f test idempotency key.
 [allowlist]
-description = "local-only files and git internals"
+description = "local-only files, git internals, and sequential synthetic test key"
+regexTarget = "line"
+regexes = [
+  '''base_key="k-0123456789abcdef"''',
+]
 paths = [
   '''(^|/)\.env$''',
   '''(^|/)\.git/''',
