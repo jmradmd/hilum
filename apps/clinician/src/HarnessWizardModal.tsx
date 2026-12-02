@@ -74,15 +74,13 @@ function yamlQuote(value: string): string {
   return `"${value.replace(/"/g, "'")}"`;
 }
 
-function yamlDigest(text: string): string {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
+function fallbackDraftTag(text: string): string {
+  let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
+    h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
   }
-  return `sha256 · ${h1.toString(16).padStart(8, "0").slice(0, 4)}...${h2.toString(16).padStart(8, "0").slice(-4)}`;
+  const hex = h.toString(16).padStart(8, "0");
+  return `draft · ${hex.slice(0, 4)}...${hex.slice(-4)}`;
 }
 
 function buildYamlLines(params: {
@@ -317,7 +315,29 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
   );
 
   const yamlPlainText = useMemo(() => yamlLines.map((l) => l.plain).join("\n"), [yamlLines]);
-  const digest = useMemo(() => yamlDigest(yamlPlainText), [yamlPlainText]);
+  const [digest, setDigest] = useState<string>(() => fallbackDraftTag(yamlPlainText));
+
+  useEffect(() => {
+    let cancelled = false;
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) {
+      setDigest(fallbackDraftTag(yamlPlainText));
+      return;
+    }
+    void subtle
+      .digest("SHA-256", new TextEncoder().encode(yamlPlainText))
+      .then((buf) => {
+        if (cancelled) return;
+        const hex = Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+        setDigest(`sha256 · ${hex.slice(0, 4)}...${hex.slice(-4)}`);
+      })
+      .catch(() => {
+        if (!cancelled) setDigest(fallbackDraftTag(yamlPlainText));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [yamlPlainText]);
 
   const prevSet = prevPlainRef.current.length ? new Set(prevPlainRef.current) : null;
   const renderedYaml = yamlLines.map((line) => ({
