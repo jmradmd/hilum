@@ -258,13 +258,19 @@ async def clinical_draft(service, traces, chart, thread, source, backlog, action
     if action == "tech-location-check":
         try:
             check_location_reply(text, facts, first_name)
-        except ValueError:
+        except ValueError as first_err:
             if getattr(service.router, "mode", None) == "replay":
                 raise
             subject = first_name or "the patient"
             if facts.get("status") == "finished":
                 enc_class = facts.get("class") or "outpatient"
                 disp = facts.get("disposition") or "Home"
+                repair_system = (
+                    "You are the clinical technologist rewriting a verified patient-location reply in one short sentence. "
+                    "You MUST include the literal word 'finished' AND the recorded disposition from the verified facts. "
+                    "Use only the patient's first name and words from the verified facts. "
+                    "Never add modalities, diagnoses, protocols, orders, scanner/table words, slash phrases, or em dashes."
+                )
                 status_hint = (
                     "Include the encounter status ('finished') and disposition, for example: "
                     f'"No, {subject} is no longer in the imaging department; '
@@ -272,30 +278,48 @@ async def clinical_draft(service, traces, chart, thread, source, backlog, action
                 )
             else:
                 loc = facts.get("location") or "the verified bay"
+                repair_system = (
+                    "You are the clinical technologist rewriting a verified patient-location reply in one short sentence. "
+                    "You MUST include the exact verified bay location from the verified facts. "
+                    "Use only the patient's first name and words from the verified facts. "
+                    "Never add modalities, diagnoses, protocols, orders, scanner/table words, slash phrases, or em dashes."
+                )
                 status_hint = (
                     f'Include the exact verified bay location, for example: "{subject}: {loc}." '
                 )
-            repair = await service.router.complete(
-                LLMRequest(
-                    [
-                        Message("system", ctx.system_prompt),
-                        Message("user", ctx.user_prompt),
-                        Message("assistant", text),
-                        Message(
-                            "user",
-                            f"Rewrite in one short sentence using only {subject} and the exact "
-                            f"words from these verified facts: {json.dumps(facts)}. {status_hint}"
-                            "Do not add extra nouns, modalities, scanner/table words, or unverified claims.",
-                        ),
-                    ],
-                    tools=[],
-                    max_tokens=160,
-                    cassette_name=f"{role}.{action}.repair",
+            candidate = text
+            last_err = first_err
+            for attempt in range(2):
+                repair = await service.router.complete(
+                    LLMRequest(
+                        [
+                            Message("system", repair_system),
+                            Message("user", ctx.user_prompt),
+                            Message("assistant", candidate),
+                            Message(
+                                "user",
+                                f"Rewrite in one short sentence using only {subject} and the exact "
+                                f"words from these verified facts: {json.dumps(facts)}. {status_hint}"
+                                f"Fix this issue: {last_err}. "
+                                "Do not add extra nouns, modalities, scanner/table words, or unverified claims.",
+                            ),
+                        ],
+                        tools=[],
+                        max_tokens=160,
+                        cassette_name=f"{role}.{action}.repair",
+                    )
                 )
-            )
-            text = sanitize_agent_prose(repair.text).strip()
-            require(text, "Empty coordination reply")
-            check_location_reply(text, facts, first_name)
+                candidate = sanitize_agent_prose(repair.text).strip()
+                try:
+                    require(candidate, "Empty coordination reply")
+                    check_location_reply(candidate, facts, first_name)
+                except ValueError as err:
+                    last_err = err
+                    if attempt == 1:
+                        raise
+                else:
+                    text = candidate
+                    break
         draft.body = {"answered_by": "agent_proposed", "text": text, "context_items": context}
     else:
         draft.message_type = "proposal"

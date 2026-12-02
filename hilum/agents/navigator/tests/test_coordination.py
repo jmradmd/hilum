@@ -86,7 +86,8 @@ class World:
                 self.on_completion()
             message = {"content": self.model_text}
         elif not payload.get("tools") and self.repair_text is not None:
-            message = {"content": self.repair_text}
+            reply = self.repair_text.pop(0) if isinstance(self.repair_text, list) else self.repair_text
+            message = {"content": reply}
         else:
             message = {"tool_calls": [{"id": "read-context", "type": "function", "function": {
                 "name": payload["tools"][0]["function"]["name"], "arguments": "{}"}}]}
@@ -768,18 +769,32 @@ async def test_tech_location_check_finished_repair_prompt_requires_status_and_di
     assert resp.status_code == 200, resp.text
     assert resp.json()["body"]["text"] == w.repair_text
     assert len(w.requests) == 3
+    repair_system = w.requests[2]["messages"][0]["content"]
+    assert "Report only the recorded encounter disposition" not in repair_system
+    assert "literal word 'finished' AND the recorded disposition" in repair_system
     repair_prompt = w.requests[2]["messages"][-1]["content"]
     assert "Include the encounter status ('finished') and disposition" in repair_prompt
     expected_example = "No, Maribel is no longer in the imaging department; the AMB encounter is finished and disposition is Home."
     assert expected_example in repair_prompt
     check_location_reply(expected_example, FACTS_CASE_A, "Maribel")
 
-    # Malicious or out-of-scope repair response still fails closed (check_location_reply is never bypassed).
+    # Second repair attempt recovers if attempt 1 omits 'finished' (e.g. "Maribel: Home.").
+    w.requests.clear()
+    w.model_text = "No. Maribel finished her ultrasound and went home."
+    w.repair_text = ["Maribel: Home.", "Maribel: encounter finished, disposition Home."]
+    recovered = await w.post("tech-location-check")
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["body"]["text"] == "Maribel: encounter finished, disposition Home."
+    assert len(w.requests) == 4
+    assert "Missing encounter disposition" in w.requests[3]["messages"][-1]["content"]
+
+    # Malicious or out-of-scope repair response still fails closed after 2 attempts (never bypassed).
     w.requests.clear()
     w.model_text = "No. Maribel finished her ultrasound and went home."
     w.repair_text = "Maribel finished; order a contrast-enhanced chest protocol."
     failed = await w.post("tech-location-check")
     assert failed.status_code != 200
+    assert len(w.requests) == 4
 
     # Direct natural reply without out-of-scope words passes on the first try without invoking repair.
     w.requests.clear()
@@ -790,7 +805,7 @@ async def test_tech_location_check_finished_repair_prompt_requires_status_and_di
     assert direct.json()["body"]["text"] == w.model_text
     assert len(w.requests) == 2
 
-    # In-progress encounter (Case B) repair prompt omits the finished-status hint.
+    # In-progress encounter (Case B) repair prompt requires verified bay location and omits finished hint.
     w.case("B")
     w.requests.clear()
     w.model_text = "Desmond is on the scanner table in ED CT Bay 2."
@@ -798,5 +813,8 @@ async def test_tech_location_check_finished_repair_prompt_requires_status_and_di
     resp_b = await w.post("tech-location-check")
     assert resp_b.status_code == 200, resp_b.text
     assert len(w.requests) == 3
+    repair_system_b = w.requests[2]["messages"][0]["content"]
+    assert "exact verified bay location" in repair_system_b
+    assert "'finished'" not in repair_system_b
     repair_prompt_b = w.requests[2]["messages"][-1]["content"]
     assert "('finished')" not in repair_prompt_b
