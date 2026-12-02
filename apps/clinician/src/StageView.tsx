@@ -928,7 +928,7 @@ export function StageView() {
                 <div className="stage-patient-idle-head">Patient Portal</div>
                 <div className="stage-patient-idle-body">
                   <span className="stage-patient-idle-dot" aria-hidden="true" />
-                  <p>Patient Portal Idle -- Clinical team coordinating first</p>
+                  <p>Patient Portal Idle · Clinical team coordinating first</p>
                   {disclosureWaiting && (
                     <p className="stage-patient-idle-note" role="status">
                       Summary approved by the care team. No patient is enrolled on this case yet.

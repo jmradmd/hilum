@@ -749,6 +749,8 @@ test("Phase-5 1.1 + F13 + N1 + N7 + F7: StageView starts unstarted with zero wri
     assert.equal(mounted.button("Reading Study").getAttribute("aria-pressed"), "true");
     assert.equal(mounted.button("Between Studies").getAttribute("aria-pressed"), "false");
     assert.ok(mounted.byTestId("stage-patient-idle"));
+    assert.match(mounted.byTestId("stage-patient-idle").text, /Patient Portal Idle · Clinical team coordinating first/);
+    assert.doesNotMatch(mounted.byTestId("stage-patient-idle").text, /Patient Portal Idle --/);
     const disabledPatient = mounted.find(
       (n) => n.tagName === "SPAN" && n.text.trim() === "Patient" && n.getAttribute("aria-disabled") === "true",
     );
@@ -1410,6 +1412,29 @@ test("Phase-5 2.3: OptionCard Other... submits 'Other: <custom>' on protocol car
     assert.ok(nonProtocol.find((n) => n.getAttribute("aria-label") === "Recommended actions"));
   } finally {
     nonProtocol.unmount();
+  }
+
+  // Case B/C scheduling card renders "Same-Day Scan Consolidation" (no "FOV Exam").
+  const schedCard = mount(createElement(OptionCard, {
+    proposal: {
+      message_id: "sched-1",
+      thread_id: threadId,
+      type: "proposal",
+      sender: sender("ordering_provider", "agent"),
+      body: {
+        proposal_type: "scheduler_slot_preauth",
+        summary: "Confirm follow-up slot.",
+        details: { prompt_kind: "scheduler_slot_preauth", option_a: "Confirm slot" },
+      },
+    },
+    busy: false,
+    onChoose: () => {},
+  }));
+  try {
+    assert.match(schedCard.container.text, /Future Optimization Roadmap: Same-Day Scan Consolidation/);
+    assert.doesNotMatch(schedCard.container.text, /Same-Day FOV Exam Consolidation/);
+  } finally {
+    schedCard.unmount();
   }
 });
 

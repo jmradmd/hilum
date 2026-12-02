@@ -297,7 +297,7 @@ export function OptionCard({
             <p className="policy-preset-note">{POLICY_PRESETS.find((p) => p.id === activePolicy)?.note}</p>
           </div>
           <div className="fov-roadmap">
-            <strong>Future Optimization Roadmap: Same-Day FOV Exam Consolidation</strong>
+            <strong>Future Optimization Roadmap: Same-Day Scan Consolidation</strong>
             <p>
               {text(details, "fov_roadmap_note") ? readable(text(details, "fov_roadmap_note")) : "Not yet proposed for this case."}
             </p>
