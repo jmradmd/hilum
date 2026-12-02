@@ -306,7 +306,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
 
     await caseA2.sidebar.getByRole('tab', { name: 'Report' }).click();
     const reportTabA = caseA2.sidebar.getByRole('tabpanel', { name: 'Report' });
-    await btn(reportTabA, 'Zoop into Report').click();
+    await btn(reportTabA, 'Document in Report').click();
     const confirmA = caseA2.sidebar.locator('.approval').filter({ hasText: 'Insert into report?' });
     await confirmA.waitFor({ state: 'visible', timeout: 10_000 });
     await btn(confirmA, 'Insert').click();
@@ -314,7 +314,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     const cap04 = await capture(
       '04_beat1_casea_911_zoop',
       'Beat 1 (1:57-2:15)',
-      `Case A 911 (${Number(measured911Ms).toFixed(2)}ms) + Zoop into Report confirmed`,
+      `Case A 911 (${Number(measured911Ms).toFixed(2)}ms) + Document in Report confirmed`,
     );
     cap04.emergency_911_ms = Number(Number(measured911Ms).toFixed(2));
     }
@@ -325,6 +325,9 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     await page.getByRole('button', { name: /^Reading(?: Study)?$/ }).click();
     const phoneC = page.frameLocator(PHONE_IFRAME);
     await caseC.sidebar.getByRole('heading', { name: 'Signed report' }).waitFor({ timeout: 15_000 });
+    const caseCRow = phoneC.getByTestId('inbox-row-c');
+    await caseCRow.filter({ hasText: 'Follow-up needed' }).waitFor({ state: 'visible', timeout: 15_000 });
+    await caseCRow.click();
     await phoneC.getByRole('tab', { name: 'Action' }).click();
     const consultBtn = phoneC
       .locator('[data-prompt-kind="incidental_provider"]')
@@ -448,7 +451,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     );
     await new Promise((r) => setTimeout(r, 400));
     const reportTabD = caseD.sidebar.getByRole('tabpanel', { name: 'Report' });
-    const zoopD = btn(reportTabD, 'Zoop into Report');
+    const zoopD = btn(reportTabD, 'Document in Report');
     await zoopD.waitFor({ state: 'visible', timeout: 15_000 });
     await zoopD.click();
     const confirmD = caseD.sidebar.locator('.approval').filter({ hasText: 'Insert into report?' });
