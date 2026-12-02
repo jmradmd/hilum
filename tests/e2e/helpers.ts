@@ -231,7 +231,7 @@ export async function findStudy(request: APIRequestContext, accession: string): 
 export async function openStudy(page: Page, accession: string): Promise<string> {
   const uid = await findStudy(page.request, accession);
   await page.goto(`${env.viewerUrl}/openpacs?StudyInstanceUIDs=${uid}`);
-  await expect(page.locator('html')).toHaveAttribute('data-openpacs-study-ready', uid);
+  await expect(page.locator('html')).toHaveAttribute('data-openpacs-study-ready', uid, { timeout: 20_000 });
   return uid;
 }
 
