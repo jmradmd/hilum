@@ -11,8 +11,8 @@ import { PhoneStatusBar } from "./StatusBar";
 import { TimeWarpBar } from "./TimeWarpBar";
 import { setScenarioVariant, type ScenarioVariant, type Side } from "./wire";
 
-// At 1520px and wider the feed docks inline; narrower stages get a slide-over drawer so PACS keeps 660px+.
-const WIRE_DOCK_QUERY = "(min-width: 1520px)";
+// At 1520px+ wide and 680px+ tall the feed docks along the bottom broadcast row; narrower or shorter stages use a slide-over drawer.
+const WIRE_DOCK_QUERY = "(min-width: 1520px) and (min-height: 680px)";
 const DEMO_CASES_READ = 40;
 const VARIANTS: readonly { id: ScenarioVariant; label: string }[] = [
   { id: "3A", label: "3A: Known Outside Cancer" },

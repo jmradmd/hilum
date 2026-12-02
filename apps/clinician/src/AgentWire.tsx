@@ -251,7 +251,7 @@ export function AgentWire(props: Props) {
         </div>
         <div className="wire-head-actions">
           {display === "drawer" && canDock && (
-            <button type="button" className="wire-head-btn" onClick={onDock} title="Dock the feed beside PACS">
+            <button type="button" className="wire-head-btn" onClick={onDock} title="Dock the feed along the bottom">
               Dock
             </button>
           )}
@@ -557,6 +557,11 @@ function WireFeed({
 
   const pinnedIds = new Set(mode === "between" ? pinned.map((m) => m.message_id) : []);
 
+  const signedOrders = snapshot?.signedOrders ?? [];
+  const hasStatusStrip = Boolean(
+    verifiedCount + failedCount > 0 || signedOrders.length > 0 || (mode === "reading" && held > 0),
+  );
+
   return (
     <>
       <div className="wire-lanes" role="group" aria-label="Conversation lanes" hidden={!dev}>
@@ -572,6 +577,28 @@ function WireFeed({
           </button>
         ))}
       </div>
+      {hasStatusStrip && (
+        <div className="wire-status-strip">
+          {verifiedCount + failedCount > 0 && (
+            <p
+              className={"wire-sig-summary" + (failedCount ? " has-failures" : "")}
+              data-testid="wire-signature-summary"
+            >
+              <LockIcon />
+              <span>
+                {verifiedCount} of {verifiedCount + failedCount} signatures verified
+              </span>
+              {failedCount > 0 && <strong className="wire-sig-failed">{failedCount} not verified</strong>}
+            </p>
+          )}
+          <OrderSignedReceipts orders={signedOrders} receiptsByHash={receiptsByHash} />
+          {mode === "reading" && held > 0 && (
+            <p className="wire-held" role="status">
+              {held === 1 ? "1 radiology choice" : `${held} radiology choices`} held until you are between studies.
+            </p>
+          )}
+        </div>
+      )}
       {breakthrough && breakthroughActive && (
         <div className="wire-breakthrough" role="alert">
           <strong>Critical</strong>
@@ -618,30 +645,12 @@ function WireFeed({
           ))}
         </div>
       )}
-      {mode === "reading" && held > 0 && (
-        <p className="wire-held" role="status">
-          {held === 1 ? "1 radiology choice" : `${held} radiology choices`} held until you are between studies.
-        </p>
-      )}
       {feed.error && (
         <p className="wire-error" role="alert">
           Feed update unavailable. {feed.error}
         </p>
       )}
-      {verifiedCount + failedCount > 0 && (
-        <p
-          className={"wire-sig-summary" + (failedCount ? " has-failures" : "")}
-          data-testid="wire-signature-summary"
-        >
-          <LockIcon />
-          <span>
-            {verifiedCount} of {verifiedCount + failedCount} signatures verified
-          </span>
-          {failedCount > 0 && <strong className="wire-sig-failed">{failedCount} not verified</strong>}
-        </p>
-      )}
       {snapshot?.verifyError && <p className="wire-error">Signature check unavailable. {snapshot.verifyError}</p>}
-      <OrderSignedReceipts orders={snapshot?.signedOrders ?? []} receiptsByHash={receiptsByHash} />
       <ol className="wire-list" ref={listRef} aria-live="polite">
         {!snapshot && !feed.error && <li className="wire-empty">Loading coordination feed...</li>}
         {snapshot && shown.length === 0 && <li className="wire-empty">No messages yet.</li>}
@@ -728,34 +737,36 @@ function WireFeed({
         })}
       </ol>
       {traces?.traceError && <p className="wire-note muted">{traces.traceError}</p>}
-      <form className="wire-interject" onSubmit={(e) => void submitNote(e)}>
-        <div className="wire-lanes" role="group" aria-label="Post note as">
-          {NOTE_SENDERS.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              className={"wire-pill" + (sender === s.id ? " is-active" : "")}
-              aria-pressed={sender === s.id}
-              onClick={() => setSender(s.id)}
-            >
-              {s.label}
-            </button>
-          ))}
-        </div>
-        <input
-          type="text"
-          aria-label="Direct note to thread"
-          placeholder="Add context or redirect..."
-          value={note}
-          maxLength={2000}
-          disabled={closed}
-          onChange={(e) => setNote(e.target.value)}
-        />
-        <button type="submit" className="wire-send" disabled={closed || !note.trim() || Boolean(busy)}>
-          Send
-        </button>
-      </form>
-      <SystemHealth threadId={threadId} token={token} timers={timers} />
+      <div className="wire-foot">
+        <form className="wire-interject" onSubmit={(e) => void submitNote(e)}>
+          <div className="wire-lanes" role="group" aria-label="Post note as">
+            {NOTE_SENDERS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                className={"wire-pill" + (sender === s.id ? " is-active" : "")}
+                aria-pressed={sender === s.id}
+                onClick={() => setSender(s.id)}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+          <input
+            type="text"
+            aria-label="Direct note to thread"
+            placeholder="Add context or redirect..."
+            value={note}
+            maxLength={2000}
+            disabled={closed}
+            onChange={(e) => setNote(e.target.value)}
+          />
+          <button type="submit" className="wire-send" disabled={closed || !note.trim() || Boolean(busy)}>
+            Send
+          </button>
+        </form>
+        <SystemHealth threadId={threadId} token={token} timers={timers} />
+      </div>
     </>
   );
 }
@@ -793,35 +804,37 @@ function SystemHealth({ threadId, token, timers }: { threadId: string; token: st
   return (
     <details className="wire-health" onToggle={(e) => setExpanded(e.currentTarget.open)}>
       <summary>System Health &amp; Course-Corrections</summary>
-      {error && <p className="wire-error">{error}</p>}
-      {data && (
-        <>
-          <p className="wire-health-line" data-testid="near-miss-summary">
-            {data.runaway_loops_halted} runaway loops | {data.human_overrides_logged} human overrides logged
-          </p>
-          <p className="wire-health-sub">{corrections} course corrections on this case</p>
-          <ul className="wire-health-list">
-            {data.entries.slice(0, 5).map((e) => (
-              <li key={e.id}>
-                <span className="wire-health-kind">{humanize(e.kind, true)}</span> <ClinicalText text={readable(e.summary)} />
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-      {!data && !error && <p className="wire-health-sub">Loading...</p>}
-      {timers.length > 0 && (
-        <>
-          <p className="wire-health-sub">Escalation timers on this case</p>
-          <ul className="wire-health-list" data-testid="system-timers">
-            {timers.slice(-5).map((m) => (
-              <li key={m.message_id}>
-                <span className="wire-health-kind">{clock(m.created_at)}</span> {readable(bodyText(m))}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+      <div className="wire-health-body">
+        {error && <p className="wire-error">{error}</p>}
+        {data && (
+          <>
+            <p className="wire-health-line" data-testid="near-miss-summary">
+              {data.runaway_loops_halted} runaway loops | {data.human_overrides_logged} human overrides logged
+            </p>
+            <p className="wire-health-sub">{corrections} course corrections on this case</p>
+            <ul className="wire-health-list">
+              {data.entries.slice(0, 5).map((e) => (
+                <li key={e.id}>
+                  <span className="wire-health-kind">{humanize(e.kind, true)}</span> <ClinicalText text={readable(e.summary)} />
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {!data && !error && <p className="wire-health-sub">Loading...</p>}
+        {timers.length > 0 && (
+          <>
+            <p className="wire-health-sub">Escalation timers on this case</p>
+            <ul className="wire-health-list" data-testid="system-timers">
+              {timers.slice(-5).map((m) => (
+                <li key={m.message_id}>
+                  <span className="wire-health-kind">{clock(m.created_at)}</span> {readable(bodyText(m))}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
     </details>
   );
 }

@@ -1267,6 +1267,13 @@ test("Stage keeps pane order, captions and branding; only the stage dock toggles
   assert.match(css, /\.stage-grid\s*>\s*\.stage-wire\s*\{\s*order:\s*2;/);
   assert.match(css, /\.stage-grid\s*>\s*\.pane-patient\s*\{\s*order:\s*3;/);
   assert.match(css, /\.stage-grid\s*>\s*\.pane-clinician\s*\{\s*order:\s*4;/);
+  // Bottom-stacked 2-row broadcast feed wraps inline AgentWire onto Row 2 (~256px) while preserving base flex order.
+  assert.match(css, /\.stage-grid\.wire-inline\s*\{[\s\S]*?flex-wrap:\s*wrap;/);
+  assert.match(css, /\.stage-grid\.wire-inline\s*>\s*\.stage-wire\.is-inline\s*\{[\s\S]*?order:\s*5;[\s\S]*?flex:\s*0 0 100%;/);
+  assert.match(css, /--wire-row-h:\s*256px;/);
+  assert.match(css, /\.stage-grid\.wire-inline\s*>\s*\.stage-pane:not\(\.is-hidden\)\s*\{\s*height:\s*calc\(100%\s*-\s*var\(--wire-row-h\)\s*-\s*var\(--wire-row-gap\)\);/);
+  const stageSrc = readFileSync(new URL("../src/StageView.tsx", import.meta.url), "utf8");
+  assert.match(stageSrc, /WIRE_DOCK_QUERY\s*=\s*"\(min-width:\s*1520px\)\s+and\s+\(min-height:\s*680px\)"/);
   const htmlFile = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   assert.match(htmlFile, /<title>Hilum · OpenPACS Demo<\/title>/);
   const favicon = readFileSync(new URL("../public/favicon.svg", import.meta.url), "utf8");
@@ -1461,7 +1468,9 @@ test("default feed separates internal timer and engine details from clinical mes
     traces: new Map([["clinical-note", [{ model: "gpt-6.2-sol", duration_ms: 37 }]], ["instruction", [{ model: "policy" }]]]),
   };
   const html = renderFeed(2, events, "between", evidence);
-  // Feed header summarizes signature verification and highlights failures loudly.
+  // Feed header summarizes signature verification inside the single-row status strip before .wire-list, and groups composer + System Health in .wire-foot.
+  assert.match(html.split("<ol ")[0], /class="wire-status-strip"[\s\S]*?data-testid="wire-signature-summary"/);
+  assert.match(html.split("</ol>")[1], /class="wire-foot"[\s\S]*?class="wire-interject"[\s\S]*?class="wire-health"/);
   const sigSummary = html.match(/data-testid="wire-signature-summary">([\s\S]*?)<\/p>/)?.[1] ?? "";
   assert.match(html, /class="wire-sig-summary has-failures" data-testid="wire-signature-summary"/);
   assert.match(sigSummary, /1 of 2 signatures verified/);
