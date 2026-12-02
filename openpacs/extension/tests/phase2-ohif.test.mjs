@@ -2154,7 +2154,7 @@ test('Reading Partner and the unsigned Report show the verified order while the 
 });
 
 test('Phase-7 (2B): display labels, verification hash split, no-mic Composer, offline badge, island flex, idle cine close, and app-config guards', async (t) => {
-  // 1. Display-layer series label mapping (never alters unknown descriptions).
+  // 1. Display-layer series label mapping for all 4 Case A US compression series (unknowns unchanged).
   assert.equal(
     displaySeriesDescription('R common femoral vein, compression'),
     'RIGHT COMMON FEMORAL VEIN, COMPRESSION'
@@ -2162,6 +2162,18 @@ test('Phase-7 (2B): display labels, verification hash split, no-mic Composer, of
   assert.equal(
     displaySeriesDescription('R common femoral vein, comp'),
     'RIGHT COMMON FEMORAL VEIN, COMPRESSION'
+  );
+  assert.equal(
+    displaySeriesDescription('R great saphenous junction, compression'),
+    'RIGHT GREAT SAPHENOUS JUNCTION, COMPRESSION'
+  );
+  assert.equal(
+    displaySeriesDescription('R femoral vein mid thigh, compression'),
+    'RIGHT FEMORAL VEIN MID THIGH, COMPRESSION'
+  );
+  assert.equal(
+    displaySeriesDescription('R popliteal vein, compression'),
+    'RIGHT POPLITEAL VEIN, COMPRESSION'
   );
   assert.equal(displaySeriesDescription('Axial Soft Tissue 3mm'), 'Axial Soft Tissue 3mm');
 
@@ -2275,7 +2287,7 @@ test('Phase-7 (2B): display labels, verification hash split, no-mic Composer, of
     }
   }
 
-  // 5. CockpitSidebar omits redundant "AI draft · <model>" online while keeping CHAOS_OFFLINE_BADGE offline.
+  // 5. CockpitSidebar omits redundant "AI draft · <model>" & trailing dot online while keeping CHAOS_OFFLINE_BADGE offline.
   await refreshStatus();
   const sideOnline = mount(CockpitSidebar, { viewer }, doc);
   try {
@@ -2284,20 +2296,35 @@ test('Phase-7 (2B): display labels, verification hash split, no-mic Composer, of
     const state = byAttribute(sideOnline.container, 'class', 'model-state');
     assert.ok(state);
     assert.equal(renderedText(state).trim(), 'Hilum Radiologist Agent');
+    assert.equal(state.children.length, 1, 'Online .model-state must have only .hilum-protocol-pill so :not(:last-child)::after hides dot');
     assert.doesNotMatch(renderedText(state), /AI draft/i);
     chaosOffline = true;
     await refreshStatus();
     await new Promise((r) => setTimeout(r, 30));
-    assert.ok(renderedText(state).includes(CHAOS_OFFLINE_BADGE));
+    assert.equal(state.children.length, 2);
+    const detail = byAttribute(state, 'class', 'model-state-detail');
+    assert.ok(detail && renderedText(detail).includes(CHAOS_OFFLINE_BADGE));
   } finally {
     chaosOffline = false;
     sideOnline.unmount();
   }
 
-  // 6. app-config.js guards: embedded strip suppression, empty top-right overlay widening, and literal uppercase series label.
+  // 6. app-config.js & sidebar.css guards: default-closed right panel, embedded strip suppression,
+  //    empty top-right overlay widening, all 4 Case A uppercase series labels, and scoped pill separator.
   const appConfigSource = readFileSync(new URL('../../viewer/app-config.js', import.meta.url), 'utf8');
+  const sidebarCssSource = readFileSync(new URL('../src/sidebar.css', import.meta.url), 'utf8');
+  assert.match(appConfigSource, /rightPanelClosed:\s*\{\s*\$set:\s*true\s*\}/);
   assert.match(appConfigSource, /if \(!isEmbeddedViewer\)/);
   assert.match(appConfigSource, /\[data-cy="viewport-overlay-top-left"\]:has\(\+ \[data-cy="viewport-overlay-top-right"\]:empty\)/);
-  assert.match(appConfigSource, /RIGHT COMMON FEMORAL VEIN, COMPRESSION/);
+  for (const label of [
+    'RIGHT COMMON FEMORAL VEIN, COMPRESSION',
+    'RIGHT GREAT SAPHENOUS JUNCTION, COMPRESSION',
+    'RIGHT FEMORAL VEIN MID THIGH, COMPRESSION',
+    'RIGHT POPLITEAL VEIN, COMPRESSION',
+  ]) {
+    assert.ok(appConfigSource.includes(label), 'app-config.js missing label: ' + label);
+  }
   assert.doesNotMatch(appConfigSource, /text-transform\s*:\s*uppercase/i);
+  assert.match(sidebarCssSource, /\.hilum-protocol-pill:not\(:last-child\)::after/);
+  assert.doesNotMatch(sidebarCssSource, /\.hilum-protocol-pill::after/);
 });

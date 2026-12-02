@@ -11,6 +11,9 @@ export const DOCUMENT_IN_REPORT_LABEL = 'Document in Report';
 
 const SERIES_DISPLAY_LABELS: [RegExp, string][] = [
   [/^R common femoral vein,\s*comp(?:ression)?$/i, 'RIGHT COMMON FEMORAL VEIN, COMPRESSION'],
+  [/^R great saphenous junction,\s*comp(?:ression)?$/i, 'RIGHT GREAT SAPHENOUS JUNCTION, COMPRESSION'],
+  [/^R femoral vein mid thigh,\s*comp(?:ression)?$/i, 'RIGHT FEMORAL VEIN MID THIGH, COMPRESSION'],
+  [/^R popliteal vein,\s*comp(?:ression)?$/i, 'RIGHT POPLITEAL VEIN, COMPRESSION'],
 ];
 
 /** Readable series description for display; unknown descriptions are returned unchanged. */

@@ -163,7 +163,7 @@
   letter-spacing: 0;
   white-space: nowrap;
 }
-[data-theme='pacs'] .hilum-protocol-pill::after {
+[data-theme='pacs'] .hilum-protocol-pill:not(:last-child)::after {
   content: '\00b7';
   margin-left: 6px;
   color: #475569;
