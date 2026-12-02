@@ -335,8 +335,8 @@ class PacsTools(ToolRegistry):
         return {"planned_frames": end - start + 1, "fhir_refs": [self.study_ref]}
 
     async def inspect_series_frames(self, args):
-        if self.records:
-            raise ValueError("Pixel navigation and chart synthesis require separate turns")
+        if self.records or any(a["kind"] == "dispatch_finding" for a in self.actions):
+            raise ValueError("Pixel navigation and chart or finding synthesis require separate turns")
         uid, preset = args["series_uid"], args.get("window_preset")
         frames = self.frames(uid)
         coarse = args["mode"] == "coarse"
@@ -472,6 +472,8 @@ class PacsTools(ToolRegistry):
         return {"pending_confirmation": True, "fhir_refs": args["source_refs"]}
 
     async def propose_finding_dispatch(self, args):
+        if self.tiles:
+            raise ValueError("Finding dispatch cannot use candidate pixels")
         summary = sanitize_agent_prose(args["finding_summary"]).strip()
         if not summary or any(a["kind"] == "dispatch_finding" for a in self.actions):
             raise ValueError("A single finding summary is required")
@@ -641,6 +643,8 @@ async def pacs_turn(turns, req, progress, patient=None):
         )
     refs = set(tools.study_evidence)
     has_dispatch = any(a["kind"] == "dispatch_finding" for a in tools.actions)
+    if any(r in tools.records and tools.records[r] != v for r, v in tools.study_evidence.items()):
+        raise ValueError("Unverified chart citation")
     resources = tools.records | tools.study_evidence
     if tools.records and not has_dispatch:
         raw_reply = draft.body["text"]
@@ -708,7 +712,7 @@ async def pacs_turn(turns, req, progress, patient=None):
             draft.body["text"] = parsed["reply_text"]
         elif not raw_reply.strip():
             draft.body["text"] = "Finding proposal ready for radiologist confirmation."
-    elif tools.tiles:
+    if tools.tiles:
         # A model may choose a candidate, but it cannot put a pixel interpretation in the report.
         draft.body["text"] = "Candidate images are ready for radiologist review."
     draft.body["text"] = sanitize_agent_prose(draft.body["text"])
@@ -735,7 +739,7 @@ async def pacs_turn(turns, req, progress, patient=None):
         candidate_thumbnails=list(tools.tiles.values()),
         cited_refs=sorted(refs),
         record_matches=[
-            {"ref": r, "text": record_text(tools.records[r])} for r in sorted(refs) if r in tools.records
+            {"ref": r, "text": record_text(resources[r])} for r in sorted(refs) if r in tools.records
         ],
         proposed_actions=tools.actions,
         grounding_gate="UNLOCKED",

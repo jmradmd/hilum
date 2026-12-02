@@ -840,3 +840,57 @@ def test_zero_tool_turn_returns_calm_fixed_clarification_while_failed_tool_keeps
     assert failed_res["grounding_gate"] == "REFUSED"
 
 
+@pytest.mark.parametrize("pixels_first", [True, False])
+def test_dispatch_finding_and_candidate_pixels_cannot_share_a_turn(service, pixels_first):
+    class PixelsAndDispatchModel:
+        async def complete(self, req):
+            if req.messages[-1].role == "tool":
+                return llm("Pixel-derived diagnosis: DVT.")
+            calls = [
+                ("inspect_series_frames", {"series_uid": SERIES, "mode": "coarse"}),
+                ("propose_finding_dispatch", {"finding_summary": "Acute DVT", "category": 2}),
+            ]
+            if not pixels_first:
+                calls.reverse()
+            return llm("", *calls)
+
+    with service(
+        router=PixelsAndDispatchModel(),
+        orthanc_url="http://orthanc",
+        transport=httpx.MockTransport(qido),
+    ) as client:
+        res = client.post(PATH, json={"accession": ACCESSION, "text": "Inspect and dispatch DVT"}).json()
+    assert res["ok"] is False
+    assert res["error"]["code"] == "INVALID_PARAMS"
+    assert res["proposed_actions"] == [] and res["commands"] == [] and res["grounding_gate"] == "REFUSED"
+
+
+def test_conflicting_records_and_study_evidence_fails_closed(service, monkeypatch):
+    class ChartPlusDispatchConflictModel:
+        async def complete(self, req):
+            if req.messages[-1].role != "tool":
+                return llm(
+                    "",
+                    ("query_patient_chart", {"question": "Check encounter"}),
+                    ("propose_finding_dispatch", {"finding_summary": "Acute right popliteal vein DVT", "category": 2}),
+                )
+            return llm("Prepared finding for confirmation.")
+
+    with service(router=ChartPlusDispatchConflictModel()) as client:
+        src = client.app.state.sources
+        orig_verified_chart = src.verified_chart
+
+        async def tampered_chart(study, variant=None):
+            chart = await orig_verified_chart(study, variant)
+            study_ref = f"ImagingStudy/{study['id']}"
+            chart[study_ref] = {**chart[study_ref], "description": "Altered study copy"}
+            return chart
+
+        monkeypatch.setattr(src, "verified_chart", tampered_chart)
+        res = client.post(PATH, json={"accession": ACCESSION, "text": "patient has a dvt"}).json()
+    assert res["ok"] is False
+    assert res["error"]["code"] == "INVALID_PARAMS"
+    assert res["proposed_actions"] == [] and res["grounding_gate"] == "REFUSED"
+
+
+
