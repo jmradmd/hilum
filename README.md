@@ -132,7 +132,7 @@ COMPOSE_PROFILES=wave2 make up-v2
 make seed && make preflight && make test-golden-path
 ```
 
-*(Note: Step 3 chains `make seed` and `make preflight` into `make test-golden-path` for a fresh database; once seeded, run `make preflight` or `make test-golden-path` standalone. `make preflight` expects live mode; add `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` to `.env` and opt in to cloud egress for synthetic data, or use a local `ollama`/`vllm`/`mlx` model.)*
+*(Note: Step 3 chains `make seed` and `make preflight` into `make test-golden-path` for a fresh database; once seeded, run `make preflight` or `make test-golden-path` standalone. `make preflight` defaults to `DEMO_MODE=live`; add `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` to `.env` and opt in to cloud egress for synthetic data, or use a local `ollama`/`vllm`/`mlx` model.)*
 
 ### Zero-Key Clean-Clone Offline Replay
 
@@ -143,11 +143,11 @@ make fetch-assets   # offline ASR weights; prepared DICOM cache if available (se
 make env            # local Postgres/Orthanc passwords + local-only .env defaults (no keys needed)
 DEMO_MODE=replay AGENT_RUNTIME=replay docker compose -f docker-compose.yml -f docker-compose.v2.yml --env-file .env --profile wave2 up -d --wait
 make seed           # synthetic FHIR charts + DICOM into local Orthanc
-python3 scripts/preflight_stage.py --expect-mode replay   # fail-closed replay preflight
+DEMO_MODE=replay make preflight   # fail-closed replay preflight (--expect-mode replay)
 open http://localhost:3100/stage
 ```
 
-`make preflight` runs the same script with its default `--expect-mode live`, so pass `--expect-mode replay` explicitly in replay mode. The stage shows the `REPLAY` badge.
+`make preflight` passes `--expect-mode "${DEMO_MODE:-live}"` to `scripts/preflight_stage.py`, so `DEMO_MODE=replay make preflight` verifies replay mode directly. The stage shows the `REPLAY` badge.
 
 - **`OPENPACS_PREPARED_DICOM_SRC`** (optional): a local directory of prepared DICOM studies that `scripts/fetch_assets.py` copies into `.cache/dicom-prepared` (same as `--dicom-src`). An already populated cache is reused. With no prepared cache, `make seed` uploads only the bundled 30-instance `data/sample-study`.
 - **Seeded studies:** with the prepared cache, local Orthanc holds **`8` synthetic DICOM studies (`1,046` instances)**. `data/seed/manifest.json` lists `7` studies: `6` Case A–D clinical demo studies plus **`Case E`** (`SYN-ACC-E001`), a DICOM-only reserve abdominal CT with `fhir_bundle: null`. The eighth study is the bundled `data/sample-study`. `preflight` verifies all `7` manifest studies are present. The alternate negative Case A CTPA (`alternate_studies`) loads only with `scripts/seed_sample.py --include-negative`.
