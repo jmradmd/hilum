@@ -375,11 +375,64 @@ async function measureCaseCFlows(context, needConsult, needPreauth) {
 const LLM_MODEL_RE = /^(gpt-|o\d|claude-|gemini-|llama|qwen|mistral|phi|gemma|medgemma)/i;
 const NOT_INFERENCE_STATUS = new Set(['REFUSED', 'DENIED']);
 
-async function resolveAskProvenance(askResp, askRes, threadId) {
-  let model = typeof askRes.model === 'string' && askRes.model.trim() ? askRes.model.trim() : null;
-  let fromReplay = typeof askRes.from_replay === 'boolean' ? askRes.from_replay : null;
+export function selectScopedAskProvenance(askRes, traces) {
+  let model = typeof askRes?.model === 'string' && askRes.model.trim() ? askRes.model.trim() : null;
+  let fromReplay = typeof askRes?.from_replay === 'boolean' ? askRes.from_replay : null;
   if (model !== null && fromReplay !== null) {
     return { model, from_replay: fromReplay };
+  }
+  const triggerId =
+    typeof askRes?.trigger_id === 'string' && askRes.trigger_id.trim().length > 0 ? askRes.trigger_id.trim() : null;
+  if (!triggerId) {
+    return { model: model || 'unknown', from_replay: fromReplay };
+  }
+  const rows = Array.isArray(traces) ? traces : [];
+  const deduped = [];
+  const seen = new Set();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const key = row.trace_id ? String(row.trace_id) : null;
+    if (key) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    deduped.push(row);
+  }
+  const direct = deduped.filter((r) => r.in_reply_to === triggerId || r.trigger_id === triggerId);
+  const directMsgIds = new Set(direct.map((r) => r.message_id).filter(Boolean));
+  const scoped = deduped.filter(
+    (r) =>
+      r.in_reply_to === triggerId ||
+      r.trigger_id === triggerId ||
+      (r.in_reply_to && directMsgIds.has(r.in_reply_to)),
+  );
+  if (scoped.length === 0) {
+    return { model: model || 'unknown', from_replay: fromReplay };
+  }
+  if (model === null) {
+    const llmRows = scoped.filter(
+      (t) => LLM_MODEL_RE.test(String(t.model ?? '').trim()) && !NOT_INFERENCE_STATUS.has(t.status),
+    );
+    const unlockedGates = llmRows.filter((t) => t.tool_name === 'grounding_gate' && t.status === 'UNLOCKED');
+    const chosen = unlockedGates.at(-1) ?? llmRows.at(-1);
+    if (chosen?.model) model = String(chosen.model).trim();
+  }
+  if (fromReplay === null) {
+    fromReplay = scoped.some((t) => t.runtime === 'replay');
+  }
+  return {
+    model: model || 'unknown',
+    from_replay: fromReplay,
+  };
+}
+
+async function resolveAskProvenance(askResp, askRes, threadId) {
+  const hasModel = typeof askRes?.model === 'string' && askRes.model.trim().length > 0;
+  const hasReplay = typeof askRes?.from_replay === 'boolean';
+  const triggerId =
+    typeof askRes?.trigger_id === 'string' && askRes.trigger_id.trim().length > 0 ? askRes.trigger_id.trim() : null;
+  if ((hasModel && hasReplay) || !triggerId) {
+    return selectScopedAskProvenance(askRes, []);
   }
   const reqHeaders = await askResp.request().allHeaders();
   const authHeader = reqHeaders.authorization || reqHeaders.Authorization || '';
@@ -401,21 +454,7 @@ async function resolveAskProvenance(askResp, askRes, threadId) {
       console.warn(`  [provenance] ${tracePath} lookup failed: ${err?.message || err}`);
     }
   }
-  if (model === null) {
-    const llmRows = traces.filter(
-      (t) => LLM_MODEL_RE.test(String(t?.model ?? '').trim()) && !NOT_INFERENCE_STATUS.has(t?.status),
-    );
-    const gate = llmRows.find((t) => t?.tool_name === 'grounding_gate' && t?.status === 'UNLOCKED');
-    const chosen = gate ?? llmRows.at(-1);
-    if (chosen?.model) model = String(chosen.model).trim();
-  }
-  if (fromReplay === null && traces.length > 0) {
-    fromReplay = traces.some((t) => t?.runtime === 'replay');
-  }
-  return {
-    model: model || 'unknown',
-    from_replay: fromReplay === true,
-  };
+  return selectScopedAskProvenance(askRes, traces);
 }
 
 async function measureBeat2ImagingAnd911(cockpitCtx, phoneCtx, needImaging, need911) {
@@ -558,7 +597,7 @@ async function main() {
           console.log(`  [${rowId}] ui=${round2(result.ui_ms)}ms backend=${result.backend_ms ?? 'n/a'}ms model=${result.model}`);
           if (
             ROW_SPECS.find((r) => r.id === rowId)?.llmCalls &&
-            !result.from_replay &&
+            result.from_replay === false &&
             result.model &&
             result.model !== 'unknown'
           ) {
@@ -629,7 +668,9 @@ async function main() {
   if (!allPass) process.exit(1);
 }
 
-main().catch((err) => {
-  console.error('\n[LATENCY BENCH FAILED]', err);
-  process.exit(1);
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error('\n[LATENCY BENCH FAILED]', err);
+    process.exit(1);
+  });
+}
