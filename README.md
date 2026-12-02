@@ -4,7 +4,7 @@
 
 *DICOM* decoupled medical imaging from scanner vendors. *FHIR* decoupled medical records from EHR vendors. **Hilum** brings that same separation to clinical AI: an open, vendor-neutral wire protocol across any clinical application, model backend, or hospital stack. In **Mashar et al. (*JACR* 2025)**, missing closed-loop follow-through accounted for **`69/302 (22.8%)`** of communication errors across `285` radiology safety incidents.
 
-**OpenPACS** is the working research reference deployment across Orthanc/OHIF, WintEHR, SIIM, and a patient's mobile phone. When an outpatient with a leg DVT reports chest pain at home, her phone displays `Call 911 now` locally in `<10 ms`, escalates the case to Category 1, captures a named physician's acknowledgment, and produces a cryptographically verified communication line for the radiology report. The viewer helps navigate, the radiologist interprets, and the named clinician signs. The entire life-safety path keeps working with every AI model unplugged.
+**OpenPACS** is the working research reference deployment across Orthanc/OHIF, WintEHR, SIIM, and a patient's mobile phone. When an outpatient with a leg DVT taps `Chest pain` in an active check-in, the phone inserts the `Call 911 now` card into the local DOM in `<10 ms` (verified visible immediately after) and submits the symptom response. Once delivered, the relay opens a fresh Category 1 gate, Dr. Rostova acknowledges it in `Clinical Inbox`, and the OpenPACS viewer mirrors the verified receipt into the unsigned radiology report. The viewer helps navigate, the radiologist interprets, and the named clinician signs. The entire life-safety path keeps working with every AI model unplugged.
 
 > **Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them.**
 
@@ -12,15 +12,15 @@
 
 *Prepared Live AI capture of `/stage`: OpenPACS OHIF v3 with the `Hilum Radiologist Agent` sidebar, `Coordination feed` (`3 of 3 signatures verified`), Patient Care Portal, and Clinical Inbox.*
 
-- **Regulatory and Data Notice:** Not FDA-cleared. Research and evaluation use only. Every clinical chart, accession, patient screen, and scenario uses **100% synthetic charts and identifiers** (`SYNTHETIC DATA`) paired with public, de-identified research imaging (`0/1,155` `BurnedInAnnotation=YES` [`4` `NO`, `1,151` absent], `0/1,155` `OverlayData`, plus visual contact-sheet review; see [`THIRD_PARTY.md`](THIRD_PARTY.md)). Institution names are fictional; patient-facing emergency destinations (`100 Synthetic Medical Plaza, Chicago, IL 60699`) and demo phone numbers (`555-01xx`) are synthetic placeholders, not real care destinations.
+- **Regulatory and Data Notice:** Not FDA-cleared. Research and evaluation use only. Every clinical chart, accession, patient screen, and scenario uses **100% synthetic charts and identifiers** (`SYNTHETIC DATA`) paired with public, de-identified research imaging (`0/1,155` DICOM headers with `BurnedInAnnotation=YES`, `0/1,155` with `OverlayData`, plus visual contact-sheet review; see [`THIRD_PARTY.md`](THIRD_PARTY.md)). Institution names are fictional; patient-facing emergency destinations (`100 Synthetic Medical Plaza, Chicago, IL 60699`) and demo phone numbers (`555-01xx`) are synthetic placeholders, not real care destinations.
 - **Clinical and Engineering Contributors:** **Jacob Mandel, MD**; **Elizabeth M. Hecht, MD** (Weill Cornell Medicine); **Jacob Kazam, MD**; **Norio Nakata, MD, PhD**.
-- **RSNA Chicago Build Transparency:** Compare the `v0.1.0` starter PACS baseline (`0d2ee56`) against the RSNA `v0.3.0` release at **[`compare/v0.1.0...v0.3.0`](https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.0)** (or the live branch diff at **[`compare/v0.1.0...main`](https://github.com/jmradmd/hilum/compare/v0.1.0...main)**).
+- **RSNA Chicago Build Transparency:** Compare the `v0.1.0` starter PACS baseline (`0d2ee56`) against current `HEAD` in any local checkout with `git diff v0.1.0 HEAD` and `git log --oneline v0.1.0..HEAD`. Once `v0.3.0` is tagged and the repository is published, the same diff resolves on GitHub at **[`compare/v0.1.0...v0.3.0`](https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.0)** and **[`compare/v0.1.0...main`](https://github.com/jmradmd/hilum/compare/v0.1.0...main)**.
 
 ## 60-Second Judge and Evaluator Entry Point
 
 | Check | Command or Artifact | What It Shows |
 | :--- | :--- | :--- |
-| **Offline replay verifier** (`Python 3.12+`; min `3.10+`) | `python3 -B scripts/preflight_stage.py --offline-only --expect-mode replay` | Runs on a clean clone with zero API keys or installs; prints `PREFLIGHT PASS (mode=replay, ..., 'replay_assets_verified': 25)` after verifying all `25` SHA-256 replay hashes, cassette pixel/`data_b64` sentinels, and `PATIENT_BIND` PIN posture |
+| **Offline replay verifier** (`Python 3.12+`; min `3.10+`) | `python3 -B scripts/preflight_stage.py --offline-only --expect-mode replay` | Runs on a clean clone with zero API keys or installs; prints `PREFLIGHT PASS (mode=replay, ..., checks={'replay_assets_verified': 25})` after verifying all `25` SHA-256 replay hashes, cassette pixel/`data_b64` sentinels, and `PATIENT_BIND` PIN posture |
 | **Live V3 stage capture** | [`docs/pitch/deck/v3/stage-live-v3.png`](docs/pitch/deck/v3/stage-live-v3.png) | Prepared 4-panel `/stage` cockpit (OpenPACS OHIF v3, `Coordination feed`, Patient Care Portal, Clinical Inbox) |
 | **5-slide Theater 1 deck** | [`docs/pitch/deck/hilum-rsna-2026-v3-5slide.pdf`](docs/pitch/deck/hilum-rsna-2026-v3-5slide.pdf) | Concise RSNA Theater 1 architecture and clinical impact deck |
 | **Timed stage script** | [`docs/pitch/DEMO_SCRIPT_V3.md`](docs/pitch/DEMO_SCRIPT_V3.md) | Click-by-click 5-minute walkthrough across Cases A-D and fallback drills |
@@ -38,7 +38,7 @@ Hospitals are deploying isolated point AI tools inside radiology viewers, EHRs, 
 
 - **Asymmetric peer-to-peer A2A:** Each clinical role runs an isolated assistant with scoped tools. The ordering provider agent (`:8120`) holds FHIR chart tools and versioned draft orders with zero DICOMweb access; when asked *"Which ultrasound clip confirms the DVT?"*, it sends an Ed25519-signed `question` to the **Hilum Radiologist Agent** (`:8110`) and receives a separately signed, citation-checked `answer`. Conversely, `:8110` holds DICOMweb, viewer navigation, and read-only patient-scoped FHIR context (`sources.py`) with zero order writing, and can query `:8120` over signed A2A (`radiologist_kid != provider_kid`) for a grounded 2 to 3 sentence summary without creating phantom inbox threads.
 - **Verifier-unlocked signing:** Models never hold signing keys and return only an `UnsignedTurnDraft`. In reference agents, `ClinicalGroundingGate` validates cited FHIR, imaging, and guideline evidence before unlocking Ed25519 signing. Relay admission verifies signatures and rejects mismatched trace bindings when receipts exist; `GET /v1/audit/verify` flags missing or mismatched traces across the full audit chain.
-- **Zero-LLM life-safety spine:** `hilum/relay/` (`:8100`) and `hilum/agents/patient/gateway.py` contain zero LLM or outbound HTTP client imports (AST-enforced). On `:8140`, `patient/app.py` executes `gateway.py`'s deterministic check-in and 911 screen ahead of the gated Wave 2 `companion.py`. Local `<10 ms` 911 display, atomic Category 1 escalation, named human receipt, and SHA-256 audit verification all run with every AI worker off (`LLM_CHAOS_OFFLINE=1`).
+- **Zero-LLM life-safety spine:** `hilum/relay/` (`:8100`) and `hilum/agents/patient/gateway.py` contain zero LLM or outbound HTTP client imports (AST-enforced). On `:8140`, `patient/app.py` executes `gateway.py`'s deterministic check-in and 911 screen ahead of the gated Wave 2 `companion.py`. Local `<10 ms` `Call 911 now` DOM insertion, atomic Category 1 escalation, named human receipt, and SHA-256 audit verification all run with every AI worker off (`LLM_CHAOS_OFFLINE=1`).
 
 ### The Reference Deployment (`openpacs/`, `apps/`)
 
@@ -66,13 +66,13 @@ To close that gap across the reading room, Hilum implements four clinical commun
 | **1. Wrong or unreachable recipient** | Paging the wrong service, unmonitored inboxes, or stalled outpatient follow-up | Threads pin their creation-time `roles.json` registry. Server timers advance escalation levels on the wire (`ordering_provider` -> `covering_provider` -> `department_on_call` for Cat 1 and 2; `ordering_provider` -> `covering_provider` + `care_navigator` in parallel for Cat 3). Exhausted threads enter `EXPIRED` yet stay open and acknowledgeable, with Cat 1 repeating alerts. |
 | **2. Acknowledgment never captured** | Voicemails, informal chats, or non-clinician intermediaries treated as closure | Runtime policy (`hilum/relay/policy.py`) limits accountable receipt to a named `ordering_provider` or `covering_provider` holding `MD`, `DO`, `PA`, or `NP` credentials (narrower than `roles.json`, which allows `department_on_call` in schema). Every new Cat 1 gate requires fresh receipt. Verbal consults (`rad_noted:`) and Care Navigators (`may_acknowledge: false`) never close a gate. |
 | **3. Acknowledgment never documented** | Radiologists spending minutes on hold and retyping who took a critical call | Named-clinician acknowledgment emits a relay-signed receipt verified in-browser against `/v1/jwks`. Unsigned reports mirror that verified line; clicking `Document in Report` then `Insert` confirms Hilum's frozen communication template into the OpenPACS Report tab (post-sign inserts create a confirmed `Addendum`). *"Nobody typed it, and no AI wrote it."* |
-| **4. Outpatient deteriorates at home** | Discharged patients develop acute symptoms before follow-up; chatbots risk disclosing unreleased diagnoses | QR/link check-in (`link+dob`), pre-LLM 34-term normalized symptom screen, `<10 ms` local `Call 911 now` DOM display (queued in an offline outbox if offline; `"Your care team has been alerted"` waits for delivery confirmation), 1-tap **EMS Dispatcher Summary Card** (`Show / Read to 911 Dispatcher`, `discloses_result: false`, verified chart facts + patient-reported symptoms only), circuit-broken Care Companion, and separate clinician-approved ER instruction. |
+| **4. Outpatient deteriorates at home** | Discharged patients develop acute symptoms before follow-up; chatbots risk disclosing unreleased diagnoses | QR/link check-in (`link+dob`), pre-LLM 34-term normalized symptom screen, `<10 ms` local `Call 911 now` DOM insertion (if disconnected, the phone queues the symptom response in an offline outbox; `"Your care team has been alerted"` waits for delivery confirmation), a `Show / Read to 911 Dispatcher` button whose second tap opens the non-diagnostic **EMS Dispatcher Summary Card** (`discloses_result: false`, verified chart facts + patient-reported symptoms only), circuit-broken Care Companion, and separate clinician-approved ER instruction. |
 
 ### Synthetic Clinical Evaluation Cohort (`Cases A-D` on `/stage`)
 
 | Case | Synthetic Patient and Study | Clinical Context | Demonstrated Hilum Protocol Path |
 | :--- | :--- | :--- | :--- |
-| **Case A** | Maribel (`SYN-MRN-000001`, DOB `1958-03-14`); US duplex `SYN-ACC-A001` + follow-up CTPA `SYN-ACC-A002` | POD5 right TKA; enoxaparin stopped POD2 for surgical hematoma (`Hgb 12.4` -> `9.1 g/dL`); prior moderate iodinated contrast reaction with diffuse urticaria | Outpatient right popliteal DVT (`Cat 2`) -> chest pain reported -> local `<10 ms` `Call 911 now` + EMS card + atomic `Cat 1` escalation -> named MD receipt -> separate ER instruction approval and WintEHR CTA PE order review |
+| **Case A** | Maribel (`SYN-MRN-000001`, DOB `1958-03-14`); US duplex `SYN-ACC-A001` + follow-up CTPA `SYN-ACC-A002` | POD5 right TKA; enoxaparin stopped POD2 for surgical hematoma (`Hgb 12.4` -> `9.1 g/dL`); prior moderate iodinated contrast reaction with diffuse urticaria | Outpatient right popliteal DVT (`Cat 2`) -> patient taps `Chest pain` -> local `<10 ms` `Call 911 now` DOM insertion + 2nd-tap EMS card -> relay opens atomic `Cat 1` gate -> named MD receipt -> separate ER instruction approval and WintEHR CTA PE order review |
 | **Case B** | Desmond (`SYN-MRN-000002`); ED CTPA `SYN-ACC-B001` | Acute bilateral central PE (`Cat 1`, `RV/LV = 0.89`); s/p laparoscopic sigmoid colectomy; apixaban stopped 48 hours pre-op, resumption deferred after self-limited POD4 anastomotic GI bleed (`Hgb 13.2` -> `11.2 g/dL`) | Acute emergent two-party handoff, technologist ED CT Bay 2 verification, and citation-verified anticoagulant and bleeding-history chart Q&A |
 | **Case C** | Corinne (`SYN-MRN-000003`); CT abdomen/pelvis `SYN-ACC-C001` | Indeterminate right adrenal nodule (`Cat 3`); CKD stage 3a (`eGFR 54`), mild claustrophobia, prior mild iohexol contrast reaction | ACR Incidental Adrenal 2017 follow-up, radiologist-clinician protocoling to open-bore **non-contrast chemical-shift adrenal MRI**, and Care Navigator / Scheduler slot and prior-auth prep |
 | **Case D** | Leonard (`SYN-MRN-000004`); Multiphasic liver MRI `SYN-ACC-D002` + 218-day prior `SYN-ACC-D001` | Arterial-phase hyperenhancing hepatic observation (`Cat 2`) in compensated HBV cirrhosis (`Child-Pugh A5`) | Voice/chip Hanging Protocol v2 prior comparison; **Scenario 3A** (known outside oncology care: version-bound `disclosure` approval; unenrolled patient portal stays idle) vs **Scenario 3B** (first-time suspected cancer: radiologist holds the Hilum outreach draft awaiting clinician callback, then logs verbal consult) |
@@ -86,7 +86,7 @@ flowchart TB
   subgraph Surfaces["Clinical and Patient Surfaces (Powered by Hilum Protocol)"]
     PACS[":3000 OpenPACS Viewer<br/>OHIF v3 + Orthanc + WADO-RS Vision<br/>Whisper ASR (:8150) + Viewer Bridge (:8130)"]
     CLIN[":3100 Clinical Inbox, /stage Coordination Feed, Navigator<br/>Lookup (Level 0) · 7-Family Agents Directory · Harness Wizard"]
-    PAT[":3200 Patient Care Portal<br/>DOB Check-In · Local Sub-10 ms 911 + EMS Card"]
+    PAT[":3200 Patient Care Portal<br/>DOB Check-In · Sub-10 ms 911 DOM Rail + EMS Card"]
   end
 
   subgraph Spine["Deterministic Safety Spine (AST-Enforced Zero-LLM Modules)"]
@@ -96,7 +96,7 @@ flowchart TB
 
   subgraph Harnesses["Asymmetric Role Agent Harnesses (UnsignedTurnDraft -> ClinicalGroundingGate)"]
     RAD[":8110 Hilum Radiologist Agent (radiologist-agent)<br/>DICOMweb + Hanging v2 + CinePlayer + 3 Guidelines<br/>Read-Only FHIR Context + Preliminary SR (No Order Writing)"]
-    PROV[":8120 Ordering Provider Agent<br/>FHIR R4 Chart Tools + Pinned RxNorm 0.2.0<br/>Versioned Draft Orders (Zero DICOMweb Access)"]
+    PROV[":8120 Ordering Provider Agent<br/>FHIR R4 Chart Tools + Pinned Anticoagulant Value Set 0.2.0<br/>Versioned Draft Orders (Zero DICOMweb Access)"]
     NAV[":8160 Care Navigator and Technologist Agent<br/>Slot/Prior-Auth Prep + ED Bay Checks + Exam Milestones"]
     COMP["Fenced Wave 2 Care Companion (companion.py)<br/>discloses_result: false · Muted on Red Flag or Chaos"]
   end
@@ -114,9 +114,9 @@ flowchart TB
   PAT <--> PGW
   PGW <--> RELAY
   PGW -.->|"blocked on circuit breaker or chaos"| COMP
-  RAD <-->|"WS /v1/ws/role (session token; Ed25519 envelopes)"| RELAY
-  PROV <-->|"WS /v1/ws/role (session token; Ed25519 envelopes)"| RELAY
-  NAV <-->|"WS /v1/ws/role (session token; Ed25519 envelopes)"| RELAY
+  RAD <-->|"WS /v1/ws/role (session token) + HTTP POST (Ed25519)"| RELAY
+  PROV <-->|"WS /v1/ws/role (session token) + HTTP POST (Ed25519)"| RELAY
+  NAV <-->|"WS /v1/ws/role (session token) + HTTP POST (Ed25519)"| RELAY
   RAD <-->|"Read-only FHIR"| EHR
   PROV <--> EHR
   ADAPT <--> EHR
@@ -125,9 +125,9 @@ flowchart TB
 
 ### Core Safety and Protocol Invariants
 
-1. **Verifier-unlocked signing (`hilum/agents/runner.py`, 341 LOC):** This single module defines both `AgentRunner` (implementing `AgentRuntime.run_turn()` from `hilum/llm/types.py`, holding **no private keys**, and returning an `UnsignedTurnDraft`) and `ClinicalGroundingGate` (which alone holds the clinical Ed25519 signing handle). Runner defaults are `max_turns=3`, `max_peer_hops=1` (`MAX_AUTONOMOUS_A2A_HOPS=6` across an episode), `8 s` per call, and `14 s` total; PACS navigation overrides to `max_turns=6`, `15 s` per call, and `25 s` outer budget. Before unlocking signing, `ClinicalGroundingGate` re-fetches cited FHIR and DICOM resources (accepting signed peer-vouched imaging refs from `:8110` and checking guideline refs against bundled YAML files), rejects `entered-in-error` records, checks the pinned static 16-RxCUI (`11`-ingredient) anticoagulant value set derived from NIH/NLM RxNav (`urn:openpacs:valueset:anticoagulants|0.2.0`, zero live calls), and logs `grounding_gate: UNLOCKED`. Unverifiable evidence fails closed.
-2. **Relay admission, trace binding, and append-only audit (`tr:<hash32>:<trig16>`):** Role agent endpoints store tool receipts in `agent_traces` and stream them over SSE to authorized clinicians (`/r/`, `/pr/`, `/n/v1/threads/{id}/traces?stream=1`, returning `403` to patients). Each signed agent message binds its receipts via `idempotency_key = tr:<sha256(JCS(trace_hashes))[:32]>:<trigger_id[:16]>`. Relay admission verifies the Ed25519 signature and rejects mismatched trace bindings (`422 TRACE_HASH_MISMATCH`) when trace rows are found; `GET /v1/audit/verify` audits the full chain afterward and flags missing or mismatched traces. PostgreSQL triggers make `relay_audit` and `agent_traces` append-only (`DELETE`, `TRUNCATE`, and arbitrary `UPDATE` blocked; `agent_traces` allows only the one-time `NULL` -> non-`NULL` binding of `message_id` and `kid`), and the SHA-256 hash chain makes mutations tamper-evident.
-3. **Zero-LLM emergency rail and Cures Act scope:** On `:8140`, `app.py` runs `gateway.py`'s 34-term NFKC red-flag screen (`suppress_negation: false`) *before* invoking `companion.py`. Tapping a red-flag symptom in an active check-in inserts `Call 911 now` locally in `<10 ms`, latches `circuit_breaker_open = True`, and opens `Show / Read to 911 Dispatcher` (demo dialing is simulated by default via `DEMO_SAFE_DIAL=1`). On the portal home screen, free-text red flags surface the urgent 911 path immediately; during active check-in, they mute the companion and prompt a 1-tap confirmation first. `discloses_result: false` scopes emergency triage and the EMS card so acute triage never leaks an unreleased diagnosis. Routine EHR portal release follows institutional policy and law; in Scenario 3B, Hilum holds its own outreach draft for a tracked clinician callback without indefinitely blocking finalized EHR reports.
+1. **Verifier-unlocked signing (`hilum/agents/runner.py`, 341 LOC):** This single module defines both `AgentRunner` (implementing `AgentRuntime.run_turn()` from `hilum/llm/types.py`, holding **no private keys**, and returning an `UnsignedTurnDraft`) and `ClinicalGroundingGate` (which alone holds the clinical Ed25519 signing handle). Runner defaults are `max_turns=3`, `max_peer_hops=1`, `8 s` per call, and `14 s` total; `MAX_AUTONOMOUS_A2A_HOPS=6` caps any uninterrupted chain of autonomous agent-to-agent replies (a human or system turn resets the chain, and sibling branches count independently), and PACS navigation overrides to `max_turns=6`, `15 s` per call, and `25 s` outer budget. Before unlocking signing, `ClinicalGroundingGate` re-reads cited FHIR resources (from live FHIR, or a configured local seed, proposal, or scenario record in `provider/chart.py`), validates cited DICOM refs (accepting signed peer-vouched imaging refs from `:8110`), checks guideline refs against bundled YAML files, rejects `entered-in-error` records, checks the pinned static 16-RxCUI anticoagulant value set (`13` `IN` + `3` `PIN` members across `12` anticoagulants; OpenPACS value set `urn:openpacs:valueset:anticoagulants|0.2.0`, derived from NIH/NLM RxNav with zero live lookups), and logs `grounding_gate: UNLOCKED`. Unverifiable evidence fails closed.
+2. **Relay admission, trace binding, and append-only audit (`tr:<hash32>:<trig16>`):** Role agent services store tool receipts in `agent_traces`: `/r/v1/threads/{id}/traces?stream=1` and `/pr/v1/threads/{id}/traces?stream=1` stream over SSE to authorized clinicians, whereas `/n/v1/threads/{id}/traces` returns a JSON snapshot (`403` to non-members on all three). Every envelope produced through `ClinicalGroundingGate` binds its executor receipts via `idempotency_key = tr:<sha256(JCS(trace_hashes))[:32]>:<trigger_id[:16]>`, submitted over HTTP `POST` (`hilum/sdk/py/client.py`), while `WS /v1/ws/role` streams thread events to session-authenticated subscribers. Relay admission verifies the Ed25519 signature and rejects mismatched trace bindings (`422 TRACE_HASH_MISMATCH`) when trace rows are found; untraced envelopes pass admission and are flagged afterward by `GET /v1/audit/verify` alongside any mismatches. PostgreSQL triggers make `relay_audit` and `agent_traces` append-only (`DELETE`, `TRUNCATE`, and arbitrary `UPDATE` blocked; `agent_traces` allows only the one-time `NULL` -> non-`NULL` binding of `message_id` and `kid`), and the SHA-256 hash chain makes mutations tamper-evident.
+3. **Zero-LLM emergency rail and Cures Act scope:** On `:8140`, `app.py` runs `gateway.py`'s 34-term NFKC red-flag screen (`suppress_negation: false`) *before* invoking `companion.py`. Tapping a red-flag symptom in an active check-in inserts the `.emergency` `Call 911 now` card into the local DOM in `<10 ms` (verified visible immediately after in `beat3_chaos_911_receipt.spec.ts`), latches `circuit_breaker_open = True`, and exposes `Show / Read to 911 Dispatcher`; a second tap on that button opens the printable non-diagnostic EMS Dispatcher Summary Card (demo dialing is simulated by default via `DEMO_SAFE_DIAL=1`). If connectivity drops, the phone queues the symptom response in an offline outbox; `"Your care team has been alerted"` appears only after delivery confirmation. On the portal home screen, free-text red flags surface the urgent 911 path immediately; during active check-in, they mute the companion and prompt a 1-tap confirmation first. `discloses_result: false` scopes emergency triage and the EMS card so acute triage never leaks an unreleased diagnosis. Routine EHR portal release follows institutional policy and law; in Scenario 3B, Hilum holds its own outreach draft for a tracked clinician callback without indefinitely blocking finalized EHR reports.
 4. **Separate version-bound human approvals and emergent allergy safety:** Three human actions stay distinct and cryptographically bound: (a) patient instruction approval (`instr.go_to_ed_now`) hashes item ID, curated ER destination, locale, `discloses_result: false`, and rendered text; (b) Case D Scenario 3A patient-summary `disclosure` hashes the versioned summary, study UID, and source references; (c) EHR order signing (`CTA Pulmonary Arteries`) binds both the draft hash and the exact FHIR `_history` revision (`409 SUBJECT_CHANGED` on stale drafts). For Case A's prior moderate iodinated contrast reaction with diffuse urticaria, the ordering clinician reviews urgency and institutional IV emergency premedication with radiology, or considers a V/Q scan alternative, rather than delaying emergent PE evaluation for a 13-hour oral steroid regimen.
 5. **Privacy-by-default model agnosticism:** Hilum runs across `openai`, `anthropic`, `gemini`, `ollama`, `vllm`, and `mlx` in `DEMO_MODE=live|local|replay`, with `AGENT_RUNTIME=replay` overriding `DEMO_MODE` to display `REPLAY` (`<15 s` rehearsal swap target). `.env.example`, `hilum/llm/egress.py`, and `scripts/gen_env.py` (`make env`) default `OPENPACS_PHI_EGRESS_ALLOW` to on-premises `ollama,vllm,mlx` with local-host URL validation. Cloud providers fail closed unless opted in (for example `OPENPACS_PHI_EGRESS_ALLOW=openai,anthropic` for synthetic runs).
 
@@ -162,13 +162,13 @@ The workbench exposes three sections (`01 Model backend`, `02 Capabilities, tool
 | **4** | **Radiology Technologist** | 4 sub-harnesses: `CT`, `US`, `MRI`, `X-Ray/Fluoro` | Modality safety and contrast prep checklist, delegated handoff acceptance, `arrived` -> `exam_started` -> `exam_completed` milestones (`status.scan_complete` only after `exam_completed`; `may_acknowledge: false`) |
 | **5** | **Scheduler** | Single-file family (`scheduler/_family.yaml`): diagnostic scheduling | Outpatient and urgent follow-up slot coordination (`appointment_booked`, `no_show`; `may_acknowledge: false`) |
 | **6** | **Patient Care Coordinator / Navigator** | Single-file family (`navigator/_family.yaml`) *(plus 3 staff templates in Harness Wizard)* | `:8160` 4th-party harness; extracts clinician-only **Patient Advocate** barriers from non-emergency patient text (may raise `possible_red_flag`, never clear it; `may_acknowledge: false`) |
-| **7** | **Patient / Patient Proxy** | Single-file family (`patient/_family.yaml`): patient and authorized proxy *(not in staff Wizard)* | `link+dob` check-in (`discloses_result: false`), `<10 ms` local 911 card + EMS Dispatcher Summary Card, state-gated plain-English logistics Care Companion |
+| **7** | **Patient / Patient Proxy** | Single-file family (`patient/_family.yaml`): patient and authorized proxy *(not in staff Wizard)* | `link+dob` check-in (`discloses_result: false`), `<10 ms` local 911 DOM insertion + 2nd-tap EMS Dispatcher Summary Card, state-gated plain-English logistics Care Companion |
 
 ---
 
 ## 5. Quickstart and Hospital Deployment Ladder
 
-**Prerequisites:** Python `3.12+` (`3.10+` minimum for `scripts/preflight_stage.py`), Node.js `22.15+` (for `module.registerHooks` in clinician tests), `make`, `gitleaks` (CI pins `v8.30.1`), Apple Silicon Homebrew PostgreSQL (`/opt/homebrew/bin/{initdb,pg_ctl}` for DB-backed `hilum/relay/tests/`), and Docker with Compose v2 (required only for containers).
+**Prerequisites:** Python `3.12+` (`3.10+` minimum for `scripts/preflight_stage.py`), Node.js `22.18+` (for native TypeScript `node --test` execution in `@hilum/sdk` and `module.registerHooks` in clinician tests), `make`, `gitleaks` (CI pins `v8.30.1`), Apple Silicon Homebrew PostgreSQL (`/opt/homebrew/bin/{initdb,pg_ctl}` for DB-backed `hilum/relay/tests/`), and Docker with Compose v2 (required only for containers).
 
 ### Option A: Clean-Clone Offline Verification and Zero-Key Replay Stage
 
@@ -187,7 +187,7 @@ for d in openpacs/extension apps/clinician apps/patient hilum/sdk/ts; do npm --p
 PYTHONDONTWRITEBYTECODE=1 make check-gates
 ```
 
-`hilum/relay/tests/conftest.py` invokes `/opt/homebrew/bin/{initdb,pg_ctl}` and `/private/tmp`, and `tests/pytest/test_wave0b_governance.py` carries two `@pytest.mark.postgres` tests against `:5532` (`.github/workflows/ci.yml` filters `-m "not live and not postgres"` and checks path ownership separately; `PYTHONDONTWRITEBYTECODE=1` prevents local `.pyc` caches from tripping `gitleaks dir .`). On Linux, Intel macOS, or hosts without Homebrew PostgreSQL or `gitleaks`, run the portable gate plus the `10` standalone relay crypto and zero-LLM AST tests:
+`hilum/relay/tests/conftest.py` invokes `/opt/homebrew/bin/{initdb,pg_ctl}` and `/private/tmp`, and `tests/pytest/test_wave0b_governance.py` carries two `@pytest.mark.postgres` tests against `:5532` (`.github/workflows/ci.yml` filters `-m "not live and not postgres"` without `--ignore=hilum/relay/tests`, which still collects `52` unmarked Homebrew-Postgres fixture tests; `PYTHONDONTWRITEBYTECODE=1` keeps local `.pyc` caches from tripping `gitleaks dir .`). On Linux, Intel macOS, or hosts without Homebrew PostgreSQL or `gitleaks`, run the portable gate plus the `10` standalone relay crypto and zero-LLM AST tests:
 
 ```bash
 make ui-lint check-clinical-strings check-anti-stub check-dist test-js && \
@@ -195,7 +195,7 @@ make ui-lint check-clinical-strings check-anti-stub check-dist test-js && \
   PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q hilum/relay/tests/test_crypto_vectors.py hilum/relay/tests/test_no_llm_boundary.py
 ```
 
-To boot the containerized stage on a clean clone in zero-key replay mode (uploading the bundled 30-instance phantom `data/sample-study` when no prepared DICOM cache or external WintEHR `:8888` is present; scripted replay turns run on Cases A-D while OHIF displays the bundled phantom):
+To boot the containerized stage on a clean clone in zero-key replay mode, `make seed` uploads the bundled 30-instance phantom (`data/sample-study`), whose single synthetic `StudyInstanceUID` opens from OHIF's **`Study List`** (`http://localhost:3000`). Because `/stage` opens the four prepared case StudyInstanceUIDs directly, a clean clone exercises `Clinical Inbox`, `Patient Care Portal`, `Harness Wizard`, and the deterministic wire and 911 flows on `/stage`, while four-case OHIF pixel viewing and PACS study turns require the prepared DICOM cache in Option B:
 
 ```bash
 make fetch-assets   # Downloads faster-whisper-base.en from Hugging Face once (zero keys; needs internet)
@@ -203,7 +203,7 @@ make env            # Generates local secrets + local-only .env defaults (DEMO_M
 DEMO_MODE=replay AGENT_RUNTIME=replay make up-v2
 make seed           # Uploads 30-instance phantom (plus prepared DICOM and WintEHR FHIR when present)
 make smoke-v2 && python3 scripts/probe_staging_wiring.py --wave 2
-# Open http://localhost:3100/stage in a browser (confirm the REPLAY badge)
+# Open http://localhost:3000 (Study List phantom) or http://localhost:3100/stage (confirm REPLAY badge)
 ```
 
 > **Note on `.env` and `make seed`:** `make env` writes `DEMO_MODE=live`, so prefix `DEMO_MODE=replay AGENT_RUNTIME=replay` when restarting in replay mode (or set both in `.env`). When WintEHR HAPI (`:8888`) is reachable, `make seed` resets Cases A-D by deleting any non-seed `ServiceRequest` resources for those four synthetic patients; run `python3 scripts/seed_sample.py --orthanc-only` for imaging-only seeding.
@@ -214,7 +214,7 @@ Running the full 4-case stage with fail-closed `make preflight` and `make test-g
 
 1. **`OPENPACS_PREPARED_DICOM_SRC`** pointing to a local directory of the `7` manifest research studies (datasets cited in [`THIRD_PARTY.md`](THIRD_PARTY.md); copied into `.cache/dicom-prepared` by `make fetch-assets`, or pass `--dicom-src`; an existing cache is reused automatically).
 2. **External local WintEHR / HAPI FHIR R4** serving Cases A-D on `:8888` (UI `:3400`, API `:8000`).
-3. **Offline Whisper weights** cached by `make fetch-assets`, plus a local `ollama`/`vllm`/`mlx` runtime or `OPENAI_API_KEY`/`ANTHROPIC_API_KEY` with `OPENPACS_PHI_EGRESS_ALLOW` opt-in for synthetic live evaluation (omit cloud keys for `DEMO_MODE=replay AGENT_RUNTIME=replay`).
+3. **Offline Whisper weights** cached by `make fetch-assets`, plus a local `ollama`/`vllm`/`mlx` runtime or `OPENAI_API_KEY`/`ANTHROPIC_API_KEY` with `OPENPACS_PHI_EGRESS_ALLOW` opt-in for synthetic live evaluation (omit cloud keys for `DEMO_MODE=replay AGENT_RUNTIME=replay`). While the runtime supports all six backends, the default live Playwright E2E suite (`beat4_agentic_pacs_and_wire.spec.ts`) asserts `openai` (`gpt-6.2-sol`) live provenance.
 
 ```bash
 # 1. Install Playwright test dependencies and Chromium once (after Option A Step 2)
@@ -224,12 +224,14 @@ npm --prefix tests/e2e install --no-package-lock && npx --prefix tests/e2e playw
 make fetch-assets && make up-v2
 
 # 3. Seed studies/FHIR, run fail-closed preflight, and run golden-path integration + E2E suites
-make seed && make preflight && HILUM_REQUIRE_LIVE=1 make test-golden-path
+make seed && make preflight && \
+  RELAY_URL=http://127.0.0.1:8100 ORTHANC_URL=http://127.0.0.1:8042 ASR_URL=http://127.0.0.1:8150 \
+  HILUM_REQUIRE_LIVE=1 make test-golden-path
 ```
 
 With the prepared cache present, Orthanc holds **`8` DICOM studies with synthetic identifiers (`1,046` instances)**: `7` de-identified public research studies in `data/seed/manifest.json` (`1,016` instances: `6` demo studies across Cases A-D plus reserve DICOM-only abdominal CT **`Case E`**, `SYN-ACC-E001`, `fhir_bundle: null`) plus `1` bundled 30-instance synthetic phantom (`data/sample-study`). The optional negative Case A CTPA (`139` instances in `alternate_studies`) loads only via `python3 scripts/seed_sample.py --include-negative`.
 
-`make preflight` passes `--expect-mode "${DEMO_MODE:-live}"` to `scripts/preflight_stage.py` (`live` or `replay`; runtime also supports `local`), checking service health, `/v1/audit/verify`, all `7` manifest study UIDs in Orthanc, and WintEHR HAPI landmarks (`DEMO_MODE=replay make preflight` checks prepared-host replay). Set `HILUM_REQUIRE_LIVE=1` so unreachable services fail rather than skip; if `.env` sets Compose hostnames for `RELAY_URL`, `ORTHANC_URL`, or `ASR_URL`, override them to `http://127.0.0.1:<port>` for host-run pytest.
+`make preflight` passes `--expect-mode "${DEMO_MODE:-live}"` to `scripts/preflight_stage.py` (`live` or `replay`; runtime also supports `local`), checking service health, `/v1/audit/verify`, all `7` manifest study UIDs in Orthanc, and WintEHR HAPI landmarks (`DEMO_MODE=replay make preflight` checks prepared-host replay). Because `make env` always writes Compose service hostnames (`http://relay:8100`, `http://orthanc:8042`, `http://asr:8150`) into `.env`, host-run pytest requires the inline loopback prefix above (never `export`, so `make up-v2` retains container DNS) alongside `HILUM_REQUIRE_LIVE=1` so unreachable services fail rather than skip.
 
 ### Progressive Hospital Deployment Ladder (`Level 0` to `Level 3`)
 
@@ -246,10 +248,10 @@ With the prepared cache present, Orthanc holds **`8` DICOM studies with syntheti
 | :--- | :--- | :--- |
 | **`http://localhost:3000`** | **OpenPACS Viewer** | OHIF v3 (`ohif/app:v3.12.17`, MIT) + **Hilum Radiologist Agent** dark-slate reading extension (`Study List` at root; study routes open full-width viewport, on-demand launcher, WADO-RS navigation, `CinePlayer` 20-entry Undo) + Orthanc `26.11.0` read-only DICOMweb proxy (`access_log off;` on `/asr/`) |
 | **`http://localhost:3100`** | **Clinical Inbox and `/stage`** | Daylight clinician shell (`Clinical Inbox` with `Hilum Chat`, `/stage` `Coordination feed` / `AgentWire`, `Lookup` accession URL, `Navigator`, `Agents` 7-family directory, `Harness Wizard`) |
-| **`http://localhost:3200`** | **Patient Care Portal** | Mobile check-in (`/l/<token>`, Case A DOB `1958-03-14`, `access_log off;` at server scope), `<10 ms` local 911 rail, EMS Dispatcher Summary Card, above-the-fold Care Companion |
+| **`http://localhost:3200`** | **Patient Care Portal** | Mobile check-in (`/l/<token>`, Case A DOB `1958-03-14`, `access_log off;` at server scope), `<10 ms` local 911 DOM rail, 2nd-tap EMS Dispatcher Summary Card, above-the-fold Care Companion |
 | `127.0.0.1:8100` | **Hilum Relay** | Signed envelope store, authz matrix, category timers, `/v1/jwks`, `/v1/audit/verify` (AST-enforced zero LLM imports) |
 | `127.0.0.1:8110` | **Hilum Radiologist Agent** | Wire ID `radiologist-agent`; DICOMweb, WADO-RS navigation, read-only FHIR context (no order writing), Hanging Protocol v2, 3 guidelines, unsigned preliminary DICOM SR |
-| `127.0.0.1:8120` | **Provider Agent** | FHIR R4 chart tools (zero DICOMweb access), pinned RxNorm `0.2.0` anticoagulant check, 1-hop peer A2A, versioned order drafts |
+| `127.0.0.1:8120` | **Provider Agent** | FHIR R4 chart tools (zero DICOMweb access), pinned anticoagulant value set `0.2.0` check, 1-hop peer A2A, versioned order drafts |
 | `127.0.0.1:8130` | **Viewer Bridge WS** | *(Wave 2 profile)* Schema-validated `openpacs.viewer/1` WebSocket command bridge |
 | `127.0.0.1:8140` | **Patient Service** | `patient/app.py` hosting AST-enforced zero-LLM `gateway.py` check-in/911 spine ahead of fenced Wave 2 `companion.py` |
 | `127.0.0.1:8150` | **Whisper ASR Sidecar** | Offline `faster-whisper-base.en` int8 in-RAM radiology dictation (`0` request-audio disk writes) |
@@ -266,24 +268,26 @@ With the prepared cache present, Orthanc holds **`8` DICOM studies with syntheti
 python3 -B scripts/preflight_stage.py --offline-only --expect-mode replay  # Clean-clone replay hash & posture verifier
 PYTHONDONTWRITEBYTECODE=1 make check-gates           # Full offline pre-merge gate (ui-lint, clinical strings, anti-stub, dist, JS/TS, unit pytest, gitleaks)
 make test-unit                                       # Offline Python suite (pytest -m "not live")
-make test-js                                         # JS/TS typecheck, builds, and unit tests
+make test-js                                         # JS/TS typecheck, builds, and Node unit tests
+npm --prefix apps/patient run test:handset           # Standalone Patient browser handset tests (5 tests)
 make preflight                                       # Prepared-host stage gate (replay hashes, mode/chaos, 7 manifest UIDs, WintEHR HAPI, /v1/audit/verify)
-HILUM_REQUIRE_LIVE=1 .venv/bin/python -m pytest -q -rs tests/pytest        # Prepared-stack integration pytest (180 shared offline + 40 live)
-npm --prefix tests/e2e test                          # Default Playwright E2E golden paths (run once in Replay, once in Live AI)
+RELAY_URL=http://127.0.0.1:8100 ORTHANC_URL=http://127.0.0.1:8042 ASR_URL=http://127.0.0.1:8150 HILUM_REQUIRE_LIVE=1 .venv/bin/python -m pytest -q -rs tests/pytest
+npm --prefix tests/e2e test                          # Default Playwright E2E golden paths (runs against active Replay or Live AI stack)
 ```
 
-`make check-gates` runs offline checks only and does not start containers or run `make preflight` or `make test-golden-path`. `make test-unit` (`1,500` on a Postgres-equipped host) and `tests/pytest` (`220` total) are **not additive**: `180` offline contract tests run in both, while `40` `@pytest.mark.live` integration tests run only in `tests/pytest` against a live stack. Default `npm --prefix tests/e2e test` runs `26` project-matched specs against the active stack mode (certified `26/26` in separate Offline Replay and Live AI runs); `tests/e2e/stage_panic_drills.spec.ts` holds `4` additional standalone chaos/interrupt drills (`A1`-`A3`, `B1`) outside the default `playwright.config.ts` project matrix.
+`make check-gates` runs offline checks only and does not start containers or run `make preflight` or `make test-golden-path`. `make test-unit` (`1,500` cases) and `tests/pytest` (`220` cases) are **not additive**: `180` non-`live` tests (`178` pure offline + `2` `@pytest.mark.postgres`) belong to both sets, while `40` `@pytest.mark.live` integration tests run only in `tests/pytest` against a live stack. Default `npm --prefix tests/e2e test` runs `26` project-matched specs against the active stack mode (run separately in Offline Replay and Live AI modes); `tests/e2e/stage_panic_drills.spec.ts` holds `4` additional standalone chaos and interrupt drills (`A1`-`A3`, `B1`) outside the default `playwright.config.ts` project matrix.
 
-| Verified Artifact or Suite | Certified Result (Prepared Staging Host) |
+| Suite or Artifact | Coverage and Verification Command |
 | :--- | :--- |
-| Offline Python unit suite (`make test-unit`) | `1,500` passed (`1,360` outside `hilum/relay/tests` + `138` in `hilum/relay/tests` + `2` `@pytest.mark.postgres`; portable non-DB run: `1,360` + `10` standalone crypto/AST relay tests) |
-| Golden-path integration pytest (`tests/pytest`) | `220` passed (`180` shared offline + `40` `live` integration; verified in both Replay and Live AI runs) |
-| JS/TS unit suites (`make test-js`) | `215` passed (`77` OpenPACS OHIF extension, `86` Clinician app, `39` Patient app, `13` `@hilum/sdk`) + `5/5` Patient handset tests |
-| Playwright E2E (`tests/e2e`) | `26/26` default project specs in both Offline Replay and Live AI runs; plus `4/4` standalone panic drills (`stage_panic_drills.spec.ts`) |
-| Static and security gates | `0` `ui-lint` violations, byte-identical clinical strings, `0` anti-stub/OpenAPI violations, `0` `gitleaks` leaks |
+| Offline Python unit suite (`make test-unit`) | `1,500` cases (`1,360` non-relay non-postgres + `2` `@pytest.mark.postgres` in `tests/pytest` + `138` in `hilum/relay/tests`; portable non-DB command runs `1,360` + `10` standalone crypto/AST relay tests) |
+| Golden-path integration pytest (`tests/pytest`) | `220` cases (`178` pure offline + `2` `@pytest.mark.postgres` + `40` `@pytest.mark.live`; run with inline loopback overrides and `HILUM_REQUIRE_LIVE=1`) |
+| JS/TS Node unit suites (`make test-js`) | `215` tests (`77` OpenPACS OHIF extension, `86` Clinician app, `39` Patient app, `13` `@hilum/sdk`) |
+| Patient handset browser tests | `5` tests via `npm --prefix apps/patient run test:handset` |
+| Playwright E2E (`tests/e2e`) | `26` default project specs via `npm --prefix tests/e2e test` (run per stack mode: Offline Replay or Live AI); plus `4` standalone panic drills in `tests/e2e/stage_panic_drills.spec.ts` |
+| Static and security gates | `make ui-lint` (`0` violations), `make check-clinical-strings` (byte-identical copy), `make check-anti-stub` (`0` violations), `PYTHONDONTWRITEBYTECODE=1 make scan-secrets` (`0` `gitleaks` leaks) |
 | Role-Harness catalog | `10` wire roles (`roles.json`), `7` families / `27` specs / `28` YAMLs (`config/roles/arsenal/`), `25` staff templates across `6` families in `/stage` Harness Wizard |
 | Replay bundle (`data/replay/manifest.json`) | `25` SHA-256 verified assets (`23` JSON cassettes + `2` WAV voice fixtures), `0` cassette pixel/`data_b64` leaks |
 | Local Orthanc seed | `8` DICOM studies with synthetic identifiers (`1,046` instances: `7` de-identified public research studies + `1` 30-instance synthetic phantom) |
 
-- **Zero Real PHI and Ethical Sandbox Use:** All charts use 100% synthetic records and identifiers (`SYN-MRN-000001` through `SYN-MRN-000005`), paired with audited public, de-identified research imaging: **CC BY 4.0** (`FUMPE` via Figshare, `ThrombUS+` via Zenodo, `Adrenal-ACC-Ki67-Seg` via TCIA) and **CC BY 3.0** (`TCGA-LIHC` via TCIA; Clark et al., 2013). Shared SIIM hackathon endpoints are rate-limited client-side (process-local `<=10 req/s`) and are never scanned or load-tested. See [`SECURITY.md`](SECURITY.md) for local binding and vulnerability reporting rules.
+- **Zero Real PHI and Ethical Sandbox Use:** All clinical charts use 100% synthetic records and identifiers (`SYN-MRN-000001` through `SYN-MRN-000004`, plus DICOM-only `SYN-MRN-000005` for reserve `Case E`), paired with audited public, de-identified research imaging: **CC BY 4.0** (`FUMPE` via Figshare, `ThrombUS+` via Zenodo, `Adrenal-ACC-Ki67-Seg` via TCIA) and **CC BY 3.0** (`TCGA-LIHC` via TCIA; Clark et al., 2013). Shared SIIM hackathon endpoints are rate-limited client-side (process-local `<=10 req/s`) and are never scanned or load-tested. See [`SECURITY.md`](SECURITY.md) for local binding and vulnerability reporting rules.
 - **License and Third-Party Notices:** All OpenPACS + Hilum code in this repository is licensed under the **[Apache License 2.0](LICENSE)**. Orthanc runs as an unmodified official container image (`orthancteam/orthanc:26.11.0`, GPLv3 core + AGPLv3 official plugins) inside its own process and network boundary; OHIF v3 (`ohif/app:v3.12.17`) and `faster-whisper` run under MIT; WintEHR runs under Apache-2.0. Complete dataset citations and license attributions live in **[`THIRD_PARTY.md`](THIRD_PARTY.md)**.
