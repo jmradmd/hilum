@@ -415,7 +415,7 @@ function Session({
       <PhoneStatusBar tone="navy" />
       <header className={"mast" + (chaosOffline ? " has-chaos" : "")}>
         <div className="brand">
-          <img src="/mark.svg" alt="" width={20} height={20} decoding="async" />
+          <img src="/mark.svg" alt="" width={24} height={24} decoding="async" />
           <h1 className="mast-title">{title}</h1>
         </div>
         <div className="mast-actions">

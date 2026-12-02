@@ -93,7 +93,7 @@ flowchart TB
 
 ### Core Safety & Protocol Invariants
 1. **`ClinicalGroundingGate` Verifier-Unlocked Signing (`hilum/agents/runner.py`):** A 341-LOC Python 3.12 async ReAct tool loop (`max_turns=3`, `max_peer_hops=1`, `14 s` E2E budget) + 1-method `AgentRuntime.run_turn()` seam returns an unsigned draft and holds **no private keys**. `ClinicalGroundingGate` re-fetches every cited FHIR/DICOM reference, rejects `entered-in-error` resources, enforces the fail-closed 16-concept NIH/NLM RxNav anticoagulant value set (`urn:openpacs:valueset:anticoagulants|0.2.0`), records `grounding_gate: UNLOCKED`, and only then signs with Ed25519. Forged or unverifiable evidence fails closed.
-2. **Executor Trace Hash Binding (`tr:<hash32>:<trig16>`):** Private tool-execution receipts (`agent_traces`, streamed to authorized clinicians over SSE and `403` to patients) bind cryptographically to every agent message via `idempotency_key = tr:<sha256(JCS(trace_hashes))[:32]>:<trigger_id[:16]>`, verified end-to-end by `GET /v1/audit/verify` against PostgreSQL triggers that block `UPDATE`, `DELETE`, and `TRUNCATE` on `relay_audit`.
+2. **Executor Trace Hash Binding (`tr:<hash32>:<trig16>`):** Private tool-execution receipts (`agent_traces`, streamed to authorized clinicians over SSE and `403` to patients) bind cryptographically to every agent message via `idempotency_key = tr:<sha256(JCS(trace_hashes))[:32]>:<trigger_id[:16]>`, verified end-to-end by `GET /v1/audit/verify` against PostgreSQL triggers that enforce immutability on `relay_audit` and `agent_traces` (blocking `DELETE`/`TRUNCATE` and arbitrary `UPDATE`).
 3. **Zero-LLM Emergency Rail & Cures Act Triage Scoping:** `gateway.py` screens every patient input against a 34-term Unicode-normalized symptom list (`suppress_negation: false`) *before* any companion call. Checking a red-flag symptom displays `Call 911 now` on the handset in `<10 ms` (free-text red flags immediately pause the companion and surface a 1-tap urgent symptom confirmation before mounting `Call 911 now`), opens `circuit_breaker_open = True`, and presents a 1-tap **EMS Dispatcher Summary Card** with verified non-diagnostic chart facts only. `discloses_result: false` scopes only emergency check-in/911 triage so acute triage never blurts out an uncontextualized diagnosis; formal patient portal result release follows hospital EHR policy and applicable law.
 4. **Separate Version-Bound Human Approvals & Emergent Allergy Safety:** Approving a patient instruction (`instr.go_to_ed_now`), approving a Scenario 3A patient-summary `disclosure`, and signing an EHR order (`CTA Pulmonary Arteries`) are separate human actions bound to `sha256(JCS(subject))` and exact FHIR `_history` version (`409 SUBJECT_CHANGED` on stale drafts). For a prior moderate iodinated contrast reaction (diffuse urticaria), the ordering clinician reviews urgency and institutional IV emergency premedication protocol with radiology or considers a V/Q scan alternative before signing, never delaying emergent PE evaluation for a 13-hour oral prednisone regimen.
 5. **Privacy-by-Default Model Agnosticism:** Supports `openai`, `anthropic`, `gemini`, `ollama`, `vllm`, and `mlx` across `DEMO_MODE=live|local|replay` plus `AGENT_RUNTIME=replay` override (`AGENT_RUNTIME=replay` wins over `DEMO_MODE` and surfaces the `REPLAY` badge, switchable in `<15 s`). `.env.example` and `hilum/llm/egress.py` default `OPENPACS_PHI_EGRESS_ALLOW` strictly to on-premises `ollama,vllm,mlx` with local-host validation on local providers (fail-closed on cloud egress unless an explicit opt-in such as `OPENPACS_PHI_EGRESS_ALLOW=openai,anthropic` is configured for synthetic demo evaluation). `scripts/gen_env.py` (`make env`) only generates local Postgres/Orthanc passwords and `.env` defaults; it writes the local-only `ollama,vllm,mlx` allowlist and never enables cloud PHI egress.
@@ -182,9 +182,9 @@ open http://localhost:3100/stage
 ## 6. Verification, Governance & Licensing
 
 ```bash
-make test-unit                                   # Offline Python unit suite, pytest -m "not live" (1,481 passed)
-make test-js                                     # JS/TS typecheck, builds and unit tests (214 tests: 77 OHIF extension + 86 Clinician + 38 Patient + 13 @hilum/sdk)
-python3 -m pytest -q tests/pytest                # Live/replay golden-path integration against a running stack (219 passed)
+make test-unit                                   # Offline Python unit suite, pytest -m "not live" (1,500 passed)
+make test-js                                     # JS/TS typecheck, builds and unit tests (215 tests: 77 OHIF extension + 86 Clinician + 39 Patient + 13 @hilum/sdk)
+python3 -m pytest -q tests/pytest                # Live/replay golden-path integration against a running stack (220 passed)
 npm --prefix tests/e2e test                      # Playwright browser E2E golden paths (26/26 in both Offline Replay and Live AI modes)
 make preflight                                   # Fail-closed stage gate: replay bundle hashes, mode/chaos, 7 manifest studies, /v1/audit/verify
 make ui-lint                                     # Clinical copy and daylight surface check (0 violations)
@@ -197,9 +197,9 @@ make check-gates                                 # ui-lint, check-clinical-strin
 
 | Verified artifact | Count |
 | :--- | :--- |
-| Python offline unit tests (`make test-unit`) | `1,481` passed |
-| Golden-path integration pytest (`tests/pytest`) | `219` passed |
-| JS/TS unit tests (`make test-js`) | `214` (`77` OHIF extension, `86` Clinician app, `38` Patient app, `13` `@hilum/sdk`) |
+| Python offline unit tests (`make test-unit`) | `1,500` passed |
+| Golden-path integration pytest (`tests/pytest`) | `220` passed |
+| JS/TS unit tests (`make test-js`) | `215` (`77` OHIF extension, `86` Clinician app, `39` Patient app, `13` `@hilum/sdk`) |
 | Playwright E2E (`tests/e2e`) | `26/26` passed in Offline Replay and Live AI modes |
 | Replay bundle (`data/replay/manifest.json`) | `25` verified assets (`23` JSON cassettes + `2` WAV), `0` pixel/`data_b64` leaks |
 | Local Orthanc seed | `8` synthetic DICOM studies, `1,046` instances |

@@ -134,22 +134,26 @@ body {
 .brand {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex: 1 1 0%;
-  min-width: 20px;
+  min-width: 0;
   overflow: hidden;
 }
 
 .brand img {
   display: block;
-  width: 20px;
-  height: 20px;
-  flex: 0 0 20px;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  flex: 0 0 24px;
+  aspect-ratio: 1 / 1;
 }
 
 .mast-title {
   margin: 0;
   min-width: 0;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 16px;
   font-weight: 700;
   line-height: 1.25;
@@ -238,8 +242,12 @@ body {
     gap: 6px;
   }
 
+  .brand {
+    gap: 8px;
+  }
+
   .mast-title {
-    font-size: 14px;
+    font-size: 13.5px;
   }
 
   .persona-pill {
@@ -265,6 +273,8 @@ body {
   .mast.has-chaos .brand img {
     width: 16px;
     height: 16px;
+    min-width: 16px;
+    min-height: 16px;
     flex: 0 0 16px;
   }
 

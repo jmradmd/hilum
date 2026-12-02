@@ -570,6 +570,19 @@ test("Cat 1 stays solid red, Cat 2 has a red outline and the Hilum launcher is c
   assert.match(rule(".inbox-study"), /justify-content:\s*space-between/);
   assert.match(rule(".inbox-study"), /align-items:\s*center/);
   assert.match(rule(".inbox-list"), /padding-bottom:\s*76px/);
+  // Mobile Header 0.0px Parity with Patient Care Portal (:3200).
+  const markSvg = readFileSync(new URL("../public/mark.svg", import.meta.url), "utf8");
+  assert.match(markSvg, /fill="#FFFFFF"/);
+  assert.match(rule(".mast"), /height:\s*52px/);
+  assert.match(rule(".mast"), /padding:\s*0 12px/);
+  assert.match(rule(".brand"), /gap:\s*10px/);
+  assert.match(rule(".brand img"), /width:\s*24px[\s\S]*height:\s*24px[\s\S]*min-width:\s*24px[\s\S]*aspect-ratio:\s*1\s*\/\s*1/);
+  assert.match(rule(".mast-title"), /font-family:\s*Inter/);
+  assert.match(rule(".mast-title"), /font-size:\s*16px/);
+  assert.match(rule(".mast-title"), /font-weight:\s*700/);
+  assert.match(rule(".mast-title"), /line-height:\s*1\.25/);
+  assert.match(rule(".mast-title"), /letter-spacing:\s*-0\.02em/);
+  assert.match(css, /@media\s*\(max-width:\s*320px\)\s*\{[\s\S]*?\.brand\s*\{[\s\S]*?gap:\s*8px;[\s\S]*?\.mast-title\s*\{[\s\S]*?font-size:\s*13\.5px;/);
 });
 
 test("signed order receipts require two verified envelopes bound to the same thread, order key and revision", async () => {
