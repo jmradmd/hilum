@@ -961,6 +961,19 @@ button:disabled {
   border-color: #152C4A;
 }
 
+.secondary {
+  background-color: #FFFFFF;
+  color: #334155;
+  border: 1.5px solid #94A3B8;
+}
+
+.secondary:hover:not(:disabled),
+.secondary:active:not(:disabled) {
+  background-color: #F1F5F9;
+  border-color: #475569;
+  color: #0F172A;
+}
+
 .block {
   width: 100%;
   min-height: 44px;
@@ -1216,9 +1229,61 @@ blockquote {
   gap: 10px;
 }
 
+.approval-card.is-signed {
+  border: 1.5px solid #86EFAC;
+  background-color: #F0FDF4;
+}
+
+.approval-card.is-draft-unsigned {
+  border: 1.5px dashed #94A3B8;
+  background-color: #F8FAFC;
+}
+
+.approval-card.is-draft-unsigned.is-high-risk {
+  border: 1.5px dashed #D97706;
+  background-color: #FFFDF7;
+}
+
 .approval-head {
   display: grid;
-  gap: 2px;
+  gap: 3px;
+}
+
+.approval-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
+.order-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 100px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.order-status-pill.is-signed {
+  background-color: #166534;
+  border: 1px solid #166534;
+  color: #FFFFFF;
+}
+
+.order-status-pill.is-draft {
+  background-color: #F1F5F9;
+  border: 1px solid #94A3B8;
+  color: #334155;
+}
+
+.order-status-pill.is-draft-caution {
+  background-color: #FEF3C7;
+  border: 1px dashed #B45309;
+  color: #92400E;
 }
 
 .approval-card .approval-section,
@@ -1233,8 +1298,55 @@ blockquote {
   line-height: 1.5;
 }
 
+.approval-card.is-signed .approval-section,
+.approval-card.is-signed .readback {
+  border-top-color: #BBF7D0;
+}
+
 .approval-card .cautions {
   color: #794004;
+}
+
+.approval-card.is-signed .cautions {
+  color: #334155;
+}
+
+.approval-card .cautions.caution-subtle {
+  padding: 8px 10px;
+  border: 1px solid #FCD34D;
+  border-radius: 8px;
+  background-color: #FFFBEB;
+  color: #78350F;
+}
+
+.approval-card .cautions.caution-callout {
+  padding: 9px 11px;
+  border: 1.5px solid #D97706;
+  border-radius: 8px;
+  background-color: #FFFBEB;
+  color: #78350F;
+}
+
+.approval-card .cautions .caution-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #92400E;
+}
+
+.order-caution-icon {
+  flex: 0 0 auto;
+  color: #D97706;
+}
+
+.approval-card .cautions.caution-callout p {
+  font-weight: 600;
+}
+
+.approval-card.is-signed .cautions .caution-heading {
+  color: #1E293B;
 }
 
 .readback {
@@ -3067,22 +3179,364 @@ p code {
   font-variant-numeric: tabular-nums;
 }
 
-/* 660px PACS guard: at 1600px, 1600 - 16 padding - 24 gaps - 296 feed - 500 phones = 764px for PACS. */
-@media (min-width: 1520px) {
+.wire-status-strip {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.wire-foot {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 2-row broadcast layout when the coordination feed is docked inline:
+   Row 1: OpenPACS | Patient | Clinician (PACS >= 660px: ~948px at 1600px, ~1256px at 1920px).
+   Row 2: Full-width Coordination feed (~256px high) with single-row chrome so 3+ messages stay stacked. */
+.stage-grid.wire-inline {
+  --wire-row-h: clamp(220px, 26.7vh, 256px);
+  --wire-row-gap: 8px;
+  flex-basis: 0;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  row-gap: var(--wire-row-gap);
+  column-gap: 10px;
+  padding: 6px 12px;
+}
+
+@media (min-height: 920px) {
   .stage-grid.wire-inline {
-    gap: 8px;
-    padding: 8px;
+    --wire-row-h: 256px;
   }
+}
 
-  .stage-grid.wire-inline.layout-full .stage-phone-col,
-  .stage-grid.wire-inline.layout-pacs-one .stage-phone-col {
-    flex: 0 0 250px;
-    width: 250px;
-  }
+.stage-grid.wire-inline > .stage-pane:not(.is-hidden) {
+  height: calc(100% - var(--wire-row-h) - var(--wire-row-gap));
+}
 
-  .stage-wire.is-inline {
-    flex: 0 0 clamp(276px, 18.5vw, 312px);
-  }
+.stage-grid.wire-inline.layout-full .stage-phone-col {
+  flex: 0 0 clamp(256px, 19vw, 310px);
+}
+
+.stage-grid.wire-inline.layout-pacs-one .stage-phone-col {
+  flex: 0 0 clamp(280px, 24vw, 360px);
+}
+
+.stage-grid.wire-inline > .stage-wire.is-inline {
+  order: 5;
+  flex: 0 0 100%;
+  width: 100%;
+  height: var(--wire-row-h);
+  max-height: var(--wire-row-h);
+  border-radius: 12px;
+}
+
+/* Ultra-compact single-row chrome inside the bottom-stacked broadcast feed (254px interior):
+   .wire-head (24px) + .wire-status-strip (26px) + .wire-foot (30px) leaves 174px for .wire-list. */
+.stage-wire.is-inline .wire-head {
+  padding: 3px 10px;
+  min-height: 24px;
+  gap: 8px;
+}
+
+.stage-wire.is-inline .wire-title {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.stage-wire.is-inline .wire-title strong {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.stage-wire.is-inline .wire-case {
+  font-size: 11px;
+}
+
+.stage-wire.is-inline .wire-head-btn {
+  padding: 1px 8px;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.stage-wire.is-inline .wire-status-strip {
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  min-height: 24px;
+  background-color: #F8FAFC;
+  border-bottom: 1px solid #E2E8F0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+/* Critical wraps rather than truncates because its bubble is omitted from .wire-list. */
+.stage-wire.is-inline > .wire-breakthrough {
+  flex: 0 0 auto;
+  margin: 3px 10px 0;
+  padding: 2px 8px;
+  border-width: 1.5px;
+  border-radius: 6px;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.stage-wire.is-inline > .wire-breakthrough > strong {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.stage-wire.is-inline > .wire-breakthrough > span {
+  min-width: 0;
+}
+
+.stage-wire.is-inline .wire-status-strip .wire-sig-summary {
+  flex: 0 0 auto;
+  align-self: center;
+  margin: 0;
+  padding: 1px 8px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.stage-wire.is-inline .wire-status-strip .order-signed-card {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 1px 8px;
+  border-radius: 100px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-shadow: none;
+}
+
+.stage-wire.is-inline .wire-status-strip .order-signed-row {
+  flex-wrap: nowrap;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.stage-wire.is-inline .wire-status-strip .order-signed-badge {
+  padding: 0 6px;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.stage-wire.is-inline .wire-status-strip .order-signed-display {
+  font-size: 11px;
+}
+
+.stage-wire.is-inline .wire-status-strip .order-signed-row .metadata {
+  font-size: 10px;
+}
+
+.stage-wire.is-inline .wire-status-strip .wire-held {
+  flex: 0 1 auto;
+  margin: 0 0 0 auto;
+  padding: 1px 8px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stage-wire.is-inline .wire-reveal {
+  max-height: 52%;
+  margin: 3px 10px 0;
+  padding: 4px 8px;
+  gap: 4px;
+}
+
+.stage-wire.is-inline .wire-reveal-line {
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.stage-wire.is-inline .wire-disclosure {
+  margin: 3px 10px 0;
+  padding: 6px 8px;
+  gap: 4px;
+}
+
+.stage-wire.is-inline .wire-list {
+  flex: 1 1 0;
+  padding: 4px 10px;
+  gap: 3px;
+}
+
+/* Aligned broadcast rows: sender | bubble | signature lock | time. */
+.stage-wire.is-inline .wire-msg {
+  display: grid;
+  grid-template-columns: clamp(176px, 15vw, 268px) minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 2px;
+  max-width: 100%;
+  align-self: stretch;
+}
+
+.stage-wire.is-inline .wire-msg.is-human,
+.stage-wire.is-inline .wire-msg.is-system {
+  align-self: stretch;
+}
+
+.stage-wire.is-inline .wire-msg-head {
+  display: contents;
+}
+
+.stage-wire.is-inline .wire-sender {
+  grid-column: 1;
+  grid-row: 1;
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+
+.stage-wire.is-inline .wire-bubble {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  padding: 2px 8px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  white-space: normal;
+}
+
+.stage-wire.is-inline .wire-meta {
+  grid-column: 3;
+  grid-row: 1;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.stage-wire.is-inline .wire-msg time {
+  grid-column: 4;
+  grid-row: 1;
+  font-size: 10.5px;
+  color: #475569;
+  justify-self: end;
+}
+
+.stage-wire.is-inline .wire-msg .option-card,
+.stage-wire.is-inline .wire-msg .wire-draft-instruction {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+}
+
+.stage-wire.is-inline .option-card {
+  padding: 5px 8px;
+  gap: 4px;
+  font-size: 11.5px;
+}
+
+.stage-wire.is-inline .option-card-head {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.stage-wire.is-inline .option-card-actions {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.stage-wire.is-inline .option-btn {
+  width: auto;
+  flex: 1 1 220px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  white-space: normal;
+}
+
+.stage-wire.is-inline .wire-foot {
+  position: relative;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+  border-top: 1px solid #E2E8F0;
+  background-color: #F8FAFC;
+}
+
+.stage-wire.is-inline .wire-interject {
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border-top: 0;
+  background-color: transparent;
+}
+
+.stage-wire.is-inline .wire-interject .wire-lanes {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  padding: 0;
+  border-bottom: 0;
+  gap: 3px;
+}
+
+.stage-wire.is-inline .wire-interject input {
+  flex: 1 1 auto;
+  min-width: 140px;
+  height: 24px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.stage-wire.is-inline .wire-send {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 2px 10px;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.stage-wire.is-inline .wire-health {
+  flex: 0 0 auto;
+  border-top: 0;
+  padding: 0;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.stage-wire.is-inline .wire-health summary {
+  padding: 2px 4px;
+  line-height: 1.4;
+}
+
+.stage-wire.is-inline .wire-health[open] .wire-health-body {
+  position: absolute;
+  right: 10px;
+  bottom: calc(100% + 4px);
+  z-index: 12;
+  width: min(440px, calc(100vw - 40px));
+  max-height: 190px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border: 1px solid #CBD5E1;
+  border-radius: 10px;
+  background-color: #FFFFFF;
+  box-shadow: 0 8px 20px rgb(15 23 42 / 0.14);
+  white-space: normal;
 }
 
 @media (prefers-reduced-motion: reduce) {

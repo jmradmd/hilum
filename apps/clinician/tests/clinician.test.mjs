@@ -16,7 +16,7 @@ import {
 const { vectors } = golden;
 
 const hooks = registerAppHooks();
-const { JUDGE_PRESETS } = await import("../../shared/index.ts");
+const { JUDGE_PRESETS, ORDER_CAUTIONS } = await import("../../shared/index.ts");
 const { canReceive, createHero, heroAccession, personas, RequestFailure } = await import("../src/api.ts");
 const { approveDisclosure, disclosureRequest, eligibleDraft, instructionSubject, sendInstruction, signOrder, draftHashes, verifiedSignedOrders } =
   await import("../src/approvals.ts");
@@ -451,6 +451,99 @@ test("Case B standalone sign follows the current digest and a fresh Cat 1 receip
   assert.deepEqual(calls, []);
   await clickSign(render(CaseView), "primary block");
   assert.deepEqual(calls, [expectedApproval(v2)]);
+
+  // Theater-1 Workstream D: signed CTA Pulmonary Arteries vs unsigned Anticoagulation consultation.
+  const heroThread = {
+    thread_id: threadId,
+    accession: heroAccession,
+    scenario_id: "hero.dvt-pe",
+    patient_ref: "Patient/syn-patient-casea",
+    category: 1,
+    state: "ACKNOWLEDGED",
+    participants: [provider],
+    updated_at: "2026-12-01T01:00:00Z",
+  };
+  const heroFinding = msg("hero-finding", "finding", { category: 2, accession: heroAccession, summary: "Acute DVT" });
+  const safety = msg("hero-safety", "safety_net", { category: 1 }, { role: "patient_gateway", actor_type: "system" });
+  const heroAck = msg("hero-ack", "status", { code: "acknowledged", target_message_id: "hero-safety" }, provider);
+  const ctaDraft = msg("cta-draft", "order_draft", {
+    ...draft,
+    order_key: "cta_pe",
+    display: "CTA Pulmonary Arteries",
+    priority: "stat",
+    fhir_draft_ref: `${draftResourceRef}/_history/1`,
+  });
+  const consultDraft = msg("consult-draft", "order_draft", {
+    order_key: "anticoagulation_consult",
+    display: "Anticoagulation consultation",
+    resource_type: draft.resource_type,
+    status: "draft",
+    intent: "proposal",
+    priority: "routine",
+    fhir_draft_ref: `${draft.resource_type}/syn-consult/_history/1`,
+    cautions: [ORDER_CAUTIONS.anticoagulation_consult],
+  });
+  const ctaHash = await computeSubjectHash(ctaDraft.body);
+  const consultHash = await computeSubjectHash(consultDraft.body);
+  const ctaApproval = msg(
+    "cta-approval",
+    "approval",
+    { gate_type: "order_draft", target_id: "cta_pe", subject_hash: ctaHash, decision: "approved", fhir_version_ref: ctaDraft.body.fhir_draft_ref },
+    provider,
+  );
+  const consultGate = { gate_type: "order_draft", target_id: "anticoagulation_consult", subject_hash: consultHash };
+  const heroEvents = [heroFinding, safety, heroAck, ctaDraft, consultDraft, ctaApproval];
+  const heroVerified = Object.fromEntries(heroEvents.map((m) => [m.message_id, true]));
+  const heroSigned = verifiedSignedOrders(heroEvents, { "cta-draft": ctaHash, "consult-draft": consultHash }, heroVerified);
+  rendering = {
+    buttons: [],
+    refreshed: Promise.withResolvers(),
+    feeds: [
+      {
+        thread: { ...heroThread, open_gates: [consultGate] },
+        events: heroEvents,
+        orderHash: ctaHash,
+        orderHashes: { cta_pe: ctaHash, anticoagulation_consult: consultHash },
+        signedOrders: heroSigned,
+        verified: heroVerified,
+      },
+      undefined,
+    ],
+  };
+  const heroHtml = renderToStaticMarkup(
+    createElement(CaseView, {
+      id: threadId,
+      token,
+      persona: provider,
+      offline: false,
+      onProvenance: () => {},
+    }),
+  );
+  const sectionFor = (testId) => {
+    const match = heroHtml.match(new RegExp(`<section[^>]*data-testid="${testId}"[^>]*>[\\s\\S]*?<\\/section>`));
+    assert.ok(match, `Missing section for ${testId}`);
+    return match[0];
+  };
+  const ctaSection = sectionFor("cta_pe");
+  assert.match(ctaSection, /class="panel approval-card is-signed"/);
+  assert.match(ctaSection, /data-order-state="signed"/);
+  assert.match(ctaSection, /class="order-status-pill is-signed">Signed order<\/span>/);
+  assert.doesNotMatch(ctaSection, />Sign order<\/button>/);
+
+  const consultSection = sectionFor("anticoagulation_consult");
+  assert.match(consultSection, /class="panel approval-card is-draft-unsigned is-high-risk"/);
+  assert.match(consultSection, /data-order-state="draft"/);
+  assert.match(consultSection, /class="order-status-pill is-draft-caution">Unsigned Draft<\/span>/);
+  assert.match(consultSection, /Draft order · Priority: routine/);
+  assert.match(consultSection, /class="approval-section cautions caution-callout"/);
+  assert.match(consultSection, /order-caution-icon/);
+  assert.match(consultSection, /POD5 Bleeding-Risk Caution/);
+  assert.ok(consultSection.includes(ORDER_CAUTIONS.anticoagulation_consult));
+  assert.doesNotMatch(consultSection, /Order Signed|Signed order/i);
+  const signButtons = rendering.buttons.filter((b) => b.children === "Sign order");
+  assert.equal(signButtons.length, 1);
+  assert.equal(signButtons[0].className, "secondary block");
+  assert.equal(signButtons[0].disabled, false);
 });
 
 test("readback selection and final display distinguish explicit history from receipt-linked logical refs", async () => {
@@ -583,6 +676,13 @@ test("Cat 1 stays solid red, Cat 2 has a red outline and the Hilum launcher is c
   assert.match(rule(".mast-title"), /line-height:\s*1\.25/);
   assert.match(rule(".mast-title"), /letter-spacing:\s*-0\.02em/);
   assert.match(css, /@media\s*\(max-width:\s*320px\)\s*\{[\s\S]*?\.brand\s*\{[\s\S]*?gap:\s*8px;[\s\S]*?\.mast-title\s*\{[\s\S]*?font-size:\s*13\.5px;/);
+  // Theater-1 Workstream D: signed vs unsigned high-risk draft order cards and amber caution callout.
+  assert.match(rule(".approval-card.is-signed"), /background-color:\s*#F0FDF4/i);
+  assert.match(rule(".approval-card.is-draft-unsigned.is-high-risk"), /border:\s*1\.5px dashed #D97706/i);
+  assert.match(rule(".order-status-pill.is-signed"), /background-color:\s*#166534/i);
+  assert.match(rule(".order-status-pill.is-draft-caution"), /background-color:\s*#FEF3C7/i);
+  assert.match(rule(".approval-card .cautions.caution-callout"), /border:\s*1\.5px solid #D97706/i);
+  assert.match(rule(".secondary"), /border:\s*1\.5px solid #94A3B8/i);
 });
 
 test("signed order receipts require two verified envelopes bound to the same thread, order key and revision", async () => {

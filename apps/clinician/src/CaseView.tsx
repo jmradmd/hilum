@@ -471,7 +471,13 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
     </button>
   );
   const { version: ctaVersion, readback: ctaReadback } = readbackFor(cta, receiptsByHash, context?.ehr_readback);
-  const orderCard = (key: string, state: ReturnType<typeof orderState>, cautions: string[]) => (
+  const ctaSigned = signed && !orderGate;
+  const orderCard = (
+    key: string,
+    state: ReturnType<typeof orderState>,
+    cautions: string[],
+    opts?: { secondaryAction?: boolean; cautionHeading?: string },
+  ) => (
     <OrderCard
       key={key}
       orderKey={key}
@@ -484,6 +490,8 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
       patient={thread.patient_ref}
       sign={signWith(key, state)}
       open={(ref) => setDrawer({ ref })}
+      secondaryAction={opts?.secondaryAction}
+      cautionHeading={opts?.cautionHeading}
     />
   );
   const panel = (key: CaseTab) => ({
@@ -704,15 +712,22 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
                     </button>
                   )}
                 </section>
-                <section className="panel approval-card" data-testid="cta_pe">
+                <section
+                  className={"panel approval-card " + (ctaSigned ? "is-signed" : "is-draft-unsigned")}
+                  data-testid="cta_pe"
+                  data-order-state={ctaSigned ? "signed" : "draft"}
+                >
                   <div className="approval-head">
-                    <h3>CTA Pulmonary Arteries</h3>
-                    <span className="metadata">
-                      {signed && !orderGate ? "Signed order" : "Draft order"} · Priority: stat
-                    </span>
+                    <div className="approval-title-row">
+                      <h3>CTA Pulmonary Arteries</h3>
+                      <span className={"order-status-pill " + (ctaSigned ? "is-signed" : "is-draft")}>
+                        {ctaSigned ? "Signed order" : "Draft order"}
+                      </span>
+                    </div>
+                    <span className="metadata">Priority: stat</span>
                   </div>
-                  <div className="approval-section cautions">
-                    <strong>Order cautions</strong>
+                  <div className={"approval-section cautions" + (ctaSigned ? "" : " caution-subtle")}>
+                    <strong className="caution-heading">Order cautions</strong>
                     <p>{ORDER_CAUTIONS.cta_pe}</p>
                     <p>{ORDER_CAUTIONS.contrast_premedication}</p>
                   </div>
@@ -746,7 +761,10 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
                     />
                   )}
                 </section>
-                {orderCard("anticoagulation_consult", consult, [ORDER_CAUTIONS.anticoagulation_consult])}
+                {orderCard("anticoagulation_consult", consult, [ORDER_CAUTIONS.anticoagulation_consult], {
+                  secondaryAction: true,
+                  cautionHeading: "POD5 Bleeding-Risk Caution",
+                })}
               </>
             ) : guidelineOrders.length > 0 ? (
               <>

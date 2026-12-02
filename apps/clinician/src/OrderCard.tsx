@@ -88,6 +88,8 @@ export function OrderCard({
   patient,
   sign,
   open,
+  secondaryAction = false,
+  cautionHeading = "Order cautions",
 }: {
   orderKey: string;
   state: OrderState;
@@ -100,23 +102,40 @@ export function OrderCard({
   patient: string;
   sign: () => void;
   open: (ref: string) => void;
+  secondaryAction?: boolean;
+  cautionHeading?: string;
 }) {
   const { draft, draftRef, gate, signed } = state;
   if (!draft) return null;
   const display = draft.body.display ? readable(draft.body.display) : "Order proposal";
   const eligible = eligibleProposal(draft.body, orderKey);
+  const isSigned = signed && !gate;
+  const highRisk = !isSigned && (secondaryAction || cautions.some((c) => /HIGH BLEEDING RISK/i.test(c)));
+  const cardClass =
+    "panel approval-card " + (isSigned ? "is-signed" : "is-draft-unsigned" + (highRisk ? " is-high-risk" : ""));
+  const priority = draft.body.priority ?? "routine";
   return (
-    <section className="panel approval-card" data-testid={orderKey}>
+    <section className={cardClass} data-testid={orderKey} data-order-state={isSigned ? "signed" : "draft"}>
       <div className="approval-head">
-        <h3>{display}</h3>
+        <div className="approval-title-row">
+          <h3>{display}</h3>
+          <span
+            className={"order-status-pill " + (isSigned ? "is-signed" : highRisk ? "is-draft-caution" : "is-draft")}
+          >
+            {isSigned ? "Signed order" : highRisk ? "Unsigned Draft" : "Draft order"}
+          </span>
+        </div>
         <span className="metadata">
-          {signed && !gate ? "Signed order" : "Draft order"} · Priority: {draft.body.priority ?? "routine"}
+          {!isSigned && highRisk ? `Draft order · Priority: ${priority}` : `Priority: ${priority}`}
         </span>
       </div>
       {interval && <p className="metadata">Follow-up interval · {interval}</p>}
       {cautions.length > 0 && (
-        <div className="approval-section cautions">
-          <strong>Order cautions</strong>
+        <div className={"approval-section cautions" + (highRisk ? " caution-callout" : "")} role="note">
+          <strong className="caution-heading">
+            {highRisk && <CautionIcon />}
+            {cautionHeading}
+          </strong>
           {cautions.map((c) => (
             <p key={c}>{readable(c)}</p>
           ))}
@@ -125,7 +144,7 @@ export function OrderCard({
       {(!eligible || (!gate && !signed)) && <p role="alert">Draft details changed. Review the source order.</p>}
       {(!signed || gate) && (
         <button
-          className="primary block"
+          className={secondaryAction ? "secondary block" : "primary block"}
           disabled={disabled || !ackReady || !gate || !eligible}
           onClick={sign}
         >
@@ -144,5 +163,13 @@ export function OrderCard({
         />
       )}
     </section>
+  );
+}
+
+function CautionIcon() {
+  return (
+    <svg className="order-caution-icon" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path fill="currentColor" d="M8 1 15 14H1L8 1Zm-1 5v4h2V6H7Zm0 5v2h2v-2H7Z" />
+    </svg>
   );
 }
