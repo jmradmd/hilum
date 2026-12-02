@@ -696,3 +696,50 @@ async def test_local_provider_host_guard(provider, url, allow, permitted, monkey
             with pytest.raises(EgressDeniedError):
                 await router.complete(req)
             assert hit == 0 and spend.current_count() == 0
+
+
+async def test_o1b_openai_chat_completions_sets_store_false_and_local_omits(monkeypatch):
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai,ollama")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-store-test")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:11434")
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_API_STYLE", raising=False)
+    seen = []
+
+    def handler(req):
+        seen.append((str(req.url), json.loads(req.content)))
+        return httpx.Response(200, json={"model": "gpt-6.2-sol", "choices": [{"message": {"content": "ok"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        router = LLMRouter(mode="live", http_client=client, chaos_check=lambda: False)
+        r_openai = await router.complete(LLMRequest([Message("user", "hello")], provider="openai", model="gpt-6.2-sol"))
+        assert r_openai.text == "ok"
+        r_local = await router.complete(LLMRequest([Message("user", "hello")], provider="ollama", model="qwen"))
+        assert r_local.text == "ok"
+
+    assert len(seen) == 2
+    assert seen[0][0].endswith("/v1/chat/completions") and seen[0][1]["store"] is False
+    assert seen[1][0].endswith("/v1/chat/completions") and "store" not in seen[1][1]
+
+
+async def test_o1b_replay_mode_checks_chaos_before_cassette_lookup(tmp_path, monkeypatch):
+    req = LLMRequest([Message("user", "cached chaos test")], cassette_name="o1b.replay.chaos")
+    ReplayStore(tmp_path).record(req, LLMResponse("cached-reply", [], "openai", "gpt-6.2-sol", 0, {}))
+
+    # Callable chaos_check blocks replay BEFORE reading the cassette.
+    chaos_router = LLMRouter(mode="replay", replay_dir=tmp_path, chaos_check=lambda: True)
+    with pytest.raises(ChaosOfflineError):
+        await chaos_router.complete(req)
+    assert chaos_router._observed == {}
+
+    # Environment variable LLM_CHAOS_OFFLINE=1 also blocks replay.
+    monkeypatch.setenv("LLM_CHAOS_OFFLINE", "1")
+    env_router = LLMRouter(mode="replay", replay_dir=tmp_path, chaos_check=lambda: False)
+    with pytest.raises(ChaosOfflineError):
+        await env_router.complete(req)
+    monkeypatch.delenv("LLM_CHAOS_OFFLINE", raising=False)
+
+    # When chaos is off, replay returns the recorded cassette normally.
+    ok_router = LLMRouter(mode="replay", replay_dir=tmp_path, chaos_check=lambda: False)
+    res = await ok_router.complete(req)
+    assert res.from_replay is True and res.text == "cached-reply"

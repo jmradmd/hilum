@@ -70,6 +70,10 @@ _PROSE_HYPHEN_WORDS = frozenset("""
     self-care first-time short-term long-term high-risk low-risk post-op pre-op
     co-pay no-show
 """.split())
+# Curated clinical venue/modality terms written with slash shorthand ("Encounter/ED", "Procedure/MRI", "Location/bay").
+_PROSE_CLINICAL_TERMS = frozenset("""
+    ed er icu pacu bay ward clinic mri ct us cta mra pet xray ultrasound
+""".split())
 # Non-prose structured proposal detail keys excluded from prose rewriting and narrative UID scans.
 STRUCTURED_DETAIL_KEYS = frozenset({
     "prompt_kind", "policy_preset", "recommended", "recommended_order_key",
@@ -95,18 +99,29 @@ def _humanize_type(resource_type):
     return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", resource_type).lower()
 
 
+def is_prose_slash_shorthand(ref: str, cited_fhir_refs=()) -> bool:
+    """True when a ResourceType/word token is curated clinical prose shorthand, not a FHIR ID."""
+    if ref in cited_fhir_refs or "/" not in ref:
+        return False
+    _, word = ref.split("/", 1)
+    lowered = word.lower()
+    return (
+        lowered in _PROSE_SLASH_WORDS
+        or lowered in _PROSE_HYPHEN_WORDS
+        or lowered in _PROSE_CLINICAL_TERMS
+    )
+
+
 def sanitize_agent_prose(text: str, cited_fhir_refs=()) -> str:
-    """Clean narrative shorthand without rewriting declared or ID-like references."""
+    """Clean curated narrative shorthand without rewriting declared or unverified FHIR references."""
     def prose_slash(match):
         raw = match.group()
         ref = raw.rstrip(".")
+        if not is_prose_slash_shorthand(ref, cited_fhir_refs):
+            return raw
         resource_type, word = ref.split("/", 1)
         lowered = word.lower()
-        if ref in cited_fhir_refs or (
-            not re.fullmatch(r"[A-Za-z]+", word) and lowered not in _PROSE_HYPHEN_WORDS
-        ):
-            return raw
-        if lowered not in _PROSE_SLASH_WORDS and lowered not in _PROSE_HYPHEN_WORDS:
+        if lowered in _PROSE_CLINICAL_TERMS:
             return raw.replace("/", " ", 1)
         joiner = " or " if resource_type in _PERSON_TYPES and lowered in _PERSON_WORDS else " "
         return _humanize_type(resource_type) + joiner + lowered + raw[len(ref):]
@@ -296,9 +311,12 @@ async def verify_evidence(draft, thread_id, traces, fhir_reader, imaging_reader,
     barriers = body.get("barriers")
     if isinstance(barriers, list):
         narratives.extend(v for v in barriers if isinstance(v, str))
+    declared_fhir_refs = set(refs["fhir_refs"])
     for text in narratives:
         for ref in FHIR_REF.findall(text):
             ref = ref.rstrip(".")
+            if is_prose_slash_shorthand(ref, declared_fhir_refs):
+                continue
             if ref not in refs["fhir_refs"]:
                 refs["fhir_refs"].append(ref)
         for match in _DICOM_UID.finditer(text):
