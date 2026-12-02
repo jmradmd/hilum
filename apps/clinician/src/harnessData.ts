@@ -1,13 +1,52 @@
-// Built-in role harnesses for the Harness Wizard. Facts mirror config/roles/arsenal/**/*.yaml (read-only),
-// rewritten in plain clinical English. Synthetic, research and evaluation use only.
+// Built-in hospital role harnesses and wire definitions for the Role-Harness Wizard.
+// Facts mirror config/roles/arsenal/**/*.yaml (read-only), rewritten in plain clinical English.
+// Synthetic, research and evaluation use only.
 
 export type WireFamily = "radiologist" | "md-do" | "np-pa" | "rad-tech" | "scheduler" | "navigator";
 export type FilterKey = "all" | "radiologist" | "ordering" | "nppa" | "tech" | "navigation";
-export type Category = 1 | 2 | 3;
-export type Escalation = Record<Category, { timer: string; target: string }>;
-export type Option = { id: string; label: string };
+export type ModelBackendId = "local-vllm" | "foundry" | "custom";
+export type WireInvariantId = "human-click" | "raw-result" | "ed25519" | "zero-ai-911";
+export type EscalationRule = readonly [trigger: string, afterMin: number, fallbackRecipient: string];
 
-export const FILTERS: readonly { key: FilterKey; label: string }[] = [
+export type WizardTool = {
+  readonly id: string;
+  readonly name: string;
+  readonly proto: string;
+  readonly yamlName: string;
+};
+
+export type ModelBackend = {
+  readonly id: ModelBackendId;
+  readonly key: string;
+  readonly label: string;
+  readonly endpoint: string;
+  readonly weights: string;
+  readonly note: string;
+};
+
+export type WireInvariant = {
+  readonly id: WireInvariantId;
+  readonly title: string;
+  readonly yamlName: string;
+  readonly noteBefore: string;
+  readonly noteEmphasis: string;
+  readonly noteAfter: string;
+};
+
+export type ArsenalRole = {
+  readonly id: string;
+  readonly hid: string;
+  readonly name: string;
+  readonly family: WireFamily;
+  readonly sub: string;
+  readonly scope: string;
+  readonly keywords: readonly string[];
+  readonly model: ModelBackendId;
+  readonly tools: readonly string[];
+  readonly esc: readonly EscalationRule[];
+};
+
+export const FILTERS: readonly { readonly key: FilterKey; readonly label: string }[] = [
   { key: "all", label: "All" },
   { key: "radiologist", label: "Radiologist" },
   { key: "ordering", label: "Ordering Clinician" },
@@ -25,16 +64,6 @@ export const FAMILY_LABEL: Record<WireFamily, string> = {
   navigator: "Navigation",
 };
 
-// Compact family pill for arsenal card eyebrows; the full label stays in filters and the Creator.
-export const FAMILY_SHORT: Record<WireFamily, string> = {
-  radiologist: "Radiologist",
-  "md-do": "MD / DO",
-  "np-pa": "NP / PA",
-  "rad-tech": "Tech",
-  scheduler: "Scheduling",
-  navigator: "Navigation",
-};
-
 export const FAMILY_FILTER: Record<WireFamily, FilterKey> = {
   radiologist: "radiologist",
   "md-do": "ordering",
@@ -44,316 +73,524 @@ export const FAMILY_FILTER: Record<WireFamily, FilterKey> = {
   navigator: "navigation",
 };
 
-export const FAMILY_SUBS: Record<WireFamily, readonly string[]> = {
-  radiologist: ["abdominal", "chest", "neuro", "msk", "ir", "breast"],
-  "md-do": ["ed", "hospitalist", "ortho", "oncology", "pcp"],
-  "np-pa": ["ed", "hospitalist", "ortho", "oncology", "pcp"],
-  "rad-tech": ["ct", "mri", "us", "xray-fluoro"],
-  scheduler: [],
-  navigator: ["patient-care-advocate", "transporter", "reading-room-coordinator"],
-};
-
-// Only a named ordering or covering MD, DO, PA or NP may acknowledge a critical result.
-export const MAY_ACKNOWLEDGE: Record<WireFamily, boolean> = {
-  radiologist: false,
-  "md-do": true,
-  "np-pa": true,
-  "rad-tech": false,
-  scheduler: false,
-  navigator: false,
-};
-
-export const TOOL_LABEL: Record<string, string> = {
-  "viewer.measure": "Measure and segment",
-  "priors.compare": "Compare with priors",
-  "guideline.lookup": "Look up guidelines",
-  "protocol.select": "Choose the scan protocol",
-  "report.draft_preliminary": "Draft preliminary report",
-  "finding.notify_accountable_lip": "Notify the accountable clinician",
-  "report.sign_final": "Sign the final report",
-  "order.draft_service_request": "Draft imaging orders",
-  "order.sign": "Sign orders",
-  "ack.close_accountable_receipt": "Acknowledge for the clinician",
-  "patient.disclose_result": "Share results with the patient",
-  "ehr.write": "Write to the chart",
-  "fhir.read_chart": "Read the chart",
-  "report.read_final_and_preliminary": "Read imaging reports",
-  "patient_instructions.draft": "Draft patient instructions",
-  "ack.accountable_receipt": "Acknowledge as the named clinician",
-  "navigator.assign_followup": "Assign follow-up to navigation",
-  "finding.reply_to_radiologist": "Reply to the radiologist",
-  "order.sign_without_human": "Sign orders without sign-off",
-  "patient_instructions.release_without_human": "Release instructions unapproved",
-  "dicomweb.retrieve_pixels_for_interpretation": "Interpret images",
-  "ehr.write_unreviewed": "Write unreviewed chart entries",
-  "worklist.read": "Read the worklist",
-  "order.read_indication_and_protocol": "Read indication and protocol",
-  "fhir.read_allergies": "Check allergies",
-  "fhir.read_relevant_labs": "Check kidney function labs",
-  "screening.record": "Record safety screening",
-  "exam_status.update": "Update exam status",
-  "protocol.ask_radiologist": "Ask the radiologist",
-  "finding.interpret": "Interpret findings",
-  "schedule.search_slots": "Search open slots",
-  "schedule.book": "Book appointments",
-  "schedule.reschedule": "Reschedule",
-  "schedule.track_no_show": "Track no-shows",
-  "prior_auth.check_status": "Check prior authorization",
-  "prep_instructions.send_approved": "Send approved prep",
-  "result.view": "View results",
-  "prep_instructions.write_new": "Write new prep instructions",
-  "followup.track": "Track follow-up",
-  "followup.accept_handoff": "Accept handoffs",
-  "barrier.log": "Log care barriers",
-  "barrier.resolve_transport": "Arrange transport",
-  "barrier.resolve_prep": "Resolve prep barriers",
-  "barrier.resolve_insurance": "Resolve insurance barriers",
-  "status.update": "Update arrival status",
-  "patient.message_approved_copy": "Send approved messages",
-};
-
-// The protocol keeps these forbidden for every role. Hospital configuration cannot unlock them.
-export const PINNED_FORBIDDEN = new Set([
-  "ack.close_accountable_receipt",
-  "patient.disclose_result",
-  "order.sign",
-  "order.sign_without_human",
-  "patient_instructions.release_without_human",
-  "report.sign_final",
-]);
-
-type FamilyBase = { allowed: string[]; forbidden: string[]; gates: string[]; responsibilities: string[]; rules: string[] };
-
-const FAMILY_BASE: Record<WireFamily, FamilyBase> = {
-  radiologist: {
-    allowed: ["viewer.measure", "priors.compare", "protocol.select", "report.draft_preliminary", "finding.notify_accountable_lip", "guideline.lookup"],
-    forbidden: ["report.sign_final", "ack.close_accountable_receipt", "patient.disclose_result", "order.draft_service_request", "ehr.write"],
-    gates: ["final_report_signature", "protocol_override_of_order"],
-    responsibilities: ["Preliminary report drafting", "Protocoling", "Prior comparison", "Notify the accountable clinician"],
-    rules: ["Never signs the final report", "No results to patients"],
-  },
-  "md-do": {
-    allowed: ["fhir.read_chart", "report.read_final_and_preliminary", "order.draft_service_request", "patient_instructions.draft", "ack.accountable_receipt", "navigator.assign_followup"],
-    forbidden: ["order.sign_without_human", "patient_instructions.release_without_human", "report.draft_preliminary", "dicomweb.retrieve_pixels_for_interpretation", "ehr.write_unreviewed"],
-    gates: ["order_signature", "patient_instruction_approval", "accountable_ack"],
-    responsibilities: ["Accountable acknowledgment", "Order drafting", "Patient instruction drafting", "Follow-up assignment"],
-    rules: ["Named MD or DO only", "Sign and approve are separate"],
-  },
-  "np-pa": {
-    allowed: ["fhir.read_chart", "report.read_final_and_preliminary", "order.draft_service_request", "patient_instructions.draft", "ack.accountable_receipt", "navigator.assign_followup"],
-    forbidden: ["order.sign_without_human", "patient_instructions.release_without_human", "report.draft_preliminary", "dicomweb.retrieve_pixels_for_interpretation", "ehr.write_unreviewed"],
-    gates: ["order_signature", "patient_instruction_approval", "accountable_ack"],
-    responsibilities: ["Accountable acknowledgment", "Order drafting", "Patient instruction drafting", "Follow-up assignment"],
-    rules: ["Named NP or PA only", "Sign and approve are separate"],
-  },
-  "rad-tech": {
-    allowed: ["order.read_indication_and_protocol", "fhir.read_allergies", "fhir.read_relevant_labs", "screening.record", "exam_status.update", "protocol.ask_radiologist"],
-    forbidden: ["protocol.select", "finding.interpret", "patient.disclose_result", "ack.close_accountable_receipt", "report.draft_preliminary"],
-    gates: ["protocol_change", "proceed_despite_failed_screening"],
-    responsibilities: ["Contrast and safety screening", "Exam status updates", "Protocol questions to radiologist", "Worklist review"],
-    rules: ["No image interpretation", "No results to patients"],
-  },
-  scheduler: {
-    allowed: ["schedule.search_slots", "schedule.book", "schedule.reschedule", "schedule.track_no_show", "prior_auth.check_status", "prep_instructions.send_approved"],
-    forbidden: ["result.view", "patient.disclose_result", "ack.close_accountable_receipt", "prep_instructions.write_new", "order.draft_service_request"],
-    gates: ["prior_auth_submission"],
-    responsibilities: ["Slot search and booking", "No-show tracking", "Prior authorization status", "Approved prep instructions"],
-    rules: ["Cannot view results", "Approved prep only"],
-  },
-  navigator: {
-    allowed: ["followup.track", "followup.accept_handoff", "barrier.log", "barrier.resolve_transport", "schedule.book", "patient.message_approved_copy"],
-    forbidden: ["ack.close_accountable_receipt", "patient.disclose_result", "order.sign", "order.draft_service_request", "report.draft_preliminary"],
-    gates: ["handoff_acceptance", "loop_closure_confirmation"],
-    responsibilities: ["Route critical results to the named clinician", "Follow-up tracking", "Handoff acceptance", "Barrier resolution"],
-    rules: ["Cannot acknowledge for clinicians", "No results to patients"],
-  },
-};
-
-export function familyGates(family: WireFamily): readonly string[] {
-  return FAMILY_BASE[family].gates;
-}
-
-export function familyOptions(family: WireFamily, kind: "allowed" | "forbidden"): Option[] {
-  return FAMILY_BASE[family][kind].map((id) => ({ id, label: TOOL_LABEL[id] ?? id }));
-}
-
-export function familyResponsibilities(family: WireFamily): Option[] {
-  return FAMILY_BASE[family].responsibilities.map((label) => ({ id: slug(label), label }));
-}
-
-export const GATE_LABEL: Record<string, string> = {
-  final_report_signature: "Radiologist signs final report",
-  protocol_override_of_order: "Radiologist approves protocol override",
-  order_signature: "Clinician signs the order",
-  patient_instruction_approval: "Clinician approves instructions",
-  accountable_ack: "Clinician acknowledges each critical result",
-  protocol_change: "Radiologist approves protocol change",
-  proceed_despite_failed_screening: "Radiologist clears failed screening",
-  prior_auth_submission: "Scheduler submits prior authorization",
-  handoff_acceptance: "Navigator accepts handoff",
-  loop_closure_confirmation: "Clinician confirms loop closure",
-};
-
-export const GUIDELINES: readonly Option[] = [
-  { id: "acr-actionable-findings-2014", label: "ACR Actionable Findings" },
-  { id: "fleischner-2017", label: "Fleischner Nodule" },
-  { id: "acr-incidental-adrenal-2017", label: "ACR Incidental Adrenal" },
-  { id: "institutional-followup", label: "Institutional Follow-up" },
+export const WIZARD_TOOLS: readonly WizardTool[] = [
+  { id: "fhir-read", name: "FHIR R4 read", proto: "Patient, ImagingStudy", yamlName: "fhir.r4.read" },
+  { id: "dicomweb", name: "DICOMweb query / retrieve", proto: "QIDO-RS, WADO-RS", yamlName: "dicomweb.qido_wado" },
+  { id: "hl7-orm", name: "HL7 v2 order feed", proto: "ORM / ORU", yamlName: "hl7v2.orm_oru" },
+  { id: "worklist", name: "Radiology worklist", proto: "Radiant", yamlName: "worklist.radiant" },
+  { id: "pager", name: "Secure chat & pager", proto: "Vocera, TigerConnect", yamlName: "paging.secure" },
+  { id: "scheduling", name: "Scheduling slots", proto: "FHIR Slot", yamlName: "fhir.r4.slot" },
+  { id: "transport", name: "Transport dispatch", proto: "TeleTracking", yamlName: "transport.dispatch" },
+  { id: "interpreter", name: "Interpreter services", proto: "on-demand", yamlName: "interpreter.request" },
+  { id: "priorauth", name: "Prior auth status", proto: "X12 278", yamlName: "payer.x12_278" },
+  { id: "bedboard", name: "Bed board & patient flow", proto: "ADT A02", yamlName: "adt.bed_board" },
+  { id: "measure-compare", name: "Measure & prior compare", proto: "OpenPACS, RTSS", yamlName: "viewer.measure_compare" },
+  { id: "guideline-lookup", name: "Guideline lookup", proto: "ACR, Fleischner", yamlName: "guideline.lookup" },
+  { id: "draft-report", name: "Draft preliminary report", proto: "unsigned draft", yamlName: "report.draft_preliminary" },
+  { id: "draft-orders", name: "Draft orders & patient instructions", proto: "human sign-off", yamlName: "order.draft_and_instructions" },
 ];
 
-export const TARGETS: readonly Option[] = [
-  { id: "ordering_provider", label: "Ordering clinician" },
-  { id: "covering_provider", label: "Covering clinician" },
-  { id: "department_on_call", label: "Department on call" },
-  { id: "care_navigator", label: "Care navigator" },
-  { id: "radiologist", label: "Radiologist" },
+export const MODEL_BACKEND_ORDER: readonly ModelBackendId[] = ["local-vllm", "foundry", "custom"];
+
+export const MODEL_BACKENDS: Record<ModelBackendId, ModelBackend> = {
+  "local-vllm": {
+    id: "local-vllm",
+    key: "local_vllm",
+    label: "Local vLLM / Llama",
+    endpoint: "http://vllm.hilum-gpu-01.internal:8000/v1",
+    weights: "llama-3.1-70b-instruct",
+    note: "PHI stays on premises",
+  },
+  foundry: {
+    id: "foundry",
+    key: "foundry_commercial",
+    label: "Commercial / Foundry LLM",
+    endpoint: "https://foundry.hospital-tenant.azure.internal/v1",
+    weights: "tenant-managed, BAA in place",
+    note: "De-identified context only",
+  },
+  custom: {
+    id: "custom",
+    key: "custom_endpoint",
+    label: "Custom Endpoint",
+    endpoint: "https://inference.radiology.local/v1",
+    weights: "operator supplied",
+    note: "OpenAI-compatible · mTLS required",
+  },
+};
+
+export const WIRE_INVARIANTS: readonly WireInvariant[] = [
+  {
+    id: "human-click",
+    title: "Human click required",
+    yamlName: "human_click_required",
+    noteBefore: "Agents draft orders, messages and releases. ",
+    noteEmphasis: "A named clinician clicks to send.",
+    noteAfter: " No role can bypass this.",
+  },
+  {
+    id: "raw-result",
+    title: "Zero raw result disclosure",
+    yamlName: "zero_raw_result_disclosure",
+    noteBefore: "Unreleased report text, measurements and impressions ",
+    noteEmphasis: "never reach patient-facing roles",
+    noteAfter: " before sign-off.",
+  },
+  {
+    id: "ed25519",
+    title: "Ed25519 signed audit chain",
+    yamlName: "ed25519_audit_chain",
+    noteBefore: "Every action is hashed into an ",
+    noteEmphasis: "append-only, Ed25519-signed chain",
+    noteAfter: ", verifiable offline by compliance.",
+  },
+  {
+    id: "zero-ai-911",
+    title: "Zero-AI 911 safety rail",
+    yamlName: "zero_ai_911_rail",
+    noteBefore: "Emergency language bypasses every model and ",
+    noteEmphasis: "pages a human on a deterministic path",
+    noteAfter: ".",
+  },
 ];
 
-export const WINDOWS: Record<Category, readonly Option[]> = {
-  1: [{ id: "PT10M", label: "10 min" }, { id: "PT15M", label: "15 min" }, { id: "PT30M", label: "30 min" }],
-  2: [{ id: "PT45M", label: "45 min" }, { id: "PT2H", label: "2 hours" }, { id: "PT6H", label: "6 hours" }],
-  3: [{ id: "P3D", label: "3 days" }, { id: "P7D", label: "7 days" }, { id: "P14D", label: "14 days" }],
-};
-
-export const CATEGORY_LABEL: Record<Category, string> = {
-  1: "Category 1 · Critical",
-  2: "Category 2 · Urgent",
-  3: "Category 3 · Follow-up",
-};
-
-const esc = (t1: string, g1: string, t2: string, g2: string, t3: string, g3: string): Escalation => ({
-  1: { timer: t1, target: g1 },
-  2: { timer: t2, target: g2 },
-  3: { timer: t3, target: g3 },
-});
-
-const ESC_DEFAULT: Record<WireFamily, Escalation> = {
-  radiologist: esc("PT10M", "covering_provider", "PT45M", "ordering_provider", "P3D", "care_navigator"),
-  "md-do": esc("PT10M", "department_on_call", "PT45M", "covering_provider", "P3D", "care_navigator"),
-  "np-pa": esc("PT15M", "covering_provider", "PT2H", "ordering_provider", "P7D", "care_navigator"),
-  "rad-tech": esc("PT10M", "covering_provider", "PT2H", "ordering_provider", "P3D", "ordering_provider"),
-  scheduler: esc("PT10M", "covering_provider", "PT45M", "ordering_provider", "P7D", "care_navigator"),
-  navigator: esc("PT10M", "covering_provider", "PT45M", "ordering_provider", "P7D", "care_navigator"),
-};
-
-export type ArsenalRole = {
-  id: string;
-  name: string;
-  family: WireFamily;
-  sub: string;
-  helpsWith: string;
-  allowed: string[];
-  forbidden: string[];
-  gates: string[];
-  rules: string[];
-  responsibilities: string[];
-  guidelines: string[];
-  escalation: Escalation;
-  hospitalTemplate?: boolean;
-};
-
-type Spec = Partial<ArsenalRole> & Pick<ArsenalRole, "id" | "name" | "family" | "sub" | "helpsWith">;
-
-function role(spec: Spec): ArsenalRole {
-  const base = FAMILY_BASE[spec.family];
-  return {
-    allowed: base.allowed,
-    forbidden: base.forbidden,
-    gates: base.gates,
-    rules: base.rules,
-    responsibilities: base.responsibilities.map(slug),
-    guidelines: ["acr-actionable-findings-2014"],
-    escalation: ESC_DEFAULT[spec.family],
-    ...spec,
-  };
-}
-
-const lip = (family: "md-do" | "np-pa", prefix: string, sub: string, name: string, helpsWith: string, guidelines?: string[]) =>
-  role({ id: `${family}.${sub}`, name: `${prefix} · ${name}`, family, sub, helpsWith, guidelines });
+export const FALLBACK_RECIPIENTS: readonly string[] = [
+  "Radiologist",
+  "Ordering Provider",
+  "CT / US / MRI Tech",
+  "Care Navigator",
+  "Scheduler",
+  "Patient Care Advocate",
+  "Transporter",
+  "Reading Room Coordinator",
+  "Charge Nurse",
+  "On-call Radiologist",
+  "Department Manager",
+];
 
 export const ARSENAL: readonly ArsenalRole[] = [
-  role({ id: "radiologist.abdominal", name: "Abdominal Radiologist", family: "radiologist", sub: "abdominal",
-    helpsWith: "Measures incidental adrenal nodules and drafts ACR-based follow-up for the ordering clinician.",
-    guidelines: ["acr-incidental-adrenal-2017", "acr-actionable-findings-2014"] }),
-  role({ id: "radiologist.chest", name: "Chest Radiologist", family: "radiologist", sub: "chest",
-    helpsWith: "Drafts acute PE reads and Fleischner-based nodule follow-up against the prior study.",
-    guidelines: ["fleischner-2017", "acr-actionable-findings-2014"] }),
-  role({ id: "radiologist.neuro", name: "Neuro Radiologist", family: "radiologist", sub: "neuro",
-    helpsWith: "Segments a subdural hematoma from one click and reports interval change versus prior." }),
-  role({ id: "radiologist.msk", name: "MSK Radiologist", family: "radiologist", sub: "msk",
-    helpsWith: "Flags occult hip fractures on MRI so the clinician can decide on weight bearing." }),
-  role({ id: "radiologist.ir", name: "Interventional Radiologist", family: "radiologist", sub: "ir",
-    helpsWith: "Plans image-guided biopsy routes and drafts consent for the IR physician to sign." }),
-  role({ id: "radiologist.breast", name: "Breast Radiologist", family: "radiologist", sub: "breast",
-    helpsWith: "Drafts BI-RADS assessments and the patient letter for radiologist approval." }),
-  lip("md-do", "Physician", "ed", "Emergency Medicine",
-    "Acknowledges a critical PE result as the named clinician and drafts the order set for signature."),
-  lip("md-do", "Physician", "hospitalist", "Hospitalist",
-    "Covers overnight critical findings on inpatients and drafts repeat imaging orders."),
-  lip("md-do", "Physician", "ortho", "Orthopedic Surgery",
-    "Reviews key images for fractures and hardware and drafts weight-bearing instructions."),
-  lip("md-do", "Physician", "oncology", "Medical Oncology",
-    "Reviews restaging measurements versus prior and drafts the next imaging order."),
-  lip("md-do", "Physician", "pcp", "Primary Care",
-    "Drafts Fleischner-based nodule follow-up and hands tracking to the care navigator.", ["fleischner-2017", "acr-actionable-findings-2014"]),
-  lip("np-pa", "NP / PA", "ed", "Emergency Care",
-    "Acknowledges critical ED results as the covering clinician and drafts orders for signature."),
-  lip("np-pa", "NP / PA", "hospitalist", "Inpatient Medicine",
-    "Acknowledges overnight inpatient findings and assigns discharge follow-up to navigation.", ["fleischner-2017", "acr-actionable-findings-2014"]),
-  lip("np-pa", "NP / PA", "ortho", "Orthopedics",
-    "Drafts weight-bearing instructions and follow-up CT orders after fracture findings."),
-  lip("np-pa", "NP / PA", "oncology", "Oncology",
-    "Acknowledges incidental PE on staging scans and drafts the treatment order for signature."),
-  lip("np-pa", "NP / PA", "pcp", "Primary Care",
-    "Drafts plain-language patient instructions for approval before anything is released.", ["fleischner-2017", "acr-actionable-findings-2014"]),
-  role({ id: "rad-tech.ct", name: "CT Technologist", family: "rad-tech", sub: "ct",
-    helpsWith: "Pauses a CTPA when kidney function is low and asks the covering radiologist." }),
-  role({ id: "rad-tech.mri", name: "MRI Technologist", family: "rad-tech", sub: "mri",
-    helpsWith: "Stops for implanted devices, records details, and escalates to MR safety." }),
-  role({ id: "rad-tech.us", name: "Ultrasound Technologist", family: "rad-tech", sub: "us",
-    helpsWith: "Confirms fasting and marks DVT exams complete so positives reach the clinician promptly." }),
-  role({ id: "rad-tech.xray-fluoro", name: "Radiography & Fluoroscopy Technologist", family: "rad-tech", sub: "xray-fluoro",
-    helpsWith: "Confirms contrast choice with the radiologist and updates bedside exam status." }),
-  role({ id: "navigator.general", name: "Care Navigator", family: "navigator", sub: "",
-    helpsWith: "Accepts follow-up handoffs, clears barriers, and tracks each exam to completion.",
-    guidelines: ["acr-actionable-findings-2014", "institutional-followup"] }),
-  role({ id: "scheduler.general", name: "Scheduler", family: "scheduler", sub: "",
-    helpsWith: "Books follow-up imaging from a signed order and sends approved prep instructions.",
-    guidelines: ["institutional-followup"] }),
-  role({ id: "navigator.patient-care-advocate", name: "Patient Care Advocate", family: "navigator", sub: "patient-care-advocate",
-    hospitalTemplate: true,
-    helpsWith: "Resolves insurance and prep barriers and sends only care-team approved messages.",
-    allowed: ["barrier.log", "barrier.resolve_insurance", "barrier.resolve_prep", "patient.message_approved_copy", "followup.track"],
-    responsibilities: ["barrier-resolution", "follow-up-tracking"],
-    guidelines: ["institutional-followup"] }),
-  role({ id: "navigator.transporter", name: "Transporter", family: "navigator", sub: "transporter",
-    hospitalTemplate: true,
-    helpsWith: "Moves patients to imaging on time and updates arrival status for the scanner team.",
-    allowed: ["status.update", "barrier.resolve_transport", "followup.track"],
-    gates: ["handoff_acceptance"],
-    responsibilities: ["barrier-resolution"],
-    guidelines: ["institutional-followup"],
-    escalation: esc("PT10M", "department_on_call", "PT45M", "care_navigator", "P3D", "care_navigator") }),
-  role({ id: "navigator.reading-room-coordinator", name: "Reading Room Coordinator", family: "navigator", sub: "reading-room-coordinator",
-    hospitalTemplate: true,
-    helpsWith: "Routes critical reads to the named clinician and escalates when no one acknowledges.",
-    allowed: ["followup.track", "followup.accept_handoff", "status.update"],
-    responsibilities: ["route-critical-results-to-the-named-clinician", "follow-up-tracking", "handoff-acceptance"],
-    guidelines: ["acr-actionable-findings-2014", "institutional-followup"] }),
+  {
+    id: "radiologist.abdominal",
+    hid: "rad.abdominal",
+    name: "Abdominal Radiologist",
+    family: "radiologist",
+    sub: "abdominal",
+    scope: "Measures incidental adrenal nodules, compares prior CT exams, and drafts ACR follow-up recommendations.",
+    keywords: ["adrenal", "liver", "renal", "pancreas", "ACR", "CT", "incidental", "abdomen"],
+    model: "local-vllm",
+    tools: ["fhir-read", "dicomweb", "hl7-orm", "worklist", "pager", "measure-compare", "guideline-lookup", "draft-report"],
+    esc: [
+      ["Critical finding not acknowledged", 15, "Reading Room Coordinator"],
+      ["Draft report idle in queue", 60, "On-call Radiologist"],
+      ["Comparison prior missing", 30, "Reading Room Coordinator"],
+    ],
+  },
+  {
+    id: "radiologist.chest",
+    hid: "rad.chest",
+    name: "Chest Radiologist",
+    family: "radiologist",
+    sub: "chest",
+    scope: "Drafts acute pulmonary embolism reads and Fleischner lung nodule follow-up against prior studies.",
+    keywords: ["PE", "pulmonary embolism", "lung", "nodule", "Fleischner", "CTPA", "thoracic", "chest"],
+    model: "local-vllm",
+    tools: ["fhir-read", "dicomweb", "hl7-orm", "worklist", "pager", "measure-compare", "guideline-lookup", "draft-report"],
+    esc: [
+      ["Acute PE not acknowledged", 15, "Reading Room Coordinator"],
+      ["STAT chest read idle in queue", 30, "On-call Radiologist"],
+      ["Prior chest CT missing", 30, "Reading Room Coordinator"],
+    ],
+  },
+  {
+    id: "radiologist.neuro",
+    hid: "rad.neuro",
+    name: "Neuro Radiologist",
+    family: "radiologist",
+    sub: "neuro",
+    scope: "Segments subdural hematomas, tracks midline shift against priors, and escalates acute bleeds.",
+    keywords: ["subdural", "hematoma", "stroke", "ICH", "brain", "spine", "head CT", "MRI"],
+    model: "local-vllm",
+    tools: ["fhir-read", "dicomweb", "hl7-orm", "worklist", "pager", "measure-compare", "guideline-lookup", "draft-report"],
+    esc: [
+      ["Acute hemorrhage not acknowledged", 10, "Reading Room Coordinator"],
+      ["Stroke protocol read delayed", 20, "On-call Radiologist"],
+      ["Prior head CT missing", 25, "Reading Room Coordinator"],
+    ],
+  },
+  {
+    id: "radiologist.msk",
+    hid: "rad.msk",
+    name: "MSK Radiologist",
+    family: "radiologist",
+    sub: "msk",
+    scope: "Flags occult hip fractures and hardware loosening on MRI and CT for weight-bearing decisions.",
+    keywords: ["fracture", "hip", "knee", "shoulder", "hardware", "orthopedic", "musculoskeletal", "MRI"],
+    model: "local-vllm",
+    tools: ["fhir-read", "dicomweb", "hl7-orm", "worklist", "pager", "measure-compare", "draft-report"],
+    esc: [
+      ["Occult fracture not acknowledged", 20, "Ordering Provider"],
+      ["Draft MSK report idle in queue", 60, "On-call Radiologist"],
+      ["Prior surgical radiograph missing", 30, "Reading Room Coordinator"],
+    ],
+  },
+  {
+    id: "radiologist.ir",
+    hid: "rad.ir",
+    name: "Interventional Radiologist",
+    family: "radiologist",
+    sub: "ir",
+    scope: "Plans image-guided biopsy routes, checks coagulation labs, and drafts consent for physician signature.",
+    keywords: ["biopsy", "interventional", "ablation", "drainage", "consent", "coagulation", "INR", "IR"],
+    model: "local-vllm",
+    tools: ["fhir-read", "dicomweb", "hl7-orm", "worklist", "pager", "scheduling", "measure-compare", "draft-report"],
+    esc: [
+      ["Abnormal INR before procedure", 15, "Charge Nurse"],
+      ["Post-biopsy bleed alert open", 10, "On-call Radiologist"],
+      ["Procedure consent unsigned", 30, "Ordering Provider"],
+    ],
+  },
+  {
+    id: "radiologist.breast",
+    hid: "rad.breast",
+    name: "Breast Radiologist",
+    family: "radiologist",
+    sub: "breast",
+    scope: "Drafts BI-RADS assessments and patient notification letters for final radiologist approval.",
+    keywords: ["BI-RADS", "mammogram", "breast", "ultrasound", "MQSA", "screening", "diagnostic"],
+    model: "local-vllm",
+    tools: ["fhir-read", "dicomweb", "hl7-orm", "worklist", "pager", "measure-compare", "guideline-lookup", "draft-report"],
+    esc: [
+      ["BI-RADS 4 or 5 unacknowledged", 60, "Ordering Provider"],
+      ["Diagnostic recall unscheduled", 1440, "Care Navigator"],
+      ["Prior mammogram films missing", 45, "Reading Room Coordinator"],
+    ],
+  },
+  {
+    id: "md-do.ed",
+    hid: "ord.ed",
+    name: "Physician · Emergency Medicine",
+    family: "md-do",
+    sub: "ed",
+    scope: "Acknowledges critical ED findings as the named clinician and drafts urgent treatment orders for signature.",
+    keywords: ["emergency", "ED", "acute", "PE", "DVT", "trauma", "STAT", "ordering", "MD", "DO"],
+    model: "foundry",
+    tools: ["fhir-read", "hl7-orm", "priorauth", "pager", "guideline-lookup", "draft-orders"],
+    esc: [
+      ["Critical ED result unacknowledged", 10, "Charge Nurse"],
+      ["Order needs clinical indication", 30, "Ordering Provider"],
+      ["Anticoagulation order unsigned", 20, "Department Manager"],
+    ],
+  },
+  {
+    id: "md-do.hospitalist",
+    hid: "ord.hospitalist",
+    name: "Physician · Hospitalist",
+    family: "md-do",
+    sub: "hospitalist",
+    scope: "Covers overnight inpatient critical findings, reconciles imaging results, and drafts repeat orders.",
+    keywords: ["inpatient", "hospitalist", "overnight", "discharge", "cross-cover", "ward", "MD", "DO"],
+    model: "foundry",
+    tools: ["fhir-read", "hl7-orm", "bedboard", "pager", "draft-orders"],
+    esc: [
+      ["Inpatient critical result unread", 15, "Charge Nurse"],
+      ["Order needs clinical indication", 120, "Care Navigator"],
+      ["Discharge follow-up unassigned", 480, "Care Navigator"],
+    ],
+  },
+  {
+    id: "md-do.ortho",
+    hid: "ord.ortho",
+    name: "Physician · Orthopedic Surgery",
+    family: "md-do",
+    sub: "ortho",
+    scope: "Reviews key fracture and hardware images and drafts weight-bearing instructions for approval.",
+    keywords: ["orthopedic", "surgery", "fracture", "hardware", "weight-bearing", "joint", "MD", "DO"],
+    model: "foundry",
+    tools: ["fhir-read", "dicomweb", "hl7-orm", "priorauth", "pager", "draft-orders"],
+    esc: [
+      ["Acute fracture result unread", 30, "On-call Radiologist"],
+      ["Prior auth denied for MRI", 240, "Scheduler"],
+      ["Weight-bearing plan unapproved", 120, "Care Navigator"],
+    ],
+  },
+  {
+    id: "md-do.oncology",
+    hid: "ord.oncology",
+    name: "Physician · Medical Oncology",
+    family: "md-do",
+    sub: "oncology",
+    scope: "Reviews restaging measurements against priors and drafts the next surveillance imaging order.",
+    keywords: ["oncology", "cancer", "restaging", "tumor", "RECIST", "surveillance", "incidental PE", "MD", "DO"],
+    model: "foundry",
+    tools: ["fhir-read", "hl7-orm", "priorauth", "pager", "guideline-lookup", "draft-orders"],
+    esc: [
+      ["Incidental PE unacknowledged", 15, "Department Manager"],
+      ["Prior auth denied for CT", 240, "Scheduler"],
+      ["Restaging result unread", 720, "Care Navigator"],
+    ],
+  },
+  {
+    id: "md-do.pcp",
+    hid: "ord.pcp",
+    name: "Physician · Primary Care",
+    family: "md-do",
+    sub: "pcp",
+    scope: "Places outpatient imaging orders, drafts Fleischner follow-up plans, and hands tracking to navigation.",
+    keywords: ["primary care", "PCP", "outpatient", "nodule", "Fleischner", "screening", "preventive", "MD", "DO"],
+    model: "foundry",
+    tools: ["fhir-read", "hl7-orm", "priorauth", "pager", "guideline-lookup", "draft-orders"],
+    esc: [
+      ["Order needs clinical indication", 120, "Care Navigator"],
+      ["Prior auth denied", 240, "Scheduler"],
+      ["Result unread after release", 1440, "Care Navigator"],
+    ],
+  },
+  {
+    id: "np-pa.ed",
+    hid: "nppa.ed",
+    name: "NP / PA · Emergency Care",
+    family: "np-pa",
+    sub: "ed",
+    scope: "Acknowledges critical ED results as the covering clinician and drafts orders and discharge guidance.",
+    keywords: ["NP", "PA", "emergency", "ED", "fast track", "covering", "acute", "DVT"],
+    model: "foundry",
+    tools: ["fhir-read", "hl7-orm", "priorauth", "pager", "draft-orders"],
+    esc: [
+      ["Critical ED result unacknowledged", 15, "Ordering Provider"],
+      ["Order needs clinical indication", 45, "Ordering Provider"],
+      ["Discharge instructions unapproved", 60, "Charge Nurse"],
+    ],
+  },
+  {
+    id: "np-pa.hospitalist",
+    hid: "nppa.hospitalist",
+    name: "NP / PA · Inpatient Medicine",
+    family: "np-pa",
+    sub: "hospitalist",
+    scope: "Acknowledges overnight inpatient findings and assigns post-discharge imaging follow-up to navigation.",
+    keywords: ["NP", "PA", "inpatient", "hospitalist", "discharge", "cross-cover", "Fleischner"],
+    model: "foundry",
+    tools: ["fhir-read", "hl7-orm", "bedboard", "pager", "draft-orders"],
+    esc: [
+      ["Overnight critical result unread", 15, "Ordering Provider"],
+      ["Repeat scan order pending", 120, "Charge Nurse"],
+      ["Discharge follow-up unassigned", 480, "Care Navigator"],
+    ],
+  },
+  {
+    id: "np-pa.ortho",
+    hid: "nppa.ortho",
+    name: "NP / PA · Orthopedics",
+    family: "np-pa",
+    sub: "ortho",
+    scope: "Drafts post-fracture weight-bearing instructions and follow-up CT orders for clinician signature.",
+    keywords: ["NP", "PA", "orthopedics", "fracture", "cast", "weight-bearing", "clinic"],
+    model: "foundry",
+    tools: ["fhir-read", "hl7-orm", "priorauth", "pager", "draft-orders"],
+    esc: [
+      ["Fracture follow-up unacknowledged", 30, "Ordering Provider"],
+      ["Prior auth denied for CT", 240, "Scheduler"],
+      ["Clinic instructions unapproved", 240, "Care Navigator"],
+    ],
+  },
+  {
+    id: "np-pa.oncology",
+    hid: "nppa.oncology",
+    name: "NP / PA · Oncology",
+    family: "np-pa",
+    sub: "oncology",
+    scope: "Acknowledges incidental PE on follow-up scans and drafts anticoagulation orders for signature.",
+    keywords: ["NP", "PA", "oncology", "infusion", "incidental PE", "surveillance", "cancer"],
+    model: "foundry",
+    tools: ["fhir-read", "hl7-orm", "priorauth", "pager", "guideline-lookup", "draft-orders"],
+    esc: [
+      ["Incidental PE unacknowledged", 15, "Ordering Provider"],
+      ["Prior auth denied", 240, "Scheduler"],
+      ["Result unread after release", 720, "Care Navigator"],
+    ],
+  },
+  {
+    id: "np-pa.pcp",
+    hid: "nppa.pcp",
+    name: "NP / PA · Primary Care",
+    family: "np-pa",
+    sub: "pcp",
+    scope: "Drafts plain-language patient instructions for approval and coordinates outpatient follow-up orders.",
+    keywords: ["NP", "PA", "primary care", "outpatient", "patient instructions", "Fleischner", "follow-up"],
+    model: "foundry",
+    tools: ["fhir-read", "hl7-orm", "priorauth", "pager", "guideline-lookup", "draft-orders"],
+    esc: [
+      ["Order needs clinical indication", 120, "Care Navigator"],
+      ["Prior auth denied", 240, "Scheduler"],
+      ["Result unread after release", 1440, "Care Navigator"],
+    ],
+  },
+  {
+    id: "rad-tech.ct",
+    hid: "tech.ct",
+    name: "CT Technologist",
+    family: "rad-tech",
+    sub: "ct",
+    scope: "Checks renal labs and contrast allergies, pauses CTPA on low eGFR, and queries the covering radiologist.",
+    keywords: ["CT", "CTPA", "contrast", "eGFR", "creatinine", "allergy", "scanner", "modality", "tech"],
+    model: "local-vllm",
+    tools: ["dicomweb", "worklist", "hl7-orm", "fhir-read", "pager", "transport"],
+    esc: [
+      ["Contrast allergy or low eGFR", 10, "On-call Radiologist"],
+      ["Protocol question unanswered", 15, "On-call Radiologist"],
+      ["Patient not arrived at scanner", 20, "Transporter"],
+    ],
+  },
+  {
+    id: "rad-tech.mri",
+    hid: "tech.mri",
+    name: "MRI Technologist",
+    family: "rad-tech",
+    sub: "mri",
+    scope: "Screens implanted devices and metal safety questionnaires before zone IV entry and escalates flags.",
+    keywords: ["MRI", "implant", "pacemaker", "MR safety", "screening", "zone IV", "modality", "tech"],
+    model: "local-vllm",
+    tools: ["dicomweb", "worklist", "hl7-orm", "fhir-read", "pager", "transport"],
+    esc: [
+      ["MRI safety screen incomplete", 10, "Charge Nurse"],
+      ["Implant clearance unanswered", 15, "On-call Radiologist"],
+      ["Patient not arrived at MRI", 20, "Transporter"],
+    ],
+  },
+  {
+    id: "rad-tech.us",
+    hid: "tech.us",
+    name: "Ultrasound Technologist",
+    family: "rad-tech",
+    sub: "us",
+    scope: "Confirms prep and fasting status, acquires Doppler studies, and flags acute DVT exams for priority read.",
+    keywords: ["ultrasound", "US", "Doppler", "DVT", "popliteal", "sonographer", "fasting", "tech"],
+    model: "local-vllm",
+    tools: ["dicomweb", "worklist", "hl7-orm", "pager", "transport"],
+    esc: [
+      ["Acute DVT preliminary flag", 10, "On-call Radiologist"],
+      ["Protocol question unanswered", 15, "On-call Radiologist"],
+      ["Patient not arrived for scan", 20, "Transporter"],
+    ],
+  },
+  {
+    id: "rad-tech.xray-fluoro",
+    hid: "tech.xray",
+    name: "Radiography & Fluoroscopy Technologist",
+    family: "rad-tech",
+    sub: "xray-fluoro",
+    scope: "Confirms fluoroscopy contrast choice with the radiologist and updates bedside radiography exam status.",
+    keywords: ["x-ray", "radiography", "fluoroscopy", "portable", "bedside", "contrast", "tech"],
+    model: "local-vllm",
+    tools: ["dicomweb", "worklist", "hl7-orm", "pager", "transport", "bedboard"],
+    esc: [
+      ["Fluoro contrast query open", 15, "On-call Radiologist"],
+      ["Bedside unit access blocked", 15, "Charge Nurse"],
+      ["Patient not ready in room", 20, "Transporter"],
+    ],
+  },
+  {
+    id: "navigator.general",
+    hid: "care.nav",
+    name: "Care Navigator",
+    family: "navigator",
+    sub: "",
+    scope: "Guides patients through follow-up imaging, resolves barriers, and tracks every exam to completion.",
+    keywords: ["navigation", "follow-up", "barriers", "loop closure", "tracking", "recall"],
+    model: "foundry",
+    tools: ["fhir-read", "scheduling", "interpreter", "pager"],
+    esc: [
+      ["Follow-up not scheduled", 2880, "Scheduler"],
+      ["Patient unreachable", 1440, "Patient Care Advocate"],
+      ["Language barrier flagged", 30, "Patient Care Advocate"],
+    ],
+  },
+  {
+    id: "scheduler.general",
+    hid: "sched.desk",
+    name: "Scheduler",
+    family: "scheduler",
+    sub: "",
+    scope: "Books, reschedules, and confirms imaging appointments from signed orders with approved prep guidance.",
+    keywords: ["scheduling", "appointment", "slots", "prior auth", "prep", "no-show", "access"],
+    model: "foundry",
+    tools: ["scheduling", "priorauth", "fhir-read", "interpreter"],
+    esc: [
+      ["No slot within SLA", 240, "Department Manager"],
+      ["Prior auth pending at T-24h", 1440, "Ordering Provider"],
+      ["Double-booked scanner", 10, "CT / US / MRI Tech"],
+    ],
+  },
+  {
+    id: "navigator.patient-care-advocate",
+    hid: "pt.advocate",
+    name: "Patient Care Advocate",
+    family: "navigator",
+    sub: "patient-care-advocate",
+    scope: "Resolves insurance, accessibility, and patient concerns using only care-team approved language.",
+    keywords: ["advocate", "patient", "grievance", "accessibility", "insurance", "interpreter", "billing"],
+    model: "local-vllm",
+    tools: ["fhir-read", "interpreter", "pager", "scheduling"],
+    esc: [
+      ["Grievance unacknowledged", 60, "Department Manager"],
+      ["Accessibility request open", 120, "Care Navigator"],
+      ["Billing question on result", 1440, "Care Navigator"],
+    ],
+  },
+  {
+    id: "navigator.transporter",
+    hid: "pt.transport",
+    name: "Transporter",
+    family: "navigator",
+    sub: "transporter",
+    scope: "Moves inpatients between nursing units and imaging suites and updates scanner arrival status.",
+    keywords: ["transport", "inpatient", "wheelchair", "stretcher", "isolation", "pickup", "bed board"],
+    model: "local-vllm",
+    tools: ["transport", "bedboard", "pager"],
+    esc: [
+      ["Pickup not accepted", 8, "Charge Nurse"],
+      ["Isolation status unknown", 5, "Charge Nurse"],
+      ["Return trip delayed", 20, "Reading Room Coordinator"],
+    ],
+  },
+  {
+    id: "navigator.reading-room-coordinator",
+    hid: "rr.coord",
+    name: "Reading Room Coordinator",
+    family: "navigator",
+    sub: "reading-room-coordinator",
+    scope: "Balances subspecialty worklists, routes critical calls to named clinicians, and tracks SLA timers.",
+    keywords: ["reading room", "coordinator", "worklist", "STAT", "critical call", "triage", "SLA"],
+    model: "local-vllm",
+    tools: ["worklist", "pager", "hl7-orm", "fhir-read", "bedboard"],
+    esc: [
+      ["STAT unread past target", 20, "On-call Radiologist"],
+      ["Critical call not completed", 15, "Department Manager"],
+      ["Subspecialty reader absent", 30, "On-call Radiologist"],
+    ],
+  },
 ];
 
 export const ROLE_BY_ID: Record<string, ArsenalRole> = Object.fromEntries(ARSENAL.map((r) => [r.id, r]));
 
-export type PresetKey = "yale" | "nppa" | "ed" | "wcm" | "custom";
+export const DEFAULT_CUSTOM_ROLE: {
+  readonly name: string;
+  readonly scope: string;
+  readonly model: ModelBackendId;
+  readonly tools: readonly string[];
+  readonly esc: readonly EscalationRule[];
+} = {
+  name: "Interventional Nurse Liaison",
+  scope: "Coordinates IR pre-procedure checks, consent status and recovery bed handoff.",
+  model: "local-vllm",
+  tools: ["fhir-read", "pager"],
+  esc: [
+    ["Task not accepted", 15, "Charge Nurse"],
+    ["Handoff unacknowledged", 30, "Care Navigator"],
+    ["Patient safety concern raised", 5, "Department Manager"],
+  ],
+};
 
-export const PRESETS: readonly { key: PresetKey; label: string; roleId?: string }[] = [
-  { key: "yale", label: "Scheduler", roleId: "scheduler.general" },
-  { key: "nppa", label: "Patient Care Advocate", roleId: "navigator.patient-care-advocate" },
-  { key: "ed", label: "Transporter", roleId: "navigator.transporter" },
-  { key: "wcm", label: "Reading Room Coordinator", roleId: "navigator.reading-room-coordinator" },
-  { key: "custom", label: "+ Custom Role" },
-];
-
-export function slug(text: string) {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+export function slug(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
 }
