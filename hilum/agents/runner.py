@@ -265,6 +265,8 @@ class ClinicalGroundingGate:
                     "clinical agent cannot sign this action")
             if draft.message_type == "answer":
                 require(draft.body.get("answered_by") == "agent_proposed", "invalid agent answer")
+            async with asyncio.timeout(8.0):
+                refs = await verify_evidence(draft, thread_id, self.traces, *self.readers)
             cited = set(draft.cited_fhir_refs).union(citation_lists(draft.body)["fhir_refs"])
             for field in ("text", "summary", "note", "reason"):
                 if isinstance(draft.body.get(field), str):
@@ -284,8 +286,6 @@ class ClinicalGroundingGate:
                 draft.body["barriers"] = [
                     sanitize_agent_prose(v, cited) if isinstance(v, str) else v for v in barriers
                 ]
-            async with asyncio.timeout(8.0):
-                refs = await verify_evidence(draft, thread_id, self.traces, *self.readers)
             unsigned = dict(contract_version="1.1.0", thread_id=thread_id, message_id=str(uuid4()),
                             sender=sender, authn=authn, type=draft.message_type, body=draft.body,
                             visibility=draft.visibility, sequence=sequence, nonce=nonce, in_reply_to=draft.trigger_id,

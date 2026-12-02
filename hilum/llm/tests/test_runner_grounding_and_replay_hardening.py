@@ -646,3 +646,71 @@ async def test_b4_05_mid_tool_timeout_retry_unlocks_via_draft_trace_ids_and_bloc
             forged, thread_id=ctx.thread_id, sender=sender, authn=authn, sequence=2, nonce=generate_nonce()
         )
     ).unlocked
+
+
+@pytest.mark.parametrize("fabricated", ["Patient/alice", "Observation/forged", "MedicationRequest/warfarin"])
+async def test_o1b_verify_evidence_rejects_fabricated_alpha_fhir_ref_before_sanitization(fabricated):
+    # sanitize_agent_prose must never mask arbitrary ResourceType/<alpha_word> strings.
+    assert sanitize_agent_prose(f"Reviewed {fabricated}.") == f"Reviewed {fabricated}."
+
+    seen = []
+
+    async def fhir_reader(ref):
+        seen.append(ref)
+        if ref == "Patient/syn-patient-casea":
+            return {"resourceType": "Patient", "id": "syn-patient-casea"}
+        return None
+
+    traces = AgentTraceRecorder(None)
+    gate = _make_gate(traces, fhir_verifier=fhir_reader)
+    thread_id = str(uuid4())
+    trigger_id = str(uuid4())
+    sender = {"actor_type": "agent", "role": "ordering_provider", "participant_id": "provider-agent"}
+    authn = {
+        "issuer": "hilum-provider",
+        "subject_sha256": "0" * 64,
+        "auth_time": "2026-12-01T00:00:00Z",
+        "method": "dev_jwt",
+    }
+    draft = UnsignedTurnDraft(
+        "answer",
+        {
+            "answered_by": "agent_proposed",
+            "text": f"Contact Patient/Proxy at Encounter/ED; see {fabricated} and Patient/syn-patient-casea.",
+        },
+        {"scope": "clinical_only"},
+        ["Patient/syn-patient-casea"],
+        [],
+        [],
+        None,
+        [],
+        trigger_id,
+        "gpt-6.2-sol",
+        "openai",
+        "native",
+    )
+    res = await gate.verify_and_sign(
+        draft, thread_id=thread_id, sender=sender, authn=authn, sequence=1, nonce=generate_nonce()
+    )
+    assert not res.unlocked and res.signed_envelope is None
+    assert fabricated in seen
+    assert "Patient/Proxy" not in seen and "Encounter/ED" not in seen
+
+    # When the alphabetic ref IS verified out-of-band, it unlocks and stays verbatim while curated shorthand cleans.
+    verified_seen = []
+
+    async def verifying_reader(ref):
+        verified_seen.append(ref)
+        rt, rid = ref.split("/", 1)
+        return {"resourceType": rt, "id": rid}
+
+    traces2 = AgentTraceRecorder(None)
+    gate2 = _make_gate(traces2, fhir_verifier=verifying_reader)
+    res2 = await gate2.verify_and_sign(
+        draft, thread_id=str(uuid4()), sender=sender, authn=authn, sequence=1, nonce=generate_nonce()
+    )
+    assert res2.unlocked and res2.signed_envelope is not None
+    assert fabricated in verified_seen
+    assert res2.signed_envelope["body"]["text"] == (
+        f"Contact patient or proxy at Encounter ED; see {fabricated} and Patient/syn-patient-casea."
+    )

@@ -122,6 +122,7 @@ class LLMRouter:
         await self.aclose()
 
     async def complete(self, request: LLMRequest) -> LLMResponse:
+        await check_chaos(self.chaos_check)
         if self.mode == "replay":
             response = self.replay_store.replay(request)
             self._remember(request, response)

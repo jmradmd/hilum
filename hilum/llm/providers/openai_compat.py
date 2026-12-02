@@ -178,6 +178,7 @@ async def complete(client, request, timeout_s):
         if has_tools and (cache_key in _RESPONSES_REQUIRED or _prefers_responses_api(base, request.model, has_tools)):
             return await _complete_responses(client, base, headers, request, deadline)
         payload["max_completion_tokens"] = request.max_tokens
+        payload["store"] = False
         effort = request.reasoning_effort if accepts_reasoning_effort(request.model) else None
         if effort:
             payload["reasoning_effort"] = effort
