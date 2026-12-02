@@ -219,7 +219,9 @@ function closeIdleCine() {
     if (!cineArmedUntil) cineUserOpened = true;
     if (cineUserOpened || typeof cineService.setIsCineEnabled !== 'function') return;
     const playing = Object.values(state.cines ?? {}).some((c: any) => c?.isPlaying);
-    if (playing || active?.cineStatus?.playing) return;
+    // Viewer.executeAnimated seeks frames directly (never via OHIF's cineService), so keep
+    // OHIF's idle "19 FPS" overlay closed even while agent cine playback switches series.
+    if (playing) return;
     cineService.setIsCineEnabled(false);
   } catch (err) {
     console.debug('OpenPACS idle cine close deferred:', err);

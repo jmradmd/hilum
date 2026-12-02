@@ -1090,9 +1090,9 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
         <div className="model-state">
           <span className="hilum-protocol-pill">{RADIOLOGIST_AGENT_DISPLAY_NAME}</span>
           {status.offline ? (
-            <> {CHAOS_OFFLINE_BADGE}</>
+            <span className="model-state-detail">{CHAOS_OFFLINE_BADGE}</span>
           ) : (
-            !status.model && <> Model unavailable</>
+            !status.model && <span className="model-state-detail">Model unavailable</span>
           )}
         </div>
         <div className="actions header-controls">

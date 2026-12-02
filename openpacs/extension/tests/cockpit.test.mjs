@@ -406,6 +406,7 @@ test('mode brings the cockpit panel forward and preserves the OHIF extension reg
   assert.equal(mode.routes[0].path, 'viewer');
   assert.partialDeepStrictEqual(mode.routes[0].layoutInstance.props, {
     rightPanels: [cockpit, otherPanel],
+    rightPanelClosed: true,
     rightPanelInitialExpandedWidth: 420,
     rightPanelMinimumExpandedWidth: 380,
   });

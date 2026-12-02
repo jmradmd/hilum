@@ -38,7 +38,7 @@ window.config = {
               leftPanelClosed: { $set: isEmbeddedViewer || viewerWidth < 1100 },
               leftPanelResizable: { $set: true },
               rightPanels: { $unshift: ['openpacs-cockpit.panelModule.cockpit'] },
-              rightPanelClosed: { $set: isEmbeddedViewer ? viewerWidth < 660 : isNarrowViewport },
+              rightPanelClosed: { $set: true },
               rightPanelResizable: { $set: true },
               rightPanelInitialExpandedWidth: {
                 $set: isEmbeddedViewer ? 290 : isNarrowViewport ? 300 : 420,
@@ -406,6 +406,9 @@ function renderRegulatoryStrip(status) {
 // changes; DICOM metadata, display sets and agent context keep the original description.
 var OPENPACS_SERIES_LABELS = [
   [/^R common femoral vein,\s*comp(?:ression)?$/i, 'RIGHT COMMON FEMORAL VEIN, COMPRESSION'],
+  [/^R great saphenous junction,\s*comp(?:ression)?$/i, 'RIGHT GREAT SAPHENOUS JUNCTION, COMPRESSION'],
+  [/^R femoral vein mid thigh,\s*comp(?:ression)?$/i, 'RIGHT FEMORAL VEIN MID THIGH, COMPRESSION'],
+  [/^R popliteal vein,\s*comp(?:ression)?$/i, 'RIGHT POPLITEAL VEIN, COMPRESSION'],
 ];
 var openpacsSeriesObserver = null;
 

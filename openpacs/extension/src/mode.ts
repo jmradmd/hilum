@@ -41,7 +41,7 @@ export default {
               cockpit,
               ...route.layoutInstance.props.rightPanels.filter((id) => id !== cockpit),
             ],
-            rightPanelClosed: embedded ? width < 660 : width < 860,
+            rightPanelClosed: true,
             rightPanelResizable: true,
             rightPanelInitialExpandedWidth: embedded ? 290 : width < 860 ? 300 : 420,
             rightPanelMinimumExpandedWidth: embedded ? 250 : width < 860 ? 280 : 380,
