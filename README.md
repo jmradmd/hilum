@@ -8,18 +8,21 @@
 
 > **Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them.**
 
-![OpenPACS + Hilum RSNA V3 Live Stage Cockpit](docs/pitch/deck/v3/stage-live-v3.png)
+**[Watch the Live RSNA 2026 Demo Video (YouTube)](https://youtu.be/tO65PDnCQvY)** · **[RSNA Chicago Build Diff (`v0.1.0...v0.3.1`)](https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.1)** · **[Latest Release (`v0.3.1`)](https://github.com/jmradmd/hilum/releases/tag/v0.3.1)**
+
+[![OpenPACS + Hilum RSNA V3 Live Stage Cockpit](docs/pitch/deck/v3/stage-live-v3.png)](https://youtu.be/tO65PDnCQvY)
 
 *Prepared Live AI capture of `/stage`: OpenPACS OHIF v3 with the `Hilum Radiologist Agent` sidebar, `Coordination feed` (`3 of 3 signatures verified`), Patient Care Portal, and Clinical Inbox.*
 
 - **Regulatory and Data Notice:** Not FDA-cleared. Research and evaluation use only. Every clinical chart, accession, patient screen, and scenario uses **100% synthetic charts and identifiers** (`SYNTHETIC DATA`) paired with public, de-identified research imaging (`0/1,155` DICOM headers with `BurnedInAnnotation=YES`, `0/1,155` with `OverlayData`, plus visual contact-sheet review; see [`THIRD_PARTY.md`](THIRD_PARTY.md)). Institution names are fictional; patient-facing emergency destinations (`100 Synthetic Medical Plaza, Chicago, IL 60699`) and demo phone numbers (`555-01xx`) are synthetic placeholders, not real care destinations.
 - **Clinical and Engineering Contributors:** **Jacob Mandel, MD**; **Elizabeth M. Hecht, MD** (Weill Cornell Medicine); **Jacob Kazam, MD**; **Norio Nakata, MD, PhD**.
-- **RSNA Chicago Build Transparency:** Compare the `v0.1.0` starter PACS baseline (`0d2ee56`) against current `HEAD` in any local checkout with `git diff v0.1.0 HEAD` and `git log --oneline v0.1.0..HEAD`. Once `v0.3.0` is tagged and the repository is published, the same diff resolves on GitHub at **[`compare/v0.1.0...v0.3.0`](https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.0)** and **[`compare/v0.1.0...main`](https://github.com/jmradmd/hilum/compare/v0.1.0...main)**.
+- **RSNA Chicago Build Transparency:** Compare the `v0.1.0` starter PACS baseline (`0d2ee56`) against current `HEAD` in any local checkout with `git diff v0.1.0 HEAD` and `git log --oneline v0.1.0..HEAD`. On GitHub, the full RSNA Chicago diff resolves at **[`compare/v0.1.0...v0.3.1`](https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.1)**, **[`compare/v0.1.0...v0.3.0`](https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.0)**, and **[`compare/v0.1.0...main`](https://github.com/jmradmd/hilum/compare/v0.1.0...main)**.
 
 ## 60-Second Judge and Evaluator Entry Point
 
 | Check | Command or Artifact | What It Shows |
 | :--- | :--- | :--- |
+| **Live demo video (YouTube)** | **[https://youtu.be/tO65PDnCQvY](https://youtu.be/tO65PDnCQvY)** | End-to-end RSNA 2026 live `/stage` walkthrough: OpenPACS WADO-RS + Cine, bidirectional signed A2A, `<10 ms` patient `Call 911 now` rail, named MD receipt, and WintEHR readback |
 | **Offline replay verifier** (`Python 3.12+`; min `3.10+`) | `python3 -B scripts/preflight_stage.py --offline-only --expect-mode replay` | Runs on a clean clone with zero API keys or installs; prints `PREFLIGHT PASS (mode=replay, ..., checks={'replay_assets_verified': 25})` after verifying all `25` SHA-256 replay hashes, cassette pixel/`data_b64` sentinels, and `PATIENT_BIND` PIN posture |
 | **Live V3 stage capture** | [`docs/pitch/deck/v3/stage-live-v3.png`](docs/pitch/deck/v3/stage-live-v3.png) | Prepared 4-panel `/stage` cockpit (OpenPACS OHIF v3, `Coordination feed`, Patient Care Portal, Clinical Inbox) |
 | **5-slide Theater 1 deck** | [`docs/pitch/deck/hilum-rsna-2026-v3-5slide.pdf`](docs/pitch/deck/hilum-rsna-2026-v3-5slide.pdf) | Concise RSNA Theater 1 architecture and clinical impact deck |
