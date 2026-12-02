@@ -104,7 +104,8 @@ export function ClinicianChat({
   const chartRow = activeId
     ? [...sessions, ...history].find(s => s.thread?.thread_id === activeId)
     : undefined;
-  const urgentSessions = sessions.filter(s => s.status === "Urgent" && s.thread && isOpenThread(s.thread));
+  // Only an open Cat 1 critical episode auto-opens the drawer or marks the launcher urgent.
+  const urgentSessions = sessions.filter(s => s.rank === 0 && s.thread && isOpenThread(s.thread));
   const dismissalKey = (id: string) => `daylight.chat.dismissed.${personaId}.${id}`;
   useEffect(() => {
     if (!autoExpand || locked) return;
@@ -132,7 +133,7 @@ export function ClinicianChat({
   // Inside a chart the badge speaks for that chart only.
   const scope = locked ? (chartRow ? [chartRow] : []) : sessions;
   const unreadCount = scope.filter(s => s.thread && unread(s)).length;
-  const urgent = scope.some(s => s.status === "Urgent" && s.thread && isOpenThread(s.thread));
+  const urgent = scope.some(s => s.rank === 0 && s.thread && isOpenThread(s.thread));
   const badge = urgent ? "urgent alert" : unreadCount ? `${unreadCount} unread` : "";
   return (
     <>

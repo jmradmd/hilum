@@ -199,7 +199,7 @@ export function cardTitle(proposal: Message) {
   if (kind === "scheduler_slot_preauth") return "Scheduling & Pre-Auth Readiness";
   if (kind === "cancer_3b_callback") return "Callback Reminder";
   if (/protocol/i.test(kind) || optionsOf(proposal).some((o) => o.orderKey)) return "Protocol choice";
-  return "One-click decision";
+  return "Recommended action";
 }
 
 export function OptionCard({
@@ -313,7 +313,7 @@ export function OptionCard({
       ) : held ? (
         <p className="option-card-held">Held until you are between studies.</p>
       ) : (
-        <div className="option-card-actions" role="group" aria-label="One-click options">
+        <div className="option-card-actions" role="group" aria-label="Recommended actions">
           {options.map((o, i) => (
             <button
               key={o.slot}

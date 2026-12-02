@@ -15,13 +15,15 @@ import {
   part,
   personas,
   reason,
+  RequestFailure,
+  threadPath,
   withEmbed,
   type ChartPatient,
   type Persona,
   type Thread,
 } from "./api";
 import { CASE_BY_ID, type CaseId } from "./cases";
-import { caseResolver, indexSessions, type ClinicalSession } from "./inbox";
+import { caseResolver, indexSessions, NOT_STARTED_STATUS, type ClinicalSession } from "./inbox";
 import { ClinicianChat } from "./ClinicianChat";
 import { CaseView } from "./CaseView";
 import { DirectoryView } from "./DirectoryView";
@@ -71,7 +73,7 @@ function UnstartedCase({ caseId }: { caseId: CaseId }) {
 function InboxCard({ row, unread, open }: { row: ClinicalSession; unread: boolean; open: () => void }) {
   return (
     <div role="listitem">
-      <button type="button" className={"inbox-card" + (row.rank === 0 ? " urgent" : "")}
+      <button type="button" className={"inbox-card" + (row.thread && row.status === "Urgent" ? " urgent" : "")}
         data-testid={"inbox-row-" + row.key} onClick={open}>
         <span className="inbox-card-top">
           <strong className="inbox-patient">
@@ -80,9 +82,9 @@ function InboxCard({ row, unread, open }: { row: ClinicalSession; unread: boolea
           </strong>
           <span className={"inbox-chip priority-" + row.rank}>{row.status}</span>
         </span>
-        <span className="inbox-study">{row.study} <span className={"category cat" + row.category}>Cat {row.category}</span></span>
+        <span className="inbox-study">{row.study} <span className={"category " + (row.thread ? "cat" + row.category : "cat-pending")}>Cat {row.category}</span></span>
         {row.summary ? <span className="inbox-finding">{row.summary}</span>
-          : row.status === "Not started" && <span className="inbox-finding">Pending radiology read</span>}
+          : row.status === NOT_STARTED_STATUS && <span className="inbox-finding">Pending radiology read</span>}
         {row.time && <small className="inbox-card-meta">{row.thread ? "Updated" : "Study"} · {row.time}</small>}
       </button>
     </div>
@@ -109,15 +111,27 @@ function Inbox({
     requested = params.get("thread_id"),
     embedded = params.get("embed") === "1",
     unstarted = unstartedCase(params);
-  // Lookup owns its own view. Otherwise a deep link or the stage embed opens the detail view
-  // until the clinician goes back to the list.
-  const [selected, select] = useState(requested ?? ""),
-    [detail, setDetail] = useState(Boolean(requested || (embedded && !unstarted))),
+  // Lookup owns its own view. A standalone deep link opens the detail view until the clinician goes
+  // back to the list. Inside /stage the pane stays on the inbox so the dispatched case is seen arriving
+  // at the top; a row click opens it.
+  const [selected, select] = useState(embedded ? "" : requested ?? ""),
+    [detail, setDetail] = useState(Boolean(requested && !embedded)),
     [creating, setCreating] = useState(false),
     [err, setErr] = useState("");
   // An unstarted stage episode has no thread yet, so it never reads or binds an earlier one.
-  const load = useCallback(async (signal: AbortSignal) => unstarted ? [] :
-    list<Thread>(await api("/v1/threads", token, undefined, signal), "threads"), [token, unstarted]);
+  // The thread named in the URL joins the index even before the thread list includes it.
+  const load = useCallback(async (signal: AbortSignal) => {
+    if (unstarted) return [];
+    const rows = list<Thread>(await api("/v1/threads", token, undefined, signal), "threads");
+    if (!requested || rows.some(t => t.thread_id === requested)) return rows;
+    try {
+      return [...rows, await api<Thread>(threadPath(requested), token, undefined, signal)];
+    } catch (e) {
+      // A persona outside the thread cannot read it; its inbox still lists everything else.
+      if (e instanceof RequestFailure && [403, 404].includes(e.status)) return rows;
+      throw e;
+    }
+  }, [token, unstarted, requested]);
   const loadPatients = useCallback(async (signal: AbortSignal) => {
     if (unstarted) return new Map<string, ChartPatient>();
     const rows = list<InboxRow>(await api("/pr/v1/inbox", token, undefined, signal), "threads", "inbox", "items");
@@ -130,7 +144,7 @@ function Inbox({
   const earlier = indexed.earlier;
   // Before the radiologist sends a finding, the inbox never previews it.
   const sessions = unstarted
-    ? indexed.sessions.map((row) => ({ ...row, status: "Not started", rank: 4, summary: undefined }))
+    ? indexed.sessions.map((row) => ({ ...row, status: NOT_STARTED_STATUS, rank: 4, summary: undefined }))
     : indexed.sessions;
   const threads = accession ? all.filter(t => t.accession === accession)
     .sort((a, b) => Number(isOpenThread(b)) - Number(isOpenThread(a)) || b.updated_at.localeCompare(a.updated_at)) : all;
@@ -150,9 +164,9 @@ function Inbox({
   useEffect(() => {
     if (current && !children) markRead(current);
   }, [current, children, markRead]);
-  const unread = (s: ClinicalSession) => s.thread
-    ? isOpenThread(s.thread) && seen.get(s.thread.thread_id) !== s.thread.updated_at
-    : s.status === "Urgent" || s.status === "1 click needed";
+  // Only a dispatched episode can be unread; a placeholder chart stays neutral until its finding arrives.
+  const unread = (s: ClinicalSession) =>
+    Boolean(s.thread && isOpenThread(s.thread) && seen.get(s.thread.thread_id) !== s.thread.updated_at);
   const count = sessions.filter(s => s.thread && unread(s)).length;
   useEffect(() => { onUnreadCount(count); }, [count, onUnreadCount]);
   // Inside /stage the radiologist starts every episode from OpenPACS; the clinician pane only opens one.

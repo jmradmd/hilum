@@ -46,6 +46,7 @@ import {
   verifiedSignedOrders,
   type ActionResult,
 } from "./approvals";
+import { STAGE_CASES } from "./cases";
 import { OrderCard, OrderSignedReceipts, orderState, readbackFor } from "./OrderCard";
 import { chooseOption, isSigningCard, OptionCard, recommendedOrder, SignOrderFollow, type PolicyPreset } from "./OptionCards";
 import { AgentTraceDrawer } from "./AgentTraceDrawer";
@@ -65,6 +66,42 @@ const TABS: readonly [CaseTab, string][] = [
   ["assistant", "Assistant"],
   ["action", "Action"],
 ];
+const MODALITY_NAMES: Record<string, string> = {
+  US: "Ultrasound",
+  CT: "CT",
+  CTA: "CT angiography",
+  CTPA: "CT angiography",
+  MR: "MRI",
+  MRI: "MRI",
+  CR: "Radiograph",
+  DX: "Radiograph",
+  XR: "Radiograph",
+  MG: "Mammography",
+  NM: "Nuclear medicine",
+  PT: "PET",
+};
+
+function textField(source: unknown, key: string) {
+  const value = source && typeof source === "object" ? (source as Record<string, unknown>)[key] : undefined;
+  return typeof value === "string" ? value.trim() : "";
+}
+
+// The finding's own study description or modality code leads, then the synthetic case for this
+// accession, then a neutral label.
+function studyModality(accession: string, finding?: unknown) {
+  const description = textField(finding, "study_description");
+  if (description) return description;
+  const code = textField(finding, "modality");
+  if (code) return MODALITY_NAMES[code.toUpperCase()] ?? code;
+  return STAGE_CASES.find((spec) => spec.accession === accession)?.study ?? "Imaging study";
+}
+
+const FINDING_HEADING: Record<1 | 2 | 3, string> = {
+  1: "Critical imaging finding",
+  2: "Urgent imaging finding",
+  3: "Follow-up imaging finding",
+};
+
 // Case D is a comparison study: follow-up is coordinated after receipt, not from an orderset.
 const COMPARISON_FOLLOWUP_ACCESSIONS = new Set(["SYN-ACC-D002"]);
 
@@ -519,13 +556,23 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
           </div>
           <div {...panel("alert")}>
             <section className="panel finding-card compact">
-              <h3>
-                {finding?.body.summary
-                  ? <ClinicalText text={readable(finding.body.summary)} />
-                  : cat === 1
-                    ? "Critical clinical alert"
-                    : CATEGORY_LABEL[cat] + " finding"}
-              </h3>
+              <h3>{FINDING_HEADING[cat]}</h3>
+              <dl className="finding-rows">
+                <div className="finding-row">
+                  <dt>Modality</dt>
+                  <dd>{readable(studyModality(thread.accession, finding?.body))}</dd>
+                </div>
+                <div className="finding-row">
+                  <dt>Finding</dt>
+                  <dd>
+                    {finding?.body.summary
+                      ? <ClinicalText text={readable(finding.body.summary)} />
+                      : cat === 1
+                        ? "Critical clinical alert"
+                        : CATEGORY_LABEL[cat] + " finding"}
+                  </dd>
+                </div>
+              </dl>
               {emergency && symptoms.length > 0 && (
                 <p className="symptoms">Reported symptoms · {symptoms.join(", ")}</p>
               )}

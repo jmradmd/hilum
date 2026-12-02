@@ -335,6 +335,11 @@ body {
   line-height: 1.6;
 }
 
+/* Inside /stage the stage footer carries the regulatory notice once; the pane keeps its SYNTHETIC tag. */
+.shell.embedded .reg-footer [data-testid="regulatory-notice"] {
+  display: none;
+}
+
 .reg-version {
   font-size: 10px;
   color: #64748B;
@@ -516,12 +521,14 @@ h3 {
   font-size: 10.5px;
   font-weight: 600;
 }
-/* Rank 0 Cat 1 critical (solid red), rank 1 active Cat 2 urgent (red outline), then routine work. */
+/* Rank 0 Cat 1 critical (solid red), rank 1 active Cat 2 urgent (red outline), rank 2 follow-up
+   needed (calm sky), rank 3 active, rank 4 drafts and unstarted charts, rank 5 closed. */
 .priority-0 { background: #B91C1C; border-color: #B91C1C; color: #FFFFFF; }
 .priority-1 { background: #FEF2F2; border-color: #DC2626; color: #B91C1C; }
-.priority-2 { background: #EFF6FF; color: #1D4ED8; }
+.priority-2 { background: #F0F9FF; border-color: #0369A1; color: #0369A1; }
 .priority-3 { background: #F0FDF4; color: #166534; }
-.priority-4 { background: #F8FAFC; color: #475569; }
+.priority-4,
+.priority-5 { background: #F8FAFC; border-color: #E2E8F0; color: #475569; }
 .unread-dot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; background: #2563EB; border-radius: 50%; }
 
 /* Anchor fixed chat controls to the simulated handset on desktop. */
@@ -568,7 +575,7 @@ h3 {
   z-index: 41;
   box-sizing: border-box;
   width: min(340px, calc(100% - 24px));
-  max-height: min(480px, calc(100% - 118px));
+  max-height: min(600px, calc(100% - 118px));
   overflow: auto;
   border: 1px solid #D8DEE9;
   border-radius: 12px;
@@ -596,8 +603,9 @@ h3 {
 .chat-sessions button[aria-pressed="true"], .chat-sessions button:hover { background: #F1F5F9; }
 .chat-conversation { padding: 8px 12px; border-top: 1px solid #D8DEE9; }
 .chat-chart { padding: 0; }
-.chat-messages { max-height: 140px; overflow: auto; overflow-wrap: anywhere; }
-.chat-messages p { font-size: 12px; }
+/* Room for several multi-sentence replies; the drawer cap keeps the input above the launcher. */
+.chat-messages { max-height: min(280px, 40vh); overflow: auto; overflow-wrap: anywhere; }
+.chat-messages p { margin: 0 0 6px; font-size: 13px; line-height: 1.45; }
 .chat-conversation form { display: flex; gap: 6px; }
 .chat-conversation input { flex: 1 1 0; width: 0; min-width: 0; }
 .inbox-earlier {
@@ -666,6 +674,33 @@ dialog section {
 .finding-card h3 {
   font-size: 15px;
   line-height: 1.35;
+}
+
+.finding-rows {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+
+.finding-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+
+.finding-row dt {
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.finding-row dd {
+  margin: 0;
+  color: #0F172A;
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .receipt-actor {
@@ -751,6 +786,14 @@ dialog section {
 .category.cat3 {
   color: #1E3A5F;
   background-color: #EDF2F7;
+}
+
+/* A chart whose finding has not been sent keeps a neutral category tag. */
+.category.cat-pending {
+  padding: 2px 8px;
+  border: 1px solid #E2E8F0;
+  background-color: #F8FAFC;
+  color: #475569;
 }
 
 .muted,
@@ -1753,16 +1796,112 @@ p code {
   border-color: #BFDBFE;
 }
 
-/* Bottom-right pane dock row (never overlaps embedded phone bottom nav). */
-.stage-dock {
-  align-self: flex-end;
+/* Three role colors shared by the pane captions, the dock and the coordination feed:
+   Radiology navy, Patient violet, Clinician sky. Labels stay at 4.5:1 or better on their tints. */
+.stage-caption-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.stage-role-dot {
   flex: 0 0 auto;
-  margin: 0 16px 6px auto;
-  max-width: calc(100% - 32px);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: #94A3B8;
+}
+
+.stage-caption-role {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stage-pane.pane-pacs .stage-pane-caption {
+  background-color: #EFF6FF;
+  border-bottom: 2px solid #1D4ED8;
+}
+
+.pane-pacs .stage-caption-label,
+.pane-pacs .stage-caption-role {
+  color: #1E40AF;
+}
+
+.pane-pacs .stage-role-dot {
+  background-color: #1D4ED8;
+}
+
+.stage-phone-col.pane-patient .stage-phone-caption {
+  background-color: #F5F3FF;
+  border-color: #6D28D9;
+}
+
+.pane-patient .stage-caption-label {
+  color: #5B21B6;
+}
+
+.pane-patient .stage-role-dot {
+  background-color: #6D28D9;
+}
+
+.stage-phone-col.pane-clinician .stage-phone-caption {
+  background-color: #F0F9FF;
+  border-color: #0369A1;
+}
+
+.pane-clinician .stage-caption-label {
+  color: #075985;
+}
+
+.pane-clinician .stage-role-dot {
+  background-color: #0369A1;
+}
+
+/* One slim stage footer: notices on the left, the pane dock on the right (never overlaps phone nav). */
+.stage-footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 28px;
+  margin: 0 16px 4px;
+}
+
+.stage-footer-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  color: #475569;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.stage-footer-notice .badge {
+  flex: 0 0 auto;
+  padding: 0 7px;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.stage-footer-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stage-dock {
+  flex: 0 0 auto;
+  margin-left: auto;
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 5px;
+  padding: 2px 4px;
   border-radius: 100px;
   border: 1px solid #CBD5E1;
   background-color: #FFFFFF;
@@ -1776,7 +1915,7 @@ p code {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
+  padding: 3px 9px;
   border-radius: 100px;
   border: 1px solid transparent;
   background-color: transparent;
@@ -1814,6 +1953,21 @@ p code {
 .stage-dock-toggle[aria-pressed="true"] .stage-dock-state {
   border-color: #2563EB;
   background-color: #2563EB;
+}
+
+.stage-dock-toggle[data-testid="stage-toggle-pacs"][aria-pressed="true"] .stage-dock-state {
+  border-color: #1D4ED8;
+  background-color: #1D4ED8;
+}
+
+.stage-dock-toggle[data-testid="stage-toggle-patient"][aria-pressed="true"] .stage-dock-state {
+  border-color: #6D28D9;
+  background-color: #6D28D9;
+}
+
+.stage-dock-toggle[data-testid="stage-toggle-clinician"][aria-pressed="true"] .stage-dock-state {
+  border-color: #0369A1;
+  background-color: #0369A1;
 }
 
 .stage-dock-focus {
@@ -2139,6 +2293,17 @@ p code {
   line-height: 1.35;
 }
 
+.wire-followup {
+  display: inline-block;
+  padding: 0 7px;
+  border: 1px solid #0369A1;
+  border-radius: 100px;
+  background-color: #F0F9FF;
+  color: #0369A1;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
 .wire-held,
 .wire-error,
 .wire-note,
@@ -2206,6 +2371,29 @@ p code {
   color: #1E3A5F;
 }
 
+/* Sender dots use the stage caption colors: Radiology navy, Patient side violet, Clinician sky. */
+.wire-sender::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background-color: #94A3B8;
+  vertical-align: 1px;
+}
+
+.wire-msg.side-rad .wire-sender { color: #1E40AF; }
+.wire-msg.side-rad .wire-sender::before { background-color: #1D4ED8; }
+.wire-msg.side-tech .wire-sender { color: #3730A3; }
+.wire-msg.side-tech .wire-sender::before { background-color: #4338CA; }
+.wire-msg.side-provider .wire-sender { color: #075985; }
+.wire-msg.side-provider .wire-sender::before { background-color: #0369A1; }
+.wire-msg.side-patient .wire-sender,
+.wire-msg.side-scheduler .wire-sender { color: #5B21B6; }
+.wire-msg.side-patient .wire-sender::before,
+.wire-msg.side-scheduler .wire-sender::before { background-color: #6D28D9; }
+
 .wire-to {
   font-weight: 500;
   color: #64748B;
@@ -2226,23 +2414,24 @@ p code {
   overflow-wrap: anywhere;
 }
 
-/* One soft daylight tint per agent role; people and the network stay white. */
+/* One soft daylight tint per role family, matching the stage captions; people and the network stay white. */
 .wire-msg.is-agent.side-rad .wire-bubble {
-  background-color: #F0F7FF;
+  background-color: #EFF6FF;
   border-color: #BFDBFE;
 }
 
-.wire-msg.is-agent.side-provider .wire-bubble {
-  background-color: #F0FDF4;
-  border-color: #BBF7D0;
-}
-
-.wire-msg.is-agent.side-scheduler .wire-bubble {
-  background-color: #FFFBEB;
-  border-color: #FDE68A;
-}
-
 .wire-msg.is-agent.side-tech .wire-bubble {
+  background-color: #EEF2FF;
+  border-color: #C7D2FE;
+}
+
+.wire-msg.is-agent.side-provider .wire-bubble {
+  background-color: #F0F9FF;
+  border-color: #BAE6FD;
+}
+
+.wire-msg.is-agent.side-scheduler .wire-bubble,
+.wire-msg.is-agent.side-patient .wire-bubble {
   background-color: #F5F3FF;
   border-color: #DDD6FE;
 }
@@ -2311,10 +2500,75 @@ p code {
   background-color: #F0FDF4;
 }
 
+/* A failed check stays loud on its own message. */
 .wire-unverified {
   color: #B91C1C;
-  border-color: #FECACA;
+  border-color: #DC2626;
   background-color: #FEF2F2;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.wire-list .wire-msg.is-unverified .wire-bubble {
+  border-color: #DC2626;
+}
+
+/* A passing check collapses to a lock icon; the key opens on demand. */
+.wire-sig {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wire-sig > summary {
+  display: inline-flex;
+  list-style: none;
+  cursor: pointer;
+}
+
+.wire-sig > summary::-webkit-details-marker {
+  display: none;
+}
+
+.wire-sig .wire-verified {
+  padding: 1px 4px;
+}
+
+.wire-sig > summary:focus-visible {
+  outline: 2px solid #2563EB;
+  outline-offset: 1px;
+  border-radius: 100px;
+}
+
+.wire-sig-detail {
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+.wire-sig-summary {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 6px 8px 0;
+  padding: 1px 8px;
+  border: 1px solid #BBF7D0;
+  border-radius: 100px;
+  background-color: #F0FDF4;
+  color: #166534;
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+
+.wire-sig-summary.has-failures {
+  border-color: #DC2626;
+  background-color: #FEF2F2;
+  color: #B91C1C;
+}
+
+.wire-sig-failed {
+  font-weight: 700;
 }
 
 .wire-engine {
