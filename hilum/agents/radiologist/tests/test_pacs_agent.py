@@ -893,4 +893,77 @@ def test_conflicting_records_and_study_evidence_fails_closed(service, monkeypatc
     assert res["proposed_actions"] == [] and res["grounding_gate"] == "REFUSED"
 
 
+@pytest.mark.parametrize("tool_name", ["select_series", "play_cine"])
+def test_popliteal_images_prompt_emits_single_select_and_104_frame_us_cine(service, tool_name):
+    pop_uid = "2.25.400"
+
+    def qido_pop(request):
+        if request.url.path.endswith("/series"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "0020000E": {"Value": [SERIES]},
+                        "00080060": {"Value": ["US"]},
+                        "00200011": {"Value": [1]},
+                        "0008103E": {"Value": ["R common femoral vein, compression"]},
+                    },
+                    {
+                        "0020000E": {"Value": [pop_uid]},
+                        "00080060": {"Value": ["US"]},
+                        "00200011": {"Value": [4]},
+                        "0008103E": {"Value": ["R popliteal vein, compression"]},
+                    },
+                ],
+            )
+        if pop_uid in request.url.path:
+            return httpx.Response(200, json=[{"00080018": {"Value": ["2.25.400.1"]}, "00280008": {"Value": [104]}}])
+        return httpx.Response(200, json=[{"00080018": {"Value": ["2.25.4"]}, "00280008": {"Value": [100]}}])
+
+    class Model:
+        async def complete(self, req):
+            if req.messages[-1].role == "tool":
+                payload = json.loads(req.messages[-1].content)
+                assert payload["planned_frames"] == 104
+                if tool_name == "select_series":
+                    assert payload["selected"] == pop_uid
+                return llm("Opened right popliteal vein compression clip.")
+            args = {"series_uid": pop_uid, "viewport_index": 0} if tool_name == "select_series" else {"series_uid": pop_uid}
+            return llm("", (tool_name, args))
+
+    with service(router=Model(), orthanc_url="http://orthanc", transport=httpx.MockTransport(qido_pop)) as client:
+        res = client.post(
+            PATH,
+            json={"accession": ACCESSION, "text": "open right popliteal vein images"},
+        ).json()
+    assert res["ok"] and res["grounding_gate"] == "UNLOCKED"
+    assert [c["command"] for c in res["commands"]] == ["selectSeries"]
+    assert res["commands"][0]["params"] == {"series_instance_uid": pop_uid}
+    assert res["cine_plan"] == {
+        "study_instance_uid": STUDY,
+        "series_instance_uid": pop_uid,
+        "fps": 19,
+        "window_preset": None,
+        "frames": [{"sop_instance_uid": "2.25.400.1", "frame1": n} for n in range(1, 105)],
+    }
+
+
+def test_select_series_without_cine_keyword_keeps_cine_plan_none(service):
+    class Model:
+        async def complete(self, req):
+            if req.messages[-1].role == "tool":
+                return llm("Opened right great saphenous vein.")
+            return llm("", ("select_series", {"series_uid": SERIES, "viewport_index": 0}))
+
+    with service(router=Model(), orthanc_url="http://orthanc", transport=httpx.MockTransport(qido)) as client:
+        res = client.post(
+            PATH,
+            json={"accession": ACCESSION, "text": "open the right great saphenous vein"},
+        ).json()
+    assert res["ok"] and res["grounding_gate"] == "UNLOCKED"
+    assert [c["command"] for c in res["commands"]] == ["selectSeries"]
+    assert res["cine_plan"] is None
+
+
+
 
