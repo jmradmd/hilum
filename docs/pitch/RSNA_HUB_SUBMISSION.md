@@ -4,7 +4,9 @@ Copy-paste source for the hackathon.rsna.org project portal.
 
 **How to use:** copy only the text inside each fenced block. Budgets are team targets sized for typical portal fields, and each budget lists its measured count (alphanumeric words excluding Markdown fence delimiters, pipes, and standalone punctuation; exact character counts for title and tagline). If the portal enforces a smaller limit, use the shorter variant where one is given.
 
-**Source of truth:** the `v0.3.0` release candidate built on top of the `v0.1.0` starter and `v0.2.0` Chicago baseline, https://github.com/jmradmd/hilum. Section 9 lists the `v0.2.0` tagged baseline, reproducible verification commands, and the `v0.3.0` suite inventory; exact pass and skip receipts attach externally to the certified `v0.3.0` commit SHA.
+**Source of truth:** the `v0.3.1` release (on top of `v0.3.0`, the `v0.2.0` Chicago baseline, and the `v0.1.0` starter), https://github.com/jmradmd/hilum. Section 9 lists the `v0.2.0` tagged baseline, reproducible verification commands, and the `v0.3.0` / `v0.3.1` suite inventory; exact pass and skip receipts attach externally to the certified release SHAs.
+
+**Demo video (YouTube):** https://youtu.be/tO65PDnCQvY
 
 ---
 
@@ -21,6 +23,7 @@ Team: wcm --yolo
 Clinical Authors: Jacob Mandel, MD; Elizabeth M. Hecht, MD; Jacob Kazam, MD; Norio Nakata, MD, PhD
 Presenter: Jake Mandel, MD
 Venue: RSNA Chicago, Theater 1 (Microsoft Teams screen share)
+Demo Video: https://youtu.be/tO65PDnCQvY
 ```
 
 ---
@@ -215,11 +218,12 @@ Baseline (`v0.2.0`) and `v0.3.0` suite inventory (exact pass/skip receipts attac
 
 ## 10. Repository, License & RSNA Chicago Build Diff
 
-Budget: 120 words or fewer (measured: 64 words).
+Budget: 120 words or fewer (measured: 70 words).
 
 ```markdown
 Repository: https://github.com/jmradmd/hilum
-RSNA Chicago build diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.0
+Demo video: https://youtu.be/tO65PDnCQvY
+RSNA Chicago build diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.1 (v0.3.0 checkpoint: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.0)
 Baseline: v0.1.0 (commit 0d2ee56), a minimal Postgres 16 + Orthanc + OHIF v3 PACS with a synthetic phantom.
 License: Apache-2.0 for all OpenPACS and Hilum source. Orthanc runs as the unmodified official container (GPLv3 core + AGPLv3 official plugins) in its own container boundary. OHIF v3 runs from the official prebuilt image (MIT).
 Regulatory: Not FDA-cleared. Research and evaluation use.
@@ -229,7 +233,7 @@ Regulatory: Not FDA-cleared. Research and evaluation use.
 
 ## Pre-submit checklist
 
-- [ ] `v0.3.0` is tagged and pushed on `main`, and `https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.0` resolves cleanly from a signed-out browser.
+- [ ] `v0.3.1` and `v0.3.0` are tagged and pushed on `main`, demo video `https://youtu.be/tO65PDnCQvY` is linked, and `https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.1` (plus `compare/v0.1.0...v0.3.0`) resolves cleanly from a signed-out browser.
 - [ ] Every live-verified Wave 2 capability named above (Whisper ASR `:8150`, bridge `:8130`, navigator & technologist `:8160`, adapters `:8170`/`:2575`, direct CDS Hooks endpoints, HAPI R4 readback, SIIM, MIRA, FHIRcast, IID, unsigned preliminary DICOM SR) is confirmed in the external certification receipt, with upstream WintEHR CDS Hooks triggers (`NOT VERIFIED`) and live SMART EHR launch (`NOT RECORDED`) disclosed honestly.
 - [ ] External certification receipt (mode-separated Replay and Live AI E2E, `A1-A3` and `B1` panic drills, patient handset browser checks, and `gitleaks`) is attached to the exact certified `v0.3.0` commit SHA.
 - [ ] Cases A to D and bidirectional signed A2A (key-image verification and pre-finding chart Q&A) verified on the final candidate.
