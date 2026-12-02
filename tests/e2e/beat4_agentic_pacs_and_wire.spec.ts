@@ -731,17 +731,17 @@ test('all four interactive agentic chat inputs sit front-and-center above the fo
         els.map((el) => ({
           id: el.getAttribute('data-testid') ?? '',
           urgent: el.classList.contains('urgent'),
-          text: el.textContent ?? '',
+          cat: el.querySelector('.category')?.textContent?.trim() ?? '',
         })),
       );
       const maribelIdx = rows.findIndex((r) => r.id === 'inbox-row-a');
       if (maribelIdx < 0) return false;
       const before = rows.slice(0, maribelIdx);
-      const allPrecedingAreActiveCat1 = before.every((r) => r.urgent && /\bCat 1\b/.test(r.text));
+      const allPrecedingAreActiveCat1 = before.every((r) => r.urgent && r.cat === 'Cat 1');
       const laterPlaceholderIdx = rows
         .map((r, i) => ({ r, i }))
         .filter(({ r }) => r.id === 'inbox-row-c' || r.id === 'inbox-row-d');
-      const aheadOfNonCat1 = laterPlaceholderIdx.every(({ r, i }) => (r.urgent && /\bCat 1\b/.test(r.text)) || maribelIdx < i);
+      const aheadOfNonCat1 = laterPlaceholderIdx.every(({ r, i }) => (r.urgent && r.cat === 'Cat 1') || maribelIdx < i);
       return allPrecedingAreActiveCat1 && aheadOfNonCat1;
     }, { timeout: 15_000 }).toBe(true);
     await maribelRow.click();
