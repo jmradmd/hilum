@@ -225,7 +225,7 @@ test('model outage preserves the phone emergency path and named Category 1 recei
     expectEd25519(acknowledgmentMessages[0]);
 
     const viewer = await clinicianContext.newPage();
-    await openStudy(viewer, CASE_A.accession);
+    await openStudy(viewer, CASE_A.accession, run.threadId);
     await openPartnerSidebar(viewer, CASE_A.accession);
     await viewer.getByRole('tab', { name: 'Report', exact: true }).click();
     const fields = {
