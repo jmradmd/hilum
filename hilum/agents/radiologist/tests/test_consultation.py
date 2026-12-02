@@ -402,3 +402,130 @@ def test_parse_composition_accepts_null_options_and_question_only_empty_citation
     with pytest.raises(ValueError, match="cited_refs"):
         parse_composition('{"text": "Outpatient contact options.", "cited_refs": [], "options": ["Call", "Portal"]}', "acute_location")
 
+
+async def test_acute_location_passes_verified_sender_attribution_and_repairs_contradictory_wording(world, relay, monkeypatch):
+    with world.start("A001") as client:
+        state = client.app.state
+        question = await world.handle(state, world.finding)
+        tech = world.post(
+            TECH,
+            "answer",
+            {"answered_by": "agent_proposed", "text": "Maribel: encounter finished, disposition Home."},
+            question,
+        )
+
+        # 1. Contradictory "no signed technologist answer" wording triggers 1-shot repair INSIDE try:
+        #    and cleanly signs the repaired card instead of silently dropping it.
+        seen_prompts = []
+
+        class ContradictoryThenRepairedModel:
+            mode = "live"
+
+            def __init__(self):
+                self.calls = 0
+
+            async def complete(self, req):
+                self.calls += 1
+                if self.calls == 1:
+                    data = json.loads(req.messages[-1].content)
+                    seen_prompts.append(data)
+                    return LLMResponse(
+                        json.dumps(
+                            {
+                                "text": "Maribel's outpatient imaging encounter is finished, with Home disposition; no signed technologist answer is supplied.",
+                                "cited_refs": ["Encounter/syn-enc-outpt-us", "ImagingStudy/syn-img-a001"],
+                                "options": ["Urgent ordering-clinician contact", "Approved symptom check-in"],
+                            }
+                        ),
+                        [],
+                        "openai",
+                        "gpt-6.2-sol",
+                        15,
+                        {},
+                    )
+                assert "verified signed technologist answer" in req.messages[-1].content
+                return LLMResponse(
+                    json.dumps(
+                        {
+                            "text": "Maribel's outpatient imaging encounter is finished with Home disposition.",
+                            "cited_refs": ["Encounter/syn-enc-outpt-us", "ImagingStudy/syn-img-a001"],
+                            "options": ["Urgent ordering-clinician contact", "Approved symptom check-in"],
+                        }
+                    ),
+                    [],
+                    "openai",
+                    "gpt-6.2-sol",
+                    12,
+                    {},
+                )
+
+        repair_model = ContradictoryThenRepairedModel()
+        monkeypatch.setattr(world.router, "complete", repair_model.complete)
+        monkeypatch.setattr(world.router, "mode", "live", raising=False)
+        card = await world.handle(state, tech)
+        assert card is not None
+        assert repair_model.calls == 2
+        assert "no signed technologist" not in card["body"]["summary"].lower()
+        assert card["body"]["details"]["prompt_kind"] == "acute_location"
+
+        # Verify rich sender/type attribution on both trigger and history.
+        prompt = seen_prompts[0]
+        assert prompt["trigger"]["type"] == "answer"
+        assert prompt["trigger"]["verified_signed"] is True
+        assert prompt["trigger"]["sender"] == {
+            "role": "technologist",
+            "actor_type": "agent",
+            "participant_id": "technologist-agent",
+            "name": "technologist-agent",
+            "verified_signed": True,
+        }
+        assert prompt["trigger"]["body"]["text"] == "Maribel: encounter finished, disposition Home."
+        assert prompt["recent_clinical_context"]
+        for entry in prompt["recent_clinical_context"]:
+            assert entry["verified_signed"] is True
+            assert {"role", "actor_type", "participant_id", "name", "verified_signed"} <= entry["sender"].keys()
+            assert "type" in entry and "body" in entry
+
+
+async def test_acute_location_persistent_contradictory_wording_fails_closed(world, relay, monkeypatch):
+    with world.start("A001") as client:
+        state = client.app.state
+        question = await world.handle(state, world.finding)
+        tech = world.post(
+            TECH,
+            "answer",
+            {"answered_by": "agent_proposed", "text": "Maribel: encounter finished, disposition Home."},
+            question,
+        )
+        bad_reply = json.dumps(
+            {
+                "text": "Maribel's visit is finished.",
+                "cited_refs": ["Encounter/syn-enc-outpt-us", "ImagingStudy/syn-img-a001"],
+                "options": ["Contact ordering clinician", "Verify signed technologist reply"],
+            }
+        )
+        model = AsyncMock(return_value=LLMResponse(bad_reply, [], "openai", "gpt-6.2-sol", 15, {}))
+        monkeypatch.setattr(world.router, "complete", model)
+        sign = AsyncMock(wraps=state.turns.sign)
+        monkeypatch.setattr(state.turns, "sign", sign)
+        assert await world.handle(state, tech) is None
+        assert model.await_count == 2
+        sign.assert_not_awaited()
+
+
+def test_forgotten_doc_uses_document_in_report_copy(world):
+    from hilum.agents.radiologist.consult import documentation_task
+
+    assert documentation_task([]).details["option_a"] == "Contact the ordering clinician"
+    contacted = [
+        {
+            "type": "status",
+            "sender": RAD,
+            "body": {"code": "result_communicated", "note": "Discussed by phone"},
+        }
+    ]
+    task = documentation_task(contacted)
+    assert task.details["option_a"] == "Document in Report"
+    assert "Zoop" not in json.dumps(task.details)
+
+

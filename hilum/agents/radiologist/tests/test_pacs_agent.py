@@ -736,3 +736,107 @@ def test_pacs_turn_reserves_signing_budget_inside_outer_timeout(service):
     assert res["ok"]
     assert observed_remaining and max(observed_remaining) <= 22.5
 
+
+def test_proactive_finding_prompt_removes_outreach_gate_and_preserves_invariants():
+    from hilum.agents.radiologist.pacs_agent import SYSTEM
+
+    assert "and asks for outreach" not in SYSTEM
+    assert "patient has a dvt" in SYSTEM
+    assert "patient has an acute saddle PE" in SYSTEM
+    assert "patient has an indeterminate right adrenal nodule" in SYSTEM
+    assert "Confirm & Notify" in SYSTEM
+    assert "Omit attribution" in SYSTEM and "as stated by the radiologist" in SYSTEM
+    assert "automatically for Category 1 or 2 outpatient" in SYSTEM and "notify only the provider" in SYSTEM
+
+
+@pytest.mark.parametrize(
+    "accession,text,summary,category,expected_patient",
+    [
+        ("SYN-ACC-A001", "patient has a dvt", "Acute right popliteal vein DVT", 2, True),
+        ("SYN-ACC-B001", "patient has an acute saddle PE", "Acute saddle pulmonary embolism", 1, False),
+        (
+            "SYN-ACC-C001",
+            "patient has an indeterminate right adrenal nodule",
+            "Indeterminate right adrenal nodule",
+            3,
+            False,
+        ),
+    ],
+)
+def test_dispatch_finding_with_chart_query_exempts_chart_reply_json_and_unlocks(
+    service, relay, accession, text, summary, category, expected_patient
+):
+    class ChartPlusDispatchModel:
+        mode = "live"
+
+        def __init__(self):
+            self.calls = 0
+
+        async def complete(self, req):
+            self.calls += 1
+            if self.calls == 1:
+                return llm(
+                    "",
+                    ("query_patient_chart", {"question": "Check encounter and history"}),
+                    ("propose_finding_dispatch", {"finding_summary": summary, "category": category}),
+                )
+            # Plain concise prose (NOT ChartReply JSON) must unlock directly without triggering a repair call.
+            return llm(f"Prepared {summary} for radiologist Confirm & Notify.")
+
+    recorded = []
+
+    class CaptureTraces(AgentTraceRecorder):
+        async def record(self, **kw):
+            row = await super().record(**kw)
+            recorded.append(row)
+            return row
+
+    router = ChartPlusDispatchModel()
+    with service(router=router, traces=CaptureTraces(None)) as client:
+        res = client.post(PATH, json={"accession": accession, "text": text}).json()
+    assert res["ok"], res
+    assert res["grounding_gate"] == "UNLOCKED"
+    assert router.calls == 2
+    assert not relay.requests
+    assert res["reply_text"] == f"Prepared {summary} for radiologist Confirm & Notify."
+    (action,) = res["proposed_actions"]
+    assert action["kind"] == "dispatch_finding"
+    assert action["text"] == summary
+    assert action["category"] == category
+    assert action["notify_patient"] is expected_patient
+    assert action["human_confirmation_required"] is True
+    assert any(r.tool_name == "query_patient_chart" and r.status == "OK" for r in recorded)
+    assert any(r.tool_name == "propose_finding_dispatch" and r.status == "OK" for r in recorded)
+    assert any(r.tool_name == "grounding_gate" and r.status == "UNLOCKED" for r in recorded)
+
+
+def test_zero_tool_turn_returns_calm_fixed_clarification_while_failed_tool_keeps_guard(service):
+    from hilum.agents.radiologist.pacs_agent import CLARIFICATION_MESSAGE
+
+    class ZeroToolProseModel:
+        async def complete(self, req):
+            # Model tries to claim an unverified action in prose without invoking any tool.
+            return llm("I switched to series 2 and notified the ordering clinician.")
+
+    with service(router=ZeroToolProseModel()) as client:
+        res = client.post(PATH, json={"accession": ACCESSION, "text": "Hello?"}).json()
+    assert res["ok"] is True
+    assert res["answer_kind"] == "clarification"
+    assert res["reply_text"] == CLARIFICATION_MESSAGE
+    assert "switched" not in res["reply_text"] and "No verified viewer action" not in res["reply_text"]
+    assert res["commands"] == [] and res["proposed_actions"] == [] and res["grounding_gate"] is None
+
+    class FailedToolModel:
+        async def complete(self, req):
+            if req.messages[-1].role == "tool":
+                return llm("Done.")
+            return llm("", ("unknown_tool", {"foo": "bar"}))
+
+    with service(router=FailedToolModel()) as client:
+        failed_res = client.post(PATH, json={"accession": ACCESSION, "text": "Do something invalid"}).json()
+    assert failed_res["ok"] is False
+    assert failed_res["error"]["code"] == "TOOL_NOT_PERMITTED"
+    assert failed_res["reply_text"] == "No verified viewer action was applied."
+    assert failed_res["grounding_gate"] == "REFUSED"
+
+

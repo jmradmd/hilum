@@ -138,6 +138,10 @@ def failed(code, message, *, offline=False):
     )
 
 
+CLARIFICATION_MESSAGE = (
+    "No viewer change was needed. Specify a series, cine clip, chart question, "
+    "or clinical finding to prepare for confirmation."
+)
 FINDING_PHRASE = (
     "Write only the concise clinical finding phrase, for example 'Acute right popliteal vein DVT'. "
     "Omit attribution such as 'Radiologist reports' or 'as stated by the radiologist'."
@@ -153,12 +157,15 @@ SYSTEM = (
     "Use the supplied catalog immediately for select_series or play_cine. For visual navigation inspect "
     "coarse candidate tiles, inspect dense around one coarse candidate, then jump by candidate ID. "
     "Use only registered tools. Never invent UIDs, slices, or a performed action. "
-    "When the radiologist states a finding and asks for outreach, call propose_finding_dispatch once "
-    "with their finding, proposed communication category (1 within minutes, 2 within hours, 3 within days), "
-    f"and requested recipients. {FINDING_PHRASE} "
+    "Whenever the radiologist states an affirmative clinical finding (for example 'patient has a dvt', "
+    "'patient has an acute saddle PE', or 'patient has an indeterminate right adrenal nodule'), call "
+    "propose_finding_dispatch once with their finding, proposed communication category (1 within minutes, "
+    "2 within hours, 3 within days), and requested recipients, optionally calling query_patient_chart when "
+    f"chart context is needed. {FINDING_PHRASE} "
     f"notify_provider defaults to true. {PATIENT_CHECK_IN} "
     "'Notify the provider' keeps the automatic check-in for an eligible outpatient. "
-    "Describe the proposal as pending confirmation. "
+    "Always require explicit human Confirm & Notify; never auto-dispatch. "
+    "Describe the proposal as pending confirmation in concise prose (not JSON). "
     "For chart questions call query_patient_chart first, then return JSON with reply_text, cited_refs, "
     "proposed_actions where every entry in cited_refs and every action's source_refs is copied verbatim from "
     "allowed_source_refs (top-level keys of records, never nested requester or patient refs). "
@@ -610,10 +617,32 @@ async def pacs_turn(turns, req, progress, patient=None):
             offline=offline,
         )
     rows_for_turn = [r for r in await turns.traces.list_for_thread(tid) if r.in_reply_to == trigger]
-    if tools.failure or not rows_for_turn or any(r.status != "OK" for r in rows_for_turn):
+    if tools.failure or any(r.status != "OK" for r in rows_for_turn):
         return failed(tools.failure or "NO_VERIFIED_ACTION", "No verified viewer action was applied.")
+    if not rows_for_turn:
+        return dict(
+            ok=True,
+            reply_text=CLARIFICATION_MESSAGE,
+            answer_kind="clarification",
+            commands=[],
+            cine_plan=None,
+            candidate_thumbnails=[],
+            cited_refs=[],
+            record_matches=[],
+            proposed_actions=[],
+            grounding_gate=None,
+            chaos_offline=False,
+            badge=STRINGS["replay_badge"] if router.served.get("from_replay") else None,
+            provenance={
+                **router.served,
+                "metadata_source": rows[0]["source"],
+                "latency_ms": round((time.monotonic() - turn_started) * 1000),
+            },
+        )
     refs = set(tools.study_evidence)
-    if tools.records:
+    has_dispatch = any(a["kind"] == "dispatch_finding" for a in tools.actions)
+    resources = tools.records | tools.study_evidence
+    if tools.records and not has_dispatch:
         raw_reply = draft.body["text"]
         try:
             answer = ChartReply.model_validate_json(strip_json_fence(raw_reply))
@@ -663,9 +692,22 @@ async def pacs_turn(turns, req, progress, patient=None):
             if not any(a["kind"] == action.kind for a in tools.actions):
                 tools.stage_action(action)
         refs.update(r for a in tools.actions for r in a["source_refs"])
-        if not refs <= tools.records.keys() or any(tools.records[r] != v for r, v in tools.study_evidence.items()):
+        if not refs <= resources.keys():
             raise ValueError("Unverified chart citation")
         draft.body["text"] = answer.reply_text
+    elif has_dispatch:
+        refs.update(r for a in tools.actions for r in a["source_refs"])
+        if not refs <= resources.keys():
+            raise ValueError("Unverified chart citation")
+        raw_reply = draft.body["text"]
+        try:
+            parsed = json.loads(strip_json_fence(raw_reply))
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict) and isinstance(parsed.get("reply_text"), str) and parsed["reply_text"].strip():
+            draft.body["text"] = parsed["reply_text"]
+        elif not raw_reply.strip():
+            draft.body["text"] = "Finding proposal ready for radiologist confirmation."
     elif tools.tiles:
         # A model may choose a candidate, but it cannot put a pixel interpretation in the report.
         draft.body["text"] = "Candidate images are ready for radiologist review."
@@ -673,7 +715,6 @@ async def pacs_turn(turns, req, progress, patient=None):
     draft.body["context_items"] = [{"fhir_refs": sorted(refs)}] + [
         {"fhir_refs": a["source_refs"], "text": a["text"]} for a in tools.actions
     ]
-    resources = tools.records | tools.study_evidence
     evidence = Evidence(
         {ref: resources[ref] for ref in refs},
         study,
@@ -688,7 +729,7 @@ async def pacs_turn(turns, req, progress, patient=None):
     return dict(
         ok=True,
         reply_text=draft.body["text"],
-        answer_kind="chart_answer" if tools.records else "viewer_action",
+        answer_kind="chart_answer" if tools.records and not has_dispatch else "viewer_action",
         commands=tools.commands,
         cine_plan=tools.cine,
         candidate_thumbnails=list(tools.tiles.values()),
