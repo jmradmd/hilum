@@ -11,6 +11,7 @@ import { api, HttpError, serializeMeasurements } from './api';
 import { envelope, type Viewer } from './viewerCommands';
 import { currentStudy } from './hanging';
 import { field } from './imaging';
+import { DOCUMENT_IN_REPORT_LABEL, displaySeriesDescription, splitVerification } from './displayLabels';
 import {
   announceEpisodeStarted,
   cases,
@@ -343,6 +344,24 @@ export function SignedOrders({ orders }: { orders: SignedOrder[] }) {
   );
 }
 
+/**
+ * One verified communication line. The trailing verification reference sits on its own muted
+ * line, while the paragraph text stays the exact single-line statement.
+ */
+function VerifiedLine({ text }: { text: string }) {
+  const parts = splitVerification(text);
+  if (!parts) return <p>{text}</p>;
+  return (
+    <p>
+      {parts.main}
+      {' '}
+      <span className="report-verify-hash" style={{ display: 'block' }}>
+        {parts.suffix}
+      </span>
+    </p>
+  );
+}
+
 export function ZoopButton({
   viewer,
   insert,
@@ -357,7 +376,7 @@ export function ZoopButton({
   const done = inReport(viewer, insert.text);
   return (
     <button disabled={busy || done} onClick={() => run(() => insertIntoReport(viewer, insert))}>
-      {done ? 'In report' : 'Zoop into Report'}
+      {done ? 'In report' : DOCUMENT_IN_REPORT_LABEL}
     </button>
   );
 }
@@ -400,7 +419,7 @@ function studyHeader(viewer: Viewer, study: string, accession: string) {
     accession || field(ds, 'AccessionNumber'),
     date,
   ].filter(Boolean);
-  const series = unique(own.map((d) => field(d, 'SeriesDescription')));
+  const series = unique(own.map((d) => displaySeriesDescription(field(d, 'SeriesDescription'))));
   const modality = field(ds, 'Modality');
   const patientId = field(ds, 'PatientID');
   const priors = new Map<string, string>();
@@ -742,7 +761,7 @@ export function Report({
       ))}
       <h3>Communication</h3>
       {lines.length ? (
-        lines.map((line, i) => <p key={i}>{line}</p>)
+        lines.map((line, i) => <VerifiedLine key={i} text={line} />)
       ) : (
         <p>{displayText(status) || 'Awaiting verified clinician acknowledgment.'}</p>
       )}
@@ -759,7 +778,7 @@ export function Report({
       )}
       {lateReceipt && (
         <div className="communication-summary">
-          <p>{lateReceipt.text}</p>
+          <VerifiedLine text={lateReceipt.text} />
           <ZoopButton viewer={viewer} insert={lateReceipt} run={run} busy={busy} />
         </div>
       )}
@@ -861,7 +880,7 @@ function ReportSheet({
       >
         <h4>COMMUNICATION</h4>
         {lines.length ? (
-          lines.map((line, i) => <p key={i}>{line}</p>)
+          lines.map((line, i) => <VerifiedLine key={i} text={line} />)
         ) : (
           <p className="muted">Pending verified clinician acknowledgment.</p>
         )}
@@ -869,7 +888,7 @@ function ReportSheet({
           <>
             <h4>ADDENDUM</h4>
             {addendum.length ? (
-              addendum.map((line, i) => <p key={i}>{line}</p>)
+              addendum.map((line, i) => <VerifiedLine key={i} text={line} />)
             ) : (
               <p className="muted">
                 {lateReceipt

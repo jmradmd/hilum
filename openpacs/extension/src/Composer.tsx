@@ -6,19 +6,27 @@ const SAMPLE_HINT =
 
 class VoiceError extends Error {}
 
+/** Failures that mean this device cannot capture voice at all, so Talk is withdrawn. */
+const NO_MIC_ERRORS = new Set(['NotFoundError', 'DevicesNotFoundError', 'NotSupportedError']);
+
+/** False only when this browser clearly cannot capture voice; unknown stays available. */
+function micSupported() {
+  return typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function';
+}
+
 /** Turn microphone and transcription failures into a plain next step. */
 function voiceError(e: unknown) {
   if (e instanceof VoiceError) return e;
   const name = (e as { name?: string })?.name ?? '';
   if (name === 'NotAllowedError' || name === 'SecurityError')
-    return new VoiceError('Microphone is blocked. Allow it for this site or use Upload WAV.');
-  if (name === 'NotFoundError' || name === 'OverconstrainedError')
-    return new VoiceError('No microphone found. Use Upload WAV instead.');
+    return new VoiceError('Microphone is blocked. Allow it for this site or type the command instead.');
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError')
+    return new VoiceError('No microphone found. Type the command instead.');
   if (name === 'NotReadableError' || name === 'AbortError')
     return new VoiceError('The microphone is in use by another app. Close it and try again.');
   if (name === 'TimeoutError') return new VoiceError('Voice transcription took too long. Try again.');
   if (name === 'NotSupportedError')
-    return new VoiceError('Voice capture is not supported in this browser. Use Upload WAV instead.');
+    return new VoiceError('Voice capture is not supported in this browser. Type the command instead.');
   return new VoiceError('Voice input is unavailable right now. Type the command instead.');
 }
 
@@ -47,7 +55,8 @@ export function Composer({
 }) {
   const [text, setText] = useState(''),
     [recording, setRecording] = useState(false),
-    [transcribing, setTranscribing] = useState(false);
+    [transcribing, setTranscribing] = useState(false),
+    [micAvailable, setMicAvailable] = useState(micSupported);
   const refs = useRef({ submit, busy, onError, visible });
   refs.current = { submit, busy, onError, visible };
   const listening = useRef(false),
@@ -160,15 +169,42 @@ export function Composer({
       stream?.getTracks().forEach((t) => t.stop());
       listening.current = false;
       rec.current = null;
-      if (alive.current) setRecording(false);
+      if (alive.current) {
+        setRecording(false);
+        if (NO_MIC_ERRORS.has((e as { name?: string })?.name ?? '')) setMicAvailable(false);
+      }
       refs.current.onError(voiceError(e));
     }
   }
   /** Click once to listen, click again to send. */
   function toggle() {
     if (listening.current || rec.current) stop();
-    else void start();
+    else if (micRef.current) void start();
   }
+  const micRef = useRef(micAvailable);
+  micRef.current = micAvailable;
+  // Withdraw Talk only when the browser explicitly lists zero audio inputs; re-check on change.
+  useEffect(() => {
+    const devices = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
+    if (!devices || typeof devices.enumerateDevices !== 'function') return;
+    let current = true;
+    const check = () => {
+      devices
+        .enumerateDevices()
+        .then((list) => {
+          if (!current || !Array.isArray(list)) return;
+          setMicAvailable(micSupported() && list.some((d) => d.kind === 'audioinput'));
+        })
+        .catch((err) => console.debug('Microphone device list unavailable:', err));
+    };
+    check();
+    if (typeof devices.addEventListener !== 'function') return () => void (current = false);
+    devices.addEventListener('devicechange', check);
+    return () => {
+      current = false;
+      devices.removeEventListener?.('devicechange', check);
+    };
+  }, []);
   const toggleRef = useRef(toggle);
   toggleRef.current = toggle;
   useEffect(() => {
@@ -215,17 +251,21 @@ export function Composer({
           if (!locked && text.trim()) void send(text);
         }}
       />
-      <small className="composer-hint">Enter to send · Shift+Enter for a new line · Alt+M voice</small>
+      <small className="composer-hint">
+        Enter to send · Shift+Enter for a new line{micAvailable ? ' · Alt+M voice' : ''}
+      </small>
       <div className="actions composer-primary">
-        <button
-          className={'mic' + (recording ? ' is-recording' : '')}
-          aria-label={recording ? 'Stop and send voice command' : 'Start voice command'}
-          aria-pressed={recording}
-          disabled={locked && !recording}
-          onClick={toggle}
-        >
-          {recording ? 'Stop & send' : transcribing ? 'Transcribing…' : 'Talk'}
-        </button>
+        {(micAvailable || recording) && (
+          <button
+            className={'mic' + (recording ? ' is-recording' : '')}
+            aria-label={recording ? 'Stop and send voice command' : 'Start voice command'}
+            aria-pressed={recording}
+            disabled={locked && !recording}
+            onClick={toggle}
+          >
+            {recording ? 'Stop & send' : transcribing ? 'Transcribing…' : 'Talk'}
+          </button>
+        )}
         <button className="primary" disabled={locked || recording || !text.trim()} onClick={() => send(text)}>
           Send
         </button>

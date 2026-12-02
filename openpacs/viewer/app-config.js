@@ -250,6 +250,11 @@ var OPENPACS_GLOBAL_UX_CSS = [
   '  max-width: calc(50% - 12px) !important;',
   '  overflow: hidden !important;',
   '}',
+  '/* An empty top-right corner leaves the full width to the series description. */',
+  '[data-cy="viewport-overlay-top-left"]:has(+ [data-cy="viewport-overlay-top-right"]:empty),',
+  '[data-cy="viewport-overlay-top-left"]:has(~ [data-cy="viewport-overlay-top-right"]:empty) {',
+  '  max-width: calc(100% - 24px) !important;',
+  '}',
   '[data-cy="viewport-overlay-top-right"], [data-cy="viewport-overlay-bottom-right"] {',
   '  max-width: calc(50% - 24px) !important;',
   '  overflow: hidden !important;',
@@ -360,16 +365,20 @@ function renderRegulatoryStrip(status) {
   synthetic.textContent = 'SYNTHETIC DATA';
   strip.appendChild(synthetic);
 
-  var sep = document.createElement('span');
-  sep.className = 'openpacs-reg-sep';
-  sep.setAttribute('aria-hidden', 'true');
-  sep.textContent = '\u00b7';
-  strip.appendChild(sep);
+  // The /stage host already shows the regulatory notice, so the embedded strip keeps only
+  // the compact SYNTHETIC DATA badge (and status pills) to avoid a duplicate notice.
+  if (!isEmbeddedViewer) {
+    var sep = document.createElement('span');
+    sep.className = 'openpacs-reg-sep';
+    sep.setAttribute('aria-hidden', 'true');
+    sep.textContent = '\u00b7';
+    strip.appendChild(sep);
 
-  var notice = document.createElement('span');
-  notice.className = 'openpacs-reg-notice';
-  notice.textContent = 'Not FDA-cleared — research and evaluation use.';
-  strip.appendChild(notice);
+    var notice = document.createElement('span');
+    notice.className = 'openpacs-reg-notice';
+    notice.textContent = 'Not FDA-cleared — research and evaluation use.';
+    strip.appendChild(notice);
+  }
 
   if (s.replay) {
     var replay = document.createElement('span');
@@ -391,6 +400,55 @@ function renderRegulatoryStrip(status) {
     unavailable.textContent = 'Viewer status unavailable';
     strip.appendChild(unavailable);
   }
+}
+
+// Display-layer series labels for OHIF overlays and the study browser. Only on-screen text
+// changes; DICOM metadata, display sets and agent context keep the original description.
+var OPENPACS_SERIES_LABELS = [
+  [/^R common femoral vein,\s*comp(?:ression)?$/i, 'RIGHT COMMON FEMORAL VEIN, COMPRESSION'],
+];
+var openpacsSeriesObserver = null;
+
+function openpacsSeriesLabel(text) {
+  var trimmed = String(text || '').trim();
+  if (!trimmed) return null;
+  for (var i = 0; i < OPENPACS_SERIES_LABELS.length; i++) {
+    if (OPENPACS_SERIES_LABELS[i][0].test(trimmed)) return OPENPACS_SERIES_LABELS[i][1];
+  }
+  return null;
+}
+
+function relabelSeriesTextNode(node) {
+  var parent = node.parentElement;
+  // The cockpit sidebar formats its own labels.
+  if (!parent || (parent.closest && parent.closest('[data-theme="pacs"]'))) return;
+  var label = openpacsSeriesLabel(node.nodeValue);
+  if (label && node.nodeValue !== label) node.nodeValue = label;
+}
+
+function relabelSeriesText(root) {
+  if (!root) return;
+  if (root.nodeType === 3) {
+    relabelSeriesTextNode(root);
+    return;
+  }
+  if (root.nodeType !== 1 || typeof document.createTreeWalker !== 'function') return;
+  var walker = document.createTreeWalker(root, 4);
+  for (var node = walker.nextNode(); node; node = walker.nextNode()) relabelSeriesTextNode(node);
+}
+
+function installSeriesLabels() {
+  if (openpacsSeriesObserver || typeof MutationObserver === 'undefined') return;
+  if (typeof document === 'undefined' || !document.body) return;
+  relabelSeriesText(document.body);
+  openpacsSeriesObserver = new MutationObserver(function (records) {
+    for (var i = 0; i < records.length; i++) {
+      var record = records[i];
+      if (record.type === 'characterData') relabelSeriesText(record.target);
+      for (var j = 0; j < record.addedNodes.length; j++) relabelSeriesText(record.addedNodes[j]);
+    }
+  });
+  openpacsSeriesObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
 }
 
 // Hilum F1 Master mark: pure single-path SVG (96x96 viewBox). The favicon sets it on a
@@ -611,11 +669,13 @@ installOpenPACSStageSync();
 if (typeof document !== 'undefined') {
   if (document.body) {
     renderRegulatoryStrip(currentStripStatus);
+    installSeriesLabels();
   } else if (typeof document.addEventListener === 'function') {
     document.addEventListener(
       'DOMContentLoaded',
       function () {
         renderRegulatoryStrip(currentStripStatus);
+        installSeriesLabels();
         ensureHilumFavicon();
         observeStageResize();
       },
@@ -633,6 +693,7 @@ function OpenPACSHeader({ React }) {
   React.useEffect(() => {
     ensureHilumFavicon();
     installOpenPACSStageSync();
+    installSeriesLabels();
     let mounted = true;
     let unsubscribe;
     let observer;

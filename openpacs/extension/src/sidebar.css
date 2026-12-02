@@ -18,6 +18,31 @@
     sans-serif;
   overflow-wrap: anywhere;
 }
+/* Trailing space so the last Report controls never sit flush against the panel edge. */
+[data-theme='pacs']::after {
+  content: '';
+  display: block;
+  height: 16px;
+}
+/*
+ * OHIF renders a 40px header and a 2px divider above the panel component. The island takes
+ * the remaining height (not 100%), so the bottom of the Report tab is never clipped.
+ */
+#viewerLayoutResizableRightPanel:has(> .openpacs-island),
+#viewerLayoutResizableRightPanel :has(> .openpacs-island) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+#viewerLayoutResizableRightPanel :has(> .openpacs-island) > :not(.openpacs-island),
+#viewerLayoutResizableRightPanel:has(> .openpacs-island) > :not(.openpacs-island) {
+  flex-shrink: 0;
+}
+#viewerLayoutResizableRightPanel .openpacs-island {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow: hidden;
+}
 @media (min-width: 860px) {
   :root:not([data-openpacs-embedded='1'])
     #viewerLayoutResizableRightPanel:has([data-theme='pacs']):not([data-panel-size='0']):not(
@@ -564,10 +589,6 @@
 [data-theme='pacs'] .dispatch-confirm textarea {
   padding: 4px 6px;
 }
-[data-theme='pacs'] .dispatch-checkin {
-  margin: 0 0 6px;
-  font-size: 12px;
-}
 /* Verified signed-order receipts. */
 [data-theme='pacs'] .order-signed {
   list-style: none;
@@ -648,4 +669,12 @@
 [data-theme='pacs'] .report-sheet-communication.is-documented {
   border-color: #15803d;
   background: rgba(21, 128, 61, 0.14);
+}
+/* Verification reference on its own quiet line; the paragraph text stays one statement. */
+[data-theme='pacs'] .report-verify-hash {
+  display: block;
+  margin-top: 2px;
+  color: #94a3b8;
+  font-size: 11px;
+  font-style: italic;
 }

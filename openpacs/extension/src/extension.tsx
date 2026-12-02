@@ -188,6 +188,95 @@ function teardownStageSync() {
   stageServices = undefined;
 }
 
+/*
+ * OHIF enables its cine bar (paused, "FPS" controls) whenever a multi-frame display set loads,
+ * and the bar covers the top of the ultrasound image. For a short window after each study or
+ * display set load, an enabled but idle cine bar is closed. Any user pointer or key input ends
+ * the window, so the Cine toolbar button and agent cine playback keep working when invoked.
+ */
+const CINE_AUTO_CLOSE_MS = 4000;
+/** Input here never opens OHIF's cine bar, so it does not end the auto-close window. */
+const CINE_PASSIVE_INPUT =
+  '[data-testid="openpacs-sidebar"],#openpacs-reading-launcher-host,[data-cy="viewport-grid"]';
+let cineArmedUntil = 0,
+  cineUserOpened = false,
+  cineCleanups: (() => void)[] = [];
+
+function cineServices() {
+  return stageServices ?? active?.imaging.ctx?.servicesManager?.services;
+}
+
+function closeIdleCine() {
+  if (cineArmedUntil && Date.now() > cineArmedUntil) cineArmedUntil = 0;
+  try {
+    const cineService = cineServices()?.cineService;
+    const state = cineService?.getState?.();
+    if (!state?.isCineEnabled) {
+      cineUserOpened = false;
+      return;
+    }
+    // Enabled outside the window means the user (Cine button or shortcut) opened it: keep it.
+    if (!cineArmedUntil) cineUserOpened = true;
+    if (cineUserOpened || typeof cineService.setIsCineEnabled !== 'function') return;
+    const playing = Object.values(state.cines ?? {}).some((c: any) => c?.isPlaying);
+    if (playing || active?.cineStatus?.playing) return;
+    cineService.setIsCineEnabled(false);
+  } catch (err) {
+    console.debug('OpenPACS idle cine close deferred:', err);
+  }
+}
+
+function armIdleCineClose() {
+  cineArmedUntil = Date.now() + CINE_AUTO_CLOSE_MS;
+  closeIdleCine();
+}
+
+function installIdleCineClose(context) {
+  const services = context?.servicesManager?.services ?? cineServices();
+  if (cineCleanups.length || !services) {
+    armIdleCineClose();
+    return;
+  }
+  const subscribe = (service: any, event: string | undefined, handler: () => void) => {
+    if (!event || typeof service?.subscribe !== 'function') return;
+    const sub = service.subscribe(event, handler);
+    cineCleanups.push(() => sub?.unsubscribe?.());
+  };
+  const { cineService, displaySetService, viewportGridService, cornerstoneViewportService } =
+    services;
+  subscribe(cineService, cineService?.EVENTS?.CINE_STATE_CHANGED, closeIdleCine);
+  subscribe(displaySetService, displaySetService?.EVENTS?.DISPLAY_SETS_ADDED, armIdleCineClose);
+  subscribe(displaySetService, displaySetService?.EVENTS?.DISPLAY_SETS_CHANGED, armIdleCineClose);
+  subscribe(viewportGridService, viewportGridService?.EVENTS?.VIEWPORTS_READY, armIdleCineClose);
+  subscribe(
+    cornerstoneViewportService,
+    cornerstoneViewportService?.EVENTS?.VIEWPORT_DATA_CHANGED,
+    armIdleCineClose
+  );
+  const w = stageWindow();
+  if (w && typeof w.addEventListener === 'function') {
+    // Only trusted input counts as the user taking over; synthetic events never disarm.
+    const disarm = (e: Event) => {
+      const target = e.target as Element | null;
+      const closest = typeof target?.closest === 'function' ? target.closest.bind(target) : null;
+      const passive =
+        closest && closest(CINE_PASSIVE_INPUT) && !closest('[data-cy^="cine-player"]');
+      if (e.isTrusted && !passive) cineArmedUntil = 0;
+    };
+    for (const type of ['pointerdown', 'keydown']) {
+      w.addEventListener(type, disarm, true);
+      cineCleanups.push(() => w.removeEventListener?.(type, disarm, true));
+    }
+  }
+  armIdleCineClose();
+}
+
+function teardownIdleCineClose() {
+  cineArmedUntil = 0;
+  cineUserOpened = false;
+  cineCleanups.splice(0).forEach((cleanup) => cleanup());
+}
+
 function activate(context) {
   if (context?.commandsManager) {
     window.commandsManager = context.commandsManager;
@@ -213,7 +302,10 @@ function activate(context) {
     disconnect = connectBridge(active);
   clearInterval(readyTimer);
   syncStudyReadyAttribute(active);
-  readyTimer = setInterval(() => syncStudyReadyAttribute(active), 100);
+  readyTimer = setInterval(() => {
+    syncStudyReadyAttribute(active);
+    closeIdleCine();
+  }, 100);
   void active.resume();
   return active;
 }
@@ -228,6 +320,7 @@ export default {
   onModeEnter(context) {
     const viewer = activate(context);
     installStageSync(context);
+    installIdleCineClose(context);
     if (!launcher && document.body) {
       const host = document.createElement('div');
       host.id = 'openpacs-reading-launcher-host';
@@ -242,6 +335,7 @@ export default {
     launcher?.host.remove();
     launcher = undefined;
     teardownStageSync();
+    teardownIdleCineClose();
     clearInterval(readyTimer);
     readyTimer = undefined;
     if (typeof document !== 'undefined') {
@@ -286,7 +380,7 @@ export default {
     function component() {
       const props = {
         className: 'openpacs-island',
-        style: { height: '100%', width: '100%', minWidth: 0 },
+        style: { flex: '1 1 0%', minHeight: 0, width: '100%', minWidth: 0, overflow: 'hidden' },
       };
       return window.__OHIF_REACT__
         ? window.__OHIF_REACT__.createElement('div', { ...props, ref })

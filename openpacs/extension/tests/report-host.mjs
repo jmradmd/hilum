@@ -9,6 +9,7 @@ class Element extends EventTarget {
   nodeType = 1;
   children = [];
   attributes = new Map();
+  style = {};
   textContent = '';
 
   constructor(document, tag) {
@@ -59,9 +60,15 @@ export function mountReport(Report, props) {
     return node;
   };
   render();
+  const rendered = (node) =>
+    node.nodeType === 3
+      ? node.nodeValue
+      : node.children.length
+        ? node.children.map(rendered).join('')
+        : node.textContent;
   return {
     render, button,
-    paragraphs: () => [...container.descendants()].filter((n) => n.tagName === 'P').map((n) => n.textContent),
+    paragraphs: () => [...container.descendants()].filter((n) => n.tagName === 'P').map(rendered),
     click(label) {
       const node = button(label);
       assert.equal(node.attributes.has('disabled'), false, 'Disabled report button: ' + label);
