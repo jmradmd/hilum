@@ -413,6 +413,7 @@ FACTS_CASE_A = {
     (FACTS_CASE_A, "The patient is not present in the department and has departed."),
     (FACTS_CASE_A, "No, the patient is not still here and has departed."),
     (FACTS_CASE_A, "The patient is no longer present; the outpatient encounter finished and the patient departed for home."),
+    (FACTS_CASE_A, "No, the patient is not physically in the imaging department; outpatient encounter finished."),
 ])
 def test_check_location_reply_accepts_natural_logistics_wording(facts, text):
     check_location_reply(text, facts)
