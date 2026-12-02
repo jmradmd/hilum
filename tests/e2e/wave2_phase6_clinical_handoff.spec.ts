@@ -403,6 +403,12 @@ test('top-bar Role-Harness Wizard full-viewport overlay edits roles and live YAM
     expect(customClipboardYaml).toMatch(/"on":\s+[a-z0-9_]+/);
     expect(customClipboardYaml).not.toMatch(/\{\s+on:/);
 
+    // Unchecking an added custom tool must persist across switching away and returning to the role.
+    const tumorBoardRow = modal.getByTestId('tool-row-x-tumor_board_feed');
+    await tumorBoardRow.click();
+    await expect(tumorBoardRow.locator('input[type="checkbox"]')).not.toBeChecked();
+    await expect(yamlPreview).not.toContainText('custom.tumor_board_feed');
+
     // Switching back from Custom to built-in radiologist.* isolates custom tools and keeps forbidden tools disabled.
     const abdRadRole = roleList.getByTestId('arsenal-role-radiologist.abdominal');
     await abdRadRole.click();
@@ -433,6 +439,16 @@ test('top-bar Role-Harness Wizard full-viewport overlay edits roles and live YAM
     ]) {
       expect(radClipboardYaml).not.toContain(excluded);
     }
+
+    // Returning to Custom preserves unchecked custom tool state and omits it from copied YAML.
+    await customBtn.click();
+    await expect(modal.getByTestId('tool-row-x-tumor_board_feed').locator('input[type="checkbox"]')).not.toBeChecked();
+    await expect(modal.getByTestId('tool-row-x-contrast_allergy_registry').locator('input[type="checkbox"]')).toBeChecked();
+    const customReturned = await expectRealSha256Digest();
+    await modal.getByTestId('copy-yaml-btn').click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(customReturned.plain);
+    expect(customReturned.plain).toContain('custom.contrast_allergy_registry');
+    expect(customReturned.plain).not.toContain('custom.tumor_board_feed');
 
     // Escape from inside an input closes cleanly, restores focus, and preserves StageView layout & iframes.
     await customToolInput.focus();
