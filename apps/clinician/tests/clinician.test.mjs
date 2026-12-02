@@ -535,7 +535,7 @@ test("ClinicalText renders bold as text nodes, including literal HTML and unmatc
 });
 
 test("Cat 1 stays solid red, Cat 2 has a red outline and the Hilum launcher is circular", () => {
-  const css = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../src/style.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const rule = selector => {
     const block = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
       .find(([, selectors]) => selectors.split(",").some(s => s.trim() === selector));
@@ -550,6 +550,16 @@ test("Cat 1 stays solid red, Cat 2 has a red outline and the Hilum launcher is c
   assert.match(launcher, /background:\s*#1B4D5C/i);
   const width = launcher.match(/\bwidth:\s*(\d+px)/)[1];
   assert.equal(launcher.match(/\bheight:\s*(\d+px)/)[1], width);
+  // Phase-7 Lane 3: sky/cyan follow-up badge, generous readable chat log, embedded notice collapse, and 3-color coding.
+  assert.match(rule(".priority-2"), /color:\s*#0369A1/i);
+  assert.match(rule(".chat-messages"), /max-height:\s*min\(280px,\s*40vh\)/);
+  assert.match(rule('.shell.embedded .reg-footer [data-testid="regulatory-notice"]'), /display:\s*none/);
+  assert.match(rule(".pane-pacs .stage-role-dot"), /background-color:\s*#1D4ED8/i);
+  assert.match(rule(".pane-patient .stage-role-dot"), /background-color:\s*#6D28D9/i);
+  assert.match(rule(".pane-clinician .stage-role-dot"), /background-color:\s*#0369A1/i);
+  assert.match(rule(".wire-msg.side-rad .wire-sender::before"), /background-color:\s*#1D4ED8/i);
+  assert.match(rule(".wire-msg.side-patient .wire-sender::before"), /background-color:\s*#6D28D9/i);
+  assert.match(rule(".wire-msg.side-provider .wire-sender::before"), /background-color:\s*#0369A1/i);
 });
 
 test("signed order receipts require two verified envelopes bound to the same thread, order key and revision", async () => {

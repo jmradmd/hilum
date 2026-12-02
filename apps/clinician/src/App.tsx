@@ -111,11 +111,13 @@ function Inbox({
     requested = params.get("thread_id"),
     embedded = params.get("embed") === "1",
     unstarted = unstartedCase(params);
-  // Lookup owns its own view. A standalone deep link opens the detail view until the clinician goes
-  // back to the list. Inside /stage the pane stays on the inbox so the dispatched case is seen arriving
+  // Lookup owns its own view. A standalone deep link (or an explicit chart open from ClinicianChat)
+  // opens the detail view until the clinician goes back to the list. Inside /stage on dispatch
+  // (`?thread_id=<id>&embed=1`), the pane stays on the inbox so the dispatched case is seen arriving
   // at the top; a row click opens it.
-  const [selected, select] = useState(embedded ? "" : requested ?? ""),
-    [detail, setDetail] = useState(Boolean(requested && !embedded)),
+  const openOnLoad = Boolean(requested && (!embedded || params.get("focus") === "assistant"));
+  const [selected, select] = useState(openOnLoad ? requested ?? "" : ""),
+    [detail, setDetail] = useState(openOnLoad),
     [creating, setCreating] = useState(false),
     [err, setErr] = useState("");
   // An unstarted stage episode has no thread yet, so it never reads or binds an earlier one.
