@@ -165,11 +165,11 @@ The live **7-Family Healthcare Role Harness Arsenal** also runs at `:3100/?view=
 
 ## 5. Quickstart and Hospital Deployment Ladder
 
-**Prerequisites:** Python 3.12+, Node.js 22+, `make`, and Docker with Compose v2 (required only when booting containers).
+**Prerequisites:** Python 3.12+, Node.js 22+, `make`, `gitleaks` (for `make scan-secrets` / `make check-gates`), local Homebrew PostgreSQL binaries (for `hilum/relay/tests/`), and Docker with Compose v2 (required only when booting containers).
 
 ### Option A: Verify Committed Replay Assets and Offline Gates (Clean Clone, Zero Keys)
 
-A fresh clone needs **zero cloud API keys**, **zero external EHR**, and **zero prepared DICOM cache** to verify the committed replay bundle (`data/replay/manifest.json`: `25` SHA-256 verified assets, `23` JSON cassettes + `2` WAV voice fixtures, `0` pixel/`data_b64` payloads) and execute the full offline pre-merge gate (mirroring `.github/workflows/ci.yml`):
+A fresh clone needs **zero cloud API keys**, **zero external EHR**, and **zero prepared DICOM cache** to verify the committed replay bundle (`data/replay/manifest.json`: `25` SHA-256 verified assets, `23` JSON cassettes + `2` WAV voice fixtures, `0` pixel/`data_b64` payloads) and execute the offline pre-merge gate (mirroring `.github/workflows/ci.yml`):
 
 ```bash
 # 1. Verify committed replay assets and loopback posture immediately (stdlib Python only, zero installs)
@@ -183,6 +183,8 @@ for d in openpacs/extension apps/clinician apps/patient hilum/sdk/ts; do npm --p
 # 3. Run the complete offline gate (ui-lint, clinical strings, anti-stub, dist parity, JS/TS, pytest, gitleaks)
 make check-gates
 ```
+
+`hilum/relay/tests/conftest.py` invokes local Homebrew PostgreSQL binaries (`/opt/homebrew/bin/{initdb,pg_ctl}`) and `make scan-secrets` requires `gitleaks`. On Linux or hosts without Homebrew PostgreSQL or `gitleaks`, run `make ui-lint check-clinical-strings check-anti-stub check-dist test-js && .venv/bin/python -m pytest -q -rs -m "not live" --ignore=hilum/relay/tests`.
 
 To boot the containerized stage on a bare clean clone in zero-key replay mode (uploading the bundled 30-instance `data/sample-study` when no prepared DICOM cache or external WintEHR `:8888` is present):
 
