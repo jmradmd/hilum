@@ -128,13 +128,13 @@ to create `adapters_smart_state`; launches then use that shared store exclusivel
 
 | SMART evidence | Observed |
 |---|---|
-| Allowed issuer, S256 challenge, correct audience | |
-| Patient read verified; no-store session response | |
-| Replay, foreign-browser, and unknown state rejected | |
+| Allowed issuer, S256 challenge, correct audience | NOT RECORDED (unit-tested in offline pytest; live WintEHR launch not recorded) |
+| Patient read verified; no-store session response | NOT RECORDED (unit-tested in offline pytest; live WintEHR launch not recorded) |
+| Replay, foreign-browser, and unknown state rejected | NOT RECORDED (unit-tested in offline pytest; live WintEHR launch not recorded) |
 
 ## Optional listener
 
 With neither optional module installed, `optional_routers` is empty and no MLLP
 listener is expected. With the stretch extensions installed, check their HTTP
-routes, a synthetic MLLP acknowledgment on port 2575 and clean lifespan shutdown.
-Record installed module names and observed result: `________________`.
+routes, a synthetic MLLP acknowledgment on port 2575, and clean lifespan shutdown.
+Installed module names and observed result: `NOT RECORDED` (optional MLLP listener run not recorded in this staging capture).

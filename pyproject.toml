@@ -1,6 +1,6 @@
 [project]
 name = "openpacs-hilum"
-version = "0.2.0"
+version = "0.3.0"
 description = "OpenPACS radiology cockpit and Hilum clinical messaging protocol"
 requires-python = ">=3.12"
 license = "Apache-2.0"

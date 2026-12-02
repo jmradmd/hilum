@@ -2,8 +2,8 @@
 /**
  * OpenPACS + Hilum v2 -- Click-to-Rendered-UI p50/p95 Latency Benchmark
  *
- * Measures true click/tap -> DOM-rendered-UI latency across the 7 stage interactions
- * defined in docs/morning/MORNING_BRIEF_AND_HOLES.md Section 2 using Playwright.
+ * Measures true click/tap -> DOM-rendered-UI latency across the 7 live stage
+ * interactions (PACS, pixel vision, A2A lanes, and deterministic 911) using Playwright.
  *
  * Usage:
  *   node scripts/measure_stage_latency.mjs [--runs 3] [--rows all|csv] [--json report.json] [--spend-log spend.jsonl] [--allow-large]
