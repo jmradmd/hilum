@@ -28,6 +28,7 @@
 | Visual | F1 Master mark, 240 px, centered on `#F8F9FA`. Wordmark `Hilum` below in `#0F172A`, 72 px, semibold. |
 | On-screen line | **The Open, Vendor-Neutral Clinical Agent Protocol** |
 | SAY | "Hilum. The open, vendor-neutral protocol for clinical AI agents." |
+| Credit (speaker notes) | "Clinical framing with E. M. Hecht, MD." |
 
 ---
 
@@ -47,9 +48,9 @@
 
 | Element | Content |
 | :--- | :--- |
-| Visual | Five role nodes on one horizontal line, joined by a single `#1D4ED8` wire with a small lock glyph at its center: Radiologist (**`Hilum Reading Partner`**, wire ID `radiologist-agent`), Technologist, Ordering Clinician, Scheduler / Navigator, Patient. Each node has a small agent chip beneath it (never abbreviate as `"RA"`). Under the wire: `Ed25519-signed` · `FHIR + DICOM verified`. |
+| Visual | Five role nodes on one horizontal line, joined by a single `#1D4ED8` wire with a small lock glyph at its center: Radiologist (**`Hilum Reading Partner`**, wire ID `radiologist-agent`), Technologist, Ordering Clinician, Scheduler / Navigator, Patient. Each node has a small chip beneath it (never abbreviate as `"RA"`): `Hilum Reading Partner`, `Tech Agent`, `Clinician Agent`, `Navigator Agent`, and **`Patient Portal (Safety Rail)`** for the patient node (patient-side agents are denied by default on the wire, `agent_actor_allowed: false`; the portal runs a deterministic zero-LLM safety rail plus a tightly bounded care companion). Under the wire: `Ed25519-signed` · `FHIR + DICOM verified`. |
 | On-screen line | **Agents gather context in the background. Humans make 1-click clinical decisions.** |
-| SAY | "Every role gets its own agent: radiologist, technologist, ordering clinician, scheduler, patient. One signed wire, and every claim is checked against the real chart and images before signing. Agents gather context in the background. Humans decide in one click." |
+| SAY | "Every care-team role gets its own agent. The patient gets a safety-railed portal. One signed wire, and every claim is checked against the chart and images before signing. Agents gather context in the background. Humans decide in one click." |
 
 ---
 

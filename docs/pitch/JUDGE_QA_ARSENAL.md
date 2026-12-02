@@ -2,6 +2,8 @@
 
 RSNA Chicago, Theater 1. Two-minute Q&A. Speaker: Jake Mandel, MD.
 
+Hilum: interoperability protocol for closed-loop clinical communication and coordination via human-led, role-specific AI agents.
+
 **How to use:** speak the **20-second answer** verbatim (about 50 to 65 words). Use the **proof** bullets only if a judge follows up or asks for specifics. Every endpoint, file and number below is from the `v0.2.0` baseline, the verified `staging` build, or a cited source.
 
 > Not FDA-cleared — research and evaluation use. All demo data is SYNTHETIC DATA.
@@ -30,14 +32,15 @@ RSNA Chicago, Theater 1. Two-minute Q&A. Speaker: Jake Mandel, MD.
 
 **20-second answer**
 
-> "We don't block information. discloses_result: false scopes only our emergency check-in, the 911 triage screen and the dispatcher card, so triage never blurts out an uncontextualized diagnosis to a frightened patient or a dispatcher. Formal result release through the hospital's patient portal follows the hospital's EHR policy and applicable law. We don't replace or delay that path."
+> "No. We don't indefinitely block finalized EHR reports. discloses_result: false keeps our check-in, 911 triage screen and dispatcher card from announcing a diagnosis. For a first-time suspected cancer, case 3B, Hilum briefly holds agent outreach and the draft summary while the clinician makes contact, under the hospital's Preventing Harm policy, and tracks a callback so nobody falls through the cracks."
 
 **Proof**
 
 - `discloses_result: false` on `sn.emergency_now`, `status.scan_complete` and the EMS card (`apps/shared/clinical-strings.ts`).
 - EMS card: `discloses_result: false`, `include_imaging_results: false`, `require_verified_facts: true`. Verified fields only: age/sex, recent surgery, reported symptoms, outpatient imaging today, care team alerted, medication stop reason, contrast allergy.
 - Patient screens exclude unreleased diagnoses by contract (`AGENTS.md`, Clinical surfaces); `scripts/ui-lint.mjs` patient-copy rules also block technical status terms on `:3200`.
-- Hilum writes nothing that gates the portal release workflow (so it does not rely on a blanket 45 CFR 171.201 Preventing Harm hold under 45 CFR Part 171).
+- First-time suspected malignancy (Case D `3B`): `direct_patient_contact_policy.first_time_malignancy` in `config/institution.yaml` sets `require_clinician_outreach_first: true` and `hold_portal_release_until_clinician_contact: true`, with callback milestones `+3h`, `+6h`, `+24h`. The hold covers automated agent outreach and draft summary release during a brief, policy-bounded clinician-contact window under the institution's Preventing Harm (45 CFR 171.201) / compassionate direct-disclosure policy; the `Callback Reminder Card` tracks the contact so the patient is not lost.
+- No indefinite blocking of finalized EHR reports, and no blanket delay of routine results: formal release of the finalized report through the hospital portal follows hospital EHR policy and 45 CFR Part 171.
 
 ---
 
@@ -45,7 +48,7 @@ RSNA Chicago, Theater 1. Two-minute Q&A. Speaker: Jake Mandel, MD.
 
 **20-second answer**
 
-> "Each is a good channel inside one vendor. Hilum is the open wire across vendors: the radiologist's PACS, the EHR and the patient's phone share one signed thread. Closure requires a named licensed clinician, a patient red flag escalates instantly, and it all works with AI off. We feed those systems through HL7v2, CDS Hooks and FHIR. We don't replace them."
+> "Each is a good channel inside one vendor. Hilum is the open wire across vendors: the radiologist's PACS, the EHR and the patient's phone share one signed thread. Closure requires a named licensed clinician, a patient red flag escalates instantly, and the safety path still works with AI offline. We feed those systems through HL7v2, CDS Hooks and FHIR. We don't replace them."
 
 **Proof**
 
@@ -87,7 +90,7 @@ RSNA Chicago, Theater 1. Two-minute Q&A. Speaker: Jake Mandel, MD.
 | :--- | :--- |
 | Wrong or unreachable recipient | Role directory routes to the named ordering/covering provider; Category timers escalate on silence |
 | Acknowledgment never captured | LIP-only acknowledgment (MD/DO/PA/NP); new Cat 1 needs its own ack |
-| Acknowledgment never documented | Frozen Joint Commission sentence generated from the verified ack record into the OpenPACS Report tab |
+| Acknowledgment never documented | The critical-result communication line is generated from the verified acknowledgment (frozen template), inserted into the OpenPACS Report tab only after a 2-click `Document in Report` -> `Insert` confirmation |
 | Patient never reached | Patient link + QR, symptom check, deterministic 911 screen, nearest-ER instruction after clinician approval |
 
 The four post-imaging clinical communication archetypes addressed in our scenarios (acute emergent handoff, actionable incidental protocoling and loop closure, context-sensitive known vs. new malignancy communication, and direct patient safety-net screening) reflect clinical communication framing developed with **Elizabeth M. Hecht, MD (Weill Cornell Medicine)**. We cite only Mashar et al.'s aggregate `69/302 (22.8%)` figure across `285` incidents and claim no per-archetype counts from Mashar.
@@ -155,7 +158,7 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 
 **20-second answer**
 
-> "You just watched it: AI off across every worker, and the loop still closed. The 911 screen is decided on the phone in under 10 milliseconds, with no server round trip. Reports queue in an offline outbox and retry idempotently. Escalation to Category 1 is one atomic database transaction, and acknowledgment timers run server-side whether or not the phone reconnects."
+> "Toggle Chaos on live from the Demo menu — even with AI offline, deterministic safety screening, 911 escalation, and named clinician acknowledgment still close the loop. The 911 screen is decided on the phone in under 10 milliseconds, with no server round trip. Reports queue in an offline outbox and retry idempotently, and acknowledgment timers run server-side whether or not the phone reconnects."
 
 **Proof**
 
@@ -211,13 +214,13 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 
 **20-second answer**
 
-> "Everything built in Chicago is one tagged build diff from v0.1.0. The baseline was a minimal Orthanc, OHIF and Postgres PACS. Our build adds Hilum, the role agents, the Clinician Inbox, AgentWire and Patient Care Portal, and the safety spine: lean, live-wired code with zero dead stubs, verified by automated unit, live integration and end-to-end checks."
+> "Everything built in Chicago is one tagged build diff from v0.1.0. The baseline was a minimal Orthanc, OHIF and Postgres PACS. Our build adds Hilum, the role agents, the Clinician Inbox, AgentWire and Patient Care Portal, and the safety spine: a working research build, not slideware, with zero dead stubs, verified by automated unit, live integration and end-to-end checks."
 
 **Proof**
 
 - Diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0 (baseline `v0.1.0` = `0d2ee56`: Postgres 16 + Orthanc + OHIF v3 + synthetic phantom; `main` is held at `v0.2.0` while V0.3 runs on `staging`).
-- Codebase footprint: ~39.7k source lines at `v0.2.0` (`<=40k LOC` cap; Python, TS/JS, SQL, CSS, HTML, shell, excluding the prebuilt viewer bundle), 100% live-wired with 0 anti-stub violations.
-- Verification: `v0.2.0` baseline passed 865+ automated checks (14/14 Playwright E2E, 129 cross-service pytest, 736+ unit/Spec-TDD pytest, 75 Node JS/TS checks); `staging` adds `/stage` `AgentWire` (`Rad <-> Tech`, `Rad <-> Provider`, `Provider <-> Scheduler`), multimodal WADO-RS navigation + Cornerstone `CinePlayer` 1-click `Undo`, Scenarios 1, 2 and 3A/3B, `22/22` Playwright E2E specs (both `live` and `AGENT_RUNTIME=replay`), `1,418` Python checks (`1,382` unit + `36` live, `0` skipped) and `157` JS/TS checks (`ui-lint.mjs` 0; gitleaks 0; 1,155 prepared DICOM instances audited with 0 burned-in PHI).
+- Codebase footprint: ~39.7k source lines at `v0.2.0` (`<=40k LOC` cap; Python, TS/JS, SQL, CSS, HTML, shell, excluding the prebuilt viewer bundle), with 0 anti-stub violations.
+- Verification: `v0.2.0` baseline passed 865+ automated checks (14/14 Playwright E2E, 129 cross-service pytest, 736+ unit/Spec-TDD pytest, 75 Node JS/TS checks); `staging` adds `/stage` `AgentWire` (`Rad <-> Tech`, `Rad <-> Provider`, `Provider <-> Scheduler`), the top-bar `Harness Wizard` (`Built-In Role Arsenal` + `Create New Role Harness`), multimodal WADO-RS navigation + Cornerstone `CinePlayer` 1-click `Undo`, Scenarios 1, 2 and 3A/3B. Current `staging` counts: `1,481` offline unit pytest passed, `219` golden-path pytest passed (`tests/pytest`), `214` JS/TS unit tests passed (`make test-js`: `77` extension + `86` clinician + `38` patient + `13` SDK), Playwright E2E `26/26` passed (`tests/e2e`, Replay and Live AI), `25` verified replay assets (`data/replay/manifest.json`: `23` JSON cassettes + `2` WAV fixtures), `8` synthetic DICOM studies seeded in local Orthanc (`7` Case A-D clinical studies + `1` reserve study); `ui-lint.mjs` 0; gitleaks 0; 1,155 prepared DICOM instances audited with 0 burned-in PHI.
 - Live-testable in Q&A: `/stage` multi-agent coordination across Cases A to D (with front-and-center above-the-fold agentic chat on OpenPACS **`Hilum Reading Partner`**, Clinician Inbox, AgentWire, and Patient Care Portal; Case B `FUMPE PAT005` `RV/LV = 0.89` unified `"Acute bilateral central pulmonary embolism; RV risk stratification advised"` wording; Case C default adrenal follow-up LOINC `24557-1` `MR Abdomen WO and W contrast IV` and selected chemical-shift LOINC `30668-8`; Case D clean `3A <-> 3B` variant thread switching); Case D Whisper ASR (`:8150`) 2x2 multiphasic liver MRI hanging (`SYN-ACC-D002`/`SYN-ACC-D001`) + 1-click Undo; Care Navigator & Technologist (`:8160`); WintEHR CDS Hooks + SMART; live SIIM R4/R5/DICOMweb (10 req/s or less, zero scanning); unsigned preliminary DICOM SR export (accepted numeric measurements can be decoded).
 
 ---
@@ -247,7 +250,7 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 - Agents hold no signing key; `AgentRuntime.run_turn()` returns `UnsignedTurnDraft` (`hilum/agents/runner.py`).
 - Patient disclosure requires a human `disclosure` approval bound to the exact text version; agents cannot finalize orders (`409 SUBJECT_CHANGED` on tampered text).
 - WADO-RS navigation labels candidate tiles strictly `"Candidate region at slice N, for radiologist review"` (bounded 25 s multimodal call; `max_turns=3`, `max_peer_hops=1`).
-- Not FDA-cleared -- research and evaluation use.
+- Not FDA-cleared — research and evaluation use.
 
 ---
 
@@ -255,12 +258,12 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 
 **20-second answer**
 
-> "Because the signed report is still the legal record. Standard of care and medicolegal review look for the communication line inside the report, not in an external audit chain or chat log. So one click writes a short, verified sentence from a frozen template: who, when, how, verification ID. Post-sign, it becomes a human-confirmed addendum. Never a pasted chat log."
+> "Because the signed report is still the legal record, and medicolegal review looks for the communication line inside it, not in an audit chain. So the critical-result communication line is generated from the verified acknowledgment: who, when, how, verification ID. Two clicks, Document in Report then Insert, confirm it. Post-sign, it becomes a human-confirmed addendum. Never a pasted chat log."
 
 **Proof**
 
 - Report line rendered from frozen templates (`joint_commission_report_template`, `communication_timeline_template`, `verbal_consult_report_template`) and verified before insert.
-- Post-sign inserts become a human-confirmed `Addendum` (the `Zoop into Report` action).
+- Insertion is a 2-click human confirmation (`Document in Report` -> `Insert`); post-sign inserts become a human-confirmed `Addendum`.
 - `GET :8100/v1/audit/verify` walks the append-only SHA-256 chain: both paths are maintained (in-report sentence for medicolegal review, audit chain for cryptographic verification).
 - Joint Commission NPSG.02.03.01 (timely reporting of critical results) expects documentation in the medical record, not only in a messaging system.
 
@@ -291,6 +294,6 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 **Proof**
 
 - Configured in `config/institution.yaml` (`incidental_followup_presets`), framed explicitly as illustrative institutional policy presets:
-  - `ACR` (`"ACR Default (Referrer Receipt)"`, default) and `TX` (`"Referrer-Led Follow-Up (Illustrative)"`): 48 h awareness target; `radiology_duty_ends_at: "verified_referrer_receipt"`, `tracks_scheduling: false` (ordering clinic + Care Navigator still coordinate slot/prior-auth readiness once the follow-up order is signed).
-  - `NY` (`"Dual-Notice Safety-Net (Illustrative)"`): 48 h awareness target; `radiology_duty_ends_at: "referrer_and_patient_letter_queued"`, `tracks_scheduling: true` (adds direct patient follow-up notice + radiology scheduling tracking).
+  - `ACR` (`"ACR Default (Referrer Receipt)"`, default) and `TX` (`"Referrer-Led Follow-Up (Illustrative)"`): 48 h awareness target; `radiology_responsibility_ends_at: verified_referrer_receipt`, `track_scheduling_readiness: false` (ordering clinic + Care Navigator still coordinate slot/prior-auth readiness once the follow-up order is signed).
+  - `NY` (`"Dual-Notice Safety-Net (Illustrative)"`): 48 h awareness target; `radiology_responsibility_ends_at: referrer_and_patient_letter_queued`, `track_scheduling_readiness: true` (adds direct patient follow-up notice + radiology scheduling tracking).
 - Orderset LOINC alignment (`config/ordersets/adrenal_incidentaloma.yaml`, `integrations/adapters/cds_smart.py`): default `adrenal_mri_or_ct_followup` uses LOINC `24557-1` (`MR Abdomen WO and W contrast IV`), while non-contrast chemical-shift MRI (`adrenal_mri_chemical_shift`) uses LOINC `30668-8` (`MR Abdomen WO contrast`).
