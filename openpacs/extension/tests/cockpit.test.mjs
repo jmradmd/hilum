@@ -1248,4 +1248,19 @@ test('Phase-7 (2B): openpacs-island uses flex remaining-height layout and closes
   cinePlaying = true;
   cineChangedCb?.();
   assert.equal(cineEnabled, true, 'Actively playing cine must not be closed');
+
+  // installStageSync caches trusted hilum:scenario-variant before CockpitSidebar mounts and clears on exit.
+  const variantEvent = Object.assign(new Event('message'), {
+    origin: 'http://localhost:3100',
+    source: window,
+    data: { type: 'hilum:scenario-variant', variant: '3A', threadId: '', resetEpisode: true },
+  });
+  window.dispatchEvent(variantEvent);
+  assert.deepEqual(window.__OPENPACS_STAGE_VARIANT__, {
+    variant: '3A',
+    threadId: '',
+    resetEpisode: true,
+  });
+  extension.onModeExit();
+  assert.equal(window.__OPENPACS_STAGE_VARIANT__, undefined);
 });

@@ -38,11 +38,14 @@ import {
 import { flushSync } from 'react-dom';
 import {
   announceEpisodeStarted,
+  clearStageVariant,
   isEmbeddedHost,
+  latestStageVariant,
+  parseScenarioVariant,
+  recordStageVariantMessage,
   selectReadingSession,
   sessionsFor,
   stageOrigin,
-  trustedParents,
 } from './readingSessions';
 export { stageOrigin };
 import { Composer } from './Composer';
@@ -122,10 +125,6 @@ const firstText = (...values: unknown[]) =>
   values.find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim();
 const refList = (value: unknown): string[] =>
   list(value).filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
-function parseVariant(value: unknown): string | null {
-  const v = typeof value === 'string' ? value.trim().toUpperCase() : '';
-  return v === '3A' || v === '3B' ? v : null;
-}
 /** Only PNG/JPEG tiles with plain base64 pixels and a verified frame reference are shown. */
 function thumbnails(items: unknown): Thumb[] {
   return list(items).flatMap((t, i) => {
@@ -387,9 +386,11 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     [route, setRoute] = useState(''),
     [doneActions, setDoneActions] = useState<string[]>([]),
     [cineOn, setCineOn] = useState(false);
-  const [variant, setVariant] = useState<string | null>(() =>
-    parseVariant(new URLSearchParams(location.search).get('variant'))
-  );
+  const [variant, setVariant] = useState<string | null>(() => {
+    const cached = latestStageVariant();
+    if (cached) return cached.variant;
+    return parseScenarioVariant(new URLSearchParams(location.search).get('variant'));
+  });
   // One reading episode: its id binds dispatch retries, and a new one clears turn state.
   const [episodeId, setEpisodeId] = useState(() => crypto.randomUUID()),
     [episodeParam, setEpisodeParam] = useState(
@@ -486,11 +487,22 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   useEffect(() => {
     const controller = new AbortController();
     bindThread('');
+    if (accession && accession !== 'SYN-ACC-D002') {
+      clearStageVariant();
+      setVariant(null);
+    }
     const subject = cases[accession];
     if (subject && patient === subject.patient) {
       const requested = new URLSearchParams(location.search).get('thread_id')?.trim() ?? '';
+      const cachedVariant = accession === 'SYN-ACC-D002' ? latestStageVariant() : null;
+      if (cachedVariant) setVariant(cachedVariant.variant);
       // An embedded study without a deep link starts unbound; it never adopts a historical thread.
-      if (embedded && !requested) return () => controller.abort();
+      if (embedded && !requested) {
+        if (cachedVariant && !cachedVariant.resetEpisode && cachedVariant.threadId) {
+          bindThread(cachedVariant.threadId);
+        }
+        return () => controller.abort();
+      }
       // Confirm a deep-linked thread belongs to this study before binding it to the viewer.
       api('/v1/threads?accession=' + encodeURIComponent(accession), undefined, controller.signal)
         .then(({ threads }) => {
@@ -529,27 +541,24 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
   useEffect(() => {
     // /stage announces the Scenario 3 branch to the embedded viewer. Only a loopback stage
     // origin (or this window) may set it; any other framer is ignored.
-    const parents = trustedParents();
     const onMessage = (e: MessageEvent) => {
-      if (e.source !== window.parent && e.source !== window.top && e.source !== window) return;
-      if (!parents.has(e.origin) && e.source !== window) return;
-      if (e.data?.type === 'hilum:scenario-variant') {
-        setVariant(parseVariant(e.data.variant));
-        const nextThread = typeof e.data.threadId === 'string' ? e.data.threadId.trim() : '';
-        if (e.data.resetEpisode === true || !nextThread) {
-          // An unstarted branch: unbind and start a fresh episode with zero thread writes.
-          unbindEpisode();
-          newEpisode();
-        } else if (nextThread !== viewer.threadId) {
-          bindThread(nextThread);
-          setError('');
-          setHint('');
-          setChoices(null);
-          setTurn(null);
-          setAnswer(null);
-          setDoneActions([]);
-          setProposal(null);
-        }
+      const msg = recordStageVariantMessage(e);
+      if (!msg) return;
+      setVariant(msg.variant);
+      const nextThread = msg.threadId;
+      if (msg.resetEpisode || !nextThread) {
+        // An unstarted branch: unbind and start a fresh episode with zero thread writes.
+        unbindEpisode();
+        newEpisode();
+      } else if (nextThread !== viewer.threadId) {
+        bindThread(nextThread);
+        setError('');
+        setHint('');
+        setChoices(null);
+        setTurn(null);
+        setAnswer(null);
+        setDoneActions([]);
+        setProposal(null);
       }
     };
     window.addEventListener('message', onMessage);

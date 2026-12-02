@@ -40,6 +40,45 @@ export function trustedParents(): Set<string> {
   if (location.origin && location.origin !== 'null') origins.add(location.origin);
   return origins;
 }
+export type StageVariantMessage = {
+  variant: string | null;
+  threadId: string;
+  resetEpisode: boolean;
+};
+type StageVariantWindow = Window & { __OPENPACS_STAGE_VARIANT__?: StageVariantMessage };
+export function parseScenarioVariant(value: unknown): string | null {
+  const v = typeof value === 'string' ? value.trim().toUpperCase() : '';
+  return v === '3A' || v === '3B' ? v : null;
+}
+/** Validates and caches a trusted `hilum:scenario-variant` postMessage on `window` for closed-sidebar mounts. */
+export function recordStageVariantMessage(e: MessageEvent): StageVariantMessage | null {
+  if (typeof window === 'undefined') return null;
+  if (e.source !== window.parent && e.source !== window.top && e.source !== window) return null;
+  if (!trustedParents().has(e.origin) && e.source !== window) return null;
+  if (e.data?.type !== 'hilum:scenario-variant') return null;
+  const msg: StageVariantMessage = {
+    variant: parseScenarioVariant(e.data.variant),
+    threadId: typeof e.data.threadId === 'string' ? e.data.threadId.trim() : '',
+    resetEpisode: e.data.resetEpisode === true,
+  };
+  (window as StageVariantWindow).__OPENPACS_STAGE_VARIANT__ = msg;
+  return msg;
+}
+/** Latest trusted `hilum:scenario-variant` received by this window, if any. */
+export function latestStageVariant(): StageVariantMessage | null {
+  if (typeof window === 'undefined') return null;
+  const cached = (window as StageVariantWindow).__OPENPACS_STAGE_VARIANT__;
+  if (!cached || typeof cached !== 'object') return null;
+  return {
+    variant: parseScenarioVariant(cached.variant),
+    threadId: typeof cached.threadId === 'string' ? cached.threadId.trim() : '',
+    resetEpisode: cached.resetEpisode === true,
+  };
+}
+/** Clears any cached `hilum:scenario-variant` on mode exit or study switch away from Case D. */
+export function clearStageVariant() {
+  if (typeof window !== 'undefined') delete (window as StageVariantWindow).__OPENPACS_STAGE_VARIANT__;
+}
 /** True when running inside the embedded /stage iframe (`?embed=1` or `data-openpacs-embedded="1"`). */
 export function isEmbeddedHost(): boolean {
   const query =

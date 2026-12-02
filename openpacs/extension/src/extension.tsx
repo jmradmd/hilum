@@ -2,7 +2,7 @@ import { createRoot } from 'react-dom/client';
 import { CockpitSidebar, stageOrigin } from './CockpitSidebar';
 import { Viewer, connectBridge } from './viewerCommands';
 import { PartnerLauncher } from './PartnerLauncher';
-import { sessionsFor } from './readingSessions';
+import { clearStageVariant, recordStageVariantMessage, sessionsFor } from './readingSessions';
 import css from './sidebar.css';
 export { subscribeStatus } from './api';
 
@@ -118,6 +118,7 @@ function installStageSync(context) {
   };
   listen('message', (event: MessageEvent) => {
     if (event?.data?.type === 'hilum:stage-resize') scheduleStageResize();
+    recordStageVariantMessage(event);
   });
   const trigger = resizeCornerstoneViewports;
   w.__OPENPACS_TRIGGER_RESIZE__ = trigger;
@@ -182,6 +183,7 @@ function installStageSync(context) {
 
 function teardownStageSync() {
   clearStageResizeTimers();
+  clearStageVariant();
   stageObserver?.disconnect();
   stageObserver = undefined;
   stageCleanups.splice(0).forEach((cleanup) => cleanup());

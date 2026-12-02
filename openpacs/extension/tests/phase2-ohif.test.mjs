@@ -59,7 +59,7 @@ const hooks = registerHooks({
 const { CockpitSidebar } = await import('../src/CockpitSidebar.tsx');
 const { Composer, stripWakeWord } = await import('../src/Composer.tsx');
 const { PartnerLauncher } = await import('../src/PartnerLauncher.tsx');
-const { sessionsFor } = await import('../src/readingSessions.ts');
+const { sessionsFor, recordStageVariantMessage, latestStageVariant } = await import('../src/readingSessions.ts');
 const { Report, bindReport, reportState } = await import('../src/Report.tsx');
 const { Finding, FindingDispatchConfirm, cases } = await import('../src/Finding.tsx');
 const { Viewer, envelope } = await import('../src/viewerCommands.ts');
@@ -2327,4 +2327,81 @@ test('Phase-7 (2B): display labels, verification hash split, no-mic Composer, of
   assert.doesNotMatch(appConfigSource, /text-transform\s*:\s*uppercase/i);
   assert.match(sidebarCssSource, /\.hilum-protocol-pill:not\(:last-child\)::after/);
   assert.doesNotMatch(sidebarCssSource, /\.hilum-protocol-pill::after/);
+});
+
+test('Closed-sidebar hilum:scenario-variant posted before mount sets scenario_variant 3A on Case D turn and resets off Case D', async (t) => {
+  const { doc, win, parentWin } = makeDom(
+    t,
+    'http://localhost:3000/openpacs?StudyInstanceUIDs=' + STUDY_A + '&embed=1&stage_origin=http%3A%2F%2Flocalhost%3A3100&episode=ep-closed-d'
+  );
+  const dsCaseD = displaySet(1, { StudyInstanceUID: STUDY_A });
+  const { viewer } = makeViewer([dsCaseD]);
+
+  // 1. /stage posts hilum:scenario-variant ('3A') while CockpitSidebar is UNMOUNTED (rightPanelClosed: true).
+  const earlyMsg = Object.assign(new Event('message'), {
+    origin: 'http://localhost:3100',
+    source: parentWin,
+    data: { type: 'hilum:scenario-variant', variant: '3A', threadId: '', resetEpisode: true },
+  });
+  const recorded = recordStageVariantMessage(earlyMsg);
+  assert.deepEqual(recorded, { variant: '3A', threadId: '', resetEpisode: true });
+  assert.deepEqual(latestStageVariant(), { variant: '3A', threadId: '', resetEpisode: true });
+
+  // Untrusted origin must be ignored and must not overwrite cached '3A'.
+  const evilMsg = Object.assign(new Event('message'), {
+    origin: 'https://evil.example',
+    source: parentWin,
+    data: { type: 'hilum:scenario-variant', variant: '3B', threadId: 'evil-tid' },
+  });
+  assert.equal(recordStageVariantMessage(evilMsg), null);
+  assert.deepEqual(latestStageVariant(), { variant: '3A', threadId: '', resetEpisode: true });
+
+  const turnPayloads = [];
+  setTestGlobal(t, 'fetch', async (url, opts = {}) => {
+    const path = String(url);
+    if (path === '/v1/demo/mode') return Response.json({ mode: 'live' });
+    if (path === '/v1/demo/chaos') return Response.json({ llm_chaos_offline: false });
+    if (path === '/r/v1/models') return Response.json({ models: [{ id: 'gpt-6.2-sol' }], active: 'gpt-6.2-sol' });
+    if (path === '/v1/dev/login') return Response.json({ token: 'demo-rad-token' });
+    if (path.startsWith('/r/v1/pacs-agent/turn')) {
+      turnPayloads.push(JSON.parse(opts.body));
+      return Response.json({
+        status: 'ok',
+        message: 'Compared liver observation.',
+        commands: [],
+        proposed_actions: [],
+      });
+    }
+    return Response.json({ messages: [], keys: [] });
+  });
+
+  // 2. User clicks launcher -> CockpitSidebar mounts AFTER the postMessage and sends a turn.
+  const ui = mount(CockpitSidebar, { viewer }, doc);
+  try {
+    await new Promise((r) => setTimeout(r, 30));
+    sendPrompt(ui, 'compare prior liver MRI');
+    await t.waitFor(() => assert.equal(turnPayloads.length, 1));
+    assert.equal(turnPayloads[0].scenario_variant, '3A');
+  } finally {
+    ui.unmount();
+  }
+
+  // 3. Switching to a non-Case-D study (SYN-ACC-A001) clears any cached variant cleanly.
+  win.location.searchParams.set('StudyInstanceUIDs', STUDY_B);
+  const dsCaseA = {
+    ...displaySet(2, { StudyInstanceUID: STUDY_B }),
+    AccessionNumber: 'SYN-ACC-A001',
+    PatientID: 'SYN-MRN-000001',
+    Modality: 'US',
+  };
+  const { viewer: viewerA } = makeViewer([dsCaseA]);
+  const uiA = mount(CockpitSidebar, { viewer: viewerA }, doc);
+  try {
+    await t.waitFor(() => assert.equal(latestStageVariant(), null));
+    sendPrompt(uiA, 'open right popliteal vein images');
+    await t.waitFor(() => assert.equal(turnPayloads.length, 2));
+    assert.equal(turnPayloads[1].scenario_variant, null);
+  } finally {
+    uiA.unmount();
+  }
 });
