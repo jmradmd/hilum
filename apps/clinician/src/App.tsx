@@ -142,7 +142,7 @@ function Inbox({
   const feed = useFeed(load);
   const patients = useFeed(loadPatients).data;
   const all = feed.data ?? [];
-  const indexed = indexSessions(all, patients);
+  const indexed = indexSessions(all, patients, requested);
   const earlier = indexed.earlier;
   // Before the radiologist sends a finding, the inbox never previews it.
   const sessions = unstarted
