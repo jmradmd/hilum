@@ -228,9 +228,10 @@ export async function findStudy(request: APIRequestContext, accession: string): 
   return uid;
 }
 
-export async function openStudy(page: Page, accession: string): Promise<string> {
+export async function openStudy(page: Page, accession: string, threadId?: string): Promise<string> {
   const uid = await findStudy(page.request, accession);
-  await page.goto(`${env.viewerUrl}/openpacs?StudyInstanceUIDs=${uid}`);
+  const suffix = threadId ? `&thread_id=${encodeURIComponent(threadId)}` : '';
+  await page.goto(`${env.viewerUrl}/openpacs?StudyInstanceUIDs=${uid}${suffix}`);
   await expect(page.locator('html')).toHaveAttribute('data-openpacs-study-ready', uid, { timeout: 20_000 });
   return uid;
 }

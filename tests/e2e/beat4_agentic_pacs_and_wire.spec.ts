@@ -318,6 +318,15 @@ test('open Reading Partner follows A, B, C, D and 3B without starting a thread',
     await expect(launcher).toHaveAttribute('aria-expanded', 'true');
     await expect(sidebar.getByRole('tab', { name: 'Assistant' })).toHaveAttribute('aria-selected', 'true');
     await expect(sidebar.locator('#openpacs-input')).toBeFocused();
+    if (id === 'a') {
+      await launcher.click();
+      await expect(launcher).toHaveAttribute('aria-expanded', 'false');
+      await expect(sidebar).toBeHidden();
+      await launcher.click();
+      await expect(launcher).toHaveAttribute('aria-expanded', 'true');
+      await expect(sidebar).toBeVisible();
+      await expect(sidebar.locator('#openpacs-input')).toBeFocused();
+    }
     await expect(sidebar.getByRole('tabpanel', { name: 'Assistant' }).locator('article')).toHaveCount(0);
     await expect(sidebar.getByTestId('finding-dispatch-confirm')).toHaveCount(0);
     await expect(feed).toHaveAttribute('aria-pressed', 'false');
