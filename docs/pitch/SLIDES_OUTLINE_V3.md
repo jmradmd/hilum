@@ -48,7 +48,7 @@
 
 | Element | Content |
 | :--- | :--- |
-| Visual | Five role nodes on one horizontal line, joined by a single `#1D4ED8` wire with a small lock glyph at its center: Radiologist (**`Hilum Reading Partner`**, wire ID `radiologist-agent`), Technologist, Ordering Clinician, Scheduler / Navigator, Patient. Each node has a small chip beneath it (never abbreviate as `"RA"`): `Hilum Reading Partner`, `Tech Agent`, `Clinician Agent`, `Navigator Agent`, and **`Patient Portal (Safety Rail)`** for the patient node (patient-side agents are denied by default on the wire, `agent_actor_allowed: false`; the portal runs a deterministic zero-LLM safety rail plus a tightly bounded care companion). Under the wire: `Ed25519-signed` · `FHIR + DICOM verified`. |
+| Visual | Five role nodes on one horizontal line, joined by a single `#1D4ED8` wire with a small lock glyph at its center: Radiologist (**`Hilum Radiologist Agent`**, wire ID `radiologist-agent`), Technologist, Ordering Clinician, Scheduler / Navigator, Patient. Each node has a small chip beneath it (never abbreviate as `"RA"`): `Hilum Radiologist Agent`, `Tech Agent`, `Clinician Agent`, `Navigator Agent`, and **`Patient Portal (Safety Rail)`** for the patient node (patient-side agents are denied by default on the wire, `agent_actor_allowed: false`; the portal runs a deterministic zero-LLM safety rail plus a tightly bounded care companion). Under the wire: `Ed25519-signed` · `FHIR + DICOM verified`. |
 | On-screen line | **Agents gather context in the background. Humans make 1-click clinical decisions.** |
 | SAY | "Every care-team role gets its own agent. The patient gets a safety-railed portal. One signed wire, and every claim is checked against the chart and images before signing. Agents gather context in the background. Humans decide in one click." |
 
@@ -68,7 +68,7 @@
 
 | Element | Content |
 | :--- | :--- |
-| Visual | Full-bleed screenshot `docs/pitch/deck/v3/stage-live-v3.png` (showing front-and-center chat inputs across OpenPACS `Hilum Reading Partner`, AgentWire, Clinician, and Patient panes; legacy `docs/pitch/deck/stage-live-3pane.png` stays untouched). Small `LIVE` pill top-right in `#1D4ED8`. |
+| Visual | Full-bleed screenshot `docs/pitch/deck/v3/stage-live-v3.png` (showing live `/stage` with `Harness Wizard`, `Hilum Radiologist Agent` on `RIGHT POPLITEAL VEIN, COMPRESSION` cine, `Urgent`/`In review` Clinician Inbox, and Patient portal; legacy `docs/pitch/deck/stage-live-3pane.png` stays untouched). Small `LIVE` pill top-right in `#1D4ED8`. |
 | On-screen line | **Live: radiology workstation + care team** |
 | SAY | "Enough slides. Here it is, live." |
 | DO | On the last word, `Cmd+Tab` (or click the pre-opened tab) to `:3100/stage`. No slide exit animation. |
@@ -94,4 +94,4 @@ If the rehearsal runs long, cut in this order: Slide 2 "Acute results sit ... ra
 - "45-min phone tag" is the clinical team's illustrative estimate, not a cited figure. Do not put a citation next to it.
 - Frame incidental follow-up presets strictly as illustrative institutional policy presets (`ACR Default (Referrer Receipt)`, `Dual-Notice Safety-Net (Illustrative)`, `Referrer-Led Follow-Up (Illustrative)`) with zero statutory claims.
 - Say "won't natively coordinate", never "can't" or "refuses". No claims about any vendor's roadmap.
-- Never say the agents diagnose. Agents coordinate, gather context and draft; humans decide and sign. Use `Hilum Reading Partner` for the radiologist's personal agent (never `"RA"` or `Copilot`).
+- Never say the agents diagnose. Agents coordinate, gather context and draft; humans decide and sign. Use `Hilum Radiologist Agent` for the radiologist's personal agent (never `"RA"` or `Copilot`).

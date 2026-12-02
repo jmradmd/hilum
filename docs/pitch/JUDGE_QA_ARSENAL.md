@@ -196,7 +196,7 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 
 | Family | Harnesses |
 | :--- | :--- |
-| Radiologist (`Hilum Reading Partner`, wire ID `radiologist-agent`) | Abdominal, Chest, Neuro, MSK, IR, Breast (protocoling built in) |
+| Radiologist (`Hilum Radiologist Agent`, wire ID `radiologist-agent`) | Abdominal, Chest, Neuro, MSK, IR, Breast (protocoling built in) |
 | MD / DO | ED, Hospitalist, Ortho, Oncology, PCP |
 | NP / PA | By specialty |
 | Radiology Technologist | CT, US, MRI, X-Ray/Fluoro |
@@ -206,7 +206,7 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 
 - Registry: `hilum/protocol/v1/roles.json` (schema `roles.schema.json`); new roles via `POST /v1/directory/agents` with `role_definition`.
 - One-method seam: `AgentRuntime` Protocol (`hilum/llm/types.py`), `run_turn()` returning `UnsignedTurnDraft`.
-- Asymmetric tools in the demo: provider agent `:8120` FHIR/EHR only; **`Hilum Reading Partner`** (`radiologist-agent` on `:8110`) DICOMweb, guidelines and viewer only.
+- Asymmetric tools in the demo: provider agent `:8120` FHIR/EHR only; **`Hilum Radiologist Agent`** (`radiologist-agent` on `:8110`) DICOMweb, guidelines and viewer only.
 
 ---
 
@@ -221,7 +221,7 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 - Diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0 (baseline `v0.1.0` = `0d2ee56`: Postgres 16 + Orthanc + OHIF v3 + synthetic phantom; `main` is held at `v0.2.0` while V0.3 runs on `staging`).
 - Codebase footprint: ~39.7k source lines at `v0.2.0` (`<=40k LOC` cap; Python, TS/JS, SQL, CSS, HTML, shell, excluding the prebuilt viewer bundle), with 0 anti-stub violations.
 - Verification: `v0.2.0` baseline passed 865+ automated checks (14/14 Playwright E2E, 129 cross-service pytest, 736+ unit/Spec-TDD pytest, 75 Node JS/TS checks); `staging` adds `/stage` `AgentWire` (`Rad <-> Tech`, `Rad <-> Provider`, `Provider <-> Scheduler`), the top-bar `Harness Wizard` (`Built-In Role Arsenal` + `Create New Role Harness`), multimodal WADO-RS navigation + Cornerstone `CinePlayer` 1-click `Undo`, Scenarios 1, 2 and 3A/3B. Current `staging` counts: `1,481` offline unit pytest passed, `219` golden-path pytest passed (`tests/pytest`), `214` JS/TS unit tests passed (`make test-js`: `77` extension + `86` clinician + `38` patient + `13` SDK), Playwright E2E `26/26` passed (`tests/e2e`, Replay and Live AI), `25` verified replay assets (`data/replay/manifest.json`: `23` JSON cassettes + `2` WAV fixtures), `8` synthetic DICOM studies seeded in local Orthanc (`7` Case A-D clinical studies + `1` reserve study); `ui-lint.mjs` 0; gitleaks 0; 1,155 prepared DICOM instances audited with 0 burned-in PHI.
-- Live-testable in Q&A: `/stage` multi-agent coordination across Cases A to D (with front-and-center above-the-fold agentic chat on OpenPACS **`Hilum Reading Partner`**, Clinician Inbox, AgentWire, and Patient Care Portal; Case B `FUMPE PAT005` `RV/LV = 0.89` unified `"Acute bilateral central pulmonary embolism; RV risk stratification advised"` wording; Case C default adrenal follow-up LOINC `24557-1` `MR Abdomen WO and W contrast IV` and selected chemical-shift LOINC `30668-8`; Case D clean `3A <-> 3B` variant thread switching); Case D Whisper ASR (`:8150`) 2x2 multiphasic liver MRI hanging (`SYN-ACC-D002`/`SYN-ACC-D001`) + 1-click Undo; Care Navigator & Technologist (`:8160`); WintEHR CDS Hooks + SMART; live SIIM R4/R5/DICOMweb (10 req/s or less, zero scanning); unsigned preliminary DICOM SR export (accepted numeric measurements can be decoded).
+- Live-testable in Q&A: `/stage` multi-agent coordination across Cases A to D (with front-and-center above-the-fold agentic chat on OpenPACS **`Hilum Radiologist Agent`**, Clinician Inbox, AgentWire, and Patient Care Portal; Case B `FUMPE PAT005` `RV/LV = 0.89` unified `"Acute bilateral central pulmonary embolism; RV risk stratification advised"` wording; Case C default adrenal follow-up LOINC `24557-1` `MR Abdomen WO and W contrast IV` and selected chemical-shift LOINC `30668-8`; Case D clean `3A <-> 3B` variant thread switching); Case D Whisper ASR (`:8150`) 2x2 multiphasic liver MRI hanging (`SYN-ACC-D002`/`SYN-ACC-D001`) + 1-click Undo; Care Navigator & Technologist (`:8160`); WintEHR CDS Hooks + SMART; live SIIM R4/R5/DICOMweb (10 req/s or less, zero scanning); unsigned preliminary DICOM SR export (accepted numeric measurements can be decoded).
 
 ---
 
