@@ -69,9 +69,8 @@ def validate_safe_dial_config(app_profile, demo_safe_dial=False):
 
 def normalize_for_screen(text):
     text = unicodedata.normalize("NFKC", text).lower()
-    text = text.translate(str.maketrans("", "", "'‘’ʼ\u00ad"))
-    text = "".join(" " if unicodedata.category(char).startswith("P") else char for char in text)
-    return "".join(text.split())
+    text = text.translate(str.maketrans("", "", "'‘’ʼ`\u00ad"))
+    return "".join(char for char in text if char.isalnum())
 
 
 def load_question_library(path=LIBRARY_PATH):
