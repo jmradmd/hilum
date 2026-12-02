@@ -19,7 +19,12 @@ import {
   type WizardTool,
 } from "./harnessData";
 
-type MutableEscRule = [trigger: string, afterMin: number, fallbackRecipient: string];
+type MutableEscRule = [trigger: string, minDraft: string, fallbackRecipient: string];
+
+function clampEscMin(raw: string): number {
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
+}
 
 type YamlLine = {
   readonly plain: string;
@@ -71,7 +76,7 @@ function CheckIcon() {
 }
 
 function yamlQuote(value: string): string {
-  return `"${value.replace(/"/g, "'")}"`;
+  return JSON.stringify(value.replace(/[\r\n]+/g, " "));
 }
 
 function fallbackDraftTag(text: string): string {
@@ -144,34 +149,42 @@ function buildYamlLines(params: {
     plain: `  weights: ${yamlQuote(backend.weights)}`,
     node: <>{"  "}{K("weights")}: {S(backend.weights)}</>,
   });
-  lines.push({
-    plain: "tools:",
-    node: <>{K("tools")}:</>,
-  });
-  for (const tool of allTools) {
-    if (!selectedTools.has(tool.id)) continue;
-    const isExtra = tool.id.startsWith("x-");
+  const activeTools = allTools.filter((tool) => selectedTools.has(tool.id));
+  if (activeTools.length === 0) {
     lines.push({
-      plain: isExtra ? `  - ${tool.yamlName}  # custom` : `  - ${tool.yamlName}`,
-      node: isExtra ? (
-        <>
-          {"  - "}
-          {tool.yamlName}
-          {"  "}
-          <span className="hw-yc"># custom</span>
-        </>
-      ) : (
-        <>{"  - "}{tool.yamlName}</>
-      ),
+      plain: "tools: []",
+      node: <>{K("tools")}: []</>,
     });
+  } else {
+    lines.push({
+      plain: "tools:",
+      node: <>{K("tools")}:</>,
+    });
+    for (const tool of activeTools) {
+      const isExtra = tool.id.startsWith("x-");
+      lines.push({
+        plain: isExtra ? `  - ${tool.yamlName}  # custom` : `  - ${tool.yamlName}`,
+        node: isExtra ? (
+          <>
+            {"  - "}
+            {tool.yamlName}
+            {"  "}
+            <span className="hw-yc"># custom</span>
+          </>
+        ) : (
+          <>{"  - "}{tool.yamlName}</>
+        ),
+      });
+    }
   }
   lines.push({
     plain: "escalation:",
     node: <>{K("escalation")}:</>,
   });
-  for (const [trigger, afterMin, recipient] of escRules) {
+  for (const [trigger, minDraft, recipient] of escRules) {
     const onSlug = slug(trigger);
     const toSlug = slug(recipient);
+    const afterMin = clampEscMin(minDraft);
     lines.push({
       plain: `  - { on: ${onSlug}, after_min: ${afterMin}, to: ${toSlug} }`,
       node: (
@@ -184,12 +197,12 @@ function buildYamlLines(params: {
     });
   }
   lines.push({
-    plain: "wire_invariants: locked  # immutable",
+    plain: "wire_invariants:  # locked, immutable",
     node: (
       <>
-        {K("wire_invariants")}: <span className="hw-ylock">locked</span>
-        {"  "}
-        <span className="hw-yc"># immutable</span>
+        {K("wire_invariants")}:{"  "}
+        <span className="hw-ylock"># locked</span>
+        <span className="hw-yc">, immutable</span>
       </>
     ),
   });
@@ -213,7 +226,7 @@ function buildYamlLines(params: {
 }
 
 function cloneEsc(rules: readonly EscalationRule[]): MutableEscRule[] {
-  return rules.map((r) => [r[0], r[1], r[2]]);
+  return rules.map((r) => [r[0], String(r[1]), r[2]]);
 }
 
 export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
@@ -239,6 +252,7 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
 
   const overlayRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const benchRef = useRef<HTMLElement>(null);
   const customNameRef = useRef<HTMLInputElement>(null);
   const yamlRef = useRef<HTMLPreElement>(null);
   const prevPlainRef = useRef<string[]>([]);
@@ -357,15 +371,19 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
     setIsCustom(false);
     setActiveRoleId(id);
     setModel(role.model);
+    setLastAddedToolId(null);
     setSelectedTools(new Set([...role.tools, ...extraTools.map((t) => t.id)]));
     setEscRules(cloneEsc(role.esc));
+    benchRef.current?.scrollTo?.({ top: 0 });
   };
 
   const startCustomRole = () => {
     setIsCustom(true);
     setModel(DEFAULT_CUSTOM_ROLE.model);
+    setLastAddedToolId(null);
     setSelectedTools(new Set([...DEFAULT_CUSTOM_ROLE.tools, ...extraTools.map((t) => t.id)]));
     setEscRules(cloneEsc(DEFAULT_CUSTOM_ROLE.esc));
+    benchRef.current?.scrollTo?.({ top: 0 });
     window.requestAnimationFrame(() => {
       customNameRef.current?.focus?.();
       customNameRef.current?.select?.();
@@ -404,10 +422,16 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
   };
 
   const updateEscMin = (index: number, raw: string) => {
-    const parsed = Number.parseInt(raw, 10);
-    const safeMin = Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
+    const trimmed = raw.trim();
+    const nextDraft = trimmed === "" ? "" : String(clampEscMin(trimmed));
     setEscRules((prev) =>
-      prev.map((row, idx) => (idx === index ? ([row[0], safeMin, row[2]] as MutableEscRule) : row)),
+      prev.map((row, idx) => (idx === index ? ([row[0], nextDraft, row[2]] as MutableEscRule) : row)),
+    );
+  };
+
+  const commitEscMin = (index: number) => {
+    setEscRules((prev) =>
+      prev.map((row, idx) => (idx === index ? ([row[0], String(clampEscMin(row[1])), row[2]] as MutableEscRule) : row)),
     );
   };
 
@@ -487,7 +511,7 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
       <aside className="hw-dir" aria-label="Role directory">
         <div className="hw-dir-head">
           <h2>Role directory</h2>
-          <small>{filteredRoles.length} built-in</small>
+          <small aria-live="polite">{filteredRoles.length} built-in</small>
         </div>
         <div className="hw-dir-controls">
           <input
@@ -528,7 +552,7 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
                 >
                   <span className="hw-role-n">{String(idx + 1).padStart(2, "0")}</span>
                   <span className="hw-role-t">{r.name}</span>
-                  <span className="hw-role-lk" title="Built-in">
+                  <span className="hw-role-lk" title="Built-in role template">
                     <LockIcon small />
                   </span>
                   <span className="hw-role-s">{r.scope}</span>
@@ -552,11 +576,11 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
             </span>
             Create Custom Role Harness
           </button>
-          <div className="hw-legal">Not FDA-cleared · Synthetic Data</div>
+          <div className="hw-legal">Not FDA-cleared · Synthetic data</div>
         </div>
       </aside>
 
-      <main className={"hw-bench" + (isCustom ? " is-custom" : "")} data-testid="hw-bench">
+      <main ref={benchRef} className={"hw-bench" + (isCustom ? " is-custom" : "")} data-testid="hw-bench">
         <section className="hw-rh">
           <div className="hw-eyebrow">
             Active harness <span className="hw-kind">{isCustom ? "custom · draft" : "built-in · v1.1"}</span>
@@ -588,7 +612,7 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
             </div>
           )}
           <div className="hw-rh-side">
-            Harness id <b data-testid="active-harness-id">{harnessId}</b>
+            Harness ID <b data-testid="active-harness-id">{harnessId}</b>
             <br />
             Wire profile <b>hilum-wire/1.1.0</b>
           </div>
@@ -647,7 +671,7 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
           <div className="hw-sec-l">
             <div className="hw-idx">02</div>
             <h3>Capabilities, tools &amp; APIs</h3>
-            <p>Scopes this role may call. Every call still passes through the wire.</p>
+            <p>Tools and APIs this role may call. Every call still passes through the wire.</p>
           </div>
           <div className="hw-sec-r">
             <div className="hw-tools" data-testid="hw-tools">
@@ -696,7 +720,7 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
           <div className="hw-sec-l">
             <div className="hw-idx">03</div>
             <h3>Escalation &amp; handoff</h3>
-            <p>If no human acts within the threshold, the task moves to the fallback.</p>
+            <p>If no one acts within the timeout, the task escalates to the fallback recipient.</p>
           </div>
           <div className="hw-sec-r">
             <table className="hw-esc">
@@ -722,6 +746,7 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
                           data-esc-min={idx}
                           value={row[1]}
                           onChange={(e) => updateEscMin(idx, e.target.value)}
+                          onBlur={() => commitEscMin(idx)}
                         />{" "}
                         min
                       </span>
@@ -806,7 +831,7 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
             </button>
           </div>
         </div>
-        <pre ref={yamlRef} className="hw-yaml" data-testid="yaml-preview" aria-live="polite">
+        <pre ref={yamlRef} className="hw-yaml" data-testid="yaml-preview">
           {renderedYaml.map((line, idx) => (
             <span key={`${idx}-${line.plain}`} className={"hw-yaml-line" + (line.fresh ? " is-fresh" : "")}>
               {line.node}
