@@ -1,10 +1,10 @@
 # Morning Brief and Holes: Hilum V0.3 (Tuesday)
 
 **For:** Jake M., Dr. Liz Hecht, Keith Hentel, Jacob Kazam
-**Updated:** 2026-12-01 09:20 CT (all 6 clinical/policy decisions shipped + front-and-center above-the-fold agentic chats verified across all surfaces)
+**Updated:** 2026-12-02 01:20 CT (all 6 clinical/policy decisions shipped, Wave-1 polish merged on `staging`, and above-the-fold agentic chats verified across all surfaces)
 **Read time:** 3 minutes. All 6 clinical/policy decisions in Sections 4 and 5 are implemented and verified on `staging`.
 
-> Not FDA-cleared — research and evaluation use. All data SYNTHETIC.
+> Not FDA-cleared. Research and evaluation use. All data is SYNTHETIC.
 
 ---
 
@@ -16,7 +16,7 @@
 | Front-and-center chats | All 4 interactive agentic chat inputs (OpenPACS `#openpacs-input`, AgentWire composer, Clinician `<Questions />`, and Patient `Care Companion`) sit visible above the fold at `scrollTop === 0` (`1600 x 960` and `1440 x 900`). |
 | Clinical & policy decisions | All 6 decisions (`4.1`-`4.5` and Section `5` `24557-1` LOINC) plus non-reloading Case D `3A <-> 3B` clean thread rotation are implemented and live-verified. |
 | Live model verified | `gpt-6.2-sol` (OpenAI, `reasoning_effort: low`, `requested_service_tier: priority`, served `fast`), live, non-replay (`from_replay: false`). See Section 2. |
-| Gate receipts | UI lint `0` / clinical-strings `--check` `PASS` / anti-stub `0` (`5` OpenAPI apps) / allowed-paths `PASS` / pytest `1,418+ passed, 0 failed, 0 skipped` / JS unit `163 passed` / Playwright `23/23` in both `live` and pure offline `replay` (`22` verified replay assets) / `gitleaks` `0`. |
+| Gate receipts | UI lint `0` / clinical-strings `--check` `PASS` / anti-stub `0` (`5` OpenAPI apps) / allowed-paths `PASS` / pytest `1,500` offline unit + `220` golden-path passed (`0` failed, `0` skipped) / JS/TS unit `215` passed (`77` extension + `86` clinician + `39` patient + `13` `@hilum/sdk`) / Playwright `26/26` in both `live` and pure offline `replay` (`25` verified replay assets: `23` JSON cassettes + `2` WAV fixtures) / `gitleaks` `0`. |
 
 ---
 
@@ -57,7 +57,7 @@ Verify: `curl -s :8110/r/v1/models` shows `openai / gpt-6.2-sol` with `selected:
 
 **Roll back to Sonnet (same shape):** replace line 2 with `sed -i '' -E 's/^LIVE_LLM_PROVIDER=.*/LIVE_LLM_PROVIDER=anthropic/; s/^LIVE_LLM_MODEL=.*/LIVE_LLM_MODEL=claude-sonnet-4-6/' .env`, then rerun line 3.
 
-**Offline conference-Wi-Fi fallback (`$0` external calls):** recreate with `AGENT_RUNTIME=replay DEMO_MODE=replay` across `relay radiologist-agent provider-agent navigator-agent patient-gateway clinician-app patient-app`. All `20` V0.3 cassettes and `2` ASR WAVs (`22` total replay assets) are SHA-256 verified (`23/23` Playwright E2E + `22/22` dress rehearsal captures pass with `OPENAI_API_KEY=""` and honest `REPLAY` badges). Keep `AGENT_RUNTIME=native` for live stage runs, and run `make preflight` at T-5 min.
+**Offline conference-Wi-Fi fallback (`$0` external calls):** recreate with `AGENT_RUNTIME=replay DEMO_MODE=replay` across `relay radiologist-agent provider-agent navigator-agent patient-gateway clinician-app patient-app`. All `23` JSON cassettes and `2` ASR WAVs (`25` total replay assets) are SHA-256 verified (`26/26` Playwright E2E + `22/22` dress rehearsal captures pass with `OPENAI_API_KEY=""` and honest `REPLAY` badges). Keep `AGENT_RUNTIME=native` for live stage runs, and run `make preflight` at T-5 min.
 
 ---
 
@@ -110,10 +110,10 @@ Decision: [x] credited clinical communication framing to Elizabeth M. Hecht, MD 
 
 ### 4.5 Radiologist personal agent display name
 
-- Visible display name set to **`Hilum Reading Partner`** (`radiologist_agent_name` in `config/question-library/core.v1.yaml`, exported as `RADIOLOGIST_AGENT_NAME` in `apps/shared/clinical-strings.ts`).
+- Visible display name finalized as **`Hilum Radiologist Agent`** (`RADIOLOGIST_AGENT_DISPLAY_NAME` in `openpacs/extension/src/displayLabels.ts`, with `AgentWire.tsx` labeling `Radiologist` / `Radiologist (Hilum Agent · Dr. Marcus Chen)`, while frozen `apps/shared/clinical-strings.ts` keeps its v0.2 key unchanged).
 - Wire `participant_id = "radiologist-agent"` and lane filter pills remain unchanged; zero `"RA"` abbreviation or `Copilot` wording anywhere on clinical surfaces.
 
-Decision: [x] adopted `Hilum Reading Partner` across `core.v1.yaml` -> `clinical-strings.ts`, `CockpitSidebar.tsx`, `AgentWire.tsx`, V3 slides, and script docs.
+Decision: [x] adopted `Hilum Radiologist Agent` across `openpacs/extension/src/displayLabels.ts`, `CockpitSidebar.tsx`, V3 slides, and pitch docs (`apps/shared/clinical-strings.ts` stays frozen).
 
 ---
 
@@ -143,7 +143,7 @@ Decision: [x] updated default `adrenal_mri_or_ct_followup` LOINC to `24557-1` in
 | 3 | Cat 1 & Cat 2 demo timers run on the wall clock | Stale thread timer fires if opened > 2 min before curtain | **Guarded.** Warm-up threads are cleanly `CLOSED` (`open_threads=0`); click `Reset` on `Case A · Maribel` within 2 min of curtain (`T-2 min`) per `DEMO_SCRIPT_V3.md` Section 1.2. |
 | 4 | Scenario 2: `order_signed` closes Cat 3 thread before scheduler card commits | Scheduler card missing after `Sign order` | **Closed.** Relay holds Cat 3 in `ACTIONED` until `scheduling_readiness` commits; verified in `beat4_agentic_pacs_and_wire`. |
 | 5 | 3A citations: variant is never in HAPI; verifier resolves from variant file + `disclosure` gate | 3A answer or disclosure fails when HAPI is up | **Closed.** Verified live with HAPI up (`approval_request` `gate_type="disclosure"`, `409 SUBJECT_CHANGED` tamper test green). |
-| 6 | Case D `3A -> 3B` variant switch & offline `replay` parity | Stale `3A` cards on `3B` or missing cassettes | **Closed.** `StageView` automatically binds a fresh Case D thread on `3A <-> 3B` via `postMessage` without reloading the MRI WebGL iframe; `20` V0.3 cassettes now include Case B `pulmonary artery bifurcation` vision and Beat 3 `forgotten_doc` (`make seed` `0.5 s` resets HAPI between repeat runs). |
+| 6 | Case D `3A -> 3B` variant switch & offline `replay` parity | Stale `3A` cards on `3B` or missing cassettes | **Closed.** `StageView` automatically binds a fresh Case D thread on `3A <-> 3B` via `postMessage` without reloading the MRI WebGL iframe; `23` JSON cassettes now include Case B `pulmonary artery bifurcation` vision and Beat 3 `forgotten_doc` (`make seed` `0.5 s` resets HAPI between repeat runs). |
 | 7 | `AGENT_RUNTIME=replay` overrides `DEMO_MODE=live` | Stale `AGENT_RUNTIME=replay` puts stage on cassettes | **Guarded.** `make preflight` asserts `mode=live`, `chaos_offline=false`, and `from_replay=false` at T-5 min. |
 | 8 | Patient pane must stay inert on B/C/D (no patient participant enrolled) | Background patient requests or thread forks | **Closed.** Standalone `Patient` link disabled on clinical-only threads; `:8140` returns `409` on unenrolled threads. |
 | 9 | Sol -> Terra -> Sonnet fallback can serve a different model mid-demo | Badge vs spoken model mismatch | **Guarded.** Positive model-family badge shows exact served model; script says read the badge. |
@@ -155,16 +155,16 @@ Decision: [x] updated default `adrenal_mri_or_ct_followup` LOINC to `24557-1` in
 | Gate / Deliverable | Command / Path | Result |
 | :--- | :--- | :--- |
 | Front-and-center 4-chat viewport bounds | `beat4_agentic_pacs_and_wire.spec.ts` (`1600x960` & `1440x900`, `scrollTop === 0`) | **PASS** (OpenPACS `#openpacs-input` + `Send`, AgentWire composer, Clinician `Acknowledge Receipt` + `<Questions />`, and Patient `Start Urgent Symptom Check` + `#home-companion-question` all inside viewport bounds) |
-| V3 5-slide opener deck | `docs/pitch/deck/v3/index.html` + `docs/pitch/deck/hilum-rsna-2026-v3-5slide.pdf` | **PASS** (`5` pages `16in x 9in`, `export-v3-pdf.mjs` `0` issues at `1600x900` & `1920x1080`; legacy `docs/pitch/deck/*` fallback untouched) |
+| V3 5-slide opener deck | `docs/pitch/deck/v3/index.html` + `docs/pitch/deck/hilum-rsna-2026-v3-5slide.pdf` | **PASS** (`5` pages `16in x 9in`, `export-v3-pdf.mjs` `0` issues at `1600x900` & `1920x1080`; legacy `docs/pitch/deck/*` 6-slide fallback retained) |
 | Theater-1 dress rehearsal & panic drills | `tests/e2e/rehearse_v3_stage.mjs` + `tests/e2e/stage_panic_drills.spec.ts` | **PASS** (`22/22` beat captures at `1600x960` & `1920x1080`, `0` clipped/overflow, `4/4` stage-panic drills) |
 | Submission & Judge Q&A arsenal | `docs/pitch/RSNA_HUB_SUBMISSION.md` + `docs/pitch/JUDGE_QA_ARSENAL.md` | **PASS** (`11/11` portal fields inside char/word budgets; Q1-Q17 ready) |
 | UI lint | `node scripts/ui-lint.mjs` | **PASS** (`0` violations) |
-| Clinical strings | `python3 config/generate_clinical_strings.py --check` | **PASS** (byte-identical, exports `RADIOLOGIST_AGENT_NAME = "Hilum Reading Partner"`) |
+| Clinical strings | `python3 config/generate_clinical_strings.py --check` | **PASS** (byte-identical; frozen `apps/shared/clinical-strings.ts` unchanged) |
 | Anti-stub & OpenAPI | `python3 scripts/check_anti_stub.py --paths hilum openpacs apps integrations scripts config tests --check-skips --check-openapi` | **PASS** (`5` OpenAPI apps, `0` violations) |
 | Allowed paths | `python3 scripts/check_allowed_paths.py` (all merged `wt/*` branches) | **PASS** (`0` path or actor violations) |
-| Python tests | `pytest -q -rs` (offline unit + `-m live` stack + `hilum/**` + `openpacs/**`) | **PASS** (`0` failed, `0` skipped) |
-| JS / TS & dist | `openpacs/extension` (`check:dist`), `apps/clinician`, `apps/patient`, `hilum/sdk/ts` | **PASS** (`163 passed, 0 failed`, `check:dist` byte-identical) |
-| Playwright E2E | `beat1..beat5`, `wave2_*`, `beat4_agentic_pacs_and_wire`, `replay_fallback` | **PASS** (`23/23` in `live` AND `23/23` in pure offline `replay` across `22` verified replay assets) |
+| Python tests | `pytest -q -rs` (offline unit + `-m live` stack + `hilum/**` + `openpacs/**`) | **PASS** (`1,500` offline unit + `220` golden-path passed, `0` failed, `0` skipped) |
+| JS / TS & dist | `openpacs/extension` (`check:dist`), `apps/clinician`, `apps/patient`, `hilum/sdk/ts` | **PASS** (`215` passed: `77` extension + `86` clinician + `39` patient + `13` `@hilum/sdk`; `check:dist` byte-identical) |
+| Playwright E2E | `beat1..beat5`, `wave2_*`, `beat4_agentic_pacs_and_wire`, `replay_fallback`, `stage_panic_drills` | **PASS** (`26/26` in `live` AND `26/26` in pure offline `replay` across `25` verified replay assets) |
 | Live curtain & SIIM | `make preflight` + `.siim-reseed-receipt.json` (post-`02:15 CT` Dec 1) | **PASS** (`AGENT_RUNTIME=native`, `gpt-6.2-sol` live warmed & closed cleanly (`open_threads=0`), `chaos=false`, `audit/verify` `ok: true`, SIIM `OK`; click `Reset` on `Case A` at `T-2 min` per Section 1.2) |
 | Secrets | `make scan-secrets` (`gitleaks` git history + working tree) | **PASS** (`0` leaks) |
 | PACS width | `/stage` at `1600 x 960` & `1920 x 1080`, `AgentWire` open | **PASS** (`760 px` at `1600x960` / `1,064 px` at `1920x1080` `>= 660 px` floor; OpenPACS cockpit visible) |

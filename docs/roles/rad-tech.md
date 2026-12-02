@@ -6,7 +6,7 @@ Files: `config/roles/arsenal/rad-tech/`
 - Status updates: `arrived`, `exam_started`, `exam_completed`.
 - Tools: worklist, order indication and protocol, allergies, relevant labs, screening record,
   exam status, ask radiologist.
-- Cannot pick protocols, interpret images or share results.
+- Cannot select protocols, interpret images, or disclose results.
 - Protocol questions and failed screening go to the covering radiologist.
 
 | Modality | Key screening |

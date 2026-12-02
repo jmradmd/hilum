@@ -3,7 +3,7 @@
 **Scope:** Synthetic charts only. The historical staging observations below
 (`923afeb`, HAPI `:8888/fhir`, adapters gateway `:8170`) cover direct requests.
 Neither WintEHR-originated hook dispatch has been verified. Keep DSNs, chart
-text, token responses, OAuth callback URLs and cookies out of evidence.
+text, token responses, OAuth callback URLs, and cookies out of evidence.
 
 ## Register and check both routes
 
@@ -33,8 +33,8 @@ child per parent, and one active HAPI `PlanDefinition` referencing each UUID via
 `register` upserts the routes and performs the guarded reset in one registry
 transaction. It then PUTs and independently GETs `/PlanDefinition/{service.id}`
 for each service. The stored resource must have the expected type, ID, active
-status, named-event trigger and extensions, including `external-service-id`,
-`hook-service-id` and `hook-type`. Attach the registry and HAPI readbacks
+status, named-event trigger, and extensions, including `external-service-id`,
+`hook-service-id`, and `hook-type`. Attach the registry and HAPI readbacks
 separately. A failed plan check exits nonzero; the registry already committed.
 Resolve the HAPI failure and rerun `register` without deleting unrelated routes.
 
@@ -42,7 +42,7 @@ For a persistent repair, use `cli reset`. Its UPDATE must return exactly the two
 canonical `cds_hooks` parent UUIDs. Before commit, a wider **read-only** check
 inspects all children of those parents and any CDS parent matching the legacy
 name/URL criteria or serving either canonical `hook_service_id`. A missing,
-extra or misrouted row rolls back the transaction. Both parents must have
+extra, or misrouted row rolls back the transaction. Both parents must have
 `auto_disabled = false`, `auto_disabled_at IS NULL`, `consecutive_failures = 0`
 and `status = 'active'`. Inspect ambiguous routes; do not reset them by name
 or port. `cli sql` prints a preview only, ending in `ROLLBACK;`; it does not
@@ -62,7 +62,7 @@ is recorded as a failure and the CLI exits nonzero. The probe requires a `4.0.1`
 R4 CapabilityStatement at `/metadata`,
 PUTs a **draft proposal** at `ServiceRequest/syn-hilum-w2-probe`, and GETs the
 same resource, including a fresh per-run identifier. It never signs an order.
-The host gateway is the direct CDS endpoint. Its POSTs supply **no prefetch**;
+The host gateway is the direct CDS endpoint. Its POST requests supply **no prefetch**;
 cached chart evidence is permitted. An HTTP 200 with `Live case status unavailable`
 retains card counts and timing but sets `lookup_available: false`, fails the
 affected check and exits nonzero. No warning means only **no outage reported**.
@@ -86,7 +86,7 @@ thread. The verifier never creates or acknowledges a gate.
 `ok`. The direct timings above measure verifier request to gateway response,
 not clinician click to card. Only the live-stack owner should exercise the two
 WintEHR triggers. For each, match the EHR event to its gateway request by a
-redacted correlation ID and retain method/path, status, duration and timing
+redacted correlation ID and retain method/path, status, duration, and timing
 boundary. Mark only the matched trigger observed; registry rows, HAPI plans,
 direct POSTs or a nearby uncorrelated request are not dispatch evidence.
 
@@ -130,7 +130,7 @@ to create `adapters_smart_state`; launches then use that shared store exclusivel
 |---|---|
 | Allowed issuer, S256 challenge, correct audience | |
 | Patient read verified; no-store session response | |
-| Replay, foreign-browser and unknown state rejected | |
+| Replay, foreign-browser, and unknown state rejected | |
 
 ## Optional listener
 
