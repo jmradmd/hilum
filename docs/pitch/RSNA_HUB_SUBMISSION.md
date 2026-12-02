@@ -38,20 +38,20 @@ DICOM for images. FHIR for records. Hilum for clinical AI agents: an open protoc
 
 ### 3a. Short Summary
 
-Budget: 60 words or fewer (measured: 56 words).
+Budget: 60 words or fewer (measured: 60 words).
 
 ```text
-Hilum is an open-source protocol for role-specific clinical AI assistants that sign, verify and audit every message. OpenPACS proves it end to end: a radiologist's critical finding reaches the accountable clinician and a synthetic patient's phone, escalates on a patient red flag, and closes with a named human acknowledgment, even with every AI model switched off.
+Hilum is an open-source interoperability protocol for closed-loop clinical communication and coordination via human-led, role-specific AI agents. Every message is signed, verified and audited. OpenPACS proves it end to end: a radiologist's critical finding reaches the accountable clinician and a synthetic patient's phone, escalates on a patient red flag, and closes with a named human acknowledgment, even with AI offline.
 ```
 
 ### 3b. Elevator Pitch
 
-Budget: 150 words or fewer (measured: 137 words).
+Budget: 150 words or fewer (measured: 144 words).
 
 ```text
-DICOM made medical imaging scanner-agnostic. FHIR made medical records EMR-agnostic. Hilum makes clinical AI app-agnostic, LLM-agnostic, and institution-agnostic: an open-source, infinite-role protocol for generating role-specific agentic personal assistants for healthcare, and OpenPACS is the live end-to-end proof running across Orthanc/OHIF, WintEHR, SIIM, and a real patient phone.
+DICOM made medical imaging scanner-agnostic. FHIR made medical records EMR-agnostic. Hilum makes clinical AI app-agnostic, LLM-agnostic, and institution-agnostic: an open-source interoperability protocol for closed-loop clinical communication and coordination via human-led, role-specific AI agents. OpenPACS is the live end-to-end proof running across Orthanc/OHIF, WintEHR, SIIM, and a real phone.
 
-In our demo, a synthetic patient five days after knee replacement has an outpatient DVT. The radiologist's agent and the ordering provider's agent exchange signed, evidence-checked answers in both directions. With AI switched off, the patient reports chest pain, her phone shows "Call 911 now" instantly, and a named MD acknowledges the escalated Category 1 finding. The Joint Commission documentation sentence writes itself from the verified acknowledgment. Nobody typed it, and no AI wrote it.
+In our demo, a synthetic patient five days after knee replacement has an outpatient DVT. The radiologist's agent and the ordering provider's agent exchange signed, evidence-checked answers in both directions. The patient reports chest pain, her phone shows "Call 911 now" instantly, and a named MD acknowledges the escalated Category 1 finding. Even with AI offline, that safety path still closes. The critical-result communication line is generated from the verified acknowledgment and inserted after a 2-click Document in Report, Insert confirmation.
 
 Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them.
 ```
@@ -60,7 +60,7 @@ Apps host the agents, the hospital owns the rules, and the Hilum wire enforces t
 
 ## 4. Clinical Problem
 
-Budget: 250 words or fewer (measured: 222 words).
+Budget: 250 words or fewer (measured: 225 words).
 
 ```markdown
 Even after an image is interpreted accurately, critical and actionable findings still break down in post-report follow-through. In Mashar et al. (J Am Coll Radiol. 2025;22(8):912-916; DOI: 10.1016/j.jacr.2025.04.030), lack of closed-loop communication accounted for 69 of 302 communication errors (22.8%) across 285 radiology safety incidents. The ACR Actionable Findings framework (Larson et al., J Am Coll Radiol. 2014;11(6):552-558) defines urgency-tiered communication categories, and Joint Commission NPSG.02.03.01 requires timely reporting of critical results.
@@ -73,7 +73,7 @@ Across four clinical communication archetypes framed with Elizabeth M. Hecht, MD
 | :--- | :--- |
 | Wrong or unreachable recipient | Role directory routes to the named ordering or covering provider; Category timers escalate on silence |
 | Acknowledgment never captured | Only a named MD, DO, PA or NP can close; a new Category 1 needs its own acknowledgment |
-| Acknowledgment never documented | Frozen Joint Commission sentence generated from the verified acknowledgment record |
+| Acknowledgment never documented | Critical-result communication line generated from the verified acknowledgment, inserted after a 2-click confirmation |
 | Patient never reached | Patient link and QR, symptom check, deterministic "Call 911 now", clinician-approved nearest-ER instruction |
 ```
 
@@ -119,7 +119,7 @@ Services (OpenPACS and Hilum host ports bind to 127.0.0.1 by default):
 | 8170 / 2575 | Adapters gateway | SMART PKCE, CDS Hooks, HL7v2 MLLP, FHIRcast, IID, MIRA (Wave 2 profile) |
 | 3400 / 8888 | WintEHR / HAPI FHIR | Live EHR readback |
 
-Agent runtime: a lean ~220-LOC native Python 3.12 async ReAct tool-calling loop (ToolRegistry + AgentRunner; max_turns=3, max_peer_hops=1, 8 s per call, 14 s end to end; 25 s for PACS navigation) behind a 1-method AgentRuntime seam, with zero heavy framework overhead. Six model adapters: OpenAI, Anthropic, Gemini, Ollama, vLLM, MLX. Modes: DEMO_MODE=live, local or replay (or AGENT_RUNTIME=replay override, switchable in under 15 s).
+Agent runtime: a lean 341-LOC native Python 3.12 async ReAct tool-calling loop (ToolRegistry + AgentRunner; max_turns=3, max_peer_hops=1, 8 s per call, 14 s end to end; 25 s for PACS navigation) behind a 1-method AgentRuntime seam, with zero heavy framework overhead. Six model adapters: OpenAI, Anthropic, Gemini, Ollama, vLLM, MLX. Modes: DEMO_MODE=live, local or replay (or AGENT_RUNTIME=replay override, switchable in under 15 s).
 
 Deployment levels:
 
@@ -137,7 +137,7 @@ Wire: Ed25519-signed JSON envelopes over RFC 8785 JCS canonicalization; distinct
 
 ## 7. Clinical Safety Invariants & Regulatory Posture
 
-Budget: 350 words or fewer (measured: 343 words).
+Budget: 350 words or fewer (measured: 348 words).
 
 ```markdown
 Regulatory status: Not FDA-cleared — research and evaluation use. Standalone views display the full notice; /stage shows a single persistent footer plus per-pane SYNTHETIC badges. All demo data is synthetic.
@@ -153,18 +153,18 @@ Safety invariants enforced in code and tests:
 7. Separate human approvals. Order signature and patient-instruction approval are distinct human actions, each bound to the exact versioned subject.
 8. Privacy by default. Production PHI egress (.env.example, egress.py) allows only on-premises Ollama, vLLM and MLX unless a hospital opts a cloud provider in. Patient-side agents are denied by default; consent revocation is immediate.
 
-Cures Act scope: discloses_result: false scopes our emergency check-in/911 triage PWA and EMS card so triage never blurts out an uncontextualized diagnosis; formal hospital patient portal result release follows hospital EHR policy and applicable law.
+Cures Act scope: discloses_result: false keeps triage and the EMS card from announcing a diagnosis. Finalized reports are never indefinitely blocked; for a first-time suspected malignancy (3B), agent outreach waits for a brief, policy-bounded clinician-contact window with a tracked callback.
 ```
 
 ---
 
 ## 8. Zero-Real-PHI & Open-Data Attestation
 
-Budget: 200 words or fewer (measured: 147 words).
+Budget: 200 words or fewer (measured: 157 words).
 
 ```markdown
 - No real patient data. All four enriched charts are synthetic: Case A Maribel (outpatient DVT to PE), Case B Desmond (critical PE), Case C Corinne (adrenal incidentaloma), Case D Leonard (multiphasic liver MRI). Every clinician and patient surface shows a SYNTHETIC DATA badge.
-- Imaging is synthetic or public de-identified datasets only (ThrombUS+, FUMPE, Adrenal-ACC-Ki67-Seg, TCGA-LIHC via TCIA). Orthanc holds 1,046 DICOM instances across 8 studies. All 1,155 prepared instances were audited for burned-in pixel PHI, with 0 found.
+- Imaging is synthetic or public de-identified datasets only (ThrombUS+, FUMPE, Adrenal-ACC-Ki67-Seg, TCGA-LIHC via TCIA). Orthanc holds 1,046 DICOM instances across 8 synthetic DICOM studies (7 Case A-D clinical studies + 1 reserve study). All 1,155 prepared instances were audited for burned-in pixel PHI, with 0 found.
 - SIIM compliance: the SIIM hackathon FHIR and DICOMweb endpoints are accessed at 10 requests per second or less. We never scan, crawl, fuzz or load-test SIIM.
 - Secrets: generated .env files and signing keys stay local and git-ignored. gitleaks reports 0 findings.
 - No PHI leaves the host by default: model egress is limited to on-premises Ollama, vLLM and MLX unless explicitly opted in. The stage demo uses synthetic data only.
@@ -174,7 +174,7 @@ Budget: 200 words or fewer (measured: 147 words).
 
 ## 9. Verification & Reproducibility
 
-Budget: 300 words or fewer (measured: 210 words).
+Budget: 300 words or fewer (measured: 236 words).
 
 ````markdown
 Three-command quickstart (local Docker Compose v2 host):
@@ -194,13 +194,14 @@ Verification (v0.2.0 tagged baseline and accepted staging build):
 | Check | Result |
 | :--- | :--- |
 | Containers healthy | 13/13 services healthy (Wave 2 profile) |
-| Orthanc DICOM | 1,046 instances / 8 studies |
+| Orthanc DICOM | 8 synthetic DICOM studies (7 Case A-D clinical + 1 reserve), 1,046 instances |
 | Pixel-PHI audit | 1,155 prepared instances, 0 burned-in PHI |
 | Live WintEHR & SIIM | HAPI R4 readback + SIIM R4/R5/DICOMweb OK |
-| Playwright E2E | 14/14 at v0.2.0; 22/22 on staging (live and offline replay) |
-| Python & JS suites | 865+ at v0.2.0; 1,418 Python (1,382 unit + 36 live, 0 skipped) + 157 JS/TS on staging |
+| Playwright E2E | 14/14 at v0.2.0; 26/26 on staging (tests/e2e, Replay and Live AI) |
+| Replay bundle | 25 verified replay assets (23 JSON cassettes + 2 WAV fixtures) |
+| Python & JS suites | 865+ at v0.2.0; on staging: 1,500 offline unit pytest, 220 golden-path pytest, 215 JS/TS (77 extension + 86 clinician + 39 patient + 13 SDK) |
 | Anti-stub AST / UI lint / gitleaks | 0 violations / 0 leaks |
-| Source size | ~39.7k source lines at v0.2.0 (100% live-wired) |
+| Source size | ~39.7k source lines at v0.2.0 |
 
 Other checks: make test-unit, make ui-lint, make scan-secrets, and python config/generate_clinical_strings.py --check (frozen clinical copy must regenerate byte-identical).
 ````

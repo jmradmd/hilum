@@ -1,10 +1,12 @@
 # Clinical and Regulatory Q&A Playbook (RSNA Finals)
 
-Synthetic, research and evaluation use only.
+> **SYNTHETIC DATA** · Not FDA-cleared — research and evaluation use.
+
+Hilum: interoperability protocol for closed-loop clinical communication and coordination via human-led, role-specific AI agents.
 
 Companion to [`JUDGE_QA_ARSENAL.md`](JUDGE_QA_ARSENAL.md). That file covers the product and the build. This file covers the questions a radiology chair, a CMIO or a risk officer asks in the 2-minute Q&A.
 
-How to use it: say the **20-second answer** out loud. Reach for the **backup** bullets only if the judge pushes. Every patient and clinician named here is synthetic: Maribel Rivera (Case A, 68F, outpatient leg DVT five days after right knee replacement), Desmond (Case B, 61M, ED CTPA `FUMPE PAT005` with published `RV/LV = 0.89`, Category 1 `"Acute bilateral central pulmonary embolism; RV risk stratification advised"`), Corinne (Case C, 54F, Category 3 adrenal incidentaloma), Leonard (Case D, 63M, Category 2 multiphasic liver MRI with 3A outside-oncology continuity and 3B first-diagnosis workflows), Dr. Marcus Chen (radiologist, paired with **`Hilum Reading Partner`**, wire ID `radiologist-agent`), Dr. Elena Rostova, MD (ordering clinician).
+How to use it: say the **20-second answer** out loud. Reach for the **backup** bullets only if the judge pushes. Every patient and clinician named here is synthetic: Maribel Rivera (Case A, 68F, outpatient leg DVT five days after right knee replacement), Desmond (Case B, 61M, ED CTPA `FUMPE PAT005` with published `RV/LV = 0.89`, Category 1 `"Acute bilateral central pulmonary embolism; RV risk stratification advised"`), Corinne (Case C, 54F, Category 3 adrenal incidentaloma), Leonard (Case D, 63M, Category 2 multiphasic liver MRI with 3A outside-oncology continuity and 3B first-diagnosis workflows), Dr. Marcus Chen (radiologist, paired with **`Hilum Radiologist Agent`**, wire ID `radiologist-agent`), Dr. Elena Rostova, MD (ordering clinician).
 
 Citation rule: every source below was checked to exist and say what we say. Repo facts point to files in this repo. Nothing here is legal advice.
 
@@ -86,8 +88,8 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 - Published improvement is real but incomplete: in the ACR Learning Network pulmonary nodule collaborative, recommended follow-up imaging rose from 41.4% to 61.1% (Wandtke et al., *J Am Coll Radiol* 2025;22(9):1071-1081). Even after that work, a large share still slipped.
 - **Illustrative institutional policy presets (`config/institution.yaml`, zero statutory claims):**
-  - `ACR` (`"ACR Default (Referrer Receipt)"`, default) and `TX` (`"Referrer-Led Follow-Up (Illustrative)"`): 48-hour awareness target; radiology's communication duty ends at `verified_referrer_receipt` (`tracks_scheduling: false`), while the ordering clinic and Care Navigator still coordinate scheduling readiness once a follow-up order is signed.
-  - `NY` (`"Dual-Notice Safety-Net (Illustrative)"`): 48-hour awareness target; queues direct patient follow-up notice alongside referrer notification and adds radiology scheduling tracking (`radiology_duty_ends_at: "referrer_and_patient_letter_queued"`, `tracks_scheduling: true`).
+  - `ACR` (`"ACR Default (Referrer Receipt)"`, default) and `TX` (`"Referrer-Led Follow-Up (Illustrative)"`): 48-hour awareness target; radiology's communication duty ends at verified referrer receipt (`radiology_responsibility_ends_at: verified_referrer_receipt`, `track_scheduling_readiness: false`), while the ordering clinic and Care Navigator still coordinate scheduling readiness once a follow-up order is signed.
+  - `NY` (`"Dual-Notice Safety-Net (Illustrative)"`): 48-hour awareness target; queues direct patient follow-up notice alongside referrer notification and adds radiology scheduling tracking (`radiology_responsibility_ends_at: referrer_and_patient_letter_queued`, `track_scheduling_readiness: true`).
 - Adrenal incidentaloma orderset (`config/ordersets/adrenal_incidentaloma.yaml`): default `adrenal_mri_or_ct_followup` uses LOINC `24557-1` (`MR Abdomen WO and W contrast IV`), while non-contrast chemical-shift MRI (`adrenal_mri_chemical_shift`) uses LOINC `30668-8` (`MR Abdomen WO contrast`).
 - Navigator harness: `followup.track`, barrier tools, `no_show` status; `may_acknowledge: false` (`config/roles/arsenal/navigator/`).
 - Category 3 backup chain includes the covering clinician and the care navigator.
@@ -100,12 +102,13 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 **20-second answer**
 
-> "No. The result still goes to the patient portal on the hospital's normal schedule. Hilum does not hold anything back. The flag only means our symptom check-in agent will not be the one to announce a diagnosis. Maribel can read her released report any time. What she will not get is an AI telling her she has a clot before her doctor has seen it."
+> "No. We do not indefinitely block finalized reports, and routine results release on the hospital's normal schedule. The flag means our symptom check-in will not announce a diagnosis. One narrow exception is a first-time suspected cancer, case 3B: Hilum briefly holds agent outreach and the draft summary until the clinician makes contact, under hospital policy, and tracks the callback so Leonard is not lost."
 
 **Backup**
 
-- Information blocking rules (45 CFR Part 171) target practices that interfere with access. ONC guidance says blanket delays on routine results do not qualify for the Preventing Harm exception. We do not delay release; the portal is unchanged.
-- The patient harness shows released results in the care team's approved wording only (`config/roles/arsenal/patient/`).
+- Information blocking rules (45 CFR Part 171) target practices that interfere with access. ONC guidance says blanket delays on routine results do not qualify for the Preventing Harm exception. Hilum applies no blanket delay and does not indefinitely block finalized EHR reports.
+- First-time suspected malignancy (Case D `3B`): `config/institution.yaml` sets `first_time_malignancy.require_clinician_outreach_first: true` and `hold_portal_release_until_clinician_contact: true`. Hilum holds automated agent outreach and draft summary release during a brief, policy-bounded clinician-contact window under the institution's Preventing Harm / compassionate direct-disclosure policy, and tracks a callback reminder (milestones `+3h`, `+6h`, `+24h`) so the patient does not fall through the cracks.
+- The patient harness is `discloses_result: false` (`config/roles/arsenal/patient/_family.yaml`): the patient portal delivers clinician-approved plain-language instructions and symptom check-ins, never raw unreviewed diagnostic interpretations.
 - Patients can still ask to delay their own results, and some states (for example California) set their own rules for certain results. Those stay hospital policy, outside the wire.
 
 ### Q8. Maribel is doing a symptom check-in and asks, "What did my scan show?" What does the agent say?
@@ -152,7 +155,7 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 **20-second answer**
 
-> "The loop still closes. We demo that on purpose: we turn the AI off across every worker and the critical result still escalates, still gets acknowledged, still gets documented. The clocks are on the server, messages queue and retry, and the 911 screen lives on the phone. AI makes it faster. It is never what keeps the patient safe."
+> "The loop still closes. Toggle Chaos on live from the Demo menu — even with AI offline, deterministic safety screening, 911 escalation, and named clinician acknowledgment still close the loop. The clocks are on the server, messages queue and retry, and the 911 screen lives on the phone. AI makes it faster. It is never what keeps the patient safe."
 
 **Backup**
 
@@ -180,7 +183,7 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 
 **20-second answer**
 
-> "Because it does the paperwork they hate. Dr. Rostova gets the finding, the key images, and a drafted order and patient instructions, already filled in. She reviews and signs. One tap acknowledges, and the documentation sentence is written for her. We are taking work off her plate, not adding a new portal."
+> "Because it does the paperwork they hate. Dr. Rostova gets the finding, the key images, and a drafted order and patient instructions, already filled in. She reviews and signs. One tap acknowledges, and the critical-result communication line is generated from her verified acknowledgment. We are taking work off her plate, not adding a new portal."
 
 **Backup**
 
@@ -213,7 +216,7 @@ Citation rule: every source below was checked to exist and say what we say. Repo
 **Backup**
 
 - Three shipped scenarios (`hero.dvt-pe`, `critical.two-party`, `followup.incidental` in `config/scenarios/`) exercised live across four cases on `/stage` (aligned with the four clinical communication archetypes developed with **Elizabeth M. Hecht, MD, Weill Cornell Medicine**): Case A acute outpatient DVT-to-PE escalation, Case B `FUMPE PAT005` (`RV/LV = 0.89`) unified `"Acute bilateral central pulmonary embolism; RV risk stratification advised"` with `Rad <-> Tech` ED bay check (`ED CT Bay 2`) + 10-minute escalation options, Case C `Rad <-> Provider` adrenal MRI protocoling (`iohexol` allergy, `eGFR 54`, claustrophobia; default LOINC `24557-1` `MR Abdomen WO and W contrast IV`, selected chemical-shift LOINC `30668-8`) + `Provider <-> Scheduler` open-bore slot/prior-auth readiness under illustrative institutional policy presets, and Case D clean `3A <-> 3B` variant switching between `3A` outside-oncology comparison + version-bound `disclosure` approval and `3B` `Hold in draft` + callback reminder + post-sign verbal-consult `Addendum`.
-- Seven families with 20 sub-harnesses: Radiologist (`Hilum Reading Partner`, wire ID `radiologist-agent`, 6 subspecialties), MD/DO and NP/PA (5 specialties each), Technologist (4 modalities), Scheduler, Navigator, Patient (`config/roles/arsenal/index.yaml`).
+- Seven families with 20 sub-harnesses: Radiologist (`Hilum Radiologist Agent`, wire ID `radiologist-agent`, 6 subspecialties), MD/DO and NP/PA (5 specialties each), Technologist (4 modalities), Scheduler, Navigator, Patient (`config/roles/arsenal/index.yaml`).
 - Guidelines are config: Fleischner 2017, ACR incidental adrenal 2017, ACR actionable findings 2014.
 
 ---
