@@ -241,7 +241,7 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
       setCompanionHistory(previous => [...previous, { question: text, answer: answerText }]);
       setQuestion("");
     } catch {
-      if (!controller.signal.aborted) setQuestionError("Your question could not be answered. Please try again.");
+      if (!controller.signal.aborted) setQuestionError("We could not answer your question right now. Please try again.");
     } finally { activeQuestion.current = null; setAsking(false); }
   }
 
@@ -319,7 +319,7 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
         </section>)}
     {outbox.deliveryDelayed && !outbox.allConfirmed && <p role="status">Waiting for a connection. Keep this page open.</p>}
     {outbox.storageIssue && <p role="status">This browser could not save your check-in. Keep this page open.</p>}
-    {outbox.rejected && <p role="alert">Your response could not be sent. <ContactText text={CLINICAL_STRINGS.items["notice.handoff_human"].text} config={config} /></p>}
+    {outbox.rejected && <p role="alert">We could not send your response. <ContactText text={CLINICAL_STRINGS.items["notice.handoff_human"].text} config={config} /></p>}
     {canAsk && <form className="sheet" data-testid="companion-drawer" onSubmit={ask}>
       <label htmlFor="question">Questions about your visit?</label>
       <p className="companion-hint">Ask about parking, check-in, or what to expect at your visit. For urgent symptoms, use the checklist above or call 911.</p>
