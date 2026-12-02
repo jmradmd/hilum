@@ -114,7 +114,7 @@ flowchart TB
 
 Hilum stores roles as declarative registry data. `hilum/protocol/v1/roles.json` defines `10` canonical wire roles (pinned per thread via `role_registry_hash` at `/.well-known/agent-card.json`), while [`config/roles/arsenal/`](docs/roles/README.md) organizes **`7` role families across `27` role harness specs** (`7` family parents + `20` subspecialty harnesses, plus `index.yaml` = `28` registry YAML files).
 
-On `/stage`, the top-bar **Harness Wizard** exposes a **`25`-role Built-In Role Arsenal** (`22` clinical and operations harnesses from `config/roles/arsenal/` plus `3` hospital operational templates: Patient Care Advocate, Transporter, and Reading Room Coordinator) alongside **Create New Role Harness** and the live **Role Harness Arsenal & Ad-Hoc Sandbox** (`:3100/?view=directory`). Hospitals can register additional subspecialty or service roles via `POST /v1/directory/agents` without changing the frozen `v1.1.0` envelope schema. A static walkthrough of the wizard lives at [`docs/pitch/role-wizard/index.html`](docs/pitch/role-wizard/index.html).
+On `/stage`, the top-bar **Harness Wizard** opens the full-viewport **`Hilum | Role-Harness Wizard`** page overlay (`Back to Live Stage`), pairing a numbered **`25`-role directory** (`22` clinical and operations harnesses from `config/roles/arsenal/` plus `3` hospital operational templates: Patient Care Advocate, Transporter, and Reading Room Coordinator) and **`+ Create Custom Role Harness`** with a three-section workbench (`01 Model Backend`, `02 Capabilities`, `03 Escalation`) and a `#0F172A` **`Enforced on the Hilum Wire`** rail rendering live `harness.yaml` previews. The live **7-Family Healthcare Role Harness Arsenal** also runs at `:3100/?view=directory`, and hospitals can register additional subspecialty or service roles via `POST /v1/directory/agents` without changing the frozen `v1.1.0` envelope schema. A static walkthrough of the wizard lives at [`docs/pitch/role-wizard/index.html`](docs/pitch/role-wizard/index.html).
 
 | # | Healthcare Role Family | Subspecialty / Modality Harnesses | Protocol Capabilities and Human Gate Boundaries |
 | :-: | :--- | :--- | :--- |
@@ -218,7 +218,7 @@ make check-gates                                     # Full offline pre-merge ga
 | Golden-path integration pytest (`tests/pytest`) | `220` passed |
 | JS/TS unit tests (`make test-js`) | `215` (`77` OpenPACS OHIF extension, `86` Clinician app, `39` Patient app, `13` `@hilum/sdk`) |
 | Playwright E2E (`tests/e2e`) | `26/26` passed in Offline Replay and Live AI modes |
-| Built-In Role Arsenal | `25` built-in role harnesses in `/stage` Harness Wizard (`7` families, `28` YAML files in `config/roles/arsenal/`, `10` wire roles in `roles.json`) |
+| Role-Harness Wizard directory | `25` built-in role harnesses in `/stage` Harness Wizard (`7` families, `28` YAML files in `config/roles/arsenal/`, `10` wire roles in `roles.json`) |
 | Replay bundle (`data/replay/manifest.json`) | `25` SHA-256 verified assets (`23` JSON cassettes + `2` WAV voice fixtures), `0` pixel/`data_b64` leaks |
 | Local Orthanc seed | `8` synthetic DICOM studies (`1,046` instances: `7` manifest studies + `data/sample-study`) |
 
