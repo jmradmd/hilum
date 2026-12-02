@@ -63,7 +63,7 @@ smoke-v2: smoke
 	@$(PY) scripts/probe_staging_wiring.py
 
 preflight:
-	@$(PY) scripts/preflight_stage.py
+	@$(PY) scripts/preflight_stage.py --expect-mode "$${DEMO_MODE:-live}"
 
 siim-reseed siim-check:
 	@if [ -f scripts/siim_reseed.py ]; then \
@@ -81,6 +81,7 @@ test-js:
 	npm --prefix openpacs/extension test
 	npm --prefix apps/clinician run build
 	npm --prefix apps/clinician test
+	npm --prefix apps/patient run build
 	npm --prefix apps/patient test
 	npm --prefix hilum/sdk/ts run build
 	npm --prefix hilum/sdk/ts test

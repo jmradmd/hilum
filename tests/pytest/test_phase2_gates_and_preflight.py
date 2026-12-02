@@ -54,6 +54,35 @@ def test_check_anti_stub_space_and_comma_paths_and_wave0b_branch(repo_root: Path
     w0b_payload = json.loads(w0b_res.stdout)
     assert w0b_payload["scanned"] >= 10, f"Expected wt/w0b-llm owned files scanned, got {w0b_payload}"
 
+    skips_res = subprocess.run(
+        [sys.executable, "-B", str(script), "--paths", "tests", "--check-skips", "--json"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    assert skips_res.returncode == 0, skips_res.stderr
+    skips_payload = json.loads(skips_res.stdout)
+    assert skips_payload["scanned"] >= 10 and skips_payload["violations"] == []
+
+    checker = load_script(repo_root, "check_anti_stub")
+    skip_hits = checker.scan_python_source(
+        "import pytest\n@pytest.mark.skip(reason='bad')\ndef test_s():\n    assert True\n",
+        path="tests/test_sample.py",
+        check_skips=True,
+    )
+    assert any("pytest-skip" in hit for hit in skip_hits)
+    xfail_hits = checker.scan_python_source(
+        "import pytest\n@pytest.mark.xfail\ndef test_x():\n    assert False\n",
+        path="hilum/relay/tests/test_sample.py",
+        check_skips=True,
+    )
+    assert any("pytest-skip" in hit for hit in xfail_hits)
+    assert checker.scan_python_source(
+        "from unittest.mock import MagicMock\ndef helper():\n    pass\n",
+        path="tests/test_sample.py",
+        check_skips=True,
+    ) == []
+
 
 def test_check_anti_stub_verifies_all_69_openapi_routes_and_http_methods(repo_root: Path):
     checker = load_script(repo_root, "check_anti_stub")

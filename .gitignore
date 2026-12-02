@@ -4,6 +4,9 @@
 !.env.example
 *.pem
 *.key
+*.jwk
+*.p12
+.siim*
 
 # Python & tooling caches
 .venv/

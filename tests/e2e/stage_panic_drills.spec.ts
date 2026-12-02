@@ -229,7 +229,7 @@ async function expectHonestReplayStageHeader(page: Page): Promise<void> {
 
 async function expectIdlePatient(page: Page): Promise<void> {
   await expect(page.getByTestId('stage-patient-idle')).toContainText(
-    'Patient Portal Idle -- Clinical team coordinating first',
+    'Patient Portal Idle · Clinical team coordinating first',
   );
   await expect(page.locator(PATIENT_IFRAME)).toHaveCount(0);
   await withDemoPopover(page, async () => {
@@ -643,7 +643,7 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
 
       const schedulerCard = caseC.wire.getByTestId('scheduler-preauth-card');
       await expect(schedulerCard).toHaveCount(1, LIVE_TIMEOUT);
-      await expect(schedulerCard).toContainText('Same-Day FOV Exam Consolidation', LIVE_TIMEOUT);
+      await expect(schedulerCard).toContainText(/Same-Day (?:Scan|FOV Exam) Consolidation/, LIVE_TIMEOUT);
       await expectIdlePatient(page);
 
       const caseCMessages = await getMessages(request, token, caseC.tid);

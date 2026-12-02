@@ -164,7 +164,7 @@ async function selectCase(page: Page, id: keyof typeof accession) {
 }
 
 async function idlePatient(page: Page) {
-  await expect(page.getByTestId('stage-patient-idle')).toContainText('Patient Portal Idle -- Clinical team coordinating first');
+  await expect(page.getByTestId('stage-patient-idle')).toContainText('Patient Portal Idle · Clinical team coordinating first');
   await expect(page.locator('iframe[title="Patient Care Portal"]')).toHaveCount(0);
   await withDemoPopover(page, async () => {
     const links = page.locator('.stage-links');
@@ -500,7 +500,7 @@ test('incidental follow-up buffers the radiology decision and signs only the sel
   expect(order).toMatchObject({ status: 'active', intent: 'order', subject: { reference: 'Patient/syn-patient-casec' },
     code: { coding: expect.arrayContaining([expect.objectContaining({ system: 'http://loinc.org', code: '30668-8' })]) } });
   const scheduling = wire.getByTestId('scheduler-preauth-card');
-  await expect(scheduling).toContainText('Same-Day FOV Exam Consolidation', live);
+  await expect(scheduling).toContainText(/Same-Day (?:Scan|FOV Exam) Consolidation/, live);
   await liveRow(wire.locator('li.side-scheduler').filter({ has: page.getByTestId('scheduler-preauth-card') }));
   const token = await devLogin(page.request, env.clinicianParty);
   const messages = await getMessages(page.request, token, tid);

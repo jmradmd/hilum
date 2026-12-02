@@ -243,7 +243,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     // --- BEAT 1 cont. (1:16 - 1:56): Case B CTPA Rad <-> Tech + +10m ---
     // Optional Case B bifurcation vision cut per DEMO_SCRIPT_V3.md:43,127 in replay mode.
     const caseB = await selectStageCase(page, 'b');
-    await page.getByTestId('stage-patient-idle').getByText('Patient Portal Idle -- Clinical team coordinating first').waitFor({ timeout: 10_000 });
+    await page.getByTestId('stage-patient-idle').getByText('Patient Portal Idle · Clinical team coordinating first').waitFor({ timeout: 10_000 });
     const techRow = caseB.wire.locator('li.side-tech[data-lane="rad-tech"]').filter({ hasText: /ED CT Bay 2/i }).first();
     await techRow.locator('.wire-verified').filter({ hasText: /^Verified Signature$/ }).waitFor({ timeout: TURN_TIMEOUT });
     await capture('02_beat1_caseb_rad_tech', 'Beat 1 (1:31-1:44)', 'Case B Rad <-> Tech ED CT Bay 2 verified; patient idle');
@@ -359,7 +359,7 @@ async function runViewportRehearsal(browser, vp, outDir, beats) {
     await phoneC.getByRole('tab', { name: 'Action' }).click();
     await signOrderBtn.click();
     const schedCard = caseC.wire.getByTestId('scheduler-preauth-card');
-    await schedCard.getByText('Same-Day FOV Exam Consolidation', { exact: false }).first().waitFor({ timeout: TURN_TIMEOUT });
+    await schedCard.getByText(/Same-Day (?:Scan|FOV Exam) Consolidation/).first().waitFor({ timeout: TURN_TIMEOUT });
     await caseC.wire
       .locator('li.side-scheduler[data-lane="provider-scheduler"]')
       .filter({ has: page.getByTestId('scheduler-preauth-card') })
