@@ -10,7 +10,7 @@
 | Story | One synthetic patient, one accession: Maribel SYNTHETIC-CASEA, `SYN-ACC-A001` |
 | Hard stop | 4:15 scripted + 0:45 buffer = 5:00 |
 
-> Not FDA-cleared. Research and evaluation use. Every chart, image, and phone screen shown is SYNTHETIC DATA.
+> Not FDA-cleared. Research and evaluation use. All demo screens use synthetic charts and identifiers, synthetic phantoms, and public de-identified research imaging (SYNTHETIC DATA).
 
 **Rules on stage**
 
@@ -108,7 +108,7 @@ Pace target: about 150 spoken words per minute, with deliberate silence while th
 | :--- | :--- | :--- |
 | 1:18 | "Now the receipts." | Open the agent trace drawer on the `:3100` Assistant tab. |
 | 1:21 | "The model wrote a draft. It never held a signing key." | Highlight the streamed trace rows. |
-| 1:26 | "A deterministic gate re-fetched every record it cited, checked none was entered in error, and only then logged: grounding gate, UNLOCKED." | Highlight `grounding_gate: UNLOCKED`. |
+| 1:26 | "A deterministic gate re-read every cited chart record, validated the imaging references, checked none was entered in error, and only then logged: grounding gate, UNLOCKED." | Highlight `grounding_gate: UNLOCKED`. |
 | 1:35 | "Two different Ed25519 keys. Question and answer, separately signed." | Highlight the two distinct `kid` values. |
 | 1:40 | "Forge a citation, and nothing gets signed." | Close the drawer. |
 
@@ -135,7 +135,7 @@ The on-screen sentence is rendered from the frozen template: `Category {cat} fin
 | Time | SAY | DO / on screen |
 | :--- | :--- | :--- |
 | 2:40 | "Two separate human approvals, each bound to the exact version it approves." | `:3100`: switch to the Action tab (approvals). |
-| 2:45 | "First, the patient instruction. Paramedics first if she called 911; otherwise, go now to her nearest emergency room, Lakeside Memorial, resolved from her home address." | Approve the nearest-ER instruction. |
+| 2:45 | "First, the patient instruction. Paramedics first if she called 911; otherwise, go now to Lakeside Memorial Emergency Department, configured from the curated institutional ER directory." | Approve the institutional ER instruction. |
 | 2:55 | "Second, a signed CT angiogram for PE, drafted for the ED. It carries her active contrast allergy: IV premedication per institutional protocol, or consider a V/Q scan." | Show the contrast caution; sign the CTA PE draft. |
 | 3:06 | "Active order read back live from WintEHR's FHIR server. Not a mock." | One tab over: WintEHR / HAPI (`:8888/fhir`) active `ServiceRequest` readback (idempotent order ID/version, `basedOn` draft). Return. |
 | 3:13 | "No EHR integration yet? Level 0 is a URL and a QR code." | `:3100` > Level 0 Accession Lookup (`/?accession=SYN-ACC-A001`); point at the QR. |
@@ -149,7 +149,7 @@ The on-screen sentence is rendered from the frozen template: `Category {cat} fin
 | 3:35 | "Proof, not promises. Two distinct signing keys." | `:8100/v1/jwks` tab, distinct `kid` values. |
 | 3:38 | "Audit verify walks an append-only SHA-256 chain Postgres refuses to rewrite. OK." | `:8100/v1/audit/verify` shows `"ok": true`. |
 | 3:42 | "Trace hashes bind every reasoning receipt, all in one tagged Chicago build diff." | Point at `tr:<hash32>:<trig16>`, then GitHub `v0.1.0...v0.3.0` compare tab. |
-| 3:47 | "Also live now: Whisper dictation with undo, care navigator, CDS Hooks, SIIM, and DICOM SR." | Static list on screen; do not click. |
+| 3:47 | "Also live now: Whisper dictation with undo, care navigator, cached CDS Hooks endpoints measured directly, SIIM, and DICOM SR." | Static list on screen; do not click (cached CDS Hooks endpoints are measured directly at the gateway; upstream EHR hook triggers remain unverified). |
 | 3:54 | "Academic centers can buy multi-million-dollar AI suites; community, rural, and low-resource global health systems cannot. Hilum is Apache-2.0 on free Orthanc and OHIF, runs small local models, holds sub-ten-millisecond safety offline, and needs only a mobile web link." | Show Slide 6 (Academic → Rural → Global LMICs), or hold on the 3-pane view. |
 | 4:09 | "Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them. Thank you." | Return to the 3-pane view. Stop at 4:14 (`< 4:15`). |
 
