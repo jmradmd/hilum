@@ -152,8 +152,7 @@ def test_adapters_health_and_cds_hooks_two_rows(client, service, sent_finding):
 @pytest.mark.live
 def test_siim_check_receipt(repo_root, test_env):
     script = repo_root / "scripts/siim_reseed.py"
-    if not script.is_file():
-        pytest.skip("SIIM reseed script not yet installed")
+    assert script.is_file(), "Expected scripts/siim_reseed.py"
     result = subprocess.run([sys.executable, "-B", str(script), "--check"], cwd=repo_root,
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, f"siim_reseed --check failed: {result.stderr or result.stdout}"

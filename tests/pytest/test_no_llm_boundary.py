@@ -43,8 +43,8 @@ def test_every_boundary_import(repo_root):
     files = sorted(relay.rglob("*.py"))
     assert relay / "__init__.py" in files
     gateway = repo_root / "hilum/agents/patient/gateway.py"
-    if gateway.exists():
-        files.append(gateway)
+    assert gateway.is_file(), "Missing hilum/agents/patient/gateway.py"
+    files.append(gateway)
     violations = []
     for path in files:
         forbidden = LLM | HTTP
@@ -56,8 +56,9 @@ def test_every_boundary_import(repo_root):
     assert not violations, "\n".join(violations)
 
 
-def test_importing_relay_in_clean_interpreter(repo_root):
-    command = ("import sys,json; before=set(sys.modules); import hilum.relay; "
+@pytest.mark.parametrize("module", ["hilum.relay", "hilum.agents.patient.gateway"])
+def test_importing_relay_in_clean_interpreter(repo_root, module):
+    command = (f"import sys,json; before=set(sys.modules); import {module}; "
                "print(json.dumps(sorted(set(sys.modules)-before)))")
     result = subprocess.run([sys.executable, "-B", "-c", command], cwd=repo_root,
                             text=True, capture_output=True, check=True)

@@ -98,11 +98,17 @@ ROUTES = {
 HTTP_VERBS = {"get", "post", "put", "delete", "patch"}
 JS_SUFFIXES = {".ts", ".tsx", ".js", ".mjs"}
 IGNORED = {"tests", "node_modules", ".git", ".venv", "__pycache__", "dist", ".cache"}
+TEST_IGNORED = IGNORED - {"tests"}
 
 
-def excluded(path):
+def is_test_path(path):
+    return "tests" in Path(path).parts
+
+
+def excluded(path, include_tests=False):
     parts = Path(path).parts
-    return (bool(IGNORED.intersection(parts)) or ("data", "replay") in zip(parts, parts[1:])
+    blocked = TEST_IGNORED if include_tests else IGNORED
+    return (bool(blocked.intersection(parts)) or ("data", "replay") in zip(parts, parts[1:])
             or str(path).endswith((".pyi", ".d.ts")))
 
 
@@ -113,7 +119,10 @@ def noop(node):
 
 def scan_python_source(source, path="<source>", check_skips=False):
     """Return file:line:rule diagnostics without importing the source."""
-    if excluded(path):
+    test_file = is_test_path(path)
+    if test_file and not check_skips:
+        return []
+    if excluded(path, include_tests=check_skips):
         return []
     try:
         tree = ast.parse(source, filename=str(path))
@@ -156,34 +165,39 @@ def scan_python_source(source, path="<source>", check_skips=False):
         if line in stub_lines:
             return
         rule = None
-        if isinstance(node, ast.ClassDef):
-            protocol = any(name(b).split(".")[-1] == "Protocol" for b in node.bases)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if line - 1 in stub_lines and lines[line-2].lstrip().startswith("#"):
-                return
-            body = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
-            abstract = any(name(d).split(".")[-1] == "abstractmethod" for d in node.decorator_list)
-            if (not abstract and not protocol and all(placeholder(stmt) for stmt in body)
-                    and not any(s.lineno in stub_lines for s in body)):
-                rule = "stub-function"
-            protocol = False
-        elif isinstance(node, ast.ExceptHandler) and all(noop(stmt) for stmt in node.body):
-            marked = any("DETERMINISTIC_FALLBACK" in comments.get(n, "")
-                         for n in [line, *(s.lineno for s in node.body)])
-            if not marked and not any(s.lineno in stub_lines for s in node.body):
-                rule = "silent-except"
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            for alias in node.names:
-                target = (f"{node.module}.{alias.name}" if isinstance(node, ast.ImportFrom)
-                          else alias.name)
-                if (target == "unittest.mock" or target.startswith("unittest.mock.")
-                        or target in ("pytest.monkeypatch", "_pytest.monkeypatch", "pytest.MonkeyPatch")
-                        or target.startswith(("pytest.monkeypatch.", "_pytest.monkeypatch."))
-                        or target.split(".")[-1] in ("MagicMock", "AsyncMock")):
-                    rule = "mock-import"
-        elif check_skips and isinstance(node, (ast.Name, ast.Attribute)):
-            if name(node) in ("pytest.mark.skip", "pytest.mark.xfail"):
-                rule = "pytest-skip"
+        if test_file:
+            if check_skips and isinstance(node, (ast.Name, ast.Attribute)):
+                if name(node) in ("pytest.mark.skip", "pytest.mark.xfail"):
+                    rule = "pytest-skip"
+        else:
+            if isinstance(node, ast.ClassDef):
+                protocol = any(name(b).split(".")[-1] == "Protocol" for b in node.bases)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if line - 1 in stub_lines and lines[line-2].lstrip().startswith("#"):
+                    return
+                body = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
+                abstract = any(name(d).split(".")[-1] == "abstractmethod" for d in node.decorator_list)
+                if (not abstract and not protocol and all(placeholder(stmt) for stmt in body)
+                        and not any(s.lineno in stub_lines for s in body)):
+                    rule = "stub-function"
+                protocol = False
+            elif isinstance(node, ast.ExceptHandler) and all(noop(stmt) for stmt in node.body):
+                marked = any("DETERMINISTIC_FALLBACK" in comments.get(n, "")
+                             for n in [line, *(s.lineno for s in node.body)])
+                if not marked and not any(s.lineno in stub_lines for s in node.body):
+                    rule = "silent-except"
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    target = (f"{node.module}.{alias.name}" if isinstance(node, ast.ImportFrom)
+                              else alias.name)
+                    if (target == "unittest.mock" or target.startswith("unittest.mock.")
+                            or target in ("pytest.monkeypatch", "_pytest.monkeypatch", "pytest.MonkeyPatch")
+                            or target.startswith(("pytest.monkeypatch.", "_pytest.monkeypatch."))
+                            or target.split(".")[-1] in ("MagicMock", "AsyncMock")):
+                        rule = "mock-import"
+            elif check_skips and isinstance(node, (ast.Name, ast.Attribute)):
+                if name(node) in ("pytest.mark.skip", "pytest.mark.xfail"):
+                    rule = "pytest-skip"
         if rule:
             errors.append(f"{path}:{line}: {rule}")
         for child in ast.iter_child_nodes(node):
@@ -300,14 +314,18 @@ def scan_openapi():
     return errors, checked
 
 
-def source_files(path):
-    if path.is_symlink() or excluded(path):
+def source_files(path, check_skips=False):
+    if path.is_symlink() or excluded(path, include_tests=check_skips):
         return
     if path.is_dir():
         for child in sorted(path.iterdir()):
-            yield from source_files(child)
-    elif path.is_file() and path.suffix in JS_SUFFIXES | {".py"}:
-        yield path
+            yield from source_files(child, check_skips=check_skips)
+    elif path.is_file():
+        if is_test_path(path):
+            if check_skips and path.suffix == ".py":
+                yield path
+        elif path.suffix in JS_SUFFIXES | {".py"}:
+            yield path
 
 
 def main():
@@ -336,7 +354,7 @@ def main():
         paths = [Path(s) for s in tokens if s]
         if not paths or any(not s for s in tokens) or any(not p.exists() for p in paths):
             parser.error("expected existing paths")
-    files = sorted({p for root in paths for p in source_files(root)
+    files = sorted({p for root in paths for p in source_files(root, check_skips=args.check_skips)
                     if not any(p == x or x in p.parents for x in exclusions)})
     errors = []
     for path in files:
