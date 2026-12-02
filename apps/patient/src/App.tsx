@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject } from "react";
 import { CLINICAL_STRINGS, REGULATORY_NOTICE, REPLAY_BADGE, SN_EMERGENCY_NOW, SYNTHETIC_BADGE } from "../../shared/clinical-strings";
 import { CompanionLauncher } from "./CompanionLauncher";
 import { HilumMark } from "./HilumMark";
@@ -155,8 +155,9 @@ function usePatientUpdates(path: string | undefined, receive: (data: CheckInData
   }, [path, receive, onAccess, onUnavailable]);
 }
 
-function PortalHome({ onOpen, caseKey, config, sessionToken }: {
+function PortalHome({ onOpen, caseKey, config, sessionToken, pendingRedFlag, pendingRedFlagToken }: {
   onOpen: OpenCheckIn; caseKey: CaseKey; config: Config; sessionToken: string;
+  pendingRedFlag: MutableRefObject<string>; pendingRedFlagToken: MutableRefObject<string>;
 }) {
   const query = new URLSearchParams(window.location.search);
   const unstarted = query.get("unstarted") === "1";
@@ -175,7 +176,9 @@ function PortalHome({ onOpen, caseKey, config, sessionToken }: {
   const [notice, setNotice] = useState("");
   const [codeMessage, setCodeMessage] = useState("");
   const [homeQuestion, setHomeQuestion] = useState("");
-  const [homeUrgentAlert, setHomeUrgentAlert] = useState(false);
+  const [homeUrgentAlert, setHomeUrgentAlert] = useState(() =>
+    Boolean(pendingRedFlag.current && (!sessionToken || !pendingRedFlagToken.current || pendingRedFlagToken.current === sessionToken)),
+  );
   const [companionCollapsed, setCompanionCollapsed] = useState(false);
   const [opening, setOpening] = useState(false);
   const [focusCode, setFocusCode] = useState(0);
@@ -201,10 +204,22 @@ function PortalHome({ onOpen, caseKey, config, sessionToken }: {
     setFocusCode(n => n + 1);
   }
 
+  function resolveHandoffQuestion(targetToken: string) {
+    const sameEnrollment = !pendingRedFlagToken.current || pendingRedFlagToken.current === targetToken;
+    return sameEnrollment ? (pendingRedFlag.current || pendingQuestion.current) : pendingQuestion.current;
+  }
+
   async function openActiveCheckIn(focusCompanion = false, initialQuestion = "") {
     if (inFlight.current) return;
     companionIntent.current = focusCompanion;
-    pendingQuestion.current = initialQuestion;
+    const isRed = screenFreeTextRedFlags(initialQuestion).matched;
+    if (isRed) {
+      pendingRedFlag.current = initialQuestion;
+      pendingRedFlagToken.current = "";
+      pendingQuestion.current = initialQuestion;
+    } else if (!screenFreeTextRedFlags(pendingRedFlag.current).matched && !screenFreeTextRedFlags(pendingQuestion.current).matched) {
+      pendingQuestion.current = initialQuestion;
+    }
     if (unstarted) {
       revealCode(CODE_FALLBACK_MESSAGE);
       return;
@@ -220,7 +235,7 @@ function PortalHome({ onOpen, caseKey, config, sessionToken }: {
       const token = sessionToken || reply.token;
       if (typeof token !== "string" || !TOKEN_PATTERN.test(token)) throw new Error("Check-in is not available");
       if (!mounted.current) return;
-      onOpen(token, reply, focusCompanion, initialQuestion);
+      onOpen(token, reply, focusCompanion, resolveHandoffQuestion(token));
     } catch {
       if (mounted.current) revealCode(CODE_FALLBACK_MESSAGE);
     } finally {
@@ -231,9 +246,19 @@ function PortalHome({ onOpen, caseKey, config, sessionToken }: {
 
   function submitHomeQuestion(raw: string) {
     const trimmed = raw.trim();
-    if (!trimmed || inFlight.current) return;
-    // Screen every free-text input locally before opening check-in or making any companion request.
-    if (screenFreeTextRedFlags(trimmed).matched) setHomeUrgentAlert(true);
+    if (!trimmed) return;
+    // Screen every free-text input locally before any in-flight guard, check-in open, or companion request.
+    const isRed = screenFreeTextRedFlags(trimmed).matched;
+    if (isRed) {
+      setHomeUrgentAlert(true);
+      pendingRedFlag.current = trimmed;
+      pendingRedFlagToken.current = "";
+      pendingQuestion.current = trimmed;
+    }
+    if (inFlight.current) {
+      if (isRed) setHomeQuestion("");
+      return;
+    }
     setHomeQuestion("");
     void openActiveCheckIn(true, trimmed);
   }
@@ -250,7 +275,7 @@ function PortalHome({ onOpen, caseKey, config, sessionToken }: {
       setCodeMessage("Check the code and try again.");
       return;
     }
-    onOpen(value, undefined, companionIntent.current, pendingQuestion.current);
+    onOpen(value, undefined, companionIntent.current, resolveHandoffQuestion(value));
   }
 
   return <div className="home">
@@ -479,7 +504,15 @@ export default function App() {
   const [replay, setReplay] = useState(config.demoMode === "replay");
   const [large, setLarge] = useState(false);
   const onReplay = useCallback(() => setReplay(true), []);
-  const clearInitialQuestion = useCallback(() => setInitialQuestion(""), []);
+  const pendingRedFlag = useRef("");
+  const pendingRedFlagToken = useRef("");
+  const pendingRedFlagCase = useRef<CaseKey | null>(null);
+  const clearInitialQuestion = useCallback(() => {
+    setInitialQuestion("");
+    pendingRedFlag.current = "";
+    pendingRedFlagToken.current = "";
+    pendingRedFlagCase.current = null;
+  }, []);
   const scrollArea = useRef<HTMLDivElement>(null);
 
   const resetScroll = useCallback(() => {
@@ -511,23 +544,51 @@ export default function App() {
 
   useEffect(() => {
     function sync() {
+      const nextCase = parseCaseKey();
+      const nextToken = parseToken();
+      const nextHomeToken = homeSessionToken();
+      const activeTok = nextToken || nextHomeToken;
+      if (
+        (pendingRedFlagToken.current && activeTok && activeTok !== pendingRedFlagToken.current) ||
+        (pendingRedFlagCase.current && nextCase && nextCase !== pendingRedFlagCase.current)
+      ) {
+        pendingRedFlag.current = "";
+        pendingRedFlagToken.current = "";
+        pendingRedFlagCase.current = null;
+      }
       setInitialData(undefined);
       setFocusCompanion(false);
       setInitialQuestion("");
-      setCaseKey(parseCaseKey());
-      setToken(parseToken());
-      setHomeToken(homeSessionToken());
+      setCaseKey(nextCase);
+      setToken(nextToken);
+      setHomeToken(nextHomeToken);
     }
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
   }, []);
 
   const openCheckIn = useCallback<OpenCheckIn>((next, data, companion = false, question = "") => {
+    const incomingRed = screenFreeTextRedFlags(question).matched;
+    const sameEnrollment = !pendingRedFlagToken.current || pendingRedFlagToken.current === next;
+    let resolvedQuestion = question;
+    if (incomingRed) {
+      pendingRedFlag.current = question;
+      pendingRedFlagToken.current = next;
+      pendingRedFlagCase.current = caseKey;
+      resolvedQuestion = question;
+    } else if (pendingRedFlag.current && sameEnrollment && (!pendingRedFlagCase.current || pendingRedFlagCase.current === caseKey)) {
+      resolvedQuestion = pendingRedFlag.current;
+      pendingRedFlagToken.current = next;
+    } else if (pendingRedFlag.current && !sameEnrollment) {
+      pendingRedFlag.current = "";
+      pendingRedFlagToken.current = "";
+      pendingRedFlagCase.current = null;
+    }
     window.history.replaceState({ ...window.history.state, checkInToken: next }, "");
     window.history.pushState({ fromPortal: true }, "", keepQuery("/l/" + encodeURIComponent(next), caseKey ?? "a", isEmbedded));
     setInitialData(data);
     setFocusCompanion(companion);
-    setInitialQuestion(question);
+    setInitialQuestion(resolvedQuestion);
     setToken(next);
     resetScroll();
   }, [isEmbedded, caseKey, resetScroll]);
@@ -576,7 +637,8 @@ export default function App() {
               focusCompanion={focusCompanion} initialCompanionQuestion={initialQuestion}
               onConsumeInitialQuestion={clearInitialQuestion} />
           </>
-        : <PortalHome key={homeToken} sessionToken={homeToken} onOpen={openCheckIn} caseKey={caseKey ?? "a"} config={config} />}
+        : <PortalHome key={homeToken} sessionToken={homeToken} onOpen={openCheckIn} caseKey={caseKey ?? "a"} config={config}
+            pendingRedFlag={pendingRedFlag} pendingRedFlagToken={pendingRedFlagToken} />}
       <footer className="app-footer">
         <span className="badge synthetic">{SYNTHETIC_BADGE}</span>
         {replay && <span className="badge replay">{REPLAY_BADGE}</span>}

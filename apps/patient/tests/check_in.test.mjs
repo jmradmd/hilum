@@ -580,6 +580,7 @@ test("PortalHome carries initialCompanionQuestion across manual code and DOB ver
   const compCalls = phone.calls.filter(c => c.path.endsWith("/companion"));
   assert.equal(compCalls.length, 1);
   assert.deepEqual(compCalls[0].body, { text: "Where do I park?" });
+  assert.equal(phone.calls.filter(c => c.body?.type === "symptom_report").length, 0);
 });
 
 test("PortalHome Care Companion screens red-flag text before any /companion call (enrolled, chaos offline, and fallback)", async t => {
@@ -615,6 +616,177 @@ test("PortalHome Care Companion screens red-flag text before any /companion call
   await until(() => fallback.$('[data-testid="home-urgent-alert"]'));
   assert.equal(fallback.calls.filter(c => c.path.endsWith("/companion")).length, 0);
   assert.equal(fallback.$('[href^="tel:"]'), null);
+
+  // 3. Red-flag -> benign parking question -> manual code -> DOB keeps original red flag (0 /companion calls).
+  let manualVerified = false;
+  const manualOverwrite = handset(t, {
+    route: "/",
+    handler: (path, body) => {
+      if (path.startsWith("/p/v1/demo/active-checkin")) return { status: 404, json: { error: "not_found" } };
+      if (path.endsWith("/verify-dob")) {
+        manualVerified = body.dob === "1958-03-14";
+        return { json: { verified: manualVerified, messages: [] } };
+      }
+      if (path.endsWith("/companion")) return { json: { answer: "Park in Garage B.", discloses_result: false } };
+      return { json: { verified: manualVerified, messages: [] } };
+    },
+  });
+  await until(() => manualOverwrite.$("#home-companion-question"));
+  await manualOverwrite.input("#home-companion-question", "I have chest pain");
+  manualOverwrite.button("Send").click();
+  await until(() => manualOverwrite.$("#check-code") && manualOverwrite.$('[data-testid="home-urgent-alert"]'));
+  await manualOverwrite.input("#home-companion-question", "Where do I park?");
+  manualOverwrite.button("Send").click();
+  await next();
+  await manualOverwrite.input("#check-code", "rf-manual");
+  manualOverwrite.button("Continue").click();
+  await until(() => manualOverwrite.$("#dob-input"));
+  await manualOverwrite.input("#dob-input", "1958-03-14");
+  manualOverwrite.button("Continue").click();
+  await until(() => manualOverwrite.$("#confirm-prompt"));
+  assert.equal(manualOverwrite.calls.filter(c => c.path.endsWith("/companion")).length, 0);
+  assert.deepEqual(
+    manualOverwrite.calls.filter(c => c.body?.type === "symptom_report").map(c => c.body.text),
+    ["I have chest pain"],
+  );
+
+  // 4. Manual code -> Back at DOB -> benign parking question -> reopen same enrollment -> DOB preserves red flag;
+  //    switching to a different enrollment token clears the prior enrollment's unconsumed red flag.
+  let backVerified = false;
+  const backFromDob = handset(t, {
+    route: "/",
+    handler: (path, body) => {
+      if (path.startsWith("/p/v1/demo/active-checkin")) return { status: 404, json: { error: "not_found" } };
+      if (path.endsWith("/verify-dob")) {
+        backVerified = body.dob === "1958-03-14";
+        return { json: { verified: backVerified, messages: [] } };
+      }
+      if (path.endsWith("/companion")) return { json: { answer: "Park in Garage B.", discloses_result: false } };
+      return { json: { verified: backVerified, messages: [] } };
+    },
+  });
+  await until(() => backFromDob.$("#home-companion-question"));
+  await backFromDob.input("#home-companion-question", "I have chest pain");
+  backFromDob.button("Send").click();
+  await until(() => backFromDob.$("#check-code"));
+  await backFromDob.input("#check-code", "rf-back");
+  backFromDob.button("Continue").click();
+  await until(() => backFromDob.$("#dob-input"));
+  backFromDob.button("Back").click();
+  await until(() => backFromDob.$("#home-companion-question") && backFromDob.$('[data-testid="home-urgent-alert"]'));
+  await backFromDob.input("#home-companion-question", "Where do I park?");
+  backFromDob.button("Send").click();
+  await until(() => backFromDob.$("#dob-input"));
+  await backFromDob.input("#dob-input", "1958-03-14");
+  backFromDob.button("Continue").click();
+  await until(() => backFromDob.$("#confirm-prompt"));
+  assert.equal(backFromDob.calls.filter(c => c.path.endsWith("/companion")).length, 0);
+  assert.deepEqual(
+    backFromDob.calls.filter(c => c.body?.type === "symptom_report").map(c => c.body.text),
+    ["I have chest pain"],
+  );
+
+  let otherVerified = false;
+  const otherToken = handset(t, {
+    route: "/",
+    handler: (path, body) => {
+      if (path.startsWith("/p/v1/demo/active-checkin")) return { status: 404, json: { error: "not_found" } };
+      if (path.endsWith("/verify-dob")) {
+        otherVerified = body.dob === "1958-03-14";
+        return { json: { verified: otherVerified, messages: [] } };
+      }
+      return { json: { verified: otherVerified, messages: [] } };
+    },
+  });
+  await until(() => otherToken.$("#home-companion-question"));
+  await otherToken.input("#home-companion-question", "I have chest pain");
+  otherToken.button("Send").click();
+  await until(() => otherToken.$("#check-code"));
+  await otherToken.input("#check-code", "tok-first");
+  otherToken.button("Continue").click();
+  await until(() => otherToken.$("#dob-input"));
+  otherToken.button("Back").click();
+  await until(() => otherToken.button("Have a code?"));
+  otherToken.button("Have a code?").click();
+  await until(() => otherToken.$("#check-code"));
+  await otherToken.input("#check-code", "tok-second");
+  otherToken.button("Continue").click();
+  await until(() => otherToken.$("#dob-input"));
+  await otherToken.input("#dob-input", "1958-03-14");
+  otherToken.button("Continue").click();
+  await until(() => otherToken.$("#question"));
+  assert.equal(otherToken.calls.filter(c => c.body?.type === "symptom_report").length, 0);
+
+  // 5. Enter red-flag while a benign parking lookup is still in flight latches immediately and overrides handoff.
+  let resolveLookup;
+  let inFlightVerified = false;
+  const racePhone = handset(t, {
+    route: "/",
+    handler: (path, body) => {
+      if (path.startsWith("/p/v1/demo/active-checkin")) {
+        return new Promise(resolve => { resolveLookup = resolve; });
+      }
+      if (path.endsWith("/verify-dob")) {
+        inFlightVerified = body.dob === "1958-03-14";
+        return { json: { verified: inFlightVerified, messages: [] } };
+      }
+      if (path.endsWith("/companion")) return { json: { answer: "Park in Garage B.", discloses_result: false } };
+      return { json: { verified: inFlightVerified, messages: [] } };
+    },
+  });
+  await until(() => racePhone.$("#home-companion-question"));
+  await racePhone.input("#home-companion-question", "Where do I park?");
+  racePhone.button("Send").click();
+  await until(() => resolveLookup);
+  await racePhone.input("#home-companion-question", "I have chest pain");
+  const enterPressed = racePhone.$("#home-companion-question").dispatchEvent(
+    new racePhone.window.KeyboardEvent("keydown", { key: "Enter", cancelable: true, bubbles: true }),
+  );
+  assert.equal(enterPressed, false);
+  await until(() => racePhone.$('[data-testid="home-urgent-alert"]'));
+  resolveLookup({ json: { ok: true, token: "rf-race", verified: false, messages: [] } });
+  await until(() => racePhone.$("#dob-input"));
+  await racePhone.input("#dob-input", "1958-03-14");
+  racePhone.button("Continue").click();
+  await until(() => racePhone.$("#confirm-prompt"));
+  assert.equal(racePhone.calls.filter(c => c.path.endsWith("/companion")).length, 0);
+  assert.deepEqual(
+    racePhone.calls.filter(c => c.body?.type === "symptom_report").map(c => c.body.text),
+    ["I have chest pain"],
+  );
+
+  // 6. Empty "Start Urgent Symptom Check" shortcut after a prior red flag still preserves and submits the red flag.
+  let shortcutAttempts = 0;
+  let shortcutVerified = false;
+  const shortcutPhone = handset(t, {
+    route: "/",
+    handler: (path, body) => {
+      if (path.startsWith("/p/v1/demo/active-checkin")) {
+        shortcutAttempts += 1;
+        if (shortcutAttempts === 1) return { status: 404, json: { error: "not_found" } };
+        return { json: { ok: true, token: "rf-shortcut", verified: false, messages: [] } };
+      }
+      if (path.endsWith("/verify-dob")) {
+        shortcutVerified = body.dob === "1958-03-14";
+        return { json: { verified: shortcutVerified, messages: [] } };
+      }
+      return { json: { verified: shortcutVerified, messages: [] } };
+    },
+  });
+  await until(() => shortcutPhone.$("#home-companion-question"));
+  await shortcutPhone.input("#home-companion-question", "I have chest pain");
+  shortcutPhone.button("Send").click();
+  await until(() => shortcutPhone.$("#check-code") && shortcutPhone.$('[data-testid="home-urgent-alert"]'));
+  shortcutPhone.button("Start Urgent Symptom Check").click();
+  await until(() => shortcutPhone.$("#dob-input"));
+  await shortcutPhone.input("#dob-input", "1958-03-14");
+  shortcutPhone.button("Continue").click();
+  await until(() => shortcutPhone.$("#confirm-prompt"));
+  assert.equal(shortcutPhone.calls.filter(c => c.path.endsWith("/companion")).length, 0);
+  assert.deepEqual(
+    shortcutPhone.calls.filter(c => c.body?.type === "symptom_report").map(c => c.body.text),
+    ["I have chest pain"],
+  );
 });
 
 test("scrolling reveals the companion shortcut and clicking focuses the current question", async t => {
