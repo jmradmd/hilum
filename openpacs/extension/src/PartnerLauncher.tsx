@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReadingSessions } from './readingSessions';
+import { RADIOLOGIST_AGENT_DISPLAY_NAME } from './displayLabels';
 
 const sidebar = '[data-testid="openpacs-sidebar"]';
 const header = '[data-cy="side-panel-header-right"]';
@@ -93,7 +94,7 @@ export function PartnerLauncher({ sessions }: { sessions: ReadingSessions }) {
     <button
       type="button"
       data-testid="openpacs-partner-launcher"
-      aria-label="Hilum Reading Partner"
+      aria-label={RADIOLOGIST_AGENT_DISPLAY_NAME}
       aria-description={
         unread ? (urgent ? 'Urgent activity, ' : '') + unread + ' unread' : undefined
       }

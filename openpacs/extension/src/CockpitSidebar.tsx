@@ -4,7 +4,6 @@ import {
   REGULATORY_NOTICE,
   REPLAY_BADGE,
   CHAOS_OFFLINE_BADGE,
-  RADIOLOGIST_AGENT_NAME,
   formatRecordMatch,
 } from '../../apps/shared/clinical-strings';
 import { computeSubjectHash } from '../../../apps/shared/jcs';
@@ -31,6 +30,11 @@ import {
   type SeriesInfo,
 } from './intent';
 import { AgentActivity } from './AgentActivity';
+import {
+  DOCUMENT_IN_REPORT_LABEL,
+  RADIOLOGIST_AGENT_DISPLAY_NAME,
+  displaySeriesDescription,
+} from './displayLabels';
 import { flushSync } from 'react-dom';
 import {
   announceEpisodeStarted,
@@ -103,7 +107,7 @@ type CineStatus = { playing?: boolean; current?: number; total?: number };
 const TURN_PATH = '/r/v1/pacs-agent/turn?stream=1';
 const TURN_TIMEOUT_MS = 27000;
 const ACTION_LABELS: Record<ActionKind, string> = {
-  report_insert: 'Zoop into Report',
+  report_insert: DOCUMENT_IN_REPORT_LABEL,
   hold_in_draft: 'Hold in draft',
   notify_referrer: 'Notify ordering clinician',
   request_disclosure: 'Request patient summary approval',
@@ -1084,12 +1088,12 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
           </>
         )}
         <div className="model-state">
-          <span className="hilum-protocol-pill">{RADIOLOGIST_AGENT_NAME}</span>{' '}
-          {status.offline
-            ? CHAOS_OFFLINE_BADGE
-            : status.model
-              ? 'AI draft · ' + status.model
-              : 'Model unavailable'}
+          <span className="hilum-protocol-pill">{RADIOLOGIST_AGENT_DISPLAY_NAME}</span>
+          {status.offline ? (
+            <> {CHAOS_OFFLINE_BADGE}</>
+          ) : (
+            !status.model && <> Model unavailable</>
+          )}
         </div>
         <div className="actions header-controls">
           <label className="model-picker">
@@ -1291,7 +1295,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
                 disabled={busy}
                 onClick={() => pickSeries(option)}
               >
-                {seriesLabel(option)}
+                {seriesLabel({ ...option, description: displaySeriesDescription(option.description) })}
               </button>
             ))}
           </div>

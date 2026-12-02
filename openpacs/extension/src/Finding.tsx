@@ -336,11 +336,6 @@ export function FindingDispatchConfirm({
             : 'Unknown patient'}
         </dd>
       </dl>
-      {enroll && (
-        <p className="dispatch-checkin" role="status">
-          Patient Check-In: Included automatically
-        </p>
-      )}
       <div className="actions">
         <button
           className="primary"
