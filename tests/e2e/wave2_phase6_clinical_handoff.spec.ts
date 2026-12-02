@@ -9,7 +9,7 @@ test('a patient chart isolates its conversation and only releases the separately
   const patient = page.frameLocator('iframe[title="Patient Care Portal"]');
   const launcher = clinician.getByTestId('clinician-chat-launcher');
   const chat = clinician.getByTestId('clinician-chat-drawer');
-  await expect(clinician.getByText('Pending radiology read', { exact: true }).first()).toBeVisible();
+  await expect(clinician.getByText('In review', { exact: true }).first()).toBeVisible();
   const other = await startEpisode(page, 'b', stage);
   const caseBRow = clinician.getByTestId('inbox-row-b');
   await expect(caseBRow).toHaveClass(/\burgent\b/, { timeout: 20_000 });
@@ -126,4 +126,60 @@ test('a patient chart isolates its conversation and only releases the separately
   const receipt = sidebar.getByRole('tabpanel', { name: 'Report' }).getByTestId('openpacs-order-signed');
   await expect(receipt.getByText('Order Signed', { exact: true })).toBeVisible();
   await expect(receipt).toContainText(/CTA|pulmonary/i);
+});
+
+test('top-bar Harness Wizard overlay opens Role Arsenal and Creator non-destructively', async ({ page }) => {
+  await openStage(page, `${env.clinicianUrl}/stage`);
+  const shell = page.getByTestId('stage-shell');
+  const bar = page.getByTestId('stage-bar');
+  const wizardBtn = page.getByTestId('stage-harness-wizard-btn');
+  await expect(bar).toBeVisible();
+  await expect(wizardBtn).toBeVisible();
+  const barBox = await bar.boundingBox();
+  const btnBox = await wizardBtn.boundingBox();
+  expect(barBox).not.toBeNull();
+  expect(btnBox).not.toBeNull();
+  expect(barBox!.height).toBeLessThanOrEqual(44);
+  expect(btnBox!.x).toBeGreaterThanOrEqual(barBox!.x);
+  expect(btnBox!.x + btnBox!.width).toBeLessThanOrEqual(barBox!.x + barBox!.width + 1);
+  expect(btnBox!.y + btnBox!.height).toBeLessThanOrEqual(barBox!.y + barBox!.height + 1);
+
+  const episodeBefore = await shell.getAttribute('data-episode');
+  const iframeCount = await page.locator('.stage-grid iframe').evaluateAll((els) => {
+    els.forEach((el, idx) => el.setAttribute('data-hw-keep', `kept-${idx}`));
+    return els.length;
+  });
+  expect(iframeCount).toBeGreaterThanOrEqual(2);
+
+  await wizardBtn.click();
+  const modal = page.getByTestId('harness-wizard-modal');
+  await expect(modal).toBeVisible();
+  await expect(modal.getByTestId('harness-view-arsenal')).toBeVisible();
+
+  await modal.locator('[data-testid^="clone-role-"]').first().click();
+  await expect(modal.getByTestId('harness-view-creator')).toBeVisible();
+  const wireStatus = modal.getByTestId('wire-status');
+  await expect(wireStatus).toHaveAttribute('data-state', 'compliant');
+
+  await modal.getByTestId('simulated-wire-check').click();
+  await expect(modal.getByTestId('rejection-banner')).toBeVisible();
+  await expect(wireStatus).not.toHaveAttribute('data-state', 'compliant');
+
+  await modal.getByTestId('reset-compliant').click();
+  await expect(modal.getByTestId('rejection-banner')).toBeHidden();
+  await expect(wireStatus).toHaveAttribute('data-state', 'compliant');
+
+  await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
+  expect(await shell.getAttribute('data-episode')).toBe(episodeBefore);
+  expect(await page.locator('.stage-grid iframe').evaluateAll((els) => els.map((el) => el.getAttribute('data-hw-keep'))))
+    .toEqual(Array.from({ length: iframeCount }, (_, idx) => `kept-${idx}`));
+
+  await wizardBtn.click();
+  await expect(modal).toBeVisible();
+  await modal.getByTestId('harness-wizard-close').click();
+  await expect(modal).toHaveCount(0);
+  expect(await shell.getAttribute('data-episode')).toBe(episodeBefore);
+  expect(await page.locator('.stage-grid iframe').evaluateAll((els) => els.map((el) => el.getAttribute('data-hw-keep'))))
+    .toEqual(Array.from({ length: iframeCount }, (_, idx) => `kept-${idx}`));
 });
