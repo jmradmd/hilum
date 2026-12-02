@@ -25,7 +25,7 @@ Healthcare institutions are deploying specialized AI tools inside isolated radio
 - **Verifier-unlocked signing (`ClinicalGroundingGate`):** Language models never hold signing keys; they return an `UnsignedTurnDraft`. Only the deterministic gate holds the clinical signing handle, re-fetching every cited FHIR/DICOM resource before unlocking Ed25519 signature generation.
 - **Zero-LLM life-safety spine:** `hilum/relay` (`:8100`) and `hilum/agents/patient/gateway.py` (`:8140`) contain **zero LLM or outbound HTTP client imports** (AST-enforced). Client-side `<10 ms` `Call 911 now` display, atomic Category 1 escalation, accountable human receipt, and append-only SHA-256 audit verification execute deterministically even when every AI worker is unplugged (`LLM_CHAOS_OFFLINE=1`).
 
-**OpenPACS (`openpacs/`, `apps/`)** proves Hilum is a working research build, not slideware, uniting an agent-native OHIF v3 + Orthanc radiology cockpit (`:3000`, featuring **`Hilum Reading Partner`** (`radiologist-agent`) front-and-center above the fold with multimodal WADO-RS navigation and Cornerstone `CinePlayer` with 1-click `Undo` over a 20-entry undo stack), a daylight Clinician Inbox with above-the-fold clinical chat, `/stage` `AgentWire` coordination feed, and Care Navigator workspace (`:3100`), a Patient Care Portal & emergency safety net with above-the-fold Care Companion chat (`:3200`), local WintEHR / HAPI FHIR R4 (`:3400` / `:8888`), and the SIIM cloud sandbox.
+**OpenPACS (`openpacs/`, `apps/`)** proves Hilum is a working research build, not slideware, uniting an agent-native OHIF v3 + Orthanc radiology cockpit (`:3000`, opening the radiology viewport full-width with **`Hilum Radiologist Agent`** (`radiologist-agent`) on demand via the circular Hilum launcher, multimodal WADO-RS navigation, and Cornerstone `CinePlayer` with 1-click `Undo` over a 20-entry undo stack), a daylight Clinician Inbox with above-the-fold clinical chat, `/stage` `AgentWire` coordination feed, and Care Navigator workspace (`:3100`), a Patient Care Portal & emergency safety net with above-the-fold Care Companion chat (`:3200`), local WintEHR / HAPI FHIR R4 (`:3400` / `:8888`), and the SIIM cloud sandbox.
 
 ### Built for Community, Rural, and Low-Resource Global Health Systems (LMICs)
 
@@ -64,7 +64,7 @@ flowchart TB
   end
 
   subgraph Harnesses["Asymmetric Role Agent Harnesses (UnsignedTurnDraft -> ClinicalGroundingGate)"]
-    RAD[":8110 Hilum Reading Partner (radiologist-agent)<br/>DICOMweb + Hanging v2 + CinePlayer + 3 Guidelines + Preliminary SR"]
+    RAD[":8110 Hilum Radiologist Agent (radiologist-agent)<br/>DICOMweb + Hanging v2 + CinePlayer + 3 Guidelines + Preliminary SR"]
     PROV[":8120 Ordering Provider Agent<br/>FHIR R4 Chart Tools + RxNorm 0.2.0 + Selective Draft Orders"]
     NAV[":8160 Care Navigator and Technologist Agent<br/>Slot/Prior-Auth Prep + ED Bay Checks + Exam Milestones + Role Arsenal"]
     COMP["State-Gated Companion (companion.py)<br/>discloses_result: false · Muted on Red Flag or Chaos"]
@@ -106,7 +106,7 @@ Roles are data-driven in `hilum/protocol/v1/roles.json` (pinned per thread via `
 
 | # | Healthcare Role Family | Subspecialty / Modality Harnesses | Protocol Capabilities & Human Gate Boundaries |
 | :-: | :--- | :--- | :--- |
-| **1** | **Radiologist (`Hilum Reading Partner`)** | `Abdominal`, `Chest`, `Neuro`, `MSK`, `IR`, `Breast` *(study protocoling built into every Radiologist harness; wire ID `radiologist-agent`)* | Built-in study protocoling, voice/chip/typed Hanging Protocol v2 + multimodal WADO-RS navigation & Cornerstone `CinePlayer` with 1-click Undo, DICOMweb/guideline grounding, unsigned preliminary DICOM SR export (accepted numeric measurements can be decoded), non-closing phone readback (`may_acknowledge: false`) |
+| **1** | **Radiologist (`Hilum Radiologist Agent`)** | `Abdominal`, `Chest`, `Neuro`, `MSK`, `IR`, `Breast` *(study protocoling built into every Radiologist harness; wire ID `radiologist-agent`)* | Built-in study protocoling, voice/chip/typed Hanging Protocol v2 + multimodal WADO-RS navigation & Cornerstone `CinePlayer` with 1-click Undo, DICOMweb/guideline grounding, unsigned preliminary DICOM SR export (accepted numeric measurements can be decoded), non-closing phone readback (`may_acknowledge: false`) |
 | **2** | **MD / DO (Ordering & Covering Physician)** | `ED`, `Hospitalist`, `Ortho`, `Oncology`, `PCP` | Accountable LIP critical-result receipt (`may_acknowledge: true`), FHIR chart Q&A + 1-hop radiology A2A, separate version-bound instruction & EHR order signing |
 | **3** | **NP / PA (Specialty Clinician)** | `ED`, `Ortho`, `Hospitalist`, `Oncology`, `Primary Care` | Accountable LIP critical-result receipt (`may_acknowledge: true`), specialty clinical follow-up, version-bound order & instruction approvals |
 | **4** | **Radiology Technologist** | `CT`, `US`, `MRI`, `X-Ray/Fluoro` | Modality safety/contrast prep checklist, delegated handoff acceptance, `arrived` -> `exam_started` -> `exam_completed` milestones (`status.scan_complete` emitted only after `exam_completed`; `may_acknowledge: false`) |
@@ -165,11 +165,11 @@ open http://localhost:3100/stage
 
 | Port | Service | Purpose |
 | :--- | :--- | :--- |
-| **`http://localhost:3000`** | **OpenPACS Viewer** | OHIF v3 (`ohif/app:v3.12.17`, MIT) + **`Hilum Reading Partner`** dark-slate cockpit extension (above-the-fold chat, WADO-RS navigation, `CinePlayer` 1-click Undo) + Orthanc `26.11.0` DICOMweb proxy |
+| **`http://localhost:3000`** | **OpenPACS Viewer** | OHIF v3 (`ohif/app:v3.12.17`, MIT) + **`Hilum Radiologist Agent`** dark-slate cockpit extension (full-width viewport on load, on-demand Hilum launcher, WADO-RS navigation, `CinePlayer` 1-click Undo) + Orthanc `26.11.0` DICOMweb proxy |
 | **`http://localhost:3100`** | **Clinician Inbox & `/stage`** | Daylight clinician EHR shell (`Inbox` with above-the-fold clinical chat, `/stage` `AgentWire` 3-pane coordination stage, `Level 0 Lookup`, `Navigator`, `Agents` 7-family directory) |
 | **`http://localhost:3200`** | **Patient Care Portal** | Mobile check-in (`/l/<token>`, DOB `1958-03-14`), `<10 ms` 911 safety net, EMS card, above-the-fold state-gated Care Companion |
 | `127.0.0.1:8100` | **Hilum Relay** | Signed envelope store, authz matrix, escalation timers, `/v1/jwks`, `/v1/audit/verify` (zero LLM imports) |
-| `127.0.0.1:8110` | **Radiologist Agent (`Hilum Reading Partner`)** | Wire ID `radiologist-agent`; DICOMweb, WADO-RS navigation, Hanging Protocol v2 DSL, 3 trimmed guidelines, unsigned preliminary DICOM SR export |
+| `127.0.0.1:8110` | **Radiologist Agent (`Hilum Radiologist Agent`)** | Wire ID `radiologist-agent`; DICOMweb, WADO-RS navigation, Hanging Protocol v2 DSL, 3 trimmed guidelines, unsigned preliminary DICOM SR export |
 | `127.0.0.1:8120` | **Provider Agent** | FHIR R4 chart tools, NIH RxNav anticoagulant check, 1-hop peer A2A, selective versioned order staging |
 | `127.0.0.1:8130` | **Viewer Bridge WS** | *(Wave 2 profile)* Schema-validated `openpacs.viewer/1` WebSocket command bridge |
 | `127.0.0.1:8140` | **Patient Gateway** | AST-enforced zero-LLM `gateway.py` + fenced Wave 2 `companion.py` |
