@@ -136,6 +136,40 @@ def test_human_dispatch_and_judge_branches(client, auth, service, sent_finding, 
 
 
 @pytest.mark.live
+@pytest.mark.parametrize(
+    "accession,text,expect_patient,pattern",
+    [
+        ("SYN-ACC-A001", "patient has a dvt", True, r"dvt|deep vein thrombosis"),
+        ("SYN-ACC-B001", "patient has an acute saddle PE", False, r"\bpe\b|pulmonary embolism"),
+        ("SYN-ACC-C001", "patient has an indeterminate right adrenal nodule", False, r"adrenal|nodule"),
+    ],
+)
+def test_proactive_natural_finding_phrasings(client, service, repo_root, accession, text, expect_patient, pattern):
+    studies = json.loads((repo_root / "data/seed/manifest.json").read_bytes())["studies"]
+    study = next(s for s in studies if s["accession_number"] == accession)
+    turn = json_response(client.post(
+        f"{service('radiologist')}/r/v1/pacs-agent/turn",
+        json={
+            "study_instance_uid": study["study_instance_uid"],
+            "accession": accession,
+            "text": text,
+            "origin": "typed",
+        },
+        timeout=60,
+    ))
+    assert turn["ok"] is True, turn.get("error")
+    assert turn["grounding_gate"] == "UNLOCKED"
+    assert not turn.get("error")
+    dispatches = [a for a in turn.get("proposed_actions") or [] if a.get("kind") == "dispatch_finding"]
+    assert len(dispatches) == 1
+    proposal = dispatches[0]
+    assert proposal["human_confirmation_required"] is True
+    assert proposal["notify_provider"] is True
+    assert proposal["notify_patient"] is expect_patient
+    assert re.search(pattern, proposal["text"], re.I)
+
+
+@pytest.mark.live
 @pytest.mark.parametrize("name,prefix", [("provider", "pr"), ("radiologist", "r")])
 @pytest.mark.parametrize("caller", [None, "patient"])
 def test_private_trace_sse(service, client, thread_id, auth, name, prefix, caller):

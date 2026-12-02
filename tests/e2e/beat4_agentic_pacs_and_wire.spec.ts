@@ -103,6 +103,7 @@ function verified(result: PacsTurn) {
 
 async function checkDispatchRecipients(page: Page, sidebar: Locator) {
   for (const [text, patient] of [
+    ['patient has a dvt', true],
     ['patient has a DVT, notify the provider', true],
     ['acute right popliteal DVT, notify only the provider; do not contact the patient', false],
     ['there is an acute right popliteal DVT, notify the provider and patient', true],
@@ -123,11 +124,35 @@ async function checkDispatchRecipients(page: Page, sidebar: Locator) {
     expect(finding).toMatch(/DVT|deep vein thrombosis/i);
     expect(finding).not.toMatch(/as stated|radiologist|notify|SYN-ACC-/i);
     expect(finding.length).toBeLessThanOrEqual(160);
-    await expect(card.getByText('Patient Check-In: Included automatically', { exact: true })).toHaveCount(patient ? 1 : 0);
+    await expect(card.getByText('Patient Check-In: Included automatically', { exact: true })).toHaveCount(0);
     assertNoEpisodeWrites(page);
     await card.getByTestId('cancel-finding-dispatch').click();
     await expect(card).toBeHidden();
   }
+}
+
+async function checkProactiveFinding(
+  page: Page,
+  sidebar: Locator,
+  acc: string,
+  text: string,
+  pattern: RegExp,
+  patient: boolean,
+) {
+  const result = verified(await readTurn(page, sidebar, text, { accession: acc }));
+  expect(result.proposed_actions.filter(action => action.kind === 'dispatch_finding')).toEqual([
+    expect.objectContaining({ notify_provider: true, notify_patient: patient, human_confirmation_required: true }),
+  ]);
+  const card = sidebar.getByTestId('finding-dispatch-confirm');
+  await expect(card).toHaveCount(1);
+  await expect(card.getByRole('heading', { name: 'Confirm Finding Notification' })).toBeVisible();
+  await expect(card.getByText('Patient Check-In: Included automatically', { exact: true })).toHaveCount(0);
+  const summary = card.getByRole('textbox', { name: 'Finding', exact: true });
+  await expect(summary).toBeEditable();
+  expect(await summary.inputValue()).toMatch(pattern);
+  assertNoEpisodeWrites(page);
+  await card.getByTestId('cancel-finding-dispatch').click();
+  await expect(card).toBeHidden();
 }
 
 async function selectCase(page: Page, id: keyof typeof accession) {
@@ -150,6 +175,7 @@ async function idlePatient(page: Page) {
 
 async function liveRow(row: Locator) {
   await expect(row.locator('.wire-verified')).toHaveText('Verified Signature', live);
+  await expect(row.locator('.wire-unverified')).toHaveCount(0);
   await expect(row.locator('.wire-engine')).toHaveCount(0);
 }
 
@@ -274,6 +300,10 @@ test('open Reading Partner follows A, B, C, D and 3B without starting a thread',
     if (id === 'a') {
       await checkDispatchRecipients(page, sidebar);
       await expect(sidebar.locator('.agent-turn')).toBeVisible();
+    } else if (id === 'b') {
+      await checkProactiveFinding(page, sidebar, accession.b, 'patient has an acute saddle PE', /PE|pulmonary embolism/i, false);
+    } else if (id === 'c') {
+      await checkProactiveFinding(page, sidebar, accession.c, 'patient has an indeterminate right adrenal nodule', /adrenal|nodule/i, false);
     } else if (id === 'd') {
       await frame.getByTestId('openpacs-more-menu').click();
       await frame.getByTestId('openpacs-send-finding-fallback').click();
@@ -312,6 +342,7 @@ test('stage keeps PACS open; live acute location check, narrative +10m and confi
   const tech = wire.locator('li.side-tech[data-lane="rad-tech"]').filter({ hasText: /ED CT Bay 2/i });
   await liveRow(tech);
   await liveRow(wire.locator('li.side-rad[data-lane="rad-tech"]').filter({ has: page.locator('.wire-bubble') }).first());
+  await expect(wire.getByTestId('wire-signature-summary')).toContainText(/\d+ of \d+ signatures verified/, live);
   const messages = await getMessages(page.request, token, tid);
   const answer = messages.find(m => m.type === 'answer' && m.sender.role === 'technologist');
   expect(answer?.sender).toMatchObject({ actor_type: 'agent', participant_id: 'technologist-agent' });
@@ -349,7 +380,7 @@ test('stage keeps PACS open; live acute location check, narrative +10m and confi
 
   await sidebar.getByRole('tab', { name: 'Report' }).click();
   const report = sidebar.getByRole('tabpanel', { name: 'Report' });
-  await button(report, 'Zoop into Report').click();
+  await button(report, 'Document in Report').click();
   const confirmation = sidebar.locator('.approval').filter({ hasText: 'Insert into report?' });
   const text = await confirmation.getByText(/^Clinical communication summary/).innerText();
   await button(confirmation, 'Insert').click();
@@ -397,6 +428,9 @@ test('incidental follow-up buffers the radiology decision and signs only the sel
   await idlePatient(page);
   await page.getByRole('button', { name: /^Reading(?: Study)?$/ }).click();
   const phone = page.frameLocator('iframe[title="Clinician Mobile EHR"]');
+  const caseCRow = phone.getByTestId('inbox-row-c');
+  await expect(caseCRow).toContainText('Follow-up needed', live);
+  await caseCRow.click();
   await phone.getByRole('tab', { name: 'Action' }).click();
   const consult = phone.locator('[data-prompt-kind="incidental_provider"]').getByRole('button', { name: /Not sure which protocol -- check with Radiology/i });
   await expect(consult).toBeVisible(live);
@@ -642,6 +676,7 @@ test('all four interactive agentic chat inputs sit front-and-center above the fo
     const options = episode.wire.locator('[data-prompt-kind="acute_location"]').first();
     await expect(options).toBeAttached(live);
     await expect(episode.wire).not.toContainText(/Bay 2|ED CT/i);
+    await expect(episode.wire).not.toContainText(/no signed technologist answer/i);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
     const barBox = await page.locator('header.stage-bar').boundingBox();
     expect(barBox).not.toBeNull();
@@ -668,7 +703,7 @@ test('all four interactive agentic chat inputs sit front-and-center above the fo
     // 1. OpenPACS cockpit (#openpacs-input + Send near top of right sidebar, scrollTop === 0)
     const pacsFrame = page.frameLocator(pacs);
     const sidebar = pacsFrame.getByTestId('openpacs-sidebar');
-    await expect(sidebar).toContainText('Hilum Reading Partner', { timeout: 20_000 });
+    await expect(sidebar).toContainText('Hilum Radiologist Agent', { timeout: 20_000 });
     expect(await sidebar.evaluate((el) => el.scrollTop)).toBe(0);
     const pacsInputBox = await expectInViewport(sidebar.locator('#openpacs-input'), 'OpenPACS #openpacs-input', 420);
     expect(pacsInputBox.y).toBeGreaterThanOrEqual(60);
@@ -684,8 +719,16 @@ test('all four interactive agentic chat inputs sit front-and-center above the fo
       return Math.abs(opacity - (active ? 1 : 0.55)) < 0.02;
     }).toBe(true);
 
-    // 2. Clinician phone (Acknowledge Receipt + single <Questions /> chat above the fold on default Alert tab!)
+    // 2. Clinician phone (starts on Inbox with Maribel jumped to top in Urgent state, then click-to-open -> Alert tab)
     const clinFrame = page.frameLocator('iframe[title="Clinician Mobile EHR"]');
+    const maribelRow = clinFrame.getByTestId('inbox-row-a');
+    await expect(maribelRow).toBeVisible({ timeout: 20_000 });
+    await expect(maribelRow).toHaveClass(/\burgent\b/);
+    await expect(maribelRow).toContainText('Urgent');
+    await expect(
+      clinFrame.getByRole('list', { name: 'Active clinical messages' }).getByRole('listitem').first().getByTestId('inbox-row-a'),
+    ).toBeVisible();
+    await maribelRow.click();
     await expect(clinFrame.getByRole('button', { name: 'Acknowledge Receipt', exact: true })).toBeVisible({ timeout: 20_000 });
     expect(await clinFrame.locator('main').evaluate((el) => el.scrollTop)).toBe(0);
     expect(await clinFrame.getByRole('textbox', { name: /question|ask/i }).count()).toBe(1);

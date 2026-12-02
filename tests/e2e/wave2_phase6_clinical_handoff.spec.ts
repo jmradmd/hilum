@@ -11,6 +11,10 @@ test('a patient chart isolates its conversation and only releases the separately
   const chat = clinician.getByTestId('clinician-chat-drawer');
   await expect(clinician.getByText('Pending radiology read', { exact: true }).first()).toBeVisible();
   const other = await startEpisode(page, 'b', stage);
+  const caseBRow = clinician.getByTestId('inbox-row-b');
+  await expect(caseBRow).toHaveClass(/\burgent\b/, { timeout: 20_000 });
+  await expect(caseBRow).toContainText('Urgent');
+  await caseBRow.click();
   await clinician.getByRole('tab', { name: 'Assistant' }).click();
   const presets = ['Medication', 'Labs', 'Imaging'];
   const posts: string[] = [];
@@ -38,6 +42,14 @@ test('a patient chart isolates its conversation and only releases the separately
 
   const view = await chooseCase(page, 'a');
   const { wire, tid, sidebar } = await startEpisode(page, 'a', view);
+  const maribelRow = clinician.getByTestId('inbox-row-a');
+  await expect(maribelRow).toBeVisible();
+  await expect(maribelRow).toHaveClass(/\burgent\b/);
+  await expect(maribelRow).toContainText('Urgent');
+  await expect(
+    clinician.getByRole('list', { name: 'Active clinical messages' }).getByRole('listitem').first().getByTestId('inbox-row-a'),
+  ).toBeVisible();
+  await maribelRow.click();
   const token = await devLogin(page.request, env.clinicianParty);
   const messages = () => getMessages(page.request, token, tid);
   await launcher.click();
@@ -51,6 +63,7 @@ test('a patient chart isolates its conversation and only releases the separately
   const location = wire.locator('[data-prompt-kind="acute_location"]').first();
   await expect(location).toBeVisible({ timeout: 45_000 });
   await expect(wire).not.toContainText(/Bay 2|ED CT/i);
+  await expect(wire).not.toContainText(/no signed technologist answer/i);
 
   await patient.getByRole('button', { name: 'Start Urgent Symptom Check' }).click();
   const [answer] = await Promise.all([
@@ -91,6 +104,7 @@ test('a patient chart isolates its conversation and only releases the separately
   await expect(card.getByRole('heading', { name: 'Message from Your Care Team' })).toBeVisible({ timeout: 15_000 });
   await expect(card).toContainText(text);
   await expect(patient.locator('div:has(> .emergency) + [data-testid="care-team-instruction-card"]')).toBeVisible();
+  await expect(patient.getByTestId('symptom-checklist-summary')).toBeVisible();
   const delivered = (await messages()).find(m => m.type === 'patient_instruction' && m.body.subject_hash === draft!.body.subject_hash);
   expect(delivered?.visibility.scope).toBe('all_participants');
   expectEd25519(delivered!);

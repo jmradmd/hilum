@@ -96,7 +96,8 @@ def drive():
         "wave2_patient_companion.spec.ts", "wave2_phase6_clinical_handoff.spec.ts",
     ], cwd=e2e, check=True, env=env)
     studies = json.loads((ROOT / "data/seed/manifest.json").read_bytes())["studies"]
-    liver = next(s for s in studies if s["accession_number"] == "SYN-ACC-D002")
+    by_accession = {s["accession_number"]: s for s in studies}
+    liver = by_accession["SYN-ACC-D002"]
     subprocess.run([sys.executable, "-m", "pytest", "-q", str(ROOT / "tests/pytest/test_chart_grounding_and_dispatch.py"), "-k", "test_human_dispatch_and_judge_branches"], check=True, env=env)
     for text in ("scroll to the liver",):
         req = Request("http://127.0.0.1:8110/r/v1/pacs-agent/turn", method="POST",
@@ -108,6 +109,30 @@ def drive():
             turn = json.load(response)
         if not turn["ok"] or turn["grounding_gate"] != "UNLOCKED" or turn["provenance"]["from_replay"]:
             raise RuntimeError(f"Live PACS failed for {text!r}")
+    for accession, text, expect_patient in (
+        ("SYN-ACC-A001", "patient has a dvt", True),
+        ("SYN-ACC-B001", "patient has an acute saddle PE", False),
+        ("SYN-ACC-C001", "patient has an indeterminate right adrenal nodule", False),
+    ):
+        study = by_accession[accession]
+        req = Request("http://127.0.0.1:8110/r/v1/pacs-agent/turn", method="POST",
+                      headers={"Content-Type": "application/json"}, data=json.dumps({
+                          "study_instance_uid": study["study_instance_uid"], "accession": accession,
+                          "text": text, "origin": "typed",
+                      }).encode())
+        with _LOCAL_OPENER.open(req, timeout=60) as response:
+            turn = json.load(response)
+        dispatches = [a for a in turn.get("proposed_actions") or [] if a.get("kind") == "dispatch_finding"]
+        if (
+            not turn.get("ok")
+            or turn.get("grounding_gate") != "UNLOCKED"
+            or turn.get("provenance", {}).get("from_replay")
+            or len(dispatches) != 1
+            or dispatches[0].get("human_confirmation_required") is not True
+            or dispatches[0].get("notify_provider") is not True
+            or dispatches[0].get("notify_patient") is not expect_patient
+        ):
+            raise RuntimeError(f"Live PACS proactive finding failed for {accession} {text!r}: {turn}")
 
 
 def recover_import(directory: Path):

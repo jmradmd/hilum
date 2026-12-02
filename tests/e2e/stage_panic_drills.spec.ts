@@ -239,6 +239,7 @@ async function expectIdlePatient(page: Page): Promise<void> {
 
 async function expectReplayWireRow(row: Locator): Promise<void> {
   await expect(row.locator('.wire-verified')).toHaveText('Verified Signature', LIVE_TIMEOUT);
+  await expect(row.locator('.wire-unverified')).toHaveCount(0);
   await expect(row.locator('.wire-engine')).toHaveCount(0);
 }
 
@@ -410,7 +411,7 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
       const canvasCenter = await findPrimaryViewportCanvasCenter(page);
       const series1Thumb = page
         .locator('[data-cy="study-browser-thumbnail"], [data-cy="study-browser-thumbnail-no-image"], [data-cy*="thumbnail"]')
-        .filter({ hasText: /R common femoral/i })
+        .filter({ hasText: /R common femoral|RIGHT COMMON FEMORAL/i })
         .first();
       await expect(series1Thumb).toBeVisible();
 
@@ -581,8 +582,8 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
 
       await caseAReturn.sidebar.getByRole('tab', { name: 'Report' }).click();
       const reportPanelA = caseAReturn.sidebar.getByRole('tabpanel', { name: 'Report' });
-      await expect(button(reportPanelA, 'Zoop into Report')).toBeVisible(LIVE_TIMEOUT);
-      await button(reportPanelA, 'Zoop into Report').click();
+      await expect(button(reportPanelA, 'Document in Report')).toBeVisible(LIVE_TIMEOUT);
+      await button(reportPanelA, 'Document in Report').click();
       const zoopConfirm = caseAReturn.sidebar.locator('.approval').filter({ hasText: 'Insert into report?' });
       const summaryLine = await zoopConfirm.getByText(/^Clinical communication summary/).innerText();
       await button(zoopConfirm, 'Insert').click();
@@ -596,6 +597,9 @@ test.describe('Drill A (AGENT_RUNTIME=replay, $0 OpenAI spend)', () => {
       await expect(button(caseC.sidebar, 'Sign report')).toBeDisabled();
 
       const clinicianPhone = page.frameLocator(CLINICIAN_IFRAME);
+      const caseCRow = clinicianPhone.getByTestId('inbox-row-c');
+      await expect(caseCRow).toContainText('Follow-up needed', LIVE_TIMEOUT);
+      await caseCRow.click();
       await clinicianPhone.getByRole('tab', { name: 'Action' }).click();
       const consultBtn = clinicianPhone
         .locator('[data-prompt-kind="incidental_provider"]')

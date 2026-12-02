@@ -145,7 +145,7 @@ async function startEpisode(page, id, view, click = target => target.click()) {
     await confirm.getByRole('heading', { name: 'Confirm Finding Notification', exact: true }).waitFor();
     assert.doesNotMatch(await confirm.innerText(), /SYN-ACC-|Include Patient Check-In/i);
     assert.equal(await confirm.getByRole('checkbox').count(), 0);
-    assert.equal(await confirm.getByText('Patient Check-In: Included automatically', { exact: true }).count(), id === 'a' ? 1 : 0);
+    assert.equal(await confirm.getByText('Patient Check-In: Included automatically', { exact: true }).count(), 0);
     trigger = confirm.getByTestId('confirm-finding-dispatch');
   }
   await trigger.waitFor();
