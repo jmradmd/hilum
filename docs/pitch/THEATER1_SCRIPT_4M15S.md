@@ -41,7 +41,7 @@
 ### 1.2 Screen: one "RSNA Demo" window
 
 - Chrome, one window, named `RSNA Demo` (Window > Name Window), at least 1600 px wide (the Playwright 5-beat suite runs at 1600 x 960).
-- **Left pane, `:3000` OpenPACS:** OHIF v3 on `SYN-ACC-A001` with the 420 px dark-slate sidebar. Tabs: Assistant, Report, Send finding. Chaos toggle visible and reading "Chaos off".
+- **Left pane, `:3000` OpenPACS:** OHIF v3 on `SYN-ACC-A001`. The 420 px dark-slate `Hilum Radiologist Agent` sidebar starts closed by default (full-width viewport) and expands via the circular Hilum launcher. Inside the sidebar: `Assistant`, `Report`, and `Send finding` (reached via the `⋯` menu in embedded `/stage` view, or as a direct tab in standalone `:3000`), with the Chaos toggle reading "Chaos off".
 - **Center pane, `:3100` Clinician Inbox:** daylight theme (`#F8F9FA`, `#FFFFFF`, `#1D4ED8`). Maribel's case open on the **Alert** tab. The case tabs run **Alert → Assistant → Action**: Alert holds the finding card, timer and Acknowledge Receipt; Assistant holds the Medication and Imaging presets and the agent trace drawer (closed); Action holds the ED instruction and order approvals.
 - **Right pane, `:3200` patient app:** mobile width, on the signed-in Patient Care Portal home ("Hi, Maribel") with the red "Start Urgent Symptom Check" button. This 1-tap portal path opens the active check-in with no DOB prompt. A scanned SMS/QR link (`/l/<token>`) is the unsigned-in path and asks for date of birth first. QR visible under the OpenPACS "Patient check-in link".
 - **One tab away, same window:** WintEHR `:3400`, HAPI `:8888/fhir` readback, `:8100/v1/audit/verify`, `:8100/v1/jwks`, GitHub compare page, uncut backup clip.
@@ -59,7 +59,7 @@
 
 | Pane | Must show |
 | :--- | :--- |
-| `:3000` | `SYN-ACC-A001` compression clip loaded, sidebar on Send finding, "Chaos off" |
+| `:3000` | `SYN-ACC-A001` compression clip loaded (full-width viewport, Hilum sidebar closed by default; click the circular Hilum launcher to open `Send finding`), "Chaos off" |
 | `:3100` | Maribel case on the Alert tab (Assistant presets one tap away), SYNTHETIC DATA badge |
 | `:3200` | Portal home with "Start Urgent Symptom Check", SYNTHETIC DATA badge |
 
@@ -82,7 +82,7 @@ Pace target: about 150 spoken words per minute, with deliberate silence while th
 
 | Time | SAY | DO / on screen |
 | :--- | :--- | :--- |
-| 0:35 | "Dr. Marcus Chen, the radiologist, sends a Category 2 finding from inside the viewer." | `:3000` sidebar > Send finding > Category 2 > send. |
+| 0:35 | "Dr. Marcus Chen, the radiologist, sends a Category 2 finding from inside the viewer." | Click the circular Hilum launcher > `⋯` -> `Send finding` (or `Send finding` tab in standalone `:3000`) > Category 2 > `Confirm & Notify`. |
 | 0:42 | "It lands in front of the ordering provider, Dr. Elena Rostova, with an acknowledgment timer already running." | `:3100` Alert tab: finding card appears with timer. |
 | 0:50 | "Judges, your call. Medication or imaging?" | `:3100`: switch to the Assistant tab. Pause up to 4 s. If no answer, choose Imaging. |
 
@@ -116,16 +116,16 @@ Pace target: about 150 spoken words per minute, with deliberate silence while th
 
 | Time | SAY | DO / on screen |
 | :--- | :--- | :--- |
-| 1:45 | "Now I turn the AI off. Every worker." | `:3000` sidebar: Chaos toggle to on. |
+| 1:45 | "Now I turn the AI off. Every worker." | Open Hilum sidebar if closed: Chaos toggle to on (or click the `/stage` Live AI toggle). |
 | 1:49 | (silence) | Badge switches to AI offline (deterministic). |
 | 1:51 | "Maribel sees an urgent message from her care team and taps once." | `:3200`: tap "Start Urgent Symptom Check" (already signed in to her portal, so no DOB prompt). |
-| 1:55 | "She reports chest pain." | `:3200`: "Select any symptoms you have right now:" > tap Chest pain, submit. |
-| 1:58 | "'Call 911 now.' Under ten milliseconds, decided on the phone itself. No model, no round trip." | `:3200` shows "Call 911 now"; status goes "Alerting your care team..." then "Your care team has been alerted." Dial is intercepted on stage (`DEMO_SAFE_DIAL=1`). |
+| 1:55 | "She reports chest pain." | `:3200`: "Select any symptoms you have right now:" > tap `Chest pain` (1-tap immediate trigger; no separate submit click). |
+| 1:58 | "'Call 911 now.' Inserted on the phone itself in under ten milliseconds. No model, no round trip." | `:3200` inserts the `.emergency` "Call 911 now" card locally in under 10 ms (visibility asserted separately; EMS card opens on the next tap at 2:04); status goes "Alerting your care team..." then "Your care team has been alerted." Dial is intercepted on stage (`DEMO_SAFE_DIAL=1`). |
 | 2:04 | "One tap: 'Show / Read to 911 Dispatcher.' 68 female, knee replacement, chest pain, stopped blood thinner, contrast allergy. Never the unreleased DVT." | Tap the dispatcher button; card opens (`discloses_result: false`). |
 | 2:11 | "The assistant pauses itself." | Banner: "Assistant paused. Follow the emergency instructions above." |
 | 2:13 | "Her care team: Category 2 just became Category 1, atomically. The old timer is cancelled." | `:3100` Alert tab: card now Category 1, chest pain shown. |
 | 2:19 | "Dr. Elena Rostova, MD, acknowledges. AI still 100% off." | `:3100` Alert tab: Acknowledge Receipt as Dr. Elena Rostova, MD. |
-| 2:24 | (silence) | `:3000` sidebar > Report tab. Zoom on the communication sentence. |
+| 2:24 | (silence) | `:3000` Hilum sidebar (open via circular launcher if closed) > `Report` tab > `Document in Report` -> `Insert`. Zoom on the communication sentence. |
 | 2:28 | "This is the sentence you spend minutes on hold to write. Nobody typed it, and no AI wrote it." | Hold on the sentence. Do not talk over it. Silence until 2:40. |
 
 The on-screen sentence is rendered from the frozen template: `Category {cat} finding communicated electronically to and acknowledged by {name}, {credential} ({role}), at {time} on {date}; verification {ack_id}.`
