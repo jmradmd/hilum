@@ -635,13 +635,24 @@ function installOpenPACSStageSync() {
   if (!window.__OPENPACS_STAGE_RESIZE_CONFIG__) {
     window.__OPENPACS_STAGE_RESIZE_CONFIG__ = true;
     window.addEventListener('message', function (event) {
-      if (
-        event &&
-        event.origin === hilumStageOrigin() &&
-        event.data &&
-        event.data.type === 'hilum:stage-resize'
-      )
+      if (!event || !event.data) return;
+      if (event.origin === hilumStageOrigin() && event.data.type === 'hilum:stage-resize') {
         scheduleStageResize();
+        return;
+      }
+      if (
+        (event.source === window.parent || event.source === window.top || event.source === window) &&
+        (event.origin === hilumStageOrigin() || event.source === window) &&
+        event.data.type === 'hilum:scenario-variant'
+      ) {
+        var rawVariant =
+          typeof event.data.variant === 'string' ? event.data.variant.trim().toUpperCase() : '';
+        window.__OPENPACS_STAGE_VARIANT__ = {
+          variant: rawVariant === '3A' || rawVariant === '3B' ? rawVariant : null,
+          threadId: typeof event.data.threadId === 'string' ? event.data.threadId.trim() : '',
+          resetEpisode: event.data.resetEpisode === true,
+        };
+      }
     });
   }
   observeStageResize();
