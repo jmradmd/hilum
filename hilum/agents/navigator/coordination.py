@@ -279,12 +279,12 @@ def check_location_reply(text, facts, first_name=""):
         record recorded shows last latest tracking updated check checked patient encounter exam examination
         imaging department visit time at currently location as of now presently already here chart charted
         emergency located direct verified verify no not yes are does remaining staying maintained maintains
-        continuous room area awaiting clearance transport
+        continuous room area awaiting clearance transport physically
     """.split())
     finished = facts["status"] == "finished"
     # A negation may open with an introductory "No, ..." or deny presence after departure, never negate a verified fact.
     intro_no = bool(re.match(r"^\s*no\s*,", text, re.I))
-    negation_targets = {"longer", "in", "at", "here", "present", "still", "remaining"} if finished else set()
+    negation_targets = {"longer", "in", "at", "here", "present", "still", "remaining", "physically"} if finished else set()
     require(all((i == 0 and word == "no" and intro_no)
                 or (tokens[i + 1:i + 2] or [""])[0] in negation_targets
                 for i, word in enumerate(tokens) if word in {"no", "not"}),
@@ -293,7 +293,8 @@ def check_location_reply(text, facts, first_name=""):
         start = 1 if intro_no else 0
         for i, word in enumerate(tokens):
             if word in {"present", "still"}:
-                require(bool(set(tokens[max(start, i - 2):i]) & {"no", "not"}),
+                window = tokens[max(start, i - 3 if tokens[max(start, i - 1):i] == ["physically"] else i - 2):i]
+                require(bool(set(window) & {"no", "not"}),
                         "Reply exceeded verified location scope")
         vocabulary.update("completed complete ended closed departed left discharged disposition discharge outpatient "
                           "outpatients ambulatory returned went longer in suite present still".split())
