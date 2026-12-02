@@ -560,6 +560,9 @@ test("Cat 1 stays solid red, Cat 2 has a red outline and the Hilum launcher is c
   assert.match(rule(".wire-msg.side-rad .wire-sender::before"), /background-color:\s*#1D4ED8/i);
   assert.match(rule(".wire-msg.side-patient .wire-sender::before"), /background-color:\s*#6D28D9/i);
   assert.match(rule(".wire-msg.side-provider .wire-sender::before"), /background-color:\s*#0369A1/i);
+  // dl.finding-rows must explicitly override generic 2-column `dl` grid so Modality/Finding rows stack cleanly.
+  assert.match(rule("dl.finding-rows"), /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  assert.match(rule(".finding-row"), /grid-template-columns:\s*64px\s+minmax\(0,\s*1fr\)/);
 });
 
 test("signed order receipts require two verified envelopes bound to the same thread, order key and revision", async () => {
