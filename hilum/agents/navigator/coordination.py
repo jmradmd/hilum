@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 import yaml
 
 from hilum.agents.runner import AgentRunner, ToolRegistry
-from hilum.llm import AgentTurnContext, LLMRouter, ToolSpec
+from hilum.llm import AgentTurnContext, LLMRequest, LLMRouter, Message, ToolSpec
 from hilum.llm.evidence import require, sanitize_agent_prose
 from hilum.llm.jcs import sha256_jcs
 from .arsenal import ROOT
@@ -256,7 +256,32 @@ async def clinical_draft(service, traces, chart, thread, source, backlog, action
     target = "radiologist" if action == "tech-location-check" else "ordering_provider"
     context = [{"label": "to:" + target, "fhir_refs": list(chart.observed)}]
     if action == "tech-location-check":
-        check_location_reply(text, facts, first_name)
+        try:
+            check_location_reply(text, facts, first_name)
+        except ValueError:
+            if getattr(service.router, "mode", None) == "replay":
+                raise
+            repair = await service.router.complete(
+                LLMRequest(
+                    [
+                        Message("system", ctx.system_prompt),
+                        Message("user", ctx.user_prompt),
+                        Message("assistant", text),
+                        Message(
+                            "user",
+                            f"Rewrite in one short sentence using only {first_name or 'the patient'} and the exact "
+                            f"words from these verified facts: {json.dumps(facts)}. "
+                            "Do not add extra nouns, modalities, scanner/table words, or unverified claims.",
+                        ),
+                    ],
+                    tools=[],
+                    max_tokens=160,
+                    cassette_name=f"{role}.{action}.repair",
+                )
+            )
+            text = sanitize_agent_prose(repair.text).strip()
+            require(text, "Empty coordination reply")
+            check_location_reply(text, facts, first_name)
         draft.body = {"answered_by": "agent_proposed", "text": text, "context_items": context}
     else:
         draft.message_type = "proposal"
@@ -297,8 +322,8 @@ def check_location_reply(text, facts, first_name=""):
                 require(bool(set(window) & {"no", "not"}),
                         "Reply exceeded verified location scope")
         vocabulary.update("completed complete ended closed departed left discharged disposition discharge outpatient "
-                          "outpatients ambulatory returned went longer in suite present still".split())
-        require(words & {"completed", "finished", "departed", "left", "discharged", "ended", "returned", "went"},
+                          "outpatients ambulatory returned went sent gone concluded longer in suite present still".split())
+        require(words & {"completed", "finished", "departed", "left", "discharged", "ended", "returned", "went", "sent", "gone", "concluded"},
                 "Missing encounter disposition")
     else:
         vocabulary.update("still remains present access line placed intact established technologist tech supervised "
