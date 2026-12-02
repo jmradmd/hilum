@@ -49,7 +49,7 @@ const { Viewer } = await import('../src/viewerCommands.ts');
 const { Report, insertIntoReport } = await import('../src/Report.tsx');
 const { resolvePatientBaseUrl, serializeMeasurements } = await import('../src/api.ts');
 const { ReadingSessions, episodeRetryKey, selectReadingSession } = await import('../src/readingSessions.ts');
-const { revealDock } = await import('../src/PartnerLauncher.tsx');
+const { collapseDock, revealDock } = await import('../src/PartnerLauncher.tsx');
 const { formatCommunicationReceipt } = await import(clinicalStrings.href);
 hooks.deregister();
 
@@ -338,7 +338,12 @@ test('launcher expands the OHIF dock, selects the cockpit and focuses only after
     getElementById: () => ({ getBoundingClientRect: () => ({ width }) }),
     querySelector(selector) {
       if (selector === '[data-cy="side-panel-header-right"]') {
-        return { click() { events.push('expand'); width = 420; } };
+        return {
+          click() {
+            if (width <= 40) { events.push('expand'); width = 420; }
+            else { events.push('collapse'); width = 32; mounted = false; }
+          },
+        };
       }
       if (selector === '[data-cy="cockpit-btn"]') {
         return { click() { events.push('select'); mounted = true; } };
@@ -356,6 +361,9 @@ test('launcher expands the OHIF dock, selects the cockpit and focuses only after
   assert.deepEqual(events, ['expand', 'select', 'focus', 'clear']);
   revealDock(); // Another urgent poll leaves the open dock and keyboard focus alone.
   assert.deepEqual(events, ['expand', 'select', 'focus', 'clear']);
+  assert.equal(collapseDock(), true);
+  assert.equal(width, 32);
+  assert.deepEqual(events, ['expand', 'select', 'focus', 'clear', 'collapse']);
 });
 
 test('session selection sends the stage case ID or navigates with the selected study and thread', (t) => {
