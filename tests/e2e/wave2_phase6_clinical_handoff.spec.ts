@@ -159,15 +159,17 @@ test('top-bar Harness Wizard overlay opens Role Arsenal and Creator non-destruct
   await modal.locator('[data-testid^="clone-role-"]').first().click();
   await expect(modal.getByTestId('harness-view-creator')).toBeVisible();
   const wireStatus = modal.getByTestId('wire-status');
-  await expect(wireStatus).toHaveAttribute('data-state', 'compliant');
+  await expect(wireStatus).toHaveAttribute('data-state', 'ok');
+  await expect(wireStatus).toContainText(/Compliant with Hilum Wire/i);
 
   await modal.getByTestId('simulated-wire-check').click();
   await expect(modal.getByTestId('rejection-banner')).toBeVisible();
-  await expect(wireStatus).not.toHaveAttribute('data-state', 'compliant');
+  await expect(wireStatus).toHaveAttribute('data-state', 'refused');
 
   await modal.getByTestId('reset-compliant').click();
   await expect(modal.getByTestId('rejection-banner')).toBeHidden();
-  await expect(wireStatus).toHaveAttribute('data-state', 'compliant');
+  await expect(wireStatus).toHaveAttribute('data-state', 'ok');
+  await expect(wireStatus).toContainText(/Compliant with Hilum Wire/i);
 
   await page.keyboard.press('Escape');
   await expect(modal).toHaveCount(0);
