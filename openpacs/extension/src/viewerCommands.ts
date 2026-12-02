@@ -615,16 +615,22 @@ export class Viewer extends EventTarget {
       const onKey = (event: KeyboardEvent) => {
         if (event.key === 'Escape') stop('escape');
       };
-      const onWheel = (event: WheelEvent) => {
-        // Swallow the interrupting wheel event so Cornerstone's debounced scroll cannot race
-        // with an in-flight cine seek; listeners.abort() removes this hook immediately.
-        event?.preventDefault?.();
-        event?.stopImmediatePropagation?.();
-        stop('wheel');
-      };
       const page = typeof window !== 'undefined' ? window : undefined;
       // Wheel on the playing viewport stops playback; scrolling the cockpit does not.
       const element = im.live(pane.viewportId)?.element;
+      const onViewport = typeof element?.addEventListener === 'function';
+      const onWheel = (event: WheelEvent) => {
+        // Ignore real trackpad sub-1px jitter (which Cornerstone also ignores) while still
+        // accepting synthetic Event('wheel') where deltaY is undefined.
+        if (typeof event?.deltaY === 'number' && Math.abs(event.deltaY) < 1) return;
+        // Swallow the interrupting viewport wheel event so Cornerstone's debounced scroll
+        // cannot race with an in-flight cine seek; listeners.abort() removes this hook immediately.
+        if (onViewport) {
+          event?.preventDefault?.();
+          event?.stopImmediatePropagation?.();
+        }
+        stop('wheel');
+      };
       const listen = (
         target: any,
         type: string,
@@ -639,12 +645,7 @@ export class Viewer extends EventTarget {
           });
       };
       listen(page, 'keydown', onKey, true);
-      listen(
-        typeof element?.addEventListener === 'function' ? element : page,
-        'wheel',
-        onWheel,
-        false
-      );
+      listen(onViewport ? element : page, 'wheel', onWheel, !onViewport);
       this.cineStatus = { playing: true, current: 0, total: targets.length };
       this.notify();
     }

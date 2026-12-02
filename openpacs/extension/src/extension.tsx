@@ -243,9 +243,11 @@ function enforceStackScrollConfig() {
         typeof tg.setToolConfiguration !== 'function'
       )
         continue;
-      const cfg = tg.getToolConfiguration('StackScroll');
-      if (cfg && (cfg.invert !== false || cfg.loop !== false)) {
-        tg.setToolConfiguration('StackScroll', { ...cfg, invert: false, loop: false });
+      for (const toolName of ['StackScroll', 'StackScrollMouseWheel']) {
+        const cfg = tg.getToolConfiguration(toolName);
+        if (cfg && (cfg.invert !== false || cfg.loop !== false)) {
+          tg.setToolConfiguration(toolName, { ...cfg, invert: false, loop: false });
+        }
       }
     }
   } catch (err) {
