@@ -128,7 +128,7 @@ test('a patient chart isolates its conversation and only releases the separately
   await expect(receipt).toContainText(/CTA|pulmonary/i);
 });
 
-test('top-bar Harness Wizard overlay opens Role Arsenal and Creator non-destructively', async ({ page }) => {
+test('top-bar Role-Harness Wizard full-viewport overlay edits roles and live YAML non-destructively', async ({ page }) => {
   await openStage(page, `${env.clinicianUrl}/stage`);
   const shell = page.getByTestId('stage-shell');
   const bar = page.getByTestId('stage-bar');
@@ -154,22 +154,69 @@ test('top-bar Harness Wizard overlay opens Role Arsenal and Creator non-destruct
   await wizardBtn.click();
   const modal = page.getByTestId('harness-wizard-modal');
   await expect(modal).toBeVisible();
-  await expect(modal.getByTestId('harness-view-arsenal')).toBeVisible();
 
-  await modal.locator('[data-testid^="clone-role-"]').first().click();
-  await expect(modal.getByTestId('harness-view-creator')).toBeVisible();
-  const wireStatus = modal.getByTestId('wire-status');
-  await expect(wireStatus).toHaveAttribute('data-state', 'ok');
-  await expect(wireStatus).toContainText(/Compliant with Hilum Wire/i);
+  const viewportSize = page.viewportSize();
+  expect(viewportSize).not.toBeNull();
+  const overlayBox = await modal.boundingBox();
+  expect(overlayBox).not.toBeNull();
+  expect(overlayBox!.x).toBe(0);
+  expect(overlayBox!.y).toBe(0);
+  expect(overlayBox!.width).toBe(viewportSize!.width);
+  expect(overlayBox!.height).toBe(viewportSize!.height);
 
-  await modal.getByTestId('simulated-wire-check').click();
-  await expect(modal.getByTestId('rejection-banner')).toBeVisible();
-  await expect(wireStatus).toHaveAttribute('data-state', 'refused');
+  const topBar = modal.getByTestId('hw-top');
+  await expect(topBar).toBeVisible();
+  await expect(topBar).toHaveCSS('background-color', 'rgb(19, 43, 71)');
+  await expect(topBar.locator('img[src="/mark.svg"]')).toBeVisible();
+  await expect(topBar).toContainText('Role-Harness Wizard');
+  const closeBtn = modal.getByTestId('harness-wizard-close');
+  await expect(closeBtn).toBeVisible();
+  await expect(closeBtn).toContainText('Back to Live Stage');
 
-  await modal.getByTestId('reset-compliant').click();
-  await expect(modal.getByTestId('rejection-banner')).toBeHidden();
-  await expect(wireStatus).toHaveAttribute('data-state', 'ok');
-  await expect(wireStatus).toContainText(/Compliant with Hilum Wire/i);
+  const wireRail = modal.getByTestId('hw-wire');
+  await expect(wireRail).toBeVisible();
+  await expect(wireRail).toHaveCSS('background-color', 'rgb(15, 23, 42)');
+  const invariants = wireRail.locator('[data-testid^="invariant-"]');
+  await expect(invariants).toHaveCount(4);
+  for (const id of ['human-click', 'raw-result', 'ed25519', 'zero-ai-911']) {
+    const inv = wireRail.getByTestId(`invariant-${id}`);
+    await expect(inv).toBeVisible();
+    await expect(inv).toContainText('Immutable');
+  }
+  await expect(modal).not.toContainText(/Can do|Never does/i);
+
+  const roleList = modal.getByTestId('harness-role-list');
+  await expect(roleList).toBeVisible();
+  const roleButtons = roleList.locator('[data-testid^="arsenal-role-"]');
+  await expect(roleButtons).toHaveCount(25);
+  const yamlPreview = modal.getByTestId('yaml-preview');
+  await expect(yamlPreview).toBeVisible();
+  const initialYaml = (await yamlPreview.textContent()) ?? '';
+  expect(initialYaml).toContain('kind: built_in');
+
+  const secondRole = roleButtons.nth(1);
+  await secondRole.click();
+  await expect(secondRole).toHaveAttribute('aria-current', 'true');
+  await expect(yamlPreview).not.toHaveText(initialYaml);
+
+  const customBtn = modal.getByTestId('btn-custom-harness');
+  await expect(customBtn).toContainText('Create Custom Role Harness');
+  await customBtn.click();
+  await expect(yamlPreview).toContainText('kind: custom');
+
+  const foundryBtn = modal.getByTestId('model-seg-foundry');
+  await foundryBtn.click();
+  await expect(foundryBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(yamlPreview).toContainText('backend: foundry_commercial');
+
+  await modal.getByTestId('custom-tool-input').fill('Contrast allergy registry');
+  await modal.getByTestId('add-tool-btn').click();
+  await expect(yamlPreview).toContainText('custom.contrast_allergy_registry');
+  await expect(yamlPreview).toContainText('wire_invariants: locked');
+  await expect(yamlPreview).toContainText('human_click_required');
+  await expect(yamlPreview).toContainText('zero_raw_result_disclosure');
+  await expect(yamlPreview).toContainText('ed25519_audit_chain');
+  await expect(yamlPreview).toContainText('zero_ai_911_rail');
 
   await page.keyboard.press('Escape');
   await expect(modal).toHaveCount(0);
