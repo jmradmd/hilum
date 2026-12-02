@@ -1675,6 +1675,10 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
   assert.match(copied[0], /ed25519_audit_chain/);
   assert.match(copied[0], /zero_ai_911_rail/);
 
+  const shaBuf = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(copied[0]));
+  const shaHex = Array.from(new Uint8Array(shaBuf), (b) => b.toString(16).padStart(2, "0")).join("");
+  assert.equal(mounted.byTestId("yaml-digest").text, `sha256 · ${shaHex.slice(0, 4)}...${shaHex.slice(-4)}`);
+
   // 5. Right rail: 4 Immutable wire invariants expand on click & focus; zero deprecated card-grid/pill/Can-do artifacts.
   const wireRail = mounted.byTestId("hw-wire");
   assert.ok(wireRail);
