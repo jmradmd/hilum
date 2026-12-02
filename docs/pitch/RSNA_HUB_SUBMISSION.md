@@ -4,7 +4,7 @@ Copy-paste source for the hackathon.rsna.org project portal.
 
 **How to use:** copy only the text inside each fenced block. Budgets are team targets sized for typical portal fields, and each budget lists its measured count. If the portal enforces a smaller limit, use the shorter variant where one is given.
 
-**Source of truth:** the accepted `staging` build on top of the `v0.2.0` tag, https://github.com/jmradmd/hilum. `main` is held at `v0.2.0` until the final tag; no newer tag exists yet. No figure below is estimated; Section 9 reports both the `v0.2.0` tagged baseline and the verified `staging` additions.
+**Source of truth:** the verified `v0.3.0` release (`main` / `staging`) built on top of the `v0.1.0` starter and `v0.2.0` Chicago baseline, https://github.com/jmradmd/hilum. No figure below is estimated; Section 9 reports both the `v0.2.0` tagged baseline and the verified `v0.3.0` additions.
 
 ---
 
@@ -18,6 +18,7 @@ OpenPACS + Hilum: An Open Protocol for Role-Specific Clinical AI Agents
 
 ```text
 Team: wcm --yolo
+Clinical Authors: Jacob Mandel, MD; Elizabeth M. Hecht, MD; Jacob Kazam, MD; Norio Nakata, MD, PhD
 Presenter: Jake Mandel, MD
 Venue: RSNA Chicago, Theater 1 (Microsoft Teams screen share)
 ```
@@ -60,10 +61,10 @@ Apps host the agents, the hospital owns the rules, and the Hilum wire enforces t
 
 ## 4. Clinical Problem
 
-Budget: 250 words or fewer (measured: 227 words).
+Budget: 250 words or fewer (measured: 229 words).
 
 ```markdown
-An accurate read does not guarantee follow-through. Critical and actionable findings still break down after the report is signed. In Mashar et al. (J Am Coll Radiol. 2025;22(8):912-916; DOI: 10.1016/j.jacr.2025.04.030), lack of closed-loop communication accounted for 69 of 302 communication errors (22.8%) across 285 radiology safety incidents. The ACR Actionable Findings framework (Larson et al., J Am Coll Radiol. 2014;11(6):552-558) defines urgency-tiered communication categories, and Joint Commission NPSG.02.03.01 requires timely reporting of critical results.
+An accurate read does not guarantee follow-through. Critical and actionable findings still break down after the report is signed. In Mashar et al. (J Am Coll Radiol. 2025;22(8):912-916; DOI: 10.1016/j.jacr.2025.04.030), lack of closed-loop communication accounted for 69 of 302 communication errors (22.8%) across 285 radiology safety incidents. The ACR Actionable Findings framework (Larson et al., J Am Coll Radiol. 2014;11(6):552-558) defines urgency-tiered communication categories, and Joint Commission NPG.01.02.01 (formerly NPSG.02.03.01) requires timely reporting of critical results.
 
 Today the loop runs on phone calls, hold queues, and free-text notes. It breaks when the result reaches the wrong person, when nobody acknowledges it, when the acknowledgment is never documented, or when the patient, already home, is never reached. AI assistants add a new risk: confident, uncited answers.
 
@@ -81,12 +82,12 @@ Across four clinical communication archetypes framed with Elizabeth M. Hecht, MD
 
 ## 5. Solution: DICOM -> FHIR -> Hilum + OpenPACS + 7-Family Role Hierarchy
 
-Budget: 300 words or fewer (measured: 284 words).
+Budget: 300 words or fewer (measured: 294 words).
 
 ```markdown
 DICOM standardized the image. FHIR standardized the record. Hilum standardizes the clinical AI agent: a signed, role-aware message protocol (contract 1.1.0, closed JSON schemas) that any app, any model, and any institution can speak.
 
-OpenPACS runs four synthetic cases (A to D) on `/stage` with AgentWire and above-the-fold chat across all three screens. Role agents coordinate in the background across Radiologist (`Hilum Radiologist Agent`), Technologist (ED bay check), Ordering Clinician (chart Q&A and adrenal MRI protocoling), and Scheduler/Navigator (open-bore slot, prior-auth prep, and illustrative institutional policy presets). The viewer adds multimodal WADO-RS navigation with 1-click Cine Undo and clean Case D 3A/3B switching between oncology continuity and a draft hold. Models only draft; a deterministic gate re-fetches every cited record before signing.
+OpenPACS runs four synthetic cases (A to D) on `/stage` with AgentWire and above-the-fold chat across all three screens. Role agents coordinate in the background across Radiologist (`Hilum Radiologist Agent`), Technologist (ED bay check), Ordering Clinician (chart Q&A and adrenal MRI protocoling), and Scheduler/Navigator (open-bore slot, prior-auth prep, and illustrative institutional policy presets). The viewer adds multimodal WADO-RS navigation with 1-click Cine Undo and clean Case D 3A/3B switching between oncology continuity and a draft hold. Models only draft; reference agents re-fetch every cited record through a deterministic gate before signing, and the relay verifies signatures on admission.
 
 On the patient's phone, a symptom check and a 34-term free-text screen run before any model. Tapping chest pain shows "Call 911 now" in under 10 ms with a non-diagnostic dispatcher card, and the companion circuit breaker opens. Typed red flags ask the patient to confirm first. Escalation to Category 1 commits atomically. A named MD acknowledges; separate human approvals release a nearest-ER instruction and sign a CTA PE draft carrying her contrast allergy, read back live from WintEHR.
 
@@ -99,7 +100,7 @@ Built for community, rural, and low-resource global health systems (LMICs): Hilu
 
 ## 6. Technical Architecture & Interoperability
 
-Budget: 400 words or fewer (measured: 377 words).
+Budget: 400 words or fewer (measured: 381 words).
 
 ```markdown
 Services (OpenPACS and Hilum host ports bind to 127.0.0.1 by default):
@@ -107,7 +108,7 @@ Services (OpenPACS and Hilum host ports bind to 127.0.0.1 by default):
 | Port | Service | Notes |
 | :--- | :--- | :--- |
 | 3000 | OpenPACS viewer | OHIF v3 (ohif/app:v3.12.17, MIT) + OpenPACS extension (WADO-RS navigation, Cine Undo); Orthanc 26.11.0 unmodified (GPLv3); Postgres 16 |
-| 3100 | Clinician Inbox & `/stage` | Daylight PWA; `/stage` AgentWire, Inbox, Level 0 lookup, Navigator and 7-family Agent Directory |
+| 3100 | Clinician Inbox & `/stage` | Daylight PWA; `/stage` AgentWire, Inbox, Level 0 lookup, Navigator, 25-role Role-Harness Wizard (`harness.yaml` + SHA-256), and Agent Directory |
 | 3200 | Patient Care Portal | Mobile check-in; DOB verification; offline outbox |
 | 8100 | Hilum relay | Signed thread store, policy, append-only audit; zero LLM imports |
 | 8110 | Radiologist agent | Hilum Radiologist Agent (radiologist-agent): DICOMweb, 3 guidelines, viewer tools, unsigned preliminary DICOM SR, signed A2A chart Q&A |
@@ -137,85 +138,84 @@ Wire: Ed25519-signed JSON envelopes over RFC 8785 JCS canonicalization; distinct
 
 ## 7. Clinical Safety Invariants & Regulatory Posture
 
-Budget: 350 words or fewer (measured: 349 words).
+Budget: 350 words or fewer (measured: 348 words).
 
 ```markdown
-Regulatory status: Not FDA-cleared. Research and evaluation use. Standalone views display the full notice; /stage shows a single persistent footer plus per-pane SYNTHETIC badges. All demo data is synthetic.
+Regulatory status: Not FDA-cleared. Research and evaluation use. Standalone views display the full notice; /stage shows a persistent footer and per-pane SYNTHETIC badges. All demo data is synthetic.
 
 Safety invariants enforced in code and tests:
 
-1. Models never sign. AgentRuntime.run_turn() returns an unsigned draft. Only the deterministic ClinicalGroundingGate holds the clinical signing handle. It re-fetches every cited FHIR and DICOM reference, rejects entered-in-error records, applies a fail-closed RxNorm anticoagulant value set (version 0.2.0), records UNLOCKED, then signs. Unverifiable evidence means refusal.
-2. Trace binding. Agent messages carry idempotency_key tr:<sha256(JCS(trace_hashes))[:32]>:<trigger_id[:16]>, cross-checked against an append-only SHA-256 audit chain. Database triggers block UPDATE, DELETE, and TRUNCATE on the audit table.
-3. Zero-LLM safety rails. The relay and the patient gateway import no LLM or outbound HTTP client, enforced by AST tests. Patient free text passes a 34-term normalized red-flag screen, without negation suppression, before any model call. A red flag opens the companion circuit breaker immediately.
-4. Deterministic emergency path. "Call 911 now" renders on the phone with no model and no server round trip. The dispatcher card discloses verified facts only and never an unreleased result (discloses_result: false). On stage, DEMO_SAFE_DIAL=1 intercepts dialing and fails closed outside APP_PROFILE=demo.
+1. Models never sign. AgentRuntime.run_turn() returns an unsigned draft. Only ClinicalGroundingGate in reference agents holds the clinical signing handle: it re-fetches cited FHIR and DICOM references, rejects entered-in-error records, applies a fail-closed RxNorm anticoagulant value set (0.2.0), logs UNLOCKED, then signs. Unverifiable evidence means refusal.
+2. Trace binding. Relay admission checks Ed25519 signatures; agent messages carry idempotency_key tr:<sha256(JCS(trace_hashes))[:32]>:<trigger_id[:16]>, which GET /v1/audit/verify checks against the append-only SHA-256 audit chain (flagging missing or mismatched traces). Database triggers block UPDATE, DELETE, and TRUNCATE on audit rows.
+3. Zero-LLM safety rails. Relay and patient gateway import no LLM or outbound HTTP client (AST-enforced). Patient free text passes a 34-term normalized red-flag screen, without negation suppression, before any model call; a match opens the companion circuit breaker.
+4. Deterministic emergency path. "Call 911 now" renders on the phone with no model or server round trip. The dispatcher card discloses verified facts only, never an unreleased result (discloses_result: false). On stage, DEMO_SAFE_DIAL=1 intercepts dialing and fails closed outside APP_PROFILE=demo.
 5. Atomic escalation. Category 2 to Category 1 escalation and Category 2 timer cancellation commit in one Postgres transaction. A prior Category 2 acknowledgment cannot clear a new Category 1.
-6. Accountable closure. Only a named MD, DO, PA, or NP can acknowledge. A radiologist's phone readback is recorded as a non-closing "result_communicated" status. Care navigators cannot acknowledge.
-7. Separate human approvals. Order signature and patient-instruction approval are distinct human actions, each bound to the exact versioned subject.
-8. Privacy by default. Production PHI egress (.env.example, egress.py) allows only on-premises Ollama, vLLM, and MLX unless a hospital opts a cloud provider in. Patient-side agents are denied by default; consent revocation is immediate.
+6. Accountable closure. Policy enforcement limits closure to a named MD, DO, PA, or NP on ordering/covering roles (stricter than roles.json alone). Radiologist readbacks log non-closing "result_communicated". Navigators cannot acknowledge.
+7. Separate human approvals. Order signature and patient-instruction approval are distinct human actions bound to the exact versioned subject.
+8. Privacy by default. Production PHI egress (.env.example, egress.py) allows only on-premises Ollama, vLLM, and MLX unless an operator opts a cloud provider in. Patient-side agents are denied by default; consent revocation is immediate.
 
-Cures Act scope: discloses_result: false keeps triage and the EMS card from announcing a diagnosis. Finalized reports are never indefinitely blocked; for a first-time suspected malignancy (3B), agent outreach waits for a brief, policy-bounded clinician-contact window with a tracked callback.
+Cures Act scope: discloses_result: false keeps triage and EMS cards from announcing diagnoses. Finalized reports are never indefinitely blocked; for first-time suspected malignancy (3B), agent outreach waits for a brief, policy-bounded clinician-contact window with a tracked callback.
 ```
 
 ---
 
 ## 8. Zero-Real-PHI & Open-Data Attestation
 
-Budget: 200 words or fewer (measured: 160 words).
+Budget: 200 words or fewer (measured: 166 words).
 
 ```markdown
-- No real patient data. All four enriched charts are synthetic: Case A Maribel (outpatient DVT to PE), Case B Desmond (critical PE), Case C Corinne (adrenal incidentaloma), Case D Leonard (multiphasic liver MRI). Every clinician and patient surface shows a SYNTHETIC DATA badge.
-- Imaging is synthetic or public de-identified datasets only (ThrombUS+, FUMPE, Adrenal-ACC-Ki67-Seg, TCGA-LIHC via TCIA). Orthanc holds 1,046 DICOM instances across 8 synthetic DICOM studies (7 manifest studies across Cases A-E plus 1 bundled sample study). All 1,155 prepared instances were audited for burned-in pixel PHI, with 0 found.
-- SIIM compliance: the SIIM hackathon FHIR and DICOMweb endpoints are accessed at 10 requests per second or less. We never scan, crawl, fuzz, or load-test SIIM.
+- No real patient data. All four enriched charts use synthetic charts and identifiers: Case A Maribel (outpatient DVT to PE), Case B Desmond (critical PE), Case C Corinne (adrenal incidentaloma), Case D Leonard (multiphasic liver MRI). Institution names are fictional; demo addresses and phone numbers are placeholders, not real care destinations. Every surface shows a SYNTHETIC DATA badge.
+- Imaging uses synthetic phantoms and public de-identified research imaging only (ThrombUS+, FUMPE, Adrenal-ACC-Ki67-Seg, TCGA-LIHC via TCIA). Orthanc holds 1,046 DICOM instances across 8 studies (7 manifest studies across Cases A-E plus 1 bundled sample study). All 1,155 prepared instances were audited for burned-in pixel PHI, with 0 found.
+- SIIM compliance: SIIM hackathon FHIR and DICOMweb endpoints are accessed at 10 requests per second or less, with zero scanning, crawling, fuzzing, or load testing.
 - Secrets: generated .env files and signing keys stay local and git-ignored. gitleaks reports 0 findings.
-- No PHI leaves the host by default: model egress is limited to on-premises Ollama, vLLM, and MLX unless explicitly opted in. The stage demo uses synthetic data only.
+- Privacy default: model egress allows on-premises Ollama, vLLM, and MLX unless explicitly opted in. Stage runs use synthetic data only.
 ```
 
 ---
 
 ## 9. Verification & Reproducibility
 
-Budget: 300 words or fewer (measured: 235 words).
+Budget: 300 words or fewer (measured: 205 words).
 
 ````markdown
-Three-command quickstart (local Docker Compose v2 host):
+Clean clone verification (zero API keys, Python 3.12 + Node 22; CI deps `pip install . av numpy python-multipart` and package `npm install`):
 
 ```bash
-make fetch-assets                    # cache audited prepared DICOM + offline Whisper model
-COMPOSE_PROFILES=wave2 make up-v2    # generate local .env secrets and start all 13 Wave 2 services
-make seed && make test-golden-path   # seed synthetic studies/FHIR + live pytest + Playwright E2E
+python3 -B scripts/preflight_stage.py --offline-only --expect-mode replay  # 25 SHA-256 replay assets, 0 errors
+make check-gates                                                           # unit, JS/TS, UI lint, anti-stub, gitleaks
 ```
 
-Explicit Compose equivalent: docker compose -f docker-compose.yml -f docker-compose.v2.yml --env-file .env --profile wave2 up -d --wait. Baseline only (v0.1.0 PACS): make up, make seed, make smoke.
+Prepared Demo Host (adds `OPENPACS_PREPARED_DICOM_SRC` with 7 clinical studies, seeded WintEHR HAPI `:8888`, and cached Whisper assets):
 
-Model modes: DEMO_MODE=live (configured provider), replay (or AGENT_RUNTIME=replay primary offline fallback, zero inference), or local (optional on-premises Ollama/vLLM/MLX); switchable in under 15 s. LLM_CHAOS_OFFLINE=1 turns every model call off to prove the deterministic safety path.
+```bash
+COMPOSE_PROFILES=wave2 make up-v2 && make seed && make preflight && make test-golden-path
+```
 
-Verification (v0.2.0 tagged baseline and accepted staging build):
+Model modes: `DEMO_MODE=live`, `replay` (`AGENT_RUNTIME=replay` zero-inference fallback, `<15 s`), or `local` (Ollama/vLLM/MLX). `LLM_CHAOS_OFFLINE=1` disables all model calls to prove the deterministic safety path.
+
+Verification (`v0.2.0` baseline and `v0.3.0` research reference deployment):
 
 | Check | Result |
 | :--- | :--- |
-| Containers healthy | 13/13 services healthy (Wave 2 profile) |
-| Orthanc DICOM | 8 synthetic DICOM studies (7 manifest + 1 sample study), 1,046 instances |
-| Pixel-PHI audit | 1,155 prepared instances, 0 burned-in PHI |
+| Wave 2 stack | 13 long-running services healthy + `hilum-db-init` |
+| Orthanc DICOM | 8 studies (7 manifest + 1 sample study), 1,046 instances; 1,155 prepared pixel-PHI audited (0 PHI) |
 | Live WintEHR & SIIM | HAPI R4 readback + SIIM R4/R5/DICOMweb OK |
-| Playwright E2E | 14/14 at v0.2.0; 26/26 on staging (tests/e2e, Replay and Live AI) |
-| Replay bundle | 25 verified replay assets (23 JSON cassettes + 2 WAV fixtures) |
-| Python & JS suites | 865+ at v0.2.0; on staging: 1,500 offline unit pytest, 220 golden-path pytest, 215 JS/TS (77 extension + 86 clinician + 39 patient + 13 SDK) |
-| Anti-stub AST / UI lint / gitleaks | 0 violations / 0 leaks |
-| Source size | ~39.7k source lines at v0.2.0 |
-
-Other checks: make test-unit, make ui-lint, make scan-secrets, and python config/generate_clinical_strings.py --check (frozen clinical copy must regenerate byte-identical).
+| Playwright E2E | 14/14 at `v0.2.0`; 26/26 default `tests/e2e` + 4/4 standalone `stage_panic_drills` (Replay & Live AI) |
+| Replay bundle | 25 verified assets (23 JSON cassettes + 2 WAV fixtures) |
+| Python & JS/TS | 1,500 offline unit pytest, 220 golden-path pytest, 215 JS/TS (77 ext + 86 clin + 39 pat + 13 SDK) |
+| Safety & hygiene | 0 anti-stub violations, 0 UI-lint violations, 0 gitleaks leaks, clinical-strings byte-identical |
+| Source size | ~39.7k lines at `v0.2.0`; ~53.6k non-test source lines at `v0.3.0` |
 ````
 
 ---
 
 ## 10. Repository, License & RSNA Chicago Build Diff
 
-Budget: 120 words or fewer (measured: 69 words).
+Budget: 120 words or fewer (measured: 60 words).
 
 ```markdown
 Repository: https://github.com/jmradmd/hilum
-Repository access remains private until the maintainer releases it.
-RSNA Chicago build diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0
+RSNA Chicago build diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.0
 Baseline: v0.1.0 (commit 0d2ee56), a minimal Postgres 16 + Orthanc + OHIF v3 PACS with a synthetic phantom.
 License: Apache-2.0 for all OpenPACS and Hilum source. Orthanc runs as the unmodified official container (GPLv3) in its own container boundary. OHIF v3 runs from the official prebuilt image (MIT).
 Regulatory: Not FDA-cleared. Research and evaluation use.
@@ -225,8 +225,8 @@ Regulatory: Not FDA-cleared. Research and evaluation use.
 
 ## Pre-submit checklist
 
-- [ ] `v0.2.0` is tagged and pushed, and `https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0` resolves cleanly.
-- [ ] Every Wave 2 capability named above (Whisper ASR `:8150`, bridge `:8130`, navigator & technologist `:8160`, adapters `:8170`/`:2575`, CDS Hooks, SMART, SIIM, MIRA, FHIRcast, IID, unsigned preliminary DICOM SR) is verified on staging before submission.
-- [ ] Verification metrics re-confirmed against the integration owner's final staging receipts. Do not cite a newer tag until it is created and pushed; `main` is held at `v0.2.0`.
-- [ ] Cases A to D and bidirectional signed A2A (key-image verification and pre-finding chart Q&A) verified on staging.
+- [ ] `v0.3.0` is tagged and pushed on `main`, and `https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.0` resolves cleanly from a signed-out browser.
+- [ ] Every Wave 2 capability named above (Whisper ASR `:8150`, bridge `:8130`, navigator & technologist `:8160`, adapters `:8170`/`:2575`, CDS Hooks, SMART, SIIM, MIRA, FHIRcast, IID, unsigned preliminary DICOM SR) is verified before submission.
+- [ ] Verification metrics re-confirmed against the integration owner's final `v0.3.0` receipts.
+- [ ] Cases A to D and bidirectional signed A2A (key-image verification and pre-finding chart Q&A) verified on the final candidate.
 - [ ] No field pasted with a placeholder or an unmeasured number.

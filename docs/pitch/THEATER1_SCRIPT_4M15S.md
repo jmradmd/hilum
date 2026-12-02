@@ -6,7 +6,7 @@
 | :--- | :--- |
 | Speaker | Jake Mandel, MD |
 | Venue | RSNA Chicago, Theater 1, Microsoft Teams screen share |
-| Build | Current staging build on the `v0.2.0` tagged baseline (repo: https://github.com/jmradmd/hilum). `main` is held at `v0.2.0` until the final tag; no newer tag exists yet. |
+| Build | `v0.3.0` build (`main` / `staging`) on top of the `v0.1.0` starter and `v0.2.0` milestone (repo: https://github.com/jmradmd/hilum, diff `compare/v0.1.0...v0.3.0`). |
 | Story | One synthetic patient, one accession: Maribel SYNTHETIC-CASEA, `SYN-ACC-A001` |
 | Hard stop | 4:15 scripted + 0:45 buffer = 5:00 |
 
@@ -28,14 +28,14 @@
 - [ ] 13/13 containers healthy (Wave 2 profile active). `make smoke` prints `SMOKE PASS`, and `make siim-check` prints `SIIM: OK`.
 - [ ] Environment: `APP_PROFILE=demo`, `DEMO_SAFE_DIAL=1` (the patient app refuses to start with `DEMO_SAFE_DIAL=1` outside `APP_PROFILE=demo`), `DEMO_MODE=live`, `LLM_CHAOS_OFFLINE=0` at curtain.
 - [ ] `PUBLIC_PATIENT_BASE_URL` points at a host a phone on the venue network can reach, so the QR (`PUBLIC_PATIENT_BASE_URL/l/<token>`) actually scans.
-- [ ] PHI egress: `.env.example` and `hilum/llm/egress.py` default `OPENPACS_PHI_EGRESS_ALLOW=ollama,vllm,mlx`, blocking cloud providers unless explicitly opted in (`scripts/gen_env.py` enables cloud providers only for local `APP_PROFILE=demo` evaluation on synthetic data). Confirm `DEMO_MODE=replay` (primary offline fallback, zero GPU/Ollama warm requirement) is tested and ready (<15 s switch); `DEMO_MODE=local` (Ollama/vLLM/MLX) is optional.
+- [ ] PHI egress: `.env.example`, `scripts/gen_env.py`, and `hilum/llm/egress.py` all default `OPENPACS_PHI_EGRESS_ALLOW=ollama,vllm,mlx`, blocking cloud providers unless an operator explicitly opts a cloud provider in (no automatic cloud egress opt-in). Confirm `DEMO_MODE=replay` (primary offline fallback, zero GPU/Ollama warm requirement) is tested and ready (<15 s switch); `DEMO_MODE=local` (Ollama/vLLM/MLX) is optional.
 - [ ] `/stage` switcher is on `Case A · Maribel` (not Case B, C or D) before curtain.
 - [ ] Fresh run thread for `SYN-ACC-A001`. On a repeat run, confirm the Level 0 Case dropdown selects the active run thread.
 - [ ] WintEHR `:3400` loads Maribel; HAPI `:8888/fhir` answers.
 - [ ] `http://127.0.0.1:8100/v1/audit/verify` returns `"ok": true` (baseline before curtain).
 - [ ] `http://127.0.0.1:8100/v1/jwks` lists the relay key plus the radiologist, ordering-provider, and care-navigator agent keys.
 - [ ] Every Wave 2 item named in the Beat 5 closer was exercised on staging today. Cut any item that was not.
-- [ ] Diff link: `v0.2.0` is tagged and pushed before curtain so `https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0` resolves cleanly (if not yet pushed, say "the Chicago diff from v0.1.0" and show `compare/v0.1.0...main`).
+- [ ] Diff link: `v0.3.0` is tagged and pushed before curtain so `https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.0` resolves cleanly (if not yet pushed, say "the Chicago diff from v0.1.0" and show `compare/v0.1.0...main`).
 - [ ] Uncut backup clip of the full 5-beat run is open one tab away and plays from 0:00.
 
 ### 1.2 Screen: one "RSNA Demo" window
@@ -148,7 +148,7 @@ The on-screen sentence is rendered from the frozen template: `Category {cat} fin
 | :--- | :--- | :--- |
 | 3:35 | "Proof, not promises. Two distinct signing keys." | `:8100/v1/jwks` tab, distinct `kid` values. |
 | 3:38 | "Audit verify walks an append-only SHA-256 chain Postgres refuses to rewrite. OK." | `:8100/v1/audit/verify` shows `"ok": true`. |
-| 3:42 | "Trace hashes bind every reasoning receipt, all in one tagged Chicago build diff." | Point at `tr:<hash32>:<trig16>`, then GitHub `v0.1.0...v0.2.0` compare tab. |
+| 3:42 | "Trace hashes bind every reasoning receipt, all in one tagged Chicago build diff." | Point at `tr:<hash32>:<trig16>`, then GitHub `v0.1.0...v0.3.0` compare tab. |
 | 3:47 | "Also live now: Whisper dictation with undo, care navigator, CDS Hooks, SIIM, and DICOM SR." | Static list on screen; do not click. |
 | 3:54 | "Academic centers can buy multi-million-dollar AI suites; community, rural, and low-resource global health systems cannot. Hilum is Apache-2.0 on free Orthanc and OHIF, runs small local models, holds sub-ten-millisecond safety offline, and needs only a mobile web link." | Show Slide 6 (Academic → Rural → Global LMICs), or hold on the 3-pane view. |
 | 4:09 | "Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them. Thank you." | Return to the 3-pane view. Stop at 4:14 (`< 4:15`). |

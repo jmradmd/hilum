@@ -68,9 +68,9 @@ Hilum: interoperability protocol for closed-loop clinical communication and coor
 **Proof**
 
 - `AgentRuntime.run_turn()` returns `UnsignedTurnDraft` and holds no Ed25519 private key (`hilum/agents/runner.py`).
-- `ClinicalGroundingGate.verify_and_sign()` alone holds the clinical signing handle; logs `grounding_gate: UNLOCKED` or refuses (`REFUSED`); a refused gate rolls back.
+- In the reference agents, `ClinicalGroundingGate.verify_and_sign()` alone holds the clinical signing handle; it re-fetches cited FHIR/DICOM records and logs `grounding_gate: UNLOCKED` or refuses (`REFUSED`), rolling back on refusal.
 - Value set: `urn:openpacs:valueset:anticoagulants|0.2.0` (`hilum/protocol/v1/rxnorm-anticoagulants.json`), fail-closed.
-- Binding: `idempotency_key = tr:<sha256(JCS(trace_hashes))[:32]>:<trigger_id[:16]>`, re-checked in `hilum/relay/audit.py` and by `GET /v1/audit/verify`. The signature proves who signed and which receipts were bound; the model name is an operational receipt, not a cryptographic attestation.
+- Relay & audit boundary: relay admission verifies Ed25519 signatures (`hilum/relay/engine.py`), while agent messages carry `idempotency_key = tr:<sha256(JCS(trace_hashes))[:32]>:<trigger_id[:16]>`, which `GET /v1/audit/verify` (`hilum/relay/audit.py`) checks against private `agent_traces` and flags as `TRACE_HASH_MISMATCH` if missing or mismatched. The signature proves sender identity and bound receipts; the model name is an operational receipt, not a cryptographic attestation.
 - Bounded runtime: `max_turns=3`, `max_peer_hops=1`, 8 s per call, 14 s end to end (and up to 25 s end to end for multimodal WADO-RS navigation in OpenPACS, which labels candidate tiles strictly `"Candidate region at slice N, for radiologist review"`).
 
 ---
@@ -84,7 +84,7 @@ Hilum: interoperability protocol for closed-loop clinical communication and coor
 **Proof**
 
 - Mashar et al., *J Am Coll Radiol*. 2025;22(8):912-916 (DOI: `10.1016/j.jacr.2025.04.030`, PMID: `40320190`): 69/302 (22.8%) lack of closed-loop communication errors across 285 radiology safety incidents.
-- Frameworks & standards: ACR Actionable Findings (Larson et al., *J Am Coll Radiol*. 2014;11(6):552-558; DOI: `10.1016/j.jacr.2013.12.016`, PMID: `24485759`); Joint Commission NPSG.02.03.01 (timely reporting of critical results).
+- Frameworks & standards: ACR Actionable Findings (Larson et al., *J Am Coll Radiol*. 2014;11(6):552-558; DOI: `10.1016/j.jacr.2013.12.016`, PMID: `24485759`); Joint Commission NPG.01.02.01 (formerly NPSG.02.03.01, timely reporting of critical results).
 
 | Failure point (our mapping) | Hilum control |
 | :--- | :--- |
@@ -113,7 +113,7 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 
 **Proof**
 
-- `OPENPACS_PHI_EGRESS_ALLOW` defaults to `ollama,vllm,mlx` (`hilum/llm/egress.py`, `.env.example`, `docker-compose.v2.yml`, with local-host checks on local providers; base URLs are operator configuration, and `scripts/gen_env.py` enables cloud providers only for local `APP_PROFILE=demo` synthetic evaluation); any disallowed provider raises `EgressDeniedError`. OpenAI `/v1/responses` calls set `"store": false` with stateless inputs.
+- `OPENPACS_PHI_EGRESS_ALLOW` defaults to `ollama,vllm,mlx` across `hilum/llm/egress.py`, `.env.example`, `scripts/gen_env.py`, and `docker-compose.v2.yml` (with local-host checks on local providers; `gen_env.py` never auto-enables cloud egress, so an operator must explicitly opt a cloud provider in); any disallowed provider raises `EgressDeniedError`. OpenAI `/v1/responses` calls set `"store": false` with stateless inputs.
 - Adapters: `openai`, `anthropic`, `gemini`, `ollama`, `vllm`, `mlx` (`hilum/llm/client.py`).
 - `DEMO_MODE=live|local|replay` plus `AGENT_RUNTIME=replay` override (`AGENT_RUNTIME=replay` wins over `DEMO_MODE`), with primary offline fallback (`replay`) switching in under 15 s and surfacing the `REPLAY` badge (zero GPU/Ollama warm requirement on stage; `local` supports Ollama/vLLM/MLX on-premises). When `gpt-6.2-sol` is primary, a failed or stalled call falls back within the same call budget to `gpt-6.1-terra`, then `claude-sonnet-4-6`.
 - Zero-LLM boundary: `hilum/relay/` (`:8100`) and `hilum/agents/patient/gateway.py` (`:8140`) import no LLM or outbound HTTP client, AST-enforced (`tests/pytest/test_no_llm_boundary.py`).
@@ -158,7 +158,7 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 
 **20-second answer**
 
-> "Toggle Chaos on live from the Demo menu. Even with AI offline, deterministic safety screening, 911 escalation, and named clinician acknowledgment still close the loop. The phone decides the 911 screen locally in under 10 milliseconds with no server round trip. Reports queue in an offline outbox and retry idempotently, while acknowledgment timers keep running server-side even if the phone loses signal."
+> "Click the Live AI button beside Reset to switch AI offline. Even with AI off, deterministic safety screening, 911 escalation, and named clinician acknowledgment still close the loop. The phone decides the 911 screen locally in under 10 milliseconds with no server round trip. Reports queue in an offline outbox and retry idempotently, while acknowledgment timers keep running server-side even if the phone loses signal."
 
 **Proof**
 
@@ -179,7 +179,7 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 **Proof**
 
 - Ruling #17 (relay acceptance tests: `hilum/relay/tests/test_spec_tdd_relay.py`).
-- LIP credentials `MD`, `DO`, `PA`, `NP` (`hilum/protocol/v1/loop-transitions.json`, `config/institution.yaml`); ack requires verified `actor_display` + `actor_credential`.
+- LIP credentials `MD`, `DO`, `PA`, `NP` (`hilum/protocol/v1/loop-transitions.json`, `config/institution.yaml`); `hilum/relay/policy.py` enforces `role in {"ordering_provider", "covering_provider"}` with verified `actor_display` + `actor_credential` (stricter than `roles.json`'s `may_acknowledge: true` flag on `department_on_call`).
 - Radiologist readback: `code='result_communicated'`, `note='rad_noted: ...'`, non-closing; `radiologist.may_acknowledge: false`.
 - `care_navigator.may_acknowledge: false` (`hilum/protocol/v1/roles.json`).
 - Report sentence: "Category {cat} finding communicated electronically to and acknowledged by {name}, {credential} ({role}), at {time} on {date}; verification {ack_id}."
@@ -218,10 +218,10 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 
 **Proof**
 
-- Diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.2.0 (baseline `v0.1.0` = `0d2ee56`: Postgres 16 + Orthanc + OHIF v3 + synthetic phantom; `main` is held at `v0.2.0` while V0.3 runs on `staging`).
-- Codebase footprint: ~39.7k source lines at `v0.2.0` (`<=40k LOC` cap; Python, TS/JS, SQL, CSS, HTML, shell, excluding the prebuilt viewer bundle), with 0 anti-stub violations.
-- Verification: `v0.2.0` baseline passed 865+ automated checks (14/14 Playwright E2E, 129 cross-service pytest, 736+ unit/Spec-TDD pytest, 75 Node JS/TS checks); `staging` adds `/stage` `AgentWire` (`Rad <-> Tech`, `Rad <-> Provider`, `Provider <-> Scheduler`), the full-viewport `Hilum | Role-Harness Wizard` page overlay (`Back to Live Stage`, numbered `25`-role directory + `+ Create Custom Role Harness`, `01 Model Backend` / `02 Capabilities` / `03 Escalation` workbench, and `#0F172A` `Enforced on the Hilum Wire` rail with live `harness.yaml`), multimodal WADO-RS navigation + Cornerstone `CinePlayer` 1-click `Undo`, Scenarios 1, 2 and 3A/3B. Current `staging` counts: `1,500` offline unit pytest passed, `220` golden-path pytest passed (`tests/pytest`), `215` JS/TS unit tests passed (`make test-js`: `77` extension + `86` clinician + `39` patient + `13` SDK), Playwright E2E `26/26` passed (`tests/e2e`, Replay and Live AI), `25` verified replay assets (`data/replay/manifest.json`: `23` JSON cassettes + `2` WAV fixtures), `8` synthetic DICOM studies seeded in local Orthanc (`7` manifest studies across Cases A-E + `data/sample-study`, `1,046` instances); `ui-lint.mjs` 0; gitleaks 0; 1,155 prepared DICOM instances audited with 0 burned-in PHI.
-- Live-testable in Q&A: `/stage` multi-agent coordination across Cases A to D (with front-and-center above-the-fold agentic chat on OpenPACS **`Hilum Radiologist Agent`**, Clinician Inbox, AgentWire, and Patient Care Portal; Case B `FUMPE PAT005` `RV/LV = 0.89` unified `"Acute bilateral central pulmonary embolism; RV risk stratification advised"` wording; Case C default adrenal follow-up LOINC `24557-1` `MR Abdomen WO and W contrast IV` and selected chemical-shift LOINC `30668-8`; Case D clean `3A <-> 3B` variant thread switching); Case D Whisper ASR (`:8150`) 2x2 multiphasic liver MRI hanging (`SYN-ACC-D002`/`SYN-ACC-D001`) + 1-click Undo; Care Navigator & Technologist (`:8160`); WintEHR CDS Hooks + SMART; live SIIM R4/R5/DICOMweb (10 req/s or less, zero scanning); unsigned preliminary DICOM SR export (accepted numeric measurements can be decoded).
+- Diff: https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.0 (baseline `v0.1.0` = `0d2ee56`: Postgres 16 + Orthanc + OHIF v3 + synthetic phantom; `v0.2.0` is the initial Chicago milestone; `v0.3.0` is the finals research reference deployment on `main`).
+- Codebase footprint: ~39.7k source lines at `v0.2.0` (`<=40k LOC` cap); `v0.3.0` adds the multi-scenario `/stage`, Impeccable v4 Role-Harness Wizard, and test coverage (~53.6k non-test source lines + ~36.8k automated test lines; 0 anti-stub violations).
+- Verification: `v0.2.0` baseline passed 865+ automated checks (14/14 Playwright E2E, 129 cross-service pytest, 736+ unit/Spec-TDD pytest, 75 Node JS/TS checks); `v0.3.0` adds `/stage` `AgentWire` (`Rad <-> Tech`, `Rad <-> Provider`, `Provider <-> Scheduler`), the full-viewport `Hilum | Role-Harness Wizard` page overlay (`Back to Live Stage`, numbered `25`-role directory + `+ Create Custom Role Harness`, `01 Model backend` / `02 Capabilities, tools & APIs` / `03 Escalation & handoff` workbench, and `#0F172A` `Enforced on the Hilum Wire` rail with live `harness.yaml` and WebCrypto SHA-256 digest), multimodal WADO-RS navigation + Cornerstone `CinePlayer` 1-click `Undo`, Scenarios 1, 2, and 3A/3B. Verified counts: `1,500` offline unit pytest passed, `220` golden-path pytest passed (`tests/pytest`), `215` JS/TS unit tests passed (`make test-js`: `77` extension + `86` clinician + `39` patient + `13` SDK), default Playwright E2E `26/26` passed (`tests/e2e`, Replay and Live AI) plus `4/4` standalone `stage_panic_drills.spec.ts`, `25` verified replay assets (`data/replay/manifest.json`: `23` JSON cassettes + `2` WAV fixtures), `8` studies seeded in local Orthanc (`7` manifest studies across Cases A-E + `data/sample-study`, `1,046` instances, synthetic charts/identifiers with public de-identified research imaging); `ui-lint.mjs` 0; gitleaks 0; 1,155 prepared DICOM instances audited with 0 burned-in PHI.
+- Live-testable in Q&A: `/stage` multi-agent coordination across Cases A to D (with above-the-fold agentic chat on OpenPACS **`Hilum Radiologist Agent`**, Clinician Inbox, AgentWire, and Patient Care Portal; Case A contrast allergy carries `SNOMED 293637006` [`Contrast media allergy`] alongside the synthetic `"diffuse urticaria"` chart narrative, with terminology normalization deferred past frozen v0.3 ordersets; Case B `FUMPE PAT005` `RV/LV = 0.89` unified `"Acute bilateral central pulmonary embolism; RV risk stratification advised"` wording; Case C default adrenal follow-up LOINC `24557-1` `MR Abdomen WO and W contrast IV` and selected chemical-shift LOINC `30668-8`; Case D clean `3A <-> 3B` variant thread switching); Case D Whisper ASR (`:8150`) 2x2 multiphasic liver MRI hanging (`SYN-ACC-D002`/`SYN-ACC-D001`) + 1-click Undo; Care Navigator & Technologist (`:8160`); WintEHR CDS Hooks + SMART; live SIIM R4/R5/DICOMweb (10 req/s or less, zero scanning); unsigned preliminary DICOM SR export (accepted numeric measurements can be decoded).
 
 ---
 
@@ -265,7 +265,7 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 - Report line rendered from frozen templates (`joint_commission_report_template`, `communication_timeline_template`, `verbal_consult_report_template`) and verified before insert.
 - Insertion is a 2-click human confirmation (`Document in Report` -> `Insert`); post-sign inserts become a human-confirmed `Addendum`.
 - `GET :8100/v1/audit/verify` walks the append-only SHA-256 chain: both paths are maintained (in-report sentence for medicolegal review, audit chain for cryptographic verification).
-- Joint Commission NPSG.02.03.01 (timely reporting of critical results) expects documentation inside the medical record, rather than solely in a messaging system.
+- Joint Commission NPG.01.02.01 (formerly NPSG.02.03.01, timely reporting of critical results) expects documentation inside the medical record, rather than solely in a messaging system.
 
 ---
 
@@ -281,7 +281,7 @@ The four post-imaging clinical communication archetypes addressed in our scenari
 - Local models: `OPENPACS_PHI_EGRESS_ALLOW` defaults to `ollama,vllm,mlx` with local-host checks; no cloud GPU or API key required.
 - 34-term normalized free-text red-flag screen, `<10 ms`, client-side, no server round trip; works with `LLM_CHAOS_OFFLINE=1` (AI off).
 - Patient link: URL + QR code at `:3200`, no native app install; `DEMO_SAFE_DIAL=1` intercepts `tel:` on stage only.
-- Codebase footprint: ~39.7k source lines (`<=40k LOC` cap), deployable on commodity infrastructure.
+- Codebase footprint: ~39.7k source lines at `v0.2.0` (~53.6k non-test source lines at `v0.3.0`), deployable as a research reference deployment on commodity infrastructure.
 
 ---
 

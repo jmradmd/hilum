@@ -22,9 +22,9 @@ Citation rule: every cited source below was verified directly against the publis
 
 **Backup**
 
-- The Joint Commission requirement for critical results is **NPSG.02.03.01** (report critical results of tests and diagnostic procedures on a timely basis). Its elements: written procedures defining critical results, by whom and to whom they are reported, the acceptable time, and evaluation of timeliness.
-- Category definitions, recipients and timers live in hospital-owned config (`config/guidelines/acr-actionable-findings-2014.yaml`, `config/institution.yaml`), not in vendor code.
-- Each acknowledgment is an Ed25519-signed envelope in a hash-chained audit log, so the timeliness evidence is tamper-evident.
+- The Joint Commission requirement for critical results is **NPG.01.02.01 (formerly NPSG.02.03.01)** (report critical results of tests and diagnostic procedures on a timely basis). Its elements: written procedures defining critical results, by whom and to whom they are reported, the acceptable time, and evaluation of timeliness.
+- Category definitions, recipients, and timers live in hospital-owned config (`config/guidelines/acr-actionable-findings-2014.yaml`, `config/institution.yaml`), not in vendor code.
+- Each acknowledgment is an Ed25519-signed envelope checked on relay admission and stored in a hash-chained audit log, so the timeliness evidence is tamper-evident.
 
 ### Q2. Read-back is the gold standard for critical results. Who can actually close the loop here?
 
@@ -34,7 +34,7 @@ Citation rule: every cited source below was verified directly against the publis
 
 **Backup**
 
-- `may_acknowledge: true` only for the MD/DO and NP/PA role families (`config/roles/arsenal/`). Radiologist, technologist, scheduler, navigator and patient are all `false`.
+- `may_acknowledge: true` only for the MD/DO and NP/PA role families (`config/roles/arsenal/`); `hilum/relay/policy.py` enforces accountable receipt strictly for named MD, DO, NP, or PA credentials on `ordering_provider` or `covering_provider` (stricter than `roles.json` `department_on_call` metadata alone). Radiologist, technologist, scheduler, navigator, and patient are all `false`.
 - Radiologist read-back is recorded as `result_communicated`, a non-closing status (`hilum/protocol/v1/`).
 - The report sentence names the acknowledging clinician, credential, role, time and verification ID.
 
@@ -135,7 +135,7 @@ Citation rule: every cited source below was verified directly against the publis
 
 **Backup**
 
-- Runtime output is an unsigned draft. Only the verifier holds the signing key, and it re-checks cited evidence before signing; unverifiable evidence fails closed.
+- Reference-agent runtime output is an unsigned draft. Only `ClinicalGroundingGate` holds the clinical signing key, and it re-checks cited evidence before signing; unverifiable evidence fails closed. Relay admission checks Ed25519 signatures, and `GET /v1/audit/verify` cross-checks trace hashes against stored receipts.
 - Order signature and patient instruction approval are two separate human actions, each bound to the exact versioned item.
 - Communication gaps are a known risk area: Mashar et al., *J Am Coll Radiol* 2025;22(8):912-916 (DOI: `10.1016/j.jacr.2025.04.030`, PMID: `40320190`) found 302 communication errors across 285 radiology safety incidents, with lack of closed-loop communication accounting for 69 of 302 (22.8%). The four post-imaging clinical communication archetypes addressed in our build (acute emergent handoff, actionable incidental protocoling and loop closure, context-sensitive known vs. new malignancy communication, and direct patient safety-net screening) reflect clinical communication framing developed with **Elizabeth M. Hecht, MD (Weill Cornell Medicine)**; zero per-archetype percentages are attributed to Mashar et al.
 
@@ -155,7 +155,7 @@ Citation rule: every cited source below was verified directly against the publis
 
 **20-second answer**
 
-> "The loop still closes. Toggle Chaos on live from the Demo menu: even with AI offline, deterministic safety screening, 911 escalation, and named clinician acknowledgment carry the case to closure. Timers stay on the server, messages queue and retry, and the 911 screen runs on the phone. AI speeds up the work; it is never what keeps the patient safe."
+> "The loop still closes. Click the Live AI button beside Reset to switch AI offline: even with AI off, deterministic safety screening, 911 escalation, and named clinician acknowledgment carry the case to closure. Timers stay on the server, messages queue and retry, and the 911 screen runs on the phone. AI speeds up the work; it is never what keeps the patient safe."
 
 **Backup**
 
@@ -223,7 +223,7 @@ Citation rule: every cited source below was verified directly against the publis
 
 ## Sources
 
-- The Joint Commission. National Patient Safety Goals, Hospital Program: NPSG.02.03.01, report critical results of tests and diagnostic procedures on a timely basis.
+- The Joint Commission. National Performance Goals, Hospital Program: NPG.01.02.01 (formerly NPSG.02.03.01), report critical results of tests and diagnostic procedures on a timely basis.
 - Larson PA, Berland LL, Griffith B, Kahn CE Jr, Liebscher LA. Actionable findings and the role of IT support: report of the ACR Actionable Reporting Work Group. *J Am Coll Radiol* 2014;11(6):552-558.
 - American College of Radiology. ACR Practice Parameter for Communication of Diagnostic Imaging Findings (revised 2020).
 - Mashar M, et al. Radiology communication errors: single-center analysis of 285 incident reports. *J Am Coll Radiol* 2025;22(8):912-916 (DOI: 10.1016/j.jacr.2025.04.030, PMID: 40320190).
