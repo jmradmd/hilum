@@ -1572,6 +1572,9 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
   assert.match(hwCss, /\.hw-overlay \.hw-inv-row\s*\{[^}]*color:\s*var\(--hw-on-graphite\)[^}]*background-color:\s*transparent/s);
   assert.match(hwCss, /--hw-ink-3:\s*#606A78/);
   assert.match(hwCss, /--hw-on-graphite-3:\s*#828C9C/);
+  assert.doesNotMatch(hwCss, /\.hw-yaml-line::before\s*\{[^}]*opacity:\s*0\.6/s, "YAML line-number gutter must not dim with opacity: 0.6");
+  assert.match(hwCss, /pre\.hw-yaml \.hw-yaml-line\.is-fresh[^{]*\{[^}]*color:\s*#B8C4D4[^}]*opacity:\s*1/s);
+  assert.match(hwCss, /pre\.hw-yaml \.hw-yaml-line\.is-fresh \.hw-yc[^{]*\{[^}]*color:\s*#B8C4D4[^}]*opacity:\s*1/s);
   assert.doesNotMatch(hwCss, /text-transform:\s*uppercase/i);
   assert.doesNotMatch(hwCss, /linear-gradient|radial-gradient/i);
   assert.doesNotMatch(hwCss, /border-radius:\s*(999|100)px/);
@@ -1645,6 +1648,19 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
   assert.equal(roleButtons().length, 25);
   assert.equal(mounted.byTestId("arsenal-role-radiologist.abdominal").getAttribute("aria-current"), "true");
 
+  // Built-in radiologist role must disable forbidden ordering/EHR tools and block toggling them into YAML.
+  for (const forbiddenId of ["fhir-read", "hl7-orm", "scheduling", "draft-orders"]) {
+    const cb = [...mounted.byTestId("tool-row-" + forbiddenId).descendants()].find((n) => n.tagName === "INPUT");
+    assert.ok(cb, `Expected checkbox for ${forbiddenId}`);
+    assert.equal(cb.disabled, true, `Radiologist role must disable forbidden tool ${forbiddenId}`);
+    flushSync(() => Simulate.change(cb, { target: { checked: true } }));
+    assert.equal(cb.checked, false, `Forbidden tool ${forbiddenId} must not become checked on radiologist role`);
+  }
+  const radYaml = mounted.byTestId("yaml-preview").text;
+  for (const forbiddenYaml of ["fhir.r4.read", "hl7v2.orm_oru", "fhir.r4.slot", "order.draft_and_instructions"]) {
+    assert.equal(radYaml.includes(forbiddenYaml), false, `Radiologist YAML must never emit ${forbiddenYaml}`);
+  }
+
   flushSync(() => Simulate.click(mounted.byTestId("harness-filter-radiologist")));
   assert.equal(mounted.byTestId("harness-filter-radiologist").getAttribute("aria-pressed"), "true");
   assert.equal(roleButtons().length, 6);
@@ -1676,6 +1692,10 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
   assert.equal(mounted.byTestId("active-harness-id").text, "ord.ed");
   assert.match(mounted.byTestId("yaml-preview").text, /id: ord\.ed/);
   assert.match(mounted.byTestId("yaml-preview").text, /backend: foundry_commercial/);
+  for (const forbiddenId of ["dicomweb", "draft-report"]) {
+    const cb = [...mounted.byTestId("tool-row-" + forbiddenId).descendants()].find((n) => n.tagName === "INPUT");
+    assert.equal(cb.disabled, true, `Ordering clinician role must disable ${forbiddenId}`);
+  }
 
   // 5. Custom role harness creation: custom · draft, YAML 1.2 escaping, 01 backend, 02 tools/empty/Enter/dedupe, 03 Backspace/clamp, SHA-256 & copy.
   const customBtn = mounted.byTestId("btn-custom-harness");
@@ -1763,23 +1783,30 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
   assert.match(liveYamlText, /endpoint: "https:\/\/vllm\.hospital\.internal:8443\/v1"/);
   assert.match(liveYamlText, /fhir\.r4\.slot/);
   assert.equal((liveYamlText.match(/custom\.contrast_allergy_registry/g) ?? []).length, 1);
-  assert.match(liveYamlText, /after_min: 45, to: on_call_radiologist/);
+  assert.match(liveYamlText, /"on": task_not_accepted, after_min: 45, to: on_call_radiologist/);
   assert.match(liveYamlText, /wire_invariants:\s+# locked, immutable/);
+  assert.match(liveYamlText, /audit: \{ envelopes: ed25519, chain: sha256_append_only \}/);
 
   flushSync(() => Simulate.click(mounted.byTestId("copy-yaml-btn")));
   await flush();
   assert.equal(copied.length, 1);
   assert.doesNotMatch(copied[0], /^([ ]*)[a-z0-9_]+:[ \t]+[^#\s][^\n]*\n\1  - /m, "YAML key before block sequence must not carry a scalar value");
+  const domYamlLines = [...yamlEl.descendants()]
+    .filter((n) => (n.getAttribute("class") ?? "").split(/\s+/).includes("hw-yaml-line"))
+    .map((n) => n.text);
+  assert.equal(domYamlLines.join("\n"), copied[0], "Rendered .hw-yaml-line DOM text must match copied YAML byte-for-byte");
   assert.match(copied[0], /harness:/);
   assert.match(copied[0], /id: custom\.thoracic_nurse_navigator/);
   assert.match(copied[0], /backend: custom_endpoint/);
   assert.match(copied[0], /custom\.contrast_allergy_registry/);
-  assert.match(copied[0], /after_min: 45, to: on_call_radiologist/);
+  assert.match(copied[0], /\{ "on": task_not_accepted, after_min: 45, to: on_call_radiologist \}/);
+  assert.doesNotMatch(copied[0], /\{ on:/, 'Escalation key "on" must be quoted so YAML 1.1 parsers keep string key');
   assert.match(copied[0], /wire_invariants:\s+# locked, immutable/);
   assert.match(copied[0], /human_click_required/);
   assert.match(copied[0], /zero_raw_result_disclosure/);
-  assert.match(copied[0], /ed25519_audit_chain/);
+  assert.match(copied[0], /ed25519_envelopes_sha256_audit_chain/);
   assert.match(copied[0], /zero_ai_911_rail/);
+  assert.match(copied[0], /audit: \{ envelopes: ed25519, chain: sha256_append_only \}/);
 
   const shaFor = async (text) => {
     const buf = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -1789,12 +1816,19 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
   const digestBefore = mounted.byTestId("yaml-digest").text;
   assert.equal(digestBefore, await shaFor(copied[0]));
 
-  // Live SHA-256 recalculation on edit + graceful clipboard failure fallback.
+  // Live SHA-256 recalculation on edit + custom->built-in switch isolation (custom capability must not bleed into built-in role).
   flushSync(() => Simulate.change(escMin0, { target: { value: "60" } }));
   await flush();
   const digestAfter = mounted.byTestId("yaml-digest").text;
   assert.notEqual(digestAfter, digestBefore);
   assert.equal(digestAfter, await shaFor(copied[0].replace("after_min: 45", "after_min: 60")));
+
+  flushSync(() => Simulate.click(mounted.byTestId("arsenal-role-radiologist.abdominal")));
+  assert.equal(mounted.byTestId("tool-row-x-contrast_allergy_registry"), undefined, "Custom capability must not bleed into built-in role");
+  assert.doesNotMatch(mounted.byTestId("yaml-preview").text, /custom\.contrast_allergy_registry/);
+  assert.doesNotMatch(mounted.byTestId("yaml-preview").text, /order\.draft_and_instructions/);
+  flushSync(() => Simulate.click(customBtn));
+  assert.ok(mounted.byTestId("tool-row-x-contrast_allergy_registry"), "Returning to custom mode preserves custom-scoped capability");
 
   Object.defineProperty(globalThis.navigator, "clipboard", {
     configurable: true,
