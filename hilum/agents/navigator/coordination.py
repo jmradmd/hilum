@@ -261,10 +261,20 @@ async def clinical_draft(service, traces, chart, thread, source, backlog, action
         except ValueError:
             if getattr(service.router, "mode", None) == "replay":
                 raise
-            status_hint = (
-                "Include the encounter status ('finished') and disposition. "
-                if facts.get("status") == "finished" else ""
-            )
+            subject = first_name or "the patient"
+            if facts.get("status") == "finished":
+                enc_class = facts.get("class") or "outpatient"
+                disp = facts.get("disposition") or "Home"
+                status_hint = (
+                    "Include the encounter status ('finished') and disposition, for example: "
+                    f'"No, {subject} is no longer in the imaging department; '
+                    f'the {enc_class} encounter is finished and disposition is {disp}." '
+                )
+            else:
+                loc = facts.get("location") or "the verified bay"
+                status_hint = (
+                    f'Include the exact verified bay location, for example: "{subject}: {loc}." '
+                )
             repair = await service.router.complete(
                 LLMRequest(
                     [
@@ -273,7 +283,7 @@ async def clinical_draft(service, traces, chart, thread, source, backlog, action
                         Message("assistant", text),
                         Message(
                             "user",
-                            f"Rewrite in one short sentence using only {first_name or 'the patient'} and the exact "
+                            f"Rewrite in one short sentence using only {subject} and the exact "
                             f"words from these verified facts: {json.dumps(facts)}. {status_hint}"
                             "Do not add extra nouns, modalities, scanner/table words, or unverified claims.",
                         ),
@@ -296,7 +306,13 @@ async def clinical_draft(service, traces, chart, thread, source, backlog, action
 
 def check_location_reply(text, facts, first_name=""):
     """Keep model wording flexible, but limit its clinical vocabulary to the observed disposition."""
-    tokens = re.findall(r"[a-z0-9]+", text.lower())
+    normalized = re.sub(
+        "\\b(is|was|are|were|has|have|had|does|do|did)n['\u2019]t\\b",
+        r"\1 not",
+        text,
+        flags=re.I,
+    )
+    tokens = re.findall(r"[a-z0-9]+", normalized.lower())
     words = set(tokens)
     vocabulary = set(re.findall(r"[a-z0-9]+", json.dumps(facts).lower()))
     # The name the reply was asked to use is the only wording allowed from outside the location facts.
@@ -307,15 +323,18 @@ def check_location_reply(text, facts, first_name=""):
         their them there they this to was were with per we according confirms confirmed documented records
         record recorded shows last latest tracking updated check checked patient encounter exam examination
         imaging department visit time at currently location as of now presently already here chart charted
-        emergency located direct verified verify no not yes are does remaining staying maintained maintains
-        continuous room area awaiting clearance transport physically
+        emergency located direct verified verify no not yes are do does did remaining staying maintained maintains
+        continuous room area awaiting clearance transport physically after since once when while upon following
+        during between until through before earlier prior today utc anymore any more back within inside site
+        facility clinic building campus premises unit lobby waiting being having
     """.split())
     finished = facts["status"] == "finished"
     # A negation may open with an introductory "No, ..." or deny presence after departure, never negate a verified fact.
-    intro_no = bool(re.match("^\\s*no\\s*[,.;:\\-\u2014]", text, re.I))
+    intro_no = bool(re.match("^\\s*no\\b(?:\\s*[,.;:!\\-\u2013\u2014(]|\\s*$)", normalized, re.I))
     negation_targets = {
         "longer", "in", "at", "here", "present", "still", "remaining", "physically",
-        "currently", "now", "presently",
+        "currently", "now", "presently", "on", "located", "with", "waiting", "back",
+        "there", "within", "inside",
     } if finished else set()
     require(all((i == 0 and word == "no" and intro_no)
                 or (tokens[i + 1:i + 2] or [""])[0] in negation_targets
@@ -325,7 +344,7 @@ def check_location_reply(text, facts, first_name=""):
         start = 1 if intro_no else 0
         for i, word in enumerate(tokens):
             if word in {"present", "still"}:
-                window = tokens[max(start, i - 3 if tokens[max(start, i - 1):i] == ["physically"] else i - 2):i]
+                window = tokens[max(start, i - 5):i]
                 require(bool(set(window) & {"no", "not"}),
                         "Reply exceeded verified location scope")
         vocabulary.update("completed complete ended closed departed left discharged disposition discharge outpatient "

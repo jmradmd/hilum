@@ -422,17 +422,24 @@ FACTS_CASE_A = {
     (FACTS_CASE_A, "No: the patient is not presently in the imaging department; encounter finished, disposition Home."),
     (FACTS_CASE_A, "No - the patient is not currently here; encounter finished, disposition Home."),
     (FACTS_CASE_A, "No \u2014 the patient is not currently present; encounter finished, disposition Home."),
+    (FACTS_CASE_A, "No \u2013 the patient is no longer currently physically present in the building; encounter finished."),
+    (FACTS_CASE_A, "No (encounter finished, disposition Home)."),
+    (FACTS_CASE_A, "No! The patient is not on site anymore; encounter finished and she went home."),
+    (FACTS_CASE_A, "No, the patient isn\u2019t waiting inside the clinic lobby; encounter finished before today."),
+    (FACTS_CASE_A, "No, the patient is not currently still physically in the facility; encounter finished, disposition Home."),
 ])
 def test_check_location_reply_accepts_natural_logistics_wording(facts, text):
     check_location_reply(text, facts)
 
 
 def test_check_location_reply_accepts_named_patient_period_intro_and_currently():
-    check_location_reply(
+    for text in (
         "No. Maribel is not currently in the imaging department; encounter finished, disposition Home.",
-        FACTS_CASE_A,
-        "Maribel",
-    )
+        "No, Maribel isn't still physically in the imaging department; her encounter finished after she went home.",
+        "No, Maribel isn\u2019t on site anymore; the AMB encounter is finished and disposition is Home.",
+        "No (encounter finished, disposition Home).",
+    ):
+        check_location_reply(text, FACTS_CASE_A, "Maribel")
 
 
 @pytest.mark.parametrize(("facts", "text", "expected_error"), [
@@ -443,6 +450,7 @@ def test_check_location_reply_accepts_named_patient_period_intro_and_currently()
     (FACTS_CASE_B, "The patient is not in ED CT Bay 2.", "negates verified location facts"),
     (FACTS_CASE_B, "No. The patient is not currently in ED CT Bay 2.", "negates verified location facts"),
     (FACTS_CASE_B, "The patient is not now in ED CT Bay 2.", "negates verified location facts"),
+    (FACTS_CASE_B, "No, the patient isn't in ED CT Bay 2.", "negates verified location facts"),
     (FACTS_CASE_B, "Patient in ED CT Bay 2 with no IV access.", "negates verified location facts"),
     (FACTS_CASE_B, "The patient is remaining on the scanner table in ED CT Bay 2 with peripheral IV access maintained.", "verified location scope"),
     (FACTS_CASE_B, "The chart shows patient in ED CT Bay 2 with working IV access.", "verified location scope"),
@@ -761,7 +769,17 @@ async def test_tech_location_check_finished_repair_prompt_requires_status_and_di
     assert resp.json()["body"]["text"] == w.repair_text
     assert len(w.requests) == 3
     repair_prompt = w.requests[2]["messages"][-1]["content"]
-    assert "Include the encounter status ('finished') and disposition." in repair_prompt
+    assert "Include the encounter status ('finished') and disposition" in repair_prompt
+    expected_example = "No, Maribel is no longer in the imaging department; the AMB encounter is finished and disposition is Home."
+    assert expected_example in repair_prompt
+    check_location_reply(expected_example, FACTS_CASE_A, "Maribel")
+
+    # Malicious or out-of-scope repair response still fails closed (check_location_reply is never bypassed).
+    w.requests.clear()
+    w.model_text = "No. Maribel finished her ultrasound and went home."
+    w.repair_text = "Maribel finished; order a contrast-enhanced chest protocol."
+    failed = await w.post("tech-location-check")
+    assert failed.status_code != 200
 
     # Direct natural reply without out-of-scope words passes on the first try without invoking repair.
     w.requests.clear()
