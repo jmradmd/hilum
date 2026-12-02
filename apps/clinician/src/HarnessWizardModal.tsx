@@ -11,10 +11,12 @@ import {
   ROLE_BY_ID,
   WIRE_INVARIANTS,
   WIZARD_TOOLS,
+  isToolAllowedForRole,
   slug,
   type EscalationRule,
   type FilterKey,
   type ModelBackendId,
+  type WireFamily,
   type WireInvariantId,
   type WizardTool,
 } from "./harnessData";
@@ -91,6 +93,7 @@ function fallbackDraftTag(text: string): string {
 function buildYamlLines(params: {
   harnessId: string;
   roleName: string;
+  roleFamily: WireFamily;
   isCustom: boolean;
   roleScope: string;
   model: ModelBackendId;
@@ -99,7 +102,18 @@ function buildYamlLines(params: {
   selectedTools: ReadonlySet<string>;
   escRules: readonly MutableEscRule[];
 }): YamlLine[] {
-  const { harnessId, roleName, isCustom, roleScope, model, customEndpoint, allTools, selectedTools, escRules } = params;
+  const {
+    harnessId,
+    roleName,
+    roleFamily,
+    isCustom,
+    roleScope,
+    model,
+    customEndpoint,
+    allTools,
+    selectedTools,
+    escRules,
+  } = params;
   const backend = MODEL_BACKENDS[model];
   const endpoint = model === "custom" ? customEndpoint : backend.endpoint;
   const kind = isCustom ? "custom" : "built_in";
@@ -149,7 +163,9 @@ function buildYamlLines(params: {
     plain: `  weights: ${yamlQuote(backend.weights)}`,
     node: <>{"  "}{K("weights")}: {S(backend.weights)}</>,
   });
-  const activeTools = allTools.filter((tool) => selectedTools.has(tool.id));
+  const activeTools = allTools.filter(
+    (tool) => isToolAllowedForRole(tool.id, roleFamily, isCustom) && selectedTools.has(tool.id),
+  );
   if (activeTools.length === 0) {
     lines.push({
       plain: "tools: []",
@@ -186,11 +202,11 @@ function buildYamlLines(params: {
     const toSlug = slug(recipient);
     const afterMin = clampEscMin(minDraft);
     lines.push({
-      plain: `  - { on: ${onSlug}, after_min: ${afterMin}, to: ${toSlug} }`,
+      plain: `  - { "on": ${onSlug}, after_min: ${afterMin}, to: ${toSlug} }`,
       node: (
         <>
           {"  - { "}
-          {K("on")}: {onSlug}, {K("after_min")}: {N(afterMin)}, {K("to")}: {toSlug}
+          {K('"on"')}: {onSlug}, {K("after_min")}: {N(afterMin)}, {K("to")}: {toSlug}
           {" }"}
         </>
       ),
@@ -213,11 +229,11 @@ function buildYamlLines(params: {
     });
   }
   lines.push({
-    plain: "audit: { sign: ed25519, chain: append_only }",
+    plain: "audit: { envelopes: ed25519, chain: sha256_append_only }",
     node: (
       <>
         {K("audit")}: {"{ "}
-        {K("sign")}: ed25519, {K("chain")}: append_only
+        {K("envelopes")}: ed25519, {K("chain")}: sha256_append_only
         {" }"}
       </>
     ),
@@ -239,7 +255,7 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
   const [customScope, setCustomScope] = useState(DEFAULT_CUSTOM_ROLE.scope);
   const [model, setModel] = useState<ModelBackendId>(initialRole.model);
   const [customEndpoint, setCustomEndpoint] = useState(MODEL_BACKENDS.custom.endpoint);
-  const [extraTools, setExtraTools] = useState<WizardTool[]>([]);
+  const [extraToolsByRole, setExtraToolsByRole] = useState<Record<string, WizardTool[]>>({});
   const [lastAddedToolId, setLastAddedToolId] = useState<string | null>(null);
   const [selectedTools, setSelectedTools] = useState<Set<string>>(() => new Set(initialRole.tools));
   const [toolInput, setToolInput] = useState("");
@@ -291,7 +307,9 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
 
   const activeRole = ROLE_BY_ID[activeRoleId] ?? initialRole;
   const activeBackend = MODEL_BACKENDS[model];
-  const allTools = useMemo(() => [...WIZARD_TOOLS, ...extraTools], [extraTools]);
+  const roleScopeKey = isCustom ? "__custom__" : activeRole.id;
+  const roleExtraTools = extraToolsByRole[roleScopeKey] ?? [];
+  const allTools = useMemo(() => [...WIZARD_TOOLS, ...roleExtraTools], [roleExtraTools]);
 
   const filteredRoles = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -317,6 +335,7 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
       buildYamlLines({
         harnessId,
         roleName: displayRoleName,
+        roleFamily: activeRole.family,
         isCustom,
         roleScope: displayRoleScope,
         model,
@@ -325,7 +344,18 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
         selectedTools,
         escRules,
       }),
-    [harnessId, displayRoleName, isCustom, displayRoleScope, model, customEndpoint, allTools, selectedTools, escRules],
+    [
+      harnessId,
+      displayRoleName,
+      activeRole.family,
+      isCustom,
+      displayRoleScope,
+      model,
+      customEndpoint,
+      allTools,
+      selectedTools,
+      escRules,
+    ],
   );
 
   const yamlPlainText = useMemo(() => yamlLines.map((l) => l.plain).join("\n"), [yamlLines]);
@@ -368,20 +398,22 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
   const selectRole = (id: string) => {
     const role = ROLE_BY_ID[id];
     if (!role) return;
+    const savedExtras = extraToolsByRole[id] ?? [];
     setIsCustom(false);
     setActiveRoleId(id);
     setModel(role.model);
     setLastAddedToolId(null);
-    setSelectedTools(new Set([...role.tools, ...extraTools.map((t) => t.id)]));
+    setSelectedTools(new Set([...role.tools, ...savedExtras.map((t) => t.id)]));
     setEscRules(cloneEsc(role.esc));
     benchRef.current?.scrollTo?.({ top: 0 });
   };
 
   const startCustomRole = () => {
+    const savedExtras = extraToolsByRole["__custom__"] ?? [];
     setIsCustom(true);
     setModel(DEFAULT_CUSTOM_ROLE.model);
     setLastAddedToolId(null);
-    setSelectedTools(new Set([...DEFAULT_CUSTOM_ROLE.tools, ...extraTools.map((t) => t.id)]));
+    setSelectedTools(new Set([...DEFAULT_CUSTOM_ROLE.tools, ...savedExtras.map((t) => t.id)]));
     setEscRules(cloneEsc(DEFAULT_CUSTOM_ROLE.esc));
     benchRef.current?.scrollTo?.({ top: 0 });
     window.requestAnimationFrame(() => {
@@ -391,6 +423,7 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
   };
 
   const toggleTool = (id: string, checked: boolean) => {
+    if (!isToolAllowedForRole(id, activeRole.family, isCustom)) return;
     setSelectedTools((prev) => {
       const next = new Set(prev);
       if (checked) next.add(id);
@@ -405,9 +438,13 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
     const keySlug = slug(label);
     if (!keySlug) return;
     const id = `x-${keySlug}`;
-    const alreadyExists = WIZARD_TOOLS.some((t) => t.id === id) || extraTools.some((t) => t.id === id);
+    const alreadyExists = WIZARD_TOOLS.some((t) => t.id === id) || roleExtraTools.some((t) => t.id === id);
     if (!alreadyExists) {
-      setExtraTools((prev) => [...prev, { id, name: label, proto: "custom API", yamlName: `custom.${keySlug}` }]);
+      const scopeKey = roleScopeKey;
+      setExtraToolsByRole((prev) => ({
+        ...prev,
+        [scopeKey]: [...(prev[scopeKey] ?? []), { id, name: label, proto: "custom API", yamlName: `custom.${keySlug}` }],
+      }));
       setLastAddedToolId(id);
     }
     setSelectedTools((prev) => new Set([...prev, id]));
@@ -671,21 +708,27 @@ export function HarnessWizardModal({ onClose }: { onClose: () => void }) {
           <div className="hw-sec-l">
             <div className="hw-idx">02</div>
             <h3>Capabilities, tools &amp; APIs</h3>
-            <p>Tools and APIs this role may call. Every call still passes through the wire.</p>
+            <p>Agents call their scoped tools directly; signed clinical messages bind the tool-result receipts.</p>
           </div>
           <div className="hw-sec-r">
             <div className="hw-tools" data-testid="hw-tools">
               {allTools.map((tool) => {
-                const checked = selectedTools.has(tool.id);
+                const allowed = isToolAllowedForRole(tool.id, activeRole.family, isCustom);
+                const checked = allowed && selectedTools.has(tool.id);
                 return (
                   <label
                     key={tool.id}
-                    className={"hw-tool" + (tool.id === lastAddedToolId ? " is-added" : "")}
+                    className={
+                      "hw-tool" +
+                      (tool.id === lastAddedToolId ? " is-added" : "") +
+                      (!allowed ? " is-disabled" : "")
+                    }
                     data-tool={tool.id}
                     data-testid={"tool-row-" + tool.id}
                   >
                     <input
                       type="checkbox"
+                      disabled={!allowed}
                       checked={checked}
                       onChange={(e) => toggleTool(tool.id, e.target.checked)}
                     />

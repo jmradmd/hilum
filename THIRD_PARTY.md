@@ -2,7 +2,7 @@
 
 OpenPACS + Hilum (`jmradmd/hilum`) source code, configuration, schemas, and scripts authored in this repository are licensed under the **Apache License 2.0** (see [`LICENSE`](LICENSE)).
 
-> **Regulatory & Data Notice:** Not FDA-cleared — research and evaluation use. All clinical scenarios (`SYNTHETIC-CASEA` through `SYNTHETIC-CASEE`), patient records, identifiers, dates, and clinical narratives in this repository are **100% synthetic** (`SYNTHETIC DATA`) with zero protected health information (PHI). Prepared medical imaging studies are sourced exclusively from public, de-identified research datasets under Creative Commons Attribution licenses (`CC BY 4.0` and `CC BY 3.0`) and have been audited (`0/1,155` `BurnedInAnnotation=YES`, `0/1,155` `OverlayData`, visual contact-sheet review) to verify zero burned-in patient identifiers.
+> **Regulatory & Data Notice:** Not FDA-cleared — research and evaluation use. All clinical scenarios (`SYNTHETIC-CASEA` through `SYNTHETIC-CASED`, plus reserve DICOM-only Case E using `SYN-MRN-000005` / `SYN-ACC-E001` / `SYNTHETIC^CASE_E`), patient records, identifiers, dates, and clinical narratives in this repository are **100% synthetic** (`SYNTHETIC DATA`) with zero protected health information (PHI). Prepared medical imaging studies are sourced exclusively from public, de-identified research datasets under Creative Commons Attribution licenses (`CC BY 4.0` and `CC BY 3.0`) and have been audited (`0/1,155` `BurnedInAnnotation=YES`, `0/1,155` `OverlayData`, visual contact-sheet review) to verify zero burned-in patient identifiers.
 
 ---
 
@@ -56,3 +56,116 @@ OpenPACS + Hilum (`jmradmd/hilum`) source code, configuration, schemas, and scri
 | **SIIM Hackathon Cloud Sandbox** | [Society for Imaging Informatics in Medicine (SIIM)](https://siim.org/) | Hackathon Participant Terms | Optional remote FHIR R4/R5 and DICOMweb interoperability target (`integrations/siim/`), accessed strictly within `<=10 req/s` client rate limits and never scanned or load-tested. |
 | **`faster-whisper` & Whisper `base.en`** | [`SYSTRAN/faster-whisper`](https://github.com/SYSTRAN/faster-whisper) (CTranslate2 conversion [`Systran/faster-whisper-base.en`](https://huggingface.co/Systran/faster-whisper-base.en) of [`openai/whisper-base.en`](https://github.com/openai/whisper)) | **MIT License** | Cached locally (`local_files_only=True`) inside `openpacs/asr` (`:8150`) for in-RAM radiology voice command transcription with zero audio disk writes and zero cloud audio egress. |
 | **Clinical Terminology & Guidelines** | NIH/NLM RxNav API (RxNorm anticoagulant value set `0.2.0`), LOINC, SNOMED CT (research/demo subsets), ACR Actionable Findings (Larson et al., *JACR* 2014), Fleischner Society (MacMahon et al., *Radiology* 2017), ACR Incidental Adrenal Masses (Mayo-Smith et al., *JACR* 2017), Communication Error Taxonomy (Mashar et al., *JACR* 2025) | Public / Academic Citation | Referenced in deterministic rules and documentation (`config/`, `hilum/protocol/v1/rxnorm-anticoagulants.json`, `README.md`) with explicit primary-literature citations; non-FDA-cleared evaluation use only. |
+
+---
+
+## 3. Bundled Browser Dependencies (`openpacs/viewer/dist/extension.js`)
+
+This `THIRD_PARTY.md` notice file accompanies any distribution of `openpacs/viewer/dist/` and preserves the complete MIT copyright, permission, and warranty notices for all third-party JavaScript packages bundled into `openpacs/viewer/dist/extension.js`.
+
+### 3.1 `qrcode` (`1.5.4`)
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2012 Ryan Day
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+Includes upstream QRCode for JavaScript core (`qrcode/lib/core/qrcode.js`):
+
+```text
+QRCode for JavaScript
+
+modified by Ryan Day for nodejs support
+Copyright (c) 2011 Ryan Day
+
+Copyright (c) 2009 Kazuhiko Arase
+URL: http://www.d-project.com/
+
+Licensed under the MIT license:
+  http://www.opensource.org/licenses/mit-license.php
+
+The word "QR Code" is registered trademark of
+DENSO WAVE INCORPORATED
+  http://www.denso-wave.com/qrcode/faqpatent-e.html
+```
+
+### 3.2 `react` (`18.3.1`), `react-dom` (`18.3.1`), and `scheduler` (`0.23.2`)
+
+```text
+MIT License
+
+Copyright (c) Facebook, Inc. and its affiliates.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### 3.3 `ajv` (`8.17.1`)
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2015-2021 Evgeny Poberezkin
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### 3.4 `dijkstrajs` (`1.0.3`)
+
+```text
+Dijkstra path-finding functions. Adapted from the Dijkstar Python project.
+
+Copyright (C) 2008
+  Wyatt Baldwin <self@wyattbaldwin.com>
+  All rights reserved
+
+Licensed under the MIT license.
+
+  http://www.opensource.org/licenses/mit-license.php
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

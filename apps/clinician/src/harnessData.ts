@@ -138,11 +138,11 @@ export const WIRE_INVARIANTS: readonly WireInvariant[] = [
   },
   {
     id: "ed25519",
-    title: "Ed25519 signed audit chain",
-    yamlName: "ed25519_audit_chain",
-    noteBefore: "Every action is hashed into an ",
-    noteEmphasis: "append-only, Ed25519-signed chain",
-    noteAfter: ", verifiable offline by compliance.",
+    title: "Ed25519 messages & SHA-256 audit chain",
+    yamlName: "ed25519_envelopes_sha256_audit_chain",
+    noteBefore: "Signed clinical messages use Ed25519 and every event links into an ",
+    noteEmphasis: "append-only SHA-256 hash chain",
+    noteAfter: ", verified via GET /v1/audit/verify.",
   },
   {
     id: "zero-ai-911",
@@ -208,7 +208,7 @@ export const ARSENAL: readonly ArsenalRole[] = [
     name: "Neuro Radiologist",
     family: "radiologist",
     sub: "neuro",
-    scope: "Segments subdural hematomas, tracks midline shift against priors, and escalates acute bleeds.",
+    scope: "Prior neuro comparison, hanging protocols, and urgent communication routing.",
     keywords: ["subdural", "hematoma", "stroke", "ICH", "brain", "spine", "head CT", "MRI"],
     model: "local-vllm",
     tools: ["dicomweb", "worklist", "pager", "measure-compare", "guideline-lookup", "draft-report"],
@@ -224,7 +224,7 @@ export const ARSENAL: readonly ArsenalRole[] = [
     name: "MSK Radiologist",
     family: "radiologist",
     sub: "msk",
-    scope: "Flags occult hip fractures and hardware loosening on MRI and CT for weight-bearing decisions.",
+    scope: "Musculoskeletal protocoling, prior study alignment, and follow-up handoffs.",
     keywords: ["fracture", "hip", "knee", "shoulder", "hardware", "orthopedic", "musculoskeletal", "MRI"],
     model: "local-vllm",
     tools: ["dicomweb", "worklist", "pager", "measure-compare", "guideline-lookup", "draft-report"],
@@ -272,7 +272,7 @@ export const ARSENAL: readonly ArsenalRole[] = [
     name: "Physician · Emergency Medicine",
     family: "md-do",
     sub: "ed",
-    scope: "Acknowledges critical ED findings as the named clinician and drafts urgent treatment orders for signature.",
+    scope: "Prepares ED critical-finding acknowledgments and urgent treatment order drafts for the named clinician to sign.",
     keywords: ["emergency", "ED", "acute", "PE", "DVT", "trauma", "STAT", "ordering", "MD", "DO"],
     model: "foundry",
     tools: ["fhir-read", "hl7-orm", "priorauth", "pager", "guideline-lookup", "draft-orders"],
@@ -336,7 +336,7 @@ export const ARSENAL: readonly ArsenalRole[] = [
     name: "Physician · Primary Care",
     family: "md-do",
     sub: "pcp",
-    scope: "Places outpatient imaging orders, drafts Fleischner follow-up plans, and hands tracking to navigation.",
+    scope: "Prepares outpatient imaging order drafts and Fleischner follow-up plans for physician signature and navigation handoff.",
     keywords: ["primary care", "PCP", "outpatient", "nodule", "Fleischner", "screening", "preventive", "MD", "DO"],
     model: "foundry",
     tools: ["fhir-read", "hl7-orm", "priorauth", "pager", "guideline-lookup", "draft-orders"],
@@ -352,7 +352,7 @@ export const ARSENAL: readonly ArsenalRole[] = [
     name: "NP / PA · Emergency Care",
     family: "np-pa",
     sub: "ed",
-    scope: "Acknowledges critical ED results as the covering clinician and drafts orders and discharge guidance.",
+    scope: "Prepares ED critical-result acknowledgments, order drafts, and discharge guidance for the covering clinician to sign.",
     keywords: ["NP", "PA", "emergency", "ED", "fast track", "covering", "acute", "DVT"],
     model: "foundry",
     tools: ["fhir-read", "hl7-orm", "priorauth", "pager", "draft-orders"],
@@ -591,6 +591,22 @@ export const DEFAULT_CUSTOM_ROLE: {
     ["Patient safety concern raised", 5, "On-call Radiologist"],
   ],
 };
+
+const RADIOLOGIST_FORBIDDEN_TOOLS: ReadonlySet<string> = new Set([
+  "fhir-read",
+  "hl7-orm",
+  "scheduling",
+  "draft-orders",
+]);
+
+export function isToolAllowedForRole(toolId: string, family: WireFamily, isCustom: boolean): boolean {
+  if (isCustom) return true;
+  if (family === "radiologist") return !RADIOLOGIST_FORBIDDEN_TOOLS.has(toolId);
+  if (toolId === "draft-report") return false;
+  if (toolId === "dicomweb" && family !== "rad-tech") return false;
+  if (toolId === "fhir-read" && family === "scheduler") return false;
+  return true;
+}
 
 export function slug(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
