@@ -8,7 +8,7 @@
 | Companion | `docs/pitch/DEMO_SCRIPT_V3.md` (click-by-click run-of-show + Q&A) |
 | Source deck | `docs/pitch/deck/index.html` stays as the legacy 6-slide fallback; the V3 slides live in `docs/pitch/deck/v3/index.html` |
 
-> Not FDA-cleared. Research and evaluation use. All charts, images, and phones shown are SYNTHETIC DATA.
+> Not FDA-cleared. Research and evaluation use. All slides and live screens use synthetic charts and identifiers, synthetic phantoms, and public de-identified research imaging (SYNTHETIC DATA).
 
 **Design rules for all 5 slides**
 
