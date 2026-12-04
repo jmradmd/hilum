@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from .crypto import public_jwk
 from .errors import RelayError
 from .jcs import subject_hash
-from .validator import ROLES, validate
+from .validator import ROLES, ROLES_V12, VERSION, VERSION_V120, validate
 
 
 def connect():
@@ -52,6 +52,7 @@ def ensure_demo_journals(c):
 
 def ensure_schema():
     validate("roles", ROLES)
+    validate("roles", ROLES_V12, version=VERSION_V120)
     with connect() as c:
         c.execute("SELECT pg_advisory_xact_lock(8100, 1)")
         c.execute(Path(__file__).with_name("schema.sql").read_text())
@@ -62,9 +63,16 @@ def ensure_schema():
                          ON CONFLICT DO NOTHING""",
                 (role["role"], Jsonb(role)),
             )
+        for role in ROLES_V12["roles"]:
+            c.execute(
+                """INSERT INTO role_definitions_v1_2(role, definition_json) VALUES (%s,%s)
+                         ON CONFLICT DO NOTHING""",
+                (role["role"], Jsonb(role)),
+            )
         defaults = {
             "llm_chaos_offline": os.getenv("LLM_CHAOS_OFFLINE") == "1",
             "role_registry_hash": subject_hash(ROLES),
+            "role_registry_hash_v1_2": subject_hash(ROLES_V12),
         }
         for name, value in defaults.items():
             c.execute(
@@ -105,7 +113,13 @@ def thread(c, tid, lock=False):
     return row
 
 
-def role_definition(c, role):
+def role_definition(c, role, version=VERSION):
+    if version == VERSION_V120:
+        row = c.execute("SELECT definition_json FROM role_definitions_v1_2 WHERE role=%s", (role,)).fetchone()
+        if row:
+            return row["definition_json"]
+    elif version != VERSION:
+        raise RelayError(403, "NOT_PERMITTED", "Unsupported role registry")
     row = c.execute("SELECT definition_json FROM role_definitions WHERE role=%s", (role,)).fetchone()
     if not row:
         raise RelayError(403, "NOT_PERMITTED", "Unknown role")

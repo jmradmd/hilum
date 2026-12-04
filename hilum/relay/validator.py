@@ -7,6 +7,7 @@ import yaml
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
+from .contracts import load_v12
 from .errors import RelayError
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -46,10 +47,30 @@ MATRIX = load("authz-matrix")
 LOOP = load("loop-transitions")
 LIBRARY = yaml.safe_load((ROOT / "config/question-library/core.v1.yaml").read_text())
 VERSION = "1.1.0"
+VERSION_V120 = "1.2.0"
+SUPPORTED_CONTRACT_VERSIONS = (VERSION, VERSION_V120)
+TB_THREAD_KIND = "tb_case_appearance"
+TB_GATES = ("review_attestation", "identity_confirmation", "agenda_publication")
+
+SCHEMAS_V12 = {name: load_v12(name + ".schema") for name in SCHEMAS}
+REGISTRY_V12 = Registry().with_resources((s["$id"], Resource.from_contents(s)) for s in SCHEMAS_V12.values())
+VALIDATORS_V12 = {
+    name: Draft202012Validator(schema, registry=REGISTRY_V12, format_checker=FORMATS)
+    for name, schema in SCHEMAS_V12.items()
+}
+VALIDATORS_V12["deadline_policy"] = VALIDATORS_V12["common"].evolve(
+    schema={"$ref": SCHEMAS_V12["common"]["$id"] + "#/$defs/deadline_policy"}
+)
+ROLES_V12 = load_v12("roles")
+MATRIX_V12 = load_v12("authz-matrix")
+TB_ROLES = {r["role"] for r in ROLES_V12["roles"]} - {r["role"] for r in ROLES["roles"]}
 
 
-def validate(name, obj):
-    error = next(VALIDATORS[name].iter_errors(obj), None)
+def validate(name, obj, version=VERSION):
+    if version not in SUPPORTED_CONTRACT_VERSIONS:
+        raise RelayError(422, "SCHEMA_INVALID", "Unsupported contract version")
+    validators = VALIDATORS if version == VERSION else VALIDATORS_V12
+    error = next(validators[name].iter_errors(obj), None)
     if error:
         if (
             name == "thread-message"

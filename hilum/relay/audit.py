@@ -18,32 +18,41 @@ _VALID_CACHE_LOCK = threading.Lock()
 _MAX_VALID_CACHE = 100_000
 
 
-def _validate_cached(kind, obj, key, cache_set):
+def _validate_cached(kind, obj, key, cache_set, version=VERSION):
     with _VALID_CACHE_LOCK:
         if key in cache_set:
             return
-    validate(kind, obj)
+    validate(kind, obj, version=version)
     with _VALID_CACHE_LOCK:
         if len(cache_set) >= _MAX_VALID_CACHE:
             cache_set.clear()
         cache_set.add(key)
 
 
-def prepare(c, tid, kind, details):
+def prepare(c, tid, kind, details, version=VERSION):
     c.execute("SELECT pg_advisory_xact_lock(8100, 42)")
-    tip = c.execute("SELECT seq,hash FROM relay_audit ORDER BY seq DESC LIMIT 1").fetchone()
+    snapshot = c.execute(
+        """SELECT t.contract_version,tip.seq,tip.hash FROM threads t
+           LEFT JOIN (SELECT seq,hash FROM relay_audit ORDER BY seq DESC LIMIT 1) tip ON true
+           WHERE t.thread_id=%s""",
+        (tid,),
+    ).fetchone()
+    if not snapshot:
+        raise RelayError(404, "NOT_FOUND", "Unknown thread")
+    if version != snapshot["contract_version"]:
+        raise RelayError(422, "SCHEMA_INVALID", "Audit contract version differs from the stored thread")
     # Explicit transactional numbering avoids nontransactional nextval gaps after rollbacks.
     event = {
-        "contract_version": VERSION,
-        "seq": tip["seq"] + 1 if tip else 1,
-        "prev_hash": tip["hash"] if tip else GENESIS,
+        "contract_version": version,
+        "seq": (snapshot["seq"] or 0) + 1,
+        "prev_hash": snapshot["hash"] if snapshot["seq"] is not None else GENESIS,
         "event_type": kind,
         "thread_id": str(tid),
         "created_at": db.iso(db.now()),
         "details": details,
     }
     event["hash"] = subject_hash(event)
-    validate("audit-event", event)
+    validate("audit-event", event, version=version)
     return event
 
 
@@ -65,8 +74,8 @@ def insert(c, event):
     return event["hash"]
 
 
-def append(c, tid, kind, details):
-    return insert(c, prepare(c, tid, kind, details))
+def append(c, tid, kind, details, version=VERSION):
+    return insert(c, prepare(c, tid, kind, details, version=version))
 
 
 def signing_jwk(c, envelope, relay_jwk, historical=False, directory=None):
@@ -127,7 +136,7 @@ def verify_agent_traces(envelope, traces):
 def check_message(c, row, relay_jwk, cache=None):
     details = row["details"]
     if cache is not None:
-        messages_by_id, directory_by_kid, traces_by_msg, thread_kinds = cache
+        messages_by_id, directory_by_kid, traces_by_msg, thread_profiles = cache
         # PostgreSQL returns UUID keys in lowercase even when the signed wire ID is uppercase.
         m = messages_by_id.get(details["message_id"].lower())
     else:
@@ -136,11 +145,17 @@ def check_message(c, row, relay_jwk, cache=None):
         m = c.execute("SELECT * FROM thread_messages WHERE message_id=%s", (details["message_id"],)).fetchone()
     if not m or (m["thread_id"], m["audit_hash"]) != (row["thread_id"], row["hash"]):
         return "MESSAGE_BINDING_MISMATCH"
+    if cache is None:
+        thread = db.thread(c, row["thread_id"])
+        thread_kind = thread.get("thread_kind", "actionable_finding")
+        version = thread.get("contract_version", VERSION)
+    else:
+        thread_kind, version = thread_profiles[str(row["thread_id"])]
     envelope = m["envelope_json"]
     env_digest = subject_hash(envelope)
     if env_digest != details["message_sha256"] or m["message_sha256"] != details["message_sha256"]:
         return "MESSAGE_HASH_MISMATCH"
-    _validate_cached("thread-message", envelope, env_digest, _VALID_MESSAGE_DIGESTS)
+    _validate_cached("thread-message", envelope, (version, env_digest), _VALID_MESSAGE_DIGESTS, version)
     if envelope["message_id"] != details["message_id"] or envelope["thread_id"] != str(row["thread_id"]):
         return "MESSAGE_BINDING_MISMATCH"
     crypto.verify(envelope, signing_jwk(c, envelope, relay_jwk, historical=True, directory=directory_by_kid))
@@ -154,10 +169,6 @@ def check_message(c, row, relay_jwk, cache=None):
         or any(m[k] != envelope[k] for k in ("type", "sequence", "nonce", "idempotency_key"))
     ):
         return "MESSAGE_BINDING_MISMATCH"
-    if cache is None:
-        thread_kind = db.thread(c, row["thread_id"]).get("thread_kind", "actionable_finding")
-    else:
-        thread_kind = thread_kinds.get(str(row["thread_id"]), "actionable_finding")
     if requires_agent_traces(thread_kind, envelope):
         if traces_by_msg is not None:
             traces = traces_by_msg.get((str(row["thread_id"]), str(m["message_id"])), [])
@@ -183,11 +194,11 @@ def verify_chain(c, jwk, tid=None, checkpoint_length=None, checkpoint_head_hash=
            FROM agent_traces WHERE message_id IS NOT NULL ORDER BY created_at,trace_id"""
     ).fetchall():
         traces_by_msg[(str(tr["thread_id"]), str(tr["message_id"]))].append(tr)
-    thread_kinds = {
-        str(t["thread_id"]): t.get("thread_kind", "actionable_finding")
-        for t in c.execute("SELECT * FROM threads").fetchall()
+    thread_profiles = {
+        str(t["thread_id"]): (t["thread_kind"], t["contract_version"])
+        for t in c.execute("SELECT thread_id,thread_kind,contract_version FROM threads").fetchall()
     }
-    cache = (messages_by_id, directory_by_kid, traces_by_msg, thread_kinds)
+    cache = (messages_by_id, directory_by_kid, traces_by_msg, thread_profiles)
     result = {
         "ok": True,
         "length": len(rows),
@@ -206,10 +217,11 @@ def verify_chain(c, jwk, tid=None, checkpoint_length=None, checkpoint_head_hash=
     for seq, row in enumerate(rows, 1):
         event = row["event_json"]
         try:
+            _, version = thread_profiles[str(row["thread_id"])]
             if not isinstance(event, dict):
-                validate("audit-event", event)
+                validate("audit-event", event, version=version)
             digest = subject_hash({k: v for k, v in event.items() if k != "hash"})
-            _validate_cached("audit-event", event, (digest, event.get("hash")), _VALID_AUDIT_DIGESTS)
+            _validate_cached("audit-event", event, (version, digest, event.get("hash")), _VALID_AUDIT_DIGESTS, version)
             if seq != row["seq"] or event["seq"] != seq:
                 return broken(seq, "SEQUENCE_GAP")
             if row["prev_hash"] != prev or event["prev_hash"] != prev:

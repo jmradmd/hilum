@@ -2,26 +2,86 @@
 
 import re
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from functools import cached_property
 from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from psycopg.types.json import Jsonb
 
 from . import audit, crypto, db, policy
-from .errors import RelayError, require
+from .errors import RelayError, invalid, require
 from .jcs import subject_hash
-from .validator import LOOP, VERSION, validate
+from .validator import LOOP, MATRIX_V12, TB_GATES, TB_THREAD_KIND, VERSION, VERSION_V120, timestamp, validate
 
 SYSTEM = {"participant_id": "hilum-relay", "role": "relay", "actor_type": "system"}
 TRANSITIONS = {(s["from"], s["event"]): s["to"] for s in LOOP["transitions"]}
 ACK_GATES = ("finding_ack", "safety_net_ack", "symptom_ack")
+MAX_MANIFEST_REVISION = 2**31 - 1
+TB_OFFSET = re.compile(r"-P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?")
 
 
 def duration(value):
     match = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?", value)
     days, hours, minutes, seconds = (int(n or 0) for n in match.groups())
     return timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
+
+
+def _wall_time_utc(wall, zone):
+    # fold=0 selects the earlier occurrence in a fall-back overlap.
+    def roundtrip(candidate):
+        utc = candidate.replace(tzinfo=zone, fold=0).astimezone(timezone.utc)
+        return utc, utc.astimezone(zone).replace(tzinfo=None)
+
+    utc, roundtripped = roundtrip(wall)
+    if roundtripped == wall:
+        return utc
+
+    # In a gap fold=0 round-trips forward and bounds the first valid wall instant.
+    lo, hi = wall, roundtripped
+    precision = timedelta(microseconds=1)
+    while hi - lo > precision:
+        mid = lo + (hi - lo) // 2
+        if roundtrip(mid)[1] == mid:
+            hi = mid
+        else:
+            lo = mid
+    return roundtrip(hi)[0]
+
+
+def compute_deadline_at(anchor_at, tzid, offset):
+    try:
+        zone = ZoneInfo(tzid)
+    except (TypeError, ValueError, ZoneInfoNotFoundError):
+        invalid("Invalid deadline time zone")
+    try:
+        if not isinstance(anchor_at, str) or not timestamp(anchor_at):
+            invalid("Deadline anchor must be an RFC3339 timestamp")
+        anchor = datetime.fromisoformat(anchor_at.upper())
+        local = anchor.astimezone(zone)
+        if not anchor_at.upper().endswith("Z") and anchor.utcoffset() != local.utcoffset():
+            invalid("Deadline anchor offset disagrees with its time zone")
+        match = TB_OFFSET.fullmatch(offset) if isinstance(offset, str) else None
+        if not match:
+            invalid("Deadline offset must be a negative ISO8601 duration")
+        days, hours, minutes, seconds = (int(n or 0) for n in match.groups())
+        if not any((days, hours, minutes, seconds)):
+            invalid("Deadline offset must be non-zero")
+        base = (
+            _wall_time_utc(local.replace(tzinfo=None) - timedelta(days=days), zone)
+            if days else anchor.astimezone(timezone.utc)
+        )
+        return base - timedelta(hours=hours, minutes=minutes, seconds=seconds)
+    except (ValueError, OverflowError):
+        invalid("Deadline anchor or offset is out of range")
+
+
+def validate_deadline_policy(policy_obj):
+    validate("deadline_policy", policy_obj, version=VERSION_V120)
+    return [
+        compute_deadline_at(policy_obj["anchor_at"], policy_obj["tzid"], offset)
+        for offset in policy_obj["offsets"]
+    ]
 
 
 def subject_changed():
@@ -36,9 +96,16 @@ class Engine:
 
     @cached_property
     def t(self):
-        # Authenticate external messages before locking the thread. Every
-        # subsequent state and sequence check observes this same locked row.
+        # Contract, state and sequence checks observe the same locked row.
         return db.thread(self.c, self.tid, lock=True)
+
+    @property
+    def contract_version(self):
+        return self.t.get("contract_version", VERSION)
+
+    @property
+    def thread_kind(self):
+        return self.t.get("thread_kind", "actionable_finding")
 
     @property
     def clock(self):
@@ -61,7 +128,7 @@ class Engine:
         return new
 
     def log(self, kind, **details):
-        return audit.append(self.c, self.tid, kind, details)
+        return audit.append(self.c, self.tid, kind, details, version=self.contract_version)
 
     def next_sequence(self, pid, audience):
         result = self.c.execute(
@@ -74,7 +141,6 @@ class Engine:
     def envelope(self, sender, kind, body, visibility, authn=None, **fields):
         created = db.iso(db.now())
         obj = {
-            "contract_version": VERSION,
             "message_id": str(uuid4()),
             "thread_id": self.tid,
             "type": kind,
@@ -93,6 +159,7 @@ class Engine:
             },
             "body": body,
             **fields,
+            "contract_version": self.contract_version,
         }
         return crypto.sign(obj, self.key, self.jwk["kid"])
 
@@ -101,10 +168,24 @@ class Engine:
         if roles:
             visibility["roles"] = roles
         obj = self.envelope(SYSTEM, kind, body, visibility, **fields)
-        validate("thread-message", obj)
-        policy.authorize(obj, db.role_definition(self.c, "relay"))
+        validate("thread-message", obj, version=self.contract_version)
+        self.authorize(obj)
         self.store(obj, "message_emitted")
         return obj["message_id"]
+
+    def authorize(self, obj):
+        sender = obj["sender"]
+        role = policy.canonical_role(sender["role"])
+        definition = db.role_definition(self.c, role, version=self.contract_version)
+        if self.contract_version == VERSION_V120:
+            actor = policy.principal(sender, definition)
+            rule = MATRIX_V12["rules"].get(policy.variant(obj["type"], obj["body"]), {})
+            require(obj["visibility"]["scope"] in rule.get("allow", {}).get(actor, ()))
+            if "allow_roles" in rule:
+                require(role in rule["allow_roles"].get(actor, ()))
+            if obj["type"] == "manifest_update":
+                return actor
+        return policy.authorize(obj, definition)
 
     def prior(self, pid, idem):
         return self.c.execute(
@@ -130,6 +211,7 @@ class Engine:
                 "actor_role": sender["role"],
                 "idempotency_key": obj["idempotency_key"],
             },
+            version=self.contract_version,
         )
         stamp = prepared["hash"]
         number = self.c.execute(
@@ -173,7 +255,7 @@ class Engine:
         return {"thread_id": self.tid, "message_id": mid, "relay_seq": number, "audit_hash": stamp, "duplicate": False}
 
     def check_agent_traces(self, obj):
-        if not audit.requires_agent_traces(self.t.get("thread_kind", "actionable_finding"), obj):
+        if not audit.requires_agent_traces(self.thread_kind, obj):
             return
         isolation = self.c.execute("SELECT current_setting('transaction_isolation') AS iso").fetchone()["iso"]
         if isolation != "read committed":
@@ -197,14 +279,17 @@ class Engine:
             )
 
     def submit(self, obj):
-        validate("thread-message", obj)
+        version = self.contract_version
+        if not isinstance(obj, dict) or obj.get("contract_version") != version:
+            raise RelayError(422, "SCHEMA_INVALID", "Envelope contract version differs from the stored thread")
+        validate("thread-message", obj, version=version)
         if obj["thread_id"] != self.tid:
             raise RelayError(422, "THREAD_MISMATCH", "Envelope belongs to a different thread")
         crypto.verify(obj, audit.signing_jwk(self.c, obj, self.jwk))
         if abs((db.now() - datetime.fromisoformat(obj["created_at"].upper())).total_seconds()) > 300:
             raise RelayError(401, "CLOCK_SKEW", "Message time outside allowable skew")
         sender = obj["sender"]
-        actor = policy.authorize(obj, db.role_definition(self.c, policy.canonical_role(sender["role"])))
+        actor = self.authorize(obj)
         require(actor != "relay", "System messages are generated by relay events")
         require(
             policy.member(self.t, sender)
@@ -282,18 +367,19 @@ class Engine:
     def open_gate(self, kind, target, digest=None):
         gate = self.c.execute(
             """INSERT INTO open_gates(gate_id,thread_id,gate_type,target_id,category,
-                               subject_hash,status) VALUES (%s,%s,%s,%s,%s,%s,'OPEN') RETURNING *""",
-            (str(uuid4()), self.tid, kind, target, self.t["category"], digest),
+                               subject_hash,manifest_revision,status)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,'OPEN') RETURNING *""",
+            (str(uuid4()), self.tid, kind, target, self.t.get("category"), digest, self.t.get("manifest_revision")),
         ).fetchone()
         self.log("gate_opened", note=f"{kind} {gate['gate_id']}")
-        if kind in ACK_GATES:
+        if kind in ACK_GATES and self.thread_kind != TB_THREAD_KIND:
             timers = LOOP["categories"][str(gate["category"])][self.mode]
             self.schedule(gate, "ack", timers["ack"])
             if timers["reminder"]:
                 self.schedule(gate, "reminder", timers["reminder"])
         return gate
 
-    def stop_timers(self, gate=None, lower=False):
+    def stop_timers(self, gate=None, lower=False, *, timer_kind=None):
         sql = """UPDATE escalation_timers SET status='SUPERSEDED' WHERE thread_id=%s AND status='ACTIVE'"""
         args = [self.tid]
         if lower:
@@ -301,8 +387,27 @@ class Engine:
         if gate:
             sql += " AND gate_id=%s"
             args.append(gate)
+        if timer_kind:
+            sql += " AND timer_kind=%s"
+            args.append(timer_kind)
         for row in self.c.execute(sql + " RETURNING timer_id", args).fetchall():
             self.log("timer_superseded", note=row["timer_id"])
+
+    def schedule_tb_deadlines(self, policy_obj, *, now_utc=None):
+        require(self.thread_kind == TB_THREAD_KIND, "Meeting deadlines require a tumor board thread")
+        deadlines = validate_deadline_policy(policy_obj)
+        effective_now = self.clock if now_utc is None else now_utc
+        self.stop_timers(timer_kind="tb_deadline")
+        for due_at in deadlines:
+            if due_at <= effective_now:
+                continue
+            timer = str(uuid4())
+            self.c.execute(
+                """INSERT INTO escalation_timers(timer_id,thread_id,category,timer_kind,level,due_at,status)
+                   VALUES (%s,%s,NULL,'tb_deadline',0,%s,'ACTIVE')""",
+                (timer, self.tid, due_at),
+            )
+            self.log("timer_scheduled", note=f"{timer} tb_deadline")
 
     def escalate_patient(self, mid):
         if self.c.execute(
@@ -416,7 +521,19 @@ class Engine:
             (self.tid, target, target, target, target, self.tid),
         ).fetchone()
 
+    def tb_subject_hash(self):
+        if self.thread_kind != TB_THREAD_KIND:
+            subject_changed()
+        subject = self.t["subject_json"]
+        return subject_hash({
+            "board_ref_hash": subject["board_ref_hash"],
+            "appearance_ref_hash": subject["appearance_ref_hash"],
+            "manifest_revision": self.t["manifest_revision"],
+        })
+
     def subject_gate(self, kind, target, digest):
+        if kind in TB_GATES and digest != self.tb_subject_hash():
+            subject_changed()
         if kind == "order_draft":
             draft = self.draft(target)
             if not draft or subject_hash(draft["body"]) != digest:
@@ -426,7 +543,11 @@ class Engine:
                                   AND target_id=%s AND status IN ('OPEN','APPROVED')""",
             (self.tid, kind, target),
         ).fetchall()
-        if any(g["status"] == "OPEN" and g["subject_hash"] == digest for g in prior):
+        if any(
+            g["status"] == "OPEN" and g["subject_hash"] == digest
+            and (kind not in TB_GATES or g["manifest_revision"] == self.t["manifest_revision"])
+            for g in prior
+        ):
             return
         self.c.execute(
             """UPDATE open_gates SET status='SUPERSEDED',updated_at=now() WHERE thread_id=%s
@@ -436,6 +557,9 @@ class Engine:
         self.open_gate(kind, target, digest)
 
     def approve(self, body):
+        tb_gate = body["gate_type"] in TB_GATES
+        if tb_gate and body["subject_hash"] != self.tb_subject_hash():
+            subject_changed()
         allowed = (
             ("OPEN", "APPROVED")
             if body["gate_type"] == "order_draft" and body["decision"] == "approved"
@@ -446,7 +570,7 @@ class Engine:
                                  AND target_id=%s AND status=ANY(%s) AND subject_hash=%s""",
             (self.tid, body["gate_type"], body["target_id"], list(allowed), body["subject_hash"]),
         ).fetchone()
-        if not gate:
+        if not gate or (tb_gate and gate["manifest_revision"] != self.t["manifest_revision"]):
             subject_changed()
         if body["gate_type"] == "order_draft":
             draft = self.draft(body["target_id"])
@@ -516,6 +640,39 @@ class Engine:
             self.log("timer_superseded", message_id=mid, note="demo_snooze_cancelled:+5m_snooze")
         return len(cancelled)
 
+    def update_manifest(self, body):
+        require(self.thread_kind == TB_THREAD_KIND, "Manifest updates require a tumor board thread")
+        subject = self.t["subject_json"]
+        if any(body[key] != subject[key] for key in ("board_ref_hash", "appearance_ref_hash")):
+            raise RelayError(422, "SUBJECT_MISMATCH", "Manifest update does not match the stored appearance")
+        revision = body["manifest_revision"]
+        if revision <= self.t["manifest_revision"]:
+            subject_changed()
+        if revision > MAX_MANIFEST_REVISION:
+            invalid("Manifest revision exceeds the supported database range")
+        deadline = body.get("deadline_policy")
+        withdrawing = body["action"] == "withdraw"
+        if deadline is not None and withdrawing:
+            validate_deadline_policy(deadline)
+        updated = self.c.execute(
+            """UPDATE threads SET manifest_revision=%s,
+                   deadline_policy_json=coalesce(%s,deadline_policy_json),updated_at=now()
+               WHERE thread_id=%s RETURNING manifest_revision,deadline_policy_json,updated_at""",
+            (int(revision), Jsonb(deadline) if deadline is not None else None, self.tid),
+        ).fetchone()
+        self.t.update(updated)
+        gates = self.c.execute(
+            """UPDATE open_gates SET status='SUPERSEDED',updated_at=now()
+               WHERE thread_id=%s AND status='OPEN' AND gate_type=ANY(%s) RETURNING gate_id""",
+            (self.tid, list(TB_GATES)),
+        ).fetchall()
+        for gate in gates:
+            self.log("gate_resolved", note=gate["gate_id"])
+        if withdrawing:
+            self.stop_timers(timer_kind="tb_deadline")
+        elif deadline is not None:
+            self.schedule_tb_deadlines(deadline)
+
     def apply(self, obj, actor):
         kind, body, mid = obj["type"], obj["body"], obj["message_id"]
         sender_role = policy.canonical_role(obj["sender"]["role"])
@@ -525,7 +682,9 @@ class Engine:
             else ""
         )
         matches = policy.screen(patient_text) if patient_text else []
-        if kind == "finding":
+        if kind == "manifest_update":
+            self.update_manifest(body)
+        elif kind == "finding":
             require(body["category"] == self.t["category"] and body["accession"] == self.t["accession"])
             initial = self.c.execute(
                 """UPDATE open_gates SET target_id=%s WHERE thread_id=%s AND
@@ -622,14 +781,26 @@ class Engine:
             ).fetchone()
             if not timer:
                 break
+            kind = timer["timer_kind"]
+            if kind == "tb_deadline":
+                if self.thread_kind != TB_THREAD_KIND:
+                    raise RelayError(409, "TIMER_PROFILE_MISMATCH", "Meeting deadline on a non-board thread")
+            elif (
+                self.thread_kind == TB_THREAD_KIND
+                or timer["category"] is None
+                or str(timer["category"]) not in LOOP["categories"]
+            ):
+                raise RelayError(409, "TIMER_PROFILE_MISMATCH", "Acute timer lacks a valid finding category")
             self.c.execute(
                 "UPDATE escalation_timers SET status='FIRED',fired_at=%s WHERE timer_id=%s",
                 (self.clock, timer["timer_id"]),
             )
             self.log("timer_fired", note=timer["timer_id"])
-            self.emit("status", {"code": "timer_fired", "note": timer["timer_kind"]})
             fired.append(timer["timer_id"])
-            kind = timer["timer_kind"]
+            if kind == "tb_deadline":
+                self.emit("status", {"code": "reminder", "note": "tb_deadline"})
+                continue
+            self.emit("status", {"code": "timer_fired", "note": kind})
             settings = LOOP["categories"][str(timer["category"])][self.mode]
             if kind == "reminder":
                 self.emit("status", {"code": "reminder"})

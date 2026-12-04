@@ -14,21 +14,25 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import audit, consents, crypto, db, policy, views, ws
-from .engine import Engine
+from .engine import MAX_MANIFEST_REVISION, Engine
 from .errors import RelayError, invalid, require
 from .jcs import subject_hash
-from .validator import LIBRARY, ROLES, VERSION, validate
+from .validator import LIBRARY, ROLES, TB_ROLES, TB_THREAD_KIND, VERSION, VERSION_V120, validate
 
 logger = logging.getLogger(__name__)
 
 
 def tick(signing):
     with db.connect() as c:
-        due = c.execute("""SELECT DISTINCT thread_id FROM escalation_timers JOIN threads USING(thread_id)
-           WHERE status='ACTIVE' AND due_at<=now()+make_interval(secs=>clock_offset_seconds)""").fetchall()
+        due = c.execute("""SELECT thread_id FROM escalation_timers JOIN threads USING(thread_id)
+           WHERE status='ACTIVE' AND due_at<=now()+make_interval(secs=>clock_offset_seconds)
+           GROUP BY thread_id ORDER BY min(due_at),thread_id""").fetchall()
     for row in due:
-        with db.connect() as c:
-            Engine(c, row["thread_id"], signing).process_due_timers()
+        try:
+            with db.connect() as c:
+                Engine(c, row["thread_id"], signing).process_due_timers()
+        except Exception:
+            logger.exception("Timer processing failed for thread %s", row["thread_id"])
 
 
 async def run_timers(signing, stop):
@@ -197,6 +201,7 @@ def register(body: Registration, person: Identity):
         if role is not None:
             policy.validate_role(role)
             require(policy.canonical_role(role["role"]) == role["role"])
+            require(role["role"] not in TB_ROLES, "Tumor board roles use the pinned v1.2 registry")
             existing = c.execute(
                 "SELECT definition_json FROM role_definitions WHERE role=%s", (role["role"],)
             ).fetchone()
@@ -230,8 +235,9 @@ def register(body: Registration, person: Identity):
         if not all(isinstance(v, str) and v for v in (name, pid, aid)):
             invalid("Registration needs a role and participant identity")
         actor = card.get("actor_type", body.actor_type)
+        version = VERSION_V120 if name in TB_ROLES else VERSION
         require(
-            policy.principal({"role": name, "actor_type": actor}, db.role_definition(c, name))
+            policy.principal({"role": name, "actor_type": actor}, db.role_definition(c, name, version=version))
             not in {None, "relay"}
         )
         exposed = {k: key[k] for k in ("kid", "kty", "crv", "x")}
@@ -269,8 +275,66 @@ class ThreadInput(BaseModel):
     discloses_result: Literal[False] = False
 
 
+async def thread_creator(request: Request, person: Identity):
+    try:
+        raw = await request.json()
+    except ValueError:
+        return person  # FastAPI handles invalid request bodies.
+    if isinstance(raw, dict) and raw.get("thread_kind") == TB_THREAD_KIND:
+        if {"accession", "category", "patient_ref"} & raw.keys():
+            raise RelayError(422, "SCHEMA_INVALID", "Tumor board threads forbid accession, category and patient_ref")
+        raise RelayError(403, "NOT_PERMITTED", "Tumor board profile requires board isolation")
+    return person
+
+
+def create_tb_thread_record(c, payload, person, signing):
+    """Create the internal board profile within the caller's transaction."""
+    clinical(person)
+    stamp = db.iso(db.now())
+    wire = {
+        "thread_id": str(uuid4()),
+        "contract_version": VERSION_V120,
+        "thread_kind": TB_THREAD_KIND,
+        "discloses_result": False,
+        **payload,
+        "state": "CREATED",
+        "open_gates": [],
+        "created_at": stamp,
+        "updated_at": stamp,
+    }
+    validate("thread", wire, version=VERSION_V120)
+    participants = [{**p, "role": policy.canonical_role(p["role"])} for p in wire["participants"]]
+    for p in participants:
+        definition = db.role_definition(c, p["role"], version=VERSION_V120)
+        require(
+            definition["side"] == "clinical" and policy.principal(p, definition),
+            "Tumor board participants must be clinical",
+        )
+    if len({p["participant_id"] for p in participants}) != len(participants):
+        invalid("Duplicate thread participants")
+    revision = wire.get("manifest_revision", 0)
+    if revision > MAX_MANIFEST_REVISION:
+        invalid("Manifest revision exceeds the supported database range")
+    deadline = wire.get("deadline_policy")
+    c.execute(
+        """INSERT INTO threads(thread_id,contract_version,thread_kind,scenario_id,subject_json,
+                  accession_hash,state,participants_json,role_registry_hash,deadline_policy_json,manifest_revision)
+           VALUES (%s,%s,%s,%s,%s,%s,'CREATED',%s,%s,%s,%s)""",
+        (
+            wire["thread_id"], VERSION_V120, TB_THREAD_KIND, wire["scenario_id"], Jsonb(wire["subject"]),
+            wire.get("accession_hash"), Jsonb(participants), db.meta(c, "role_registry_hash_v1_2"),
+            Jsonb(deadline) if deadline is not None else None, int(revision),
+        ),
+    )
+    engine = Engine(c, wire["thread_id"], signing)
+    engine.log("thread_created", actor_role=person["role"], actor_type="human")
+    if deadline is not None:
+        engine.schedule_tb_deadlines(deadline)
+    return views.projection(c, engine.t)
+
+
 @app.post("/v1/threads", status_code=201)
-def create_thread(body: ThreadInput, person: Identity):
+def create_thread(body: ThreadInput, person: Annotated[dict, Depends(thread_creator)]):
     clinical(person)
     with db.connect() as c:
         stamp = db.iso(db.now())
@@ -345,7 +409,6 @@ def get_thread(thread_id: UUID, person: Identity):
 
 @app.post("/v1/threads/{thread_id}/messages", status_code=202)
 def submit(thread_id: UUID, body: dict):
-    validate("thread-message", body)
     with db.connect() as c:
         return Engine(c, thread_id, app.state.signing).submit(body)
 
@@ -371,7 +434,6 @@ def a2a(body: dict):
         if len(parts) != 1 or parts[0]["mediaType"] != "application/vnd.hilum.thread-message+json":
             invalid("Expected one signed Hilum message DataPart")
         obj = parts[0]["data"]
-        validate("thread-message", obj)
         return {"jsonrpc": "2.0", "id": body["id"], "result": submit(as_uuid(obj["thread_id"]), obj)}
     except (KeyError, IndexError, TypeError):
         invalid("Malformed JSON-RPC request")

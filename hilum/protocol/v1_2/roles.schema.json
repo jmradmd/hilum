@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.openpacs.example/hilum/v1_2/roles.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "contract_version": {
+      "$ref": "common.schema.json#/$defs/contract_version"
+    },
+    "registry_version": {
+      "const": "2.0.0-nparty"
+    },
+    "roles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "$ref": "common.schema.json#/$defs/role_id"
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1
+          },
+          "side": {
+            "enum": [
+              "clinical",
+              "patient",
+              "system"
+            ]
+          },
+          "human_actor_allowed": {
+            "type": "boolean"
+          },
+          "agent_actor_allowed": {
+            "type": "boolean"
+          },
+          "may_approve": {
+            "type": "array",
+            "items": {
+              "$ref": "common.schema.json#/$defs/gate_type"
+            },
+            "uniqueItems": true
+          },
+          "may_acknowledge": {
+            "type": "boolean"
+          },
+          "fhir_resource_types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "role",
+          "description",
+          "side",
+          "human_actor_allowed",
+          "agent_actor_allowed",
+          "may_approve",
+          "may_acknowledge",
+          "fhir_resource_types"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "side": {
+                  "const": "patient"
+                }
+              },
+              "required": [
+                "side"
+              ]
+            },
+            "then": {
+              "properties": {
+                "may_acknowledge": {
+                  "const": false
+                },
+                "may_approve": {
+                  "maxItems": 0
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "side": {
+                  "const": "system"
+                }
+              },
+              "required": [
+                "side"
+              ]
+            },
+            "then": {
+              "properties": {
+                "role": {
+                  "const": "relay"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    }
+  },
+  "required": [
+    "contract_version",
+    "registry_version",
+    "roles"
+  ]
+}

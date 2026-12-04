@@ -1,0 +1,396 @@
+{
+  "contract_version": "1.2.0",
+  "default": "deny",
+  "denied_status": 403,
+  "default_visibility": "clinical_only",
+  "principals": [
+    "clinical_human",
+    "clinical_agent",
+    "patient_human",
+    "patient_agent",
+    "relay"
+  ],
+  "deprecated_aliases": {
+    "provider": "ordering_provider",
+    "care_team": "care_navigator",
+    "scheduler": "care_navigator"
+  },
+  "patient_reads": [
+    "all_participants"
+  ],
+  "human_only_actions": [
+    "approve",
+    "reject",
+    "acknowledge",
+    "post",
+    "confirm_identity"
+  ],
+  "system_status_requires_verified_evidence": true,
+  "rules": {
+    "finding": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ]
+      },
+      "requires": [
+        "sender.role == radiologist"
+      ]
+    },
+    "question.patient_directed": {
+      "allow": {
+        "clinical_human": [
+          "all_participants"
+        ],
+        "relay": [
+          "all_participants"
+        ]
+      },
+      "requires": [
+        "library_bound",
+        "relay_requires_human_authorized_plan_step"
+      ]
+    },
+    "question.clinician_directed": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ],
+        "clinical_agent": [
+          "clinical_only"
+        ],
+        "patient_human": [
+          "all_participants"
+        ]
+      }
+    },
+    "answer.human": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ],
+        "patient_human": [
+          "all_participants"
+        ]
+      }
+    },
+    "answer.agent_proposed": {
+      "allow": {
+        "clinical_agent": [
+          "clinical_only"
+        ]
+      }
+    },
+    "symptom_report": {
+      "allow": {
+        "patient_human": [
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only"
+        ]
+      },
+      "requires": [
+        "relay_requires_A7_free_text_screen"
+      ]
+    },
+    "proposal": {
+      "allow": {
+        "clinical_agent": [
+          "clinical_only"
+        ]
+      }
+    },
+    "order_draft": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ],
+        "clinical_agent": [
+          "clinical_only"
+        ]
+      }
+    },
+    "approval_request": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ],
+        "clinical_agent": [
+          "clinical_only"
+        ]
+      }
+    },
+    "approval": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ]
+      },
+      "requires": [
+        "role_may_approve_gate_type",
+        "subject_hash_matches"
+      ]
+    },
+    "patient_instruction": {
+      "allow": {
+        "clinical_human": [
+          "all_participants"
+        ]
+      },
+      "requires": [
+        "approved",
+        "library_bound"
+      ]
+    },
+    "safety_net": {
+      "allow": {
+        "relay": [
+          "all_participants"
+        ]
+      },
+      "requires": [
+        "atomic_on_red_flag"
+      ]
+    },
+    "status.acknowledged": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ]
+      },
+      "requires": [
+        "may_acknowledge"
+      ]
+    },
+    "status.result_communicated": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ]
+      },
+      "requires": [
+        "non_closing"
+      ]
+    },
+    "status.reminder": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ],
+        "clinical_agent": [
+          "clinical_only"
+        ],
+        "relay": [
+          "clinical_only"
+        ]
+      }
+    },
+    "status.agent_degraded": {
+      "allow": {
+        "clinical_agent": [
+          "clinical_only"
+        ],
+        "relay": [
+          "clinical_only"
+        ]
+      }
+    },
+    "status.delivery_failed": {
+      "allow": {
+        "clinical_agent": [
+          "clinical_only"
+        ],
+        "relay": [
+          "clinical_only"
+        ]
+      }
+    },
+    "status.order_signed": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      }
+    },
+    "status.report_signed": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      }
+    },
+    "status.exam_completed": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      }
+    },
+    "status.appointment_booked": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      }
+    },
+    "status.exam_started": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      }
+    },
+    "status.no_show": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      }
+    },
+    "status.arrived": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "patient_human": [
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      }
+    },
+    "status.en_route": {
+      "allow": {
+        "patient_human": [
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      }
+    },
+    "status.instruction_understood": {
+      "allow": {
+        "patient_human": [
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      }
+    },
+    "status.escalated": {
+      "allow": {
+        "relay": [
+          "clinical_only"
+        ]
+      }
+    },
+    "status.timer_fired": {
+      "allow": {
+        "relay": [
+          "clinical_only"
+        ]
+      }
+    },
+    "status.participant_joined": {
+      "allow": {
+        "relay": [
+          "clinical_only"
+        ]
+      }
+    },
+    "status.participant_left": {
+      "allow": {
+        "relay": [
+          "clinical_only"
+        ]
+      }
+    },
+    "handoff": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "patient_human": [
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      }
+    },
+    "close": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      },
+      "requires": [
+        "waivers_human_only"
+      ]
+    },
+    "manifest_update": {
+      "allow": {
+        "clinical_agent": [
+          "clinical_only"
+        ],
+        "clinical_human": [
+          "clinical_only"
+        ]
+      },
+      "allow_roles": {
+        "clinical_agent": [
+          "tb_bridge"
+        ],
+        "clinical_human": [
+          "tb_coordinator",
+          "tb_radiologist"
+        ]
+      }
+    }
+  }
+}

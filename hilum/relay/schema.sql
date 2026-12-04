@@ -4,11 +4,15 @@ CREATE TABLE IF NOT EXISTS relay_meta (
 CREATE TABLE IF NOT EXISTS role_definitions (
  role text PRIMARY KEY, definition_json jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS role_definitions_v1_2 (
+ role text PRIMARY KEY, definition_json jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS agent_directory (
  agent_id text PRIMARY KEY, participant_id text NOT NULL, role text NOT NULL REFERENCES role_definitions,
  actor_type text NOT NULL, agent_card_json jsonb NOT NULL, jwk_json jsonb NOT NULL,
  kid text NOT NULL UNIQUE, revoked_at timestamptz, created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE agent_directory DROP CONSTRAINT IF EXISTS agent_directory_role_fkey;
 CREATE TABLE IF NOT EXISTS threads (
  thread_id uuid PRIMARY KEY, accession text NOT NULL, scenario_id text NOT NULL, patient_ref text NOT NULL,
  category int NOT NULL CHECK (category BETWEEN 1 AND 3), state text NOT NULL,
@@ -18,6 +22,42 @@ CREATE TABLE IF NOT EXISTS threads (
  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE threads ADD COLUMN IF NOT EXISTS circuit_breaker_open boolean NOT NULL DEFAULT false;
+ALTER TABLE threads
+ ADD COLUMN IF NOT EXISTS contract_version text NOT NULL DEFAULT '1.1.0',
+ ADD COLUMN IF NOT EXISTS thread_kind text NOT NULL DEFAULT 'actionable_finding',
+ ADD COLUMN IF NOT EXISTS accession_hash text,
+ ADD COLUMN IF NOT EXISTS subject_json jsonb,
+ ADD COLUMN IF NOT EXISTS deadline_policy_json jsonb,
+ ADD COLUMN IF NOT EXISTS manifest_revision int NOT NULL DEFAULT 0,
+ ALTER COLUMN accession DROP NOT NULL,
+ ALTER COLUMN patient_ref DROP NOT NULL,
+ ALTER COLUMN category DROP NOT NULL;
+DO $$
+BEGIN
+ IF NOT EXISTS (
+  SELECT 1 FROM pg_constraint WHERE conrelid = 'threads'::regclass AND conname = 'threads_profile_check'
+ ) THEN
+  ALTER TABLE threads ADD CONSTRAINT threads_profile_check CHECK (
+   (thread_kind = 'actionable_finding' AND contract_version = '1.1.0'
+    AND accession IS NOT NULL AND patient_ref IS NOT NULL AND category IS NOT NULL
+    AND category BETWEEN 1 AND 3)
+   OR (thread_kind = 'tb_case_appearance' AND contract_version = '1.2.0'
+    AND accession IS NULL AND patient_ref IS NULL AND category IS NULL AND subject_json IS NOT NULL)
+  );
+ END IF;
+END;
+$$;
+CREATE OR REPLACE FUNCTION forbid_thread_profile_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.thread_kind IS DISTINCT FROM OLD.thread_kind
+    OR NEW.contract_version IS DISTINCT FROM OLD.contract_version THEN
+  RAISE EXCEPTION 'thread contract version and kind are immutable' USING ERRCODE = '23514';
+ END IF;
+ RETURN NEW;
+END;
+$$;
+CREATE OR REPLACE TRIGGER trg_thread_profile_immutable BEFORE UPDATE ON threads
+ FOR EACH ROW EXECUTE FUNCTION forbid_thread_profile_mutation();
 CREATE TABLE IF NOT EXISTS thread_messages (
  relay_seq bigserial, thread_id uuid NOT NULL REFERENCES threads, thread_relay_seq int NOT NULL,
  message_id uuid PRIMARY KEY, type text NOT NULL, sender_participant_id text NOT NULL,
@@ -42,12 +82,16 @@ CREATE TABLE IF NOT EXISTS open_gates (
  ack_participant_id text, ack_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(),
  updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE open_gates
+ ALTER COLUMN category DROP NOT NULL,
+ ADD COLUMN IF NOT EXISTS manifest_revision int;
 CREATE INDEX IF NOT EXISTS gate_subject ON open_gates(thread_id, gate_type, target_id, status);
 CREATE TABLE IF NOT EXISTS escalation_timers (
  timer_id text PRIMARY KEY, thread_id uuid NOT NULL REFERENCES threads, gate_id text REFERENCES open_gates,
  category int NOT NULL, timer_kind text NOT NULL, level int NOT NULL DEFAULT 0, due_at timestamptz NOT NULL,
  status text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), fired_at timestamptz
 );
+ALTER TABLE escalation_timers ALTER COLUMN category DROP NOT NULL;
 CREATE INDEX IF NOT EXISTS active_timer_due ON escalation_timers(thread_id, due_at) WHERE status='ACTIVE';
 CREATE TABLE IF NOT EXISTS enrollments (
  enrollment_id uuid PRIMARY KEY, thread_id uuid NOT NULL REFERENCES threads, party_id text NOT NULL,
