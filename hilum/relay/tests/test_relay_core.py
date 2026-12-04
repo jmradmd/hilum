@@ -118,12 +118,32 @@ def signed(tid, who, keys, sequence=1, **fields):
     return crypto.sign(obj, *keys)
 
 
+def _signed_trace_bound_question(tid, keys, trigger, sequence=1, **fields):
+    message_id = str(uuid4())
+    digest = subject_hash({"status": "UNLOCKED", "message_id": message_id})
+    with db.connect() as c:
+        c.execute(
+            """INSERT INTO agent_traces
+               (trace_id,thread_id,message_id,in_reply_to,role,kid,runtime,
+                tool_name,tool_result_sha256,duration_ms,status)
+               VALUES (%s,%s,%s,%s,%s,%s,'native','grounding_gate',%s,2,'UNLOCKED')""",
+            (str(uuid4()), tid, message_id, trigger, AGENT["role"], keys[1], digest),
+        )
+    return signed(
+        tid, AGENT, keys, sequence, message_id=message_id, in_reply_to=trigger,
+        idempotency_key=f"tr:{subject_hash([digest])[:32]}:{trigger[:16]}", **fields,
+    )
+
+
 def test_signed_pipeline_order(client, sessions, tid, monkeypatch):
     url = f"/v1/threads/{tid}/messages"
     keys = register(client, AGENT)
     clock = db.now()
     monkeypatch.setattr(db, "now", lambda: clock)
-    first = signed(tid, AGENT, keys, created_at=db.iso(clock - timedelta(seconds=300)))
+    trigger = ok(action(client, tid, sessions["reader"], type="question", body={"text": "Review?"}), 202)[
+        "message_id"
+    ]
+    first = _signed_trace_bound_question(tid, keys, trigger, created_at=db.iso(clock - timedelta(seconds=300)))
     receipt = ok(client.post(url, json=first), 202)
     assert ok(client.post(url, json=first), 202) == {**receipt, "duplicate": True}
     bogus = {**first, "body": {"text": "changed"}}
@@ -141,8 +161,8 @@ def test_signed_pipeline_order(client, sessions, tid, monkeypatch):
         ]
         == "nonce_reused"
     )
-    second = signed(tid, AGENT, keys, 2, created_at=db.iso(clock + timedelta(seconds=300)))
-    third = signed(tid, AGENT, keys, 3)
+    second = _signed_trace_bound_question(tid, keys, trigger, 2, created_at=db.iso(clock + timedelta(seconds=300)))
+    third = _signed_trace_bound_question(tid, keys, trigger, 3)
     assert error(client.post(url, json=third), 409, "REPLAY")["reason"] == "sequence_gap"
     rpc = {
         "jsonrpc": "2.0",
@@ -180,9 +200,8 @@ def test_signed_pipeline_order(client, sessions, tid, monkeypatch):
         403,
         "NOT_PERMITTED",
     )
-    # Agent-signed messages without tr: grounding_gate trace bindings fail strict audit verification (#75.7).
     audit_res = ok(client.get("/v1/audit/verify", params={"thread_id": tid}))
-    assert audit_res["ok"] is False and audit_res["reason"] == "TRACE_HASH_MISMATCH"
+    assert audit_res["ok"] is True and audit_res["reason"] is None
 
 
 @pytest.mark.parametrize("rule", MATRIX["rules"])
@@ -532,9 +551,9 @@ def test_trace_binding_and_historical_revocation(client, sessions, tid, database
         in_reply_to=trigger,
         idempotency_key="tr:" + subject_hash(hashes)[:32] + ":" + trigger[:16],
     )
-    ok(client.post(f"/v1/threads/{tid}/messages", json=msg), 202)
+    url = f"/v1/threads/{tid}/messages"
+    error(client.post(url, json=msg), 422, "TRACE_HASH_MISMATCH")
     verify = "/v1/audit/verify?thread_id=" + tid
-    assert ok(client.get(verify))["reason"] == "TRACE_HASH_MISMATCH"
     with db.connect() as c:
         for i, digest in enumerate(hashes):
             c.execute(
@@ -554,9 +573,12 @@ def test_trace_binding_and_historical_revocation(client, sessions, tid, database
                     "UNLOCKED" if i == 1 else "ok",
                 ),
             )
+    ok(client.post(url, json=msg), 202)
+    assert ok(client.get(verify))["ok"] is True
+    with db.connect() as c:
         c.execute("UPDATE agent_directory SET revoked_at=now() WHERE kid=%s", (keys[1],))
-    assert ok(client.get(verify))["ok"]
-    error(client.post(f"/v1/threads/{tid}/messages", json=msg), 401, "BAD_SIGNATURE")
+    assert ok(client.get(verify))["ok"] is True
+    error(client.post(url, json=msg), 401, "BAD_SIGNATURE")
     assert keys[1] not in [j["kid"] for j in ok(client.get("/v1/jwks"))["keys"]]
     with pytest.raises(psycopg.errors.RaiseException, match="append-only"):
         with db.connect() as c:

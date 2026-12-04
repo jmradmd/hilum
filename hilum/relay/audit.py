@@ -89,9 +89,17 @@ def signing_jwk(c, envelope, relay_jwk, historical=False, directory=None):
     return key["jwk_json"]
 
 
+def requires_agent_traces(thread_kind, envelope) -> bool:
+    sender = envelope["sender"]
+    return sender["actor_type"] == "agent" and not (
+        thread_kind == "tb_case_appearance"
+        and policy.canonical_role(sender["role"]) == "tb_bridge"
+        and envelope["type"] == "manifest_update"
+    )
+
+
 def verify_agent_traces(envelope, traces):
-    key = envelope["idempotency_key"]
-    match = re.fullmatch(r"tr:([0-9a-f]{32}):(.{16})", key)
+    match = re.fullmatch(r"tr:([0-9a-f]{32}):(.{16})", envelope["idempotency_key"])
     if not match:
         return "TRACE_HASH_MISMATCH"
     if (
@@ -100,10 +108,12 @@ def verify_agent_traces(envelope, traces):
         or not any(t["tool_name"] == "grounding_gate" and t["status"] == "UNLOCKED" for t in traces)
     ):
         return "TRACE_HASH_MISMATCH"
-    triggers = {str(t["in_reply_to"]) for t in traces if t["in_reply_to"]}
-    if envelope.get("in_reply_to"):
-        triggers.add(envelope["in_reply_to"])
-    if len(triggers) != 1 or triggers.pop()[:16] != match[2]:
+    trigger = envelope.get("in_reply_to")
+    if (
+        not trigger
+        or any(not t.get("in_reply_to") or str(t["in_reply_to"]) != str(trigger) for t in traces)
+        or str(trigger)[:16] != match[2]
+    ):
         return "TRACE_HASH_MISMATCH"
     expected_role = policy.canonical_role(envelope["sender"]["role"])
     if any(
@@ -117,8 +127,9 @@ def verify_agent_traces(envelope, traces):
 def check_message(c, row, relay_jwk, cache=None):
     details = row["details"]
     if cache is not None:
-        messages_by_id, directory_by_kid, traces_by_msg = cache
-        m = messages_by_id.get(str(details["message_id"]))
+        messages_by_id, directory_by_kid, traces_by_msg, thread_kinds = cache
+        # PostgreSQL returns UUID keys in lowercase even when the signed wire ID is uppercase.
+        m = messages_by_id.get(details["message_id"].lower())
     else:
         directory_by_kid = None
         traces_by_msg = None
@@ -143,7 +154,11 @@ def check_message(c, row, relay_jwk, cache=None):
         or any(m[k] != envelope[k] for k in ("type", "sequence", "nonce", "idempotency_key"))
     ):
         return "MESSAGE_BINDING_MISMATCH"
-    if envelope["sender"]["actor_type"] == "agent":
+    if cache is None:
+        thread_kind = db.thread(c, row["thread_id"]).get("thread_kind", "actionable_finding")
+    else:
+        thread_kind = thread_kinds.get(str(row["thread_id"]), "actionable_finding")
+    if requires_agent_traces(thread_kind, envelope):
         if traces_by_msg is not None:
             traces = traces_by_msg.get((str(row["thread_id"]), str(m["message_id"])), [])
         else:
@@ -168,7 +183,11 @@ def verify_chain(c, jwk, tid=None, checkpoint_length=None, checkpoint_head_hash=
            FROM agent_traces WHERE message_id IS NOT NULL ORDER BY created_at,trace_id"""
     ).fetchall():
         traces_by_msg[(str(tr["thread_id"]), str(tr["message_id"]))].append(tr)
-    cache = (messages_by_id, directory_by_kid, traces_by_msg)
+    thread_kinds = {
+        str(t["thread_id"]): t.get("thread_kind", "actionable_finding")
+        for t in c.execute("SELECT * FROM threads").fetchall()
+    }
+    cache = (messages_by_id, directory_by_kid, traces_by_msg, thread_kinds)
     result = {
         "ok": True,
         "length": len(rows),
@@ -210,7 +229,7 @@ def verify_chain(c, jwk, tid=None, checkpoint_length=None, checkpoint_head_hash=
                 if reason:
                     return broken(seq, reason)
                 if tid_str and str(row["thread_id"]) == tid_str:
-                    seen.add(row["details"]["message_id"])
+                    seen.add(row["details"]["message_id"].lower())
         except (RelayError, ValueError, KeyError, TypeError) as exc:
             return broken(seq, exc.error["code"] if isinstance(exc, RelayError) else "INVALID_EVENT")
         prev = row["hash"]

@@ -165,6 +165,21 @@ def _agent_envelope(thread_id, sequence=1, **fields):
     }
 
 
+def _bind_agent_envelope(database, envelope, signer, trigger):
+    digest = _sha256(_jcs({"status": "UNLOCKED", "message_id": envelope["message_id"]}))
+    with psycopg.connect(database[0]) as conn:
+        conn.execute(
+            """INSERT INTO agent_traces
+               (trace_id, thread_id, message_id, in_reply_to, role, kid, runtime, tool_name,
+                tool_result_sha256, duration_ms, status)
+               VALUES (%s,%s,%s,%s,%s,%s,'native','grounding_gate',%s,1,'UNLOCKED')""",
+            (str(uuid4()), envelope["thread_id"], envelope["message_id"], trigger, AGENT["role"], signer[1], digest),
+        )
+    envelope["in_reply_to"] = trigger
+    envelope["idempotency_key"] = f"tr:{_sha256(_jcs([digest]))[:32]}:{trigger[:16]}"
+    return envelope
+
+
 def _message_path(thread_id):
     return f"/v1/threads/{thread_id}/messages"
 
@@ -222,7 +237,7 @@ def test_production_relay_has_no_llm_or_outbound_http_imports():
     assert not violations, "\n".join(violations)
 
 
-def test_sequence_gap_does_not_consume_fresh_nonce_or_sequence(client, actors, signer):
+def test_sequence_gap_does_not_consume_fresh_nonce_or_sequence(client, actors, signer, database):
     thread_id = _thread(client, actors)
     path = _message_path(thread_id)
     gap = _agent_envelope(thread_id, sequence=2)
@@ -230,7 +245,9 @@ def test_sequence_gap_does_not_consume_fresh_nonce_or_sequence(client, actors, s
     assert (error["reason"], error["expected_sequence"]) == ("sequence_gap", 1)
     assert _json(client.get(path, headers=actors["rad"]))["messages"] == []
 
-    first = _agent_envelope(thread_id, sequence=1, nonce=gap["nonce"])
+    # A synthetic trigger preserves the empty-thread relay sequence under test.
+    trigger = str(uuid4())
+    first = _bind_agent_envelope(database, _agent_envelope(thread_id, sequence=1, nonce=gap["nonce"]), signer, trigger)
     receipt = _json(client.post(path, json=_sign(first, signer)), 202)
     assert (receipt["message_id"], receipt["relay_seq"], receipt["duplicate"]) == (
         first["message_id"],
@@ -240,10 +257,11 @@ def test_sequence_gap_does_not_consume_fresh_nonce_or_sequence(client, actors, s
     replay = _agent_envelope(thread_id, sequence=2, nonce=gap["nonce"])
     assert _error(client.post(path, json=_sign(replay, signer)), 409, "REPLAY")["reason"] == "nonce_reused"
 
-    second = _agent_envelope(thread_id, sequence=2)
+    second = _bind_agent_envelope(database, _agent_envelope(thread_id, sequence=2), signer, trigger)
     assert _json(client.post(path, json=_sign(second, signer)), 202)["relay_seq"] == 2
     records = _json(client.get(path, headers=actors["rad"]))["messages"]
     assert [row["envelope"]["message_id"] for row in records] == [first["message_id"], second["message_id"]]
+    assert _json(client.get(VERIFY, params={"thread_id": thread_id}))["ok"] is True
 
 
 def test_patient_projection_strips_clinical_messages_and_audit_hashes(client, actors):
@@ -413,7 +431,7 @@ def test_advance_clock_returns_404_outside_test_profile(monkeypatch, profile):
     assert response.status_code == 404, response.text
 
 
-def test_advance_clock_is_thread_local_and_preserves_jws_skew(client, actors, signer, monkeypatch):
+def test_advance_clock_is_thread_local_and_preserves_jws_skew(client, actors, signer, monkeypatch, database):
     from hilum.relay import db
 
     target, control = _thread(client, actors), _thread(client, actors)
@@ -437,15 +455,22 @@ def test_advance_clock_is_thread_local_and_preserves_jws_skew(client, actors, si
 
     for thread_id in (target, control):
         path = _message_path(thread_id)
+        trigger = _json(
+            _action(client, thread_id, actors["ordering"], type="question", body={"text": "Review study?"}),
+            202,
+        )["message_id"]
         for skew in (-301, 301, 360):
             stamp = (wall + timedelta(seconds=skew)).isoformat()
             outside = _agent_envelope(thread_id, created_at=stamp)
             _error(client.post(path, json=_sign(outside, signer)), 401, "CLOCK_SKEW")
         for sequence, skew in enumerate((-300, 300), 1):
             stamp = (wall + timedelta(seconds=skew)).isoformat()
-            boundary = _agent_envelope(thread_id, sequence, created_at=stamp)
+            boundary = _bind_agent_envelope(
+                database, _agent_envelope(thread_id, sequence, created_at=stamp), signer, trigger,
+            )
             receipt = _json(client.post(path, json=_sign(boundary, signer)), 202)
             assert receipt["message_id"] == boundary["message_id"]
+        assert _json(client.get(VERIFY, params={"thread_id": thread_id}))["ok"] is True
 
 
 def test_audit_verify_detects_tampered_trace_row(client, actors, signer, database):

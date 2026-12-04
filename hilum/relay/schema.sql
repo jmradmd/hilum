@@ -110,4 +110,22 @@ CREATE OR REPLACE TRIGGER trg_agent_traces_no_truncate BEFORE TRUNCATE ON agent_
  FOR EACH STATEMENT EXECUTE FUNCTION forbid_agent_traces_mutation();
 CREATE OR REPLACE TRIGGER trg_agent_traces_immutable BEFORE UPDATE ON agent_traces
  FOR EACH ROW EXECUTE FUNCTION guard_agent_traces_update();
+CREATE OR REPLACE FUNCTION seal_agent_traces_after_accept() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.message_id IS NOT NULL THEN
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+   RAISE EXCEPTION 'agent_traces seal requires read committed isolation';
+  END IF;
+  -- Share admission's lock and check for acceptance in a separate statement after any wait.
+  PERFORM pg_advisory_xact_lock(hashtextextended(NEW.message_id::text, 0));
+  IF EXISTS (SELECT 1 FROM thread_messages WHERE message_id = NEW.message_id)
+     AND (TG_OP = 'INSERT' OR NEW.message_id IS DISTINCT FROM OLD.message_id) THEN
+   RAISE EXCEPTION 'agent_traces sealed for accepted message';
+  END IF;
+ END IF;
+ RETURN NEW;
+END;
+$$;
+CREATE OR REPLACE TRIGGER trg_agent_traces_seal_accepted BEFORE INSERT OR UPDATE ON agent_traces
+ FOR EACH ROW EXECUTE FUNCTION seal_agent_traces_after_accept();
 

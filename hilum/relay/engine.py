@@ -173,38 +173,22 @@ class Engine:
         return {"thread_id": self.tid, "message_id": mid, "relay_seq": number, "audit_hash": stamp, "duplicate": False}
 
     def check_agent_traces(self, obj):
-        sender = obj["sender"]
-        if sender["actor_type"] != "agent":
+        if not audit.requires_agent_traces(self.t.get("thread_kind", "actionable_finding"), obj):
             return
+        isolation = self.c.execute("SELECT current_setting('transaction_isolation') AS iso").fetchone()["iso"]
+        if isolation != "read committed":
+            raise RelayError(
+                422,
+                "TRACE_HASH_MISMATCH",
+                "Agent trace verification requires read committed isolation",
+            )
+        # Match the UUID text used by the trace trigger, including for uppercase wire IDs.
+        self.c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (str(obj["message_id"]).lower(),))
         traces = self.c.execute(
             """SELECT tool_name,status,tool_result_sha256,in_reply_to,role,kid FROM agent_traces
                WHERE thread_id=%s AND message_id=%s ORDER BY created_at,trace_id""",
             (self.tid, obj["message_id"]),
         ).fetchall()
-        if not traces:
-            match = re.fullmatch(r"tr:([0-9a-f]{32}):(.{16})", obj["idempotency_key"])
-            trigger = obj.get("in_reply_to")
-            trig16 = match[2] if match else (trigger[:16] if trigger else None)
-            if trigger or trig16:
-                expected_role = policy.canonical_role(sender["role"])
-                candidates = self.c.execute(
-                    """SELECT tool_name,status,tool_result_sha256,in_reply_to,role,kid,message_id
-                       FROM agent_traces
-                       WHERE thread_id=%s
-                         AND ((%s::uuid IS NOT NULL AND in_reply_to=%s::uuid)
-                           OR (%s::text IS NOT NULL AND left(in_reply_to::text, 16)=%s::text))
-                       ORDER BY created_at,trace_id""",
-                    (self.tid, trigger, trigger, trig16, trig16),
-                ).fetchall()
-                traces = [t for t in candidates if policy.canonical_role(t["role"]) == expected_role]
-                if any(t["message_id"] is not None for t in traces):
-                    raise RelayError(
-                        422,
-                        "TRACE_HASH_MISMATCH",
-                        "Trigger traces are already bound to another message",
-                    )
-        if not traces:
-            return
         if audit.verify_agent_traces(obj, traces):
             raise RelayError(
                 422,
