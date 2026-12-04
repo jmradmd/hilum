@@ -651,7 +651,7 @@ class OpaqueOutbox:
                              OR (p.event_kind='manifest_update' AND p.status='REJECTED')
                          )
                      )
-                   ORDER BY q.rowid LIMIT 1""",
+                   ORDER BY q.attempts ASC, q.rowid ASC LIMIT 1""",
                 (cutoff, now.timestamp() - _CLAIM_SECONDS),
             ).fetchone()
             if row is not None:
@@ -915,6 +915,7 @@ class OpaqueOutbox:
             return _local_only("contract_incompatible")
 
         delivered = retry = 0
+        unavailable = False
         superseded_ids: list[str] = []
         rejected_ids: list[str] = []
         worker = uuid4().hex
@@ -931,10 +932,14 @@ class OpaqueOutbox:
                     await self._finish(row, worker, "REJECTED", error="outbound_disclosure")
                     raise
                 except RelayTransportError as exc:
-                    reason = "bridge_disabled" if exc.code == "bridge_disabled" else "relay_unavailable"
+                    if exc.code == "bridge_disabled":
+                        await self._finish(row, worker, "RETRY", error="bridge_disabled")
+                        return _local_only("bridge_disabled")
                     if exc.status is None or exc.status >= 500 or exc.status in (408, 429):
-                        await self._finish(row, worker, "RETRY", error=reason)
-                        return _local_only(reason)
+                        await self._finish(row, worker, "RETRY", error="relay_unavailable")
+                        retry += 1
+                        unavailable = True
+                        continue
                     if exc.status == 422 and row["event_kind"] == "manifest_update":
                         await self._finish(row, worker, "REJECTED", error="relay_http_422")
                         rejected_ids.append(row["event_id"])
@@ -950,6 +955,8 @@ class OpaqueOutbox:
                         delivered += 1
             except _ClaimLost:
                 continue
+        if unavailable and delivered == 0 and not superseded_ids and not rejected_ids:
+            return _local_only("relay_unavailable")
         summary: dict[str, Any] = {"status": "flushed", "delivered": delivered, "retry": retry}
         if superseded_ids:
             summary["superseded"] = len(superseded_ids)

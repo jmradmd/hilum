@@ -190,7 +190,7 @@ def board_access(client):
     coordinator = login(client, COORDINATOR)
     keys_a, keys_b = register(client, AGENT_A), register(client, AGENT_B)
     token_a = login(client, AGENT_A, kid=keys_a[1])
-    token_b = login(client, AGENT_B)
+    token_b = login(client, AGENT_B, kid=keys_b[1])
     for who, board, kid in (
         (COORDINATOR, BOARD_A, "hilum-relay"), (COORDINATOR, BOARD_B, "hilum-relay"),
         (AGENT_A, BOARD_A, keys_a[1]), (AGENT_B, BOARD_B, keys_b[1]),
@@ -308,7 +308,7 @@ def test_t4_live_board_isolation(client, board_access):
 def test_t4_bridge_creation_and_versioned_human_gates(client, board_access):
     admin, coordinator, _, (_, token_b) = board_access
     bridge_keys = register(client, BRIDGE)
-    bridge = login(client, BRIDGE)
+    bridge = login(client, BRIDGE, kid=bridge_keys[1])
     roster = [COORDINATOR, RADIOLOGIST, DOCTOR, BRIDGE]
     payload = board_payload(BOARD_A, roster)
     error(client.post("/v1/threads", headers=bridge, json=payload), 403, "NOT_PERMITTED")
@@ -443,3 +443,31 @@ def test_agent_card_advertises_v12_with_v1_health(client):
         "1.1.0", "1.1.0", V1_ROLE_HASH,
     )
     assert ok(client.get("/healthz")) == {"ok": True, "service": "hilum-relay", "contract_version": "1.1.0"}
+
+
+def test_agent_session_without_kid_cannot_inherit_another_keys_board_assignment(client):
+    admin = login(client, {**DOCTOR, "role": "admin"})
+    coord = {"participant_id": "tb-coord-kidless", "role": "tb_coordinator", "actor_type": "agent"}
+    rad_h = {"participant_id": "rad-kidless-h", "role": "tb_radiologist", "actor_type": "human"}
+    coord_keys = register(client, coord)
+    ok(assignment(client, admin, coord, BOARD_A, coord_keys[1]))
+    ok(assignment(client, admin, rad_h, BOARD_A))
+
+    rad_token = login(client, rad_h)
+    tid = create_board(client, rad_token, BOARD_A, [rad_h, coord])
+
+    # Session WITH assigned kid reads thread cleanly.
+    with_kid = login(client, coord, kid=coord_keys[1])
+    assert client.get(f"/v1/threads/{tid}", headers=with_kid).status_code == 200
+
+    # Session WITHOUT kid must NOT inherit coord_keys's board assignment on HTTP read, /v1/ws, or /v1/ws/role.
+    without_kid = login(client, coord)
+    error(client.get(f"/v1/threads/{tid}", headers=without_kid), 403, "NOT_PERMITTED")
+    error(client.get(f"/v1/threads/{tid}/messages", headers=without_kid), 403, "NOT_PERMITTED")
+    with client.websocket_connect("/v1/ws") as ws:
+        ws_auth(ws, without_kid)
+        ws.send_json({"type": "subscribe", "thread_id": tid})
+        assert_ws_forbidden(ws)
+    with client.websocket_connect(f"/v1/ws/role?board_ref_hash={BOARD_A}") as role_ws:
+        role_ws.send_json({"type": "auth", "token": without_kid["Authorization"].split()[1]})
+        assert_ws_forbidden(role_ws)

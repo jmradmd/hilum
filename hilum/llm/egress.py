@@ -185,15 +185,17 @@ def require_mtls_client(client):
         raise EgressDeniedError("LLM egress denied: verified mTLS client required")
 
 
-async def post_checked(client, provider, url, *, before_send=None, **kwargs):
+async def post_checked(client, provider, url, *, before_send=None, profile=None, **kwargs):
     # Validate the final adapter URL and the normalized URL HTTPX will use.
     verified = verified_mtls_client(client)
-    check_destination_allowed(provider, url, mtls_verified=verified)
+    check_destination_allowed(provider, url, profile=profile, mtls_verified=verified)
     try:
         final_url = httpx.URL(url)
     except (httpx.InvalidURL, ValueError):
         raise EgressDeniedError(f"LLM egress denied for {provider}: invalid request URL") from None
-    check_destination_allowed(provider, str(final_url), mtls_verified=verified_mtls_client(client, final_url))
+    check_destination_allowed(
+        provider, str(final_url), profile=profile, mtls_verified=verified_mtls_client(client, final_url)
+    )
     if before_send is not None:
         before_send()
     return await client.post(final_url, **kwargs, follow_redirects=False)

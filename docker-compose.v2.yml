@@ -40,6 +40,12 @@ x-agent: &agent
   GEMINI_API_KEY: ${GEMINI_API_KEY:-${GOOGLE_API_KEY:-}}
   GOOGLE_API_KEY: ${GOOGLE_API_KEY:-${GEMINI_API_KEY:-}}
   LLM_BASE_URL: ${LLM_BASE_URL:-}
+  HILUM_EGRESS_PINNED_HOSTS: ${HILUM_EGRESS_PINNED_HOSTS:-}
+  HILUM_EGRESS_PINNED_CIDRS: ${HILUM_EGRESS_PINNED_CIDRS:-}
+  HILUM_EGRESS_MTLS_REQUIRED: ${HILUM_EGRESS_MTLS_REQUIRED:-}
+  HILUM_EGRESS_MTLS_CERT_FILE: ${HILUM_EGRESS_MTLS_CERT_FILE:-}
+  HILUM_EGRESS_MTLS_KEY_FILE: ${HILUM_EGRESS_MTLS_KEY_FILE:-}
+  HILUM_EGRESS_MTLS_CA_FILE: ${HILUM_EGRESS_MTLS_CA_FILE:-}
 
 x-patient: &patient
   <<: *mode
@@ -65,6 +71,12 @@ x-patient-gateway: &patient-gateway-env
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   LLM_BASE_URL: ${LLM_BASE_URL:-}
+  HILUM_EGRESS_PINNED_HOSTS: ${HILUM_EGRESS_PINNED_HOSTS:-}
+  HILUM_EGRESS_PINNED_CIDRS: ${HILUM_EGRESS_PINNED_CIDRS:-}
+  HILUM_EGRESS_MTLS_REQUIRED: ${HILUM_EGRESS_MTLS_REQUIRED:-}
+  HILUM_EGRESS_MTLS_CERT_FILE: ${HILUM_EGRESS_MTLS_CERT_FILE:-}
+  HILUM_EGRESS_MTLS_KEY_FILE: ${HILUM_EGRESS_MTLS_KEY_FILE:-}
+  HILUM_EGRESS_MTLS_CA_FILE: ${HILUM_EGRESS_MTLS_CA_FILE:-}
 
 services:
   hilum-db-init:
@@ -152,6 +164,7 @@ services:
       PROVIDER_AGENT_URL: ${PROVIDER_AGENT_URL:-http://provider-agent:8120}
     volumes:
       - radiologist-state:/var/lib/radiologist-agent
+      - ${HILUM_EGRESS_MTLS_DIR:-./deploy/mtls}:/etc/hilum/mtls:ro
     ports:
       - "${OPENPACS_BIND:-127.0.0.1}:8110:8110"
     depends_on:
@@ -175,6 +188,7 @@ services:
       <<: [*agent, *ehr]
     volumes:
       - provider-state:/var/lib/hilum-provider
+      - ${HILUM_EGRESS_MTLS_DIR:-./deploy/mtls}:/etc/hilum/mtls:ro
     ports:
       - "${OPENPACS_BIND:-127.0.0.1}:8120:8120"
     depends_on:
@@ -196,6 +210,8 @@ services:
       dockerfile: hilum/agents/patient/Dockerfile
     environment:
       <<: *patient-gateway-env
+    volumes:
+      - ${HILUM_EGRESS_MTLS_DIR:-./deploy/mtls}:/etc/hilum/mtls:ro
     ports:
       - "${OPENPACS_BIND:-127.0.0.1}:8140:8140"
     depends_on:
@@ -293,6 +309,7 @@ services:
       NAVIGATOR_STATE_DIR: ${NAVIGATOR_STATE_DIR:-/var/lib/hilum-navigator}
     volumes:
       - navigator-state:/var/lib/hilum-navigator
+      - ${HILUM_EGRESS_MTLS_DIR:-./deploy/mtls}:/etc/hilum/mtls:ro
     ports:
       - "${OPENPACS_BIND:-127.0.0.1}:8160:8160"
     depends_on:

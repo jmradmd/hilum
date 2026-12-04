@@ -44,8 +44,11 @@ def _fallback_requests(req):
 class LLMRouter:
     def __init__(self, *, mode=None, replay_dir=None, record_to_replay=False, record=False,
                  chaos_check=None, http_client: httpx.AsyncClient | None = None,
-                 replay_store=None, allow_implicit_provider_switch: bool = False):
+                 replay_store=None, allow_implicit_provider_switch: bool = False,
+                 profile: str | None = None):
         from hilum.agents.traces import AgentTraceRecorder
+
+        self._profile = profile
 
         self.mode = mode or ("replay" if os.getenv("AGENT_RUNTIME", "").strip() == "replay"
                              else os.getenv("DEMO_MODE", "live"))
@@ -149,7 +152,8 @@ class LLMRouter:
             raise LLMTimeoutError("turn deadline elapsed")
         total_budget = deadline - started
         fallback_list = list(_fallback_requests(req))
-        non_test_profile = os.getenv("APP_PROFILE", "prod").strip().lower() != "test"
+        effective_profile = self._profile if self._profile is not None else os.getenv("APP_PROFILE", "prod")
+        non_test_profile = effective_profile.strip().lower() != "test"
         cooldown_active = bool(fallback_list) and non_test_profile and started < self._primary_down_until
         attempts = fallback_list if cooldown_active else [req, *fallback_list]
         try:
@@ -200,7 +204,9 @@ class LLMRouter:
                 charged = True
 
         async def dispatch(client, provider, url, **kwargs):
-            return await post_checked(client, provider, url, before_send=charge_attempt, **kwargs)
+            return await post_checked(
+                client, provider, url, before_send=charge_attempt, profile=self._profile, **kwargs
+            )
 
         try:
             adapter = _ADAPTERS[req.provider]

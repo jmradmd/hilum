@@ -1,0 +1,2 @@
+# Mount point for optional operator-provisioned mTLS client certificates (/etc/hilum/mtls:ro).
+# Never commit private keys or real certificates to this directory.

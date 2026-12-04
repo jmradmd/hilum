@@ -5,7 +5,7 @@ import logging
 import time
 from collections import Counter, OrderedDict
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from inspect import isawaitable
@@ -19,8 +19,9 @@ from referencing import Registry
 from hilum.llm import (AgentTurnContext, ChaosOfflineError, ImagePart, LLMRequest, Message, ToolSpec,
                        UnsignedTurnDraft)
 from hilum.llm.client import check_chaos
-from hilum.llm.evidence import (STRUCTURED_DETAIL_KEYS, citation_lists, require, sanitize_agent_prose,
-                                validator, verify_evidence)
+from hilum.llm.evidence import (FHIR_REF, FHIR_REF_DETAIL_KEYS, STRUCTURED_DETAIL_KEYS, citation_lists,
+                                read_verified, require, sanitize_agent_prose, validator, verify_evidence,
+                                verify_resource)
 from hilum.llm.jcs import canonicalize
 from hilum.llm.signatures import private_handle, sign_envelope
 from hilum.llm.spend import LiveBudgetExceeded
@@ -345,9 +346,11 @@ class GroundingGateResult:
 class ClinicalGroundingGate:
     def __init__(self, private_jwk, kid, *, fhir_verifier=None, imaging_verifier=None,
                  peer_answer_verifier=None, trace_recorder=None, chaos_check=None,
-                 verbatim_mode: bool = False, contract_version: str = "1.1.0"):
+                 verbatim_mode: bool = False, contract_version: str = "1.1.0",
+                 thread_reader=None):
         self.verbatim_mode = verbatim_mode
         self.contract_version = contract_version
+        self.thread_reader = thread_reader
         self._key = private_handle(private_jwk, kid)
         self.kid = kid
         self.readers = fhir_verifier, imaging_verifier, peer_answer_verifier
@@ -376,6 +379,8 @@ class ClinicalGroundingGate:
             if self.verbatim_mode:
                 if v1_v9_context is None:
                     raise ValueError("verbatim_mode requires v1_v9_context")
+                if not callable(self.thread_reader):
+                    raise ValueError("verbatim_mode requires thread_reader")
                 v1_v9_context = deepcopy(v1_v9_context)
             if not deterministic_staging:
                 await check_chaos(self.chaos_check)
@@ -389,13 +394,142 @@ class ClinicalGroundingGate:
             if draft.message_type == "answer":
                 require(draft.body.get("answered_by") == "agent_proposed", "invalid agent answer")
             if self.verbatim_mode:
-                from hilum_core.grounding import verify_v1_v9
+                from hilum_core.grounding import _fhir_valid, verify_v1_v9
+                from hilum_core.jcs import subject_hash
 
+                fhir_reader, imaging_reader, _ = self.readers
+                async with asyncio.timeout(8.0):
+                    live_thread = self.thread_reader(thread_id)
+                    if isawaitable(live_thread):
+                        live_thread = await live_thread
+                require(
+                    isinstance(live_thread, dict) and live_thread.get("thread_id") == thread_id,
+                    "destination thread mismatch",
+                )
+                if live_thread.get("thread_kind") == "tb_case_appearance":
+                    live_subject = live_thread.get("subject")
+                    live_rev = live_thread.get("manifest_revision")
+                    require(
+                        isinstance(live_subject, dict)
+                        and isinstance(live_subject.get("board_ref_hash"), str)
+                        and isinstance(live_subject.get("appearance_ref_hash"), str)
+                        and type(live_rev) is int and live_rev >= 0,
+                        "invalid destination tumor board thread",
+                    )
+                    allowed_keys = set(live_subject.keys()) | {"manifest_revision"}
+                    require(
+                        isinstance(v1_v9_context.subject, dict)
+                        and {"board_ref_hash", "appearance_ref_hash", "manifest_revision"}
+                        <= set(v1_v9_context.subject.keys()) <= allowed_keys
+                        and v1_v9_context.subject["board_ref_hash"] == live_subject["board_ref_hash"]
+                        and v1_v9_context.subject["appearance_ref_hash"] == live_subject["appearance_ref_hash"]
+                        and v1_v9_context.subject["manifest_revision"] == live_rev,
+                        "destination thread subject or revision mismatch",
+                    )
+                    for key, val in v1_v9_context.subject.items():
+                        if key != "manifest_revision":
+                            require(live_subject.get(key) == val, "destination thread subject field mismatch")
+                    require(
+                        subject_hash(v1_v9_context.subject) == v1_v9_context.expected_subject_hash,
+                        "destination thread subject hash mismatch",
+                    )
+                else:
+                    require(
+                        isinstance(live_thread.get("patient_ref"), str) and live_thread["patient_ref"]
+                        and isinstance(live_thread.get("accession"), str) and live_thread["accession"],
+                        "destination acute thread missing patient_ref or accession",
+                    )
+                    authoritative_acute = {
+                        k: live_thread[k]
+                        for k in ("thread_id", "patient_ref", "accession", "category", "scenario_id")
+                        if k in live_thread
+                    }
+                    require(
+                        isinstance(v1_v9_context.subject, dict)
+                        and {"patient_ref", "accession"} <= set(v1_v9_context.subject.keys())
+                        <= set(authoritative_acute.keys())
+                        and all(v1_v9_context.subject[k] == authoritative_acute[k] for k in v1_v9_context.subject)
+                        and subject_hash(v1_v9_context.subject) == v1_v9_context.expected_subject_hash,
+                        "destination acute thread subject mismatch",
+                    )
+                body_citations = citation_lists(draft.body)
+                detail_fhir = []
+                details_obj = draft.body.get("details")
+                if isinstance(details_obj, dict):
+                    for key in FHIR_REF_DETAIL_KEYS:
+                        if key in details_obj:
+                            val = details_obj[key]
+                            require(isinstance(val, str) and bool(val) and FHIR_REF.fullmatch(val),
+                                    "invalid detail FHIR reference")
+                            if val not in detail_fhir:
+                                detail_fhir.append(val)
+                if isinstance(draft.body.get("fhir_version_ref"), str) and draft.body["fhir_version_ref"]:
+                    val = draft.body["fhir_version_ref"]
+                    require(FHIR_REF.fullmatch(val), "invalid FHIR version reference")
+                    if val not in detail_fhir:
+                        detail_fhir.append(val)
+                draft_or_detail_refs = set(detail_fhir)
+                if isinstance(draft.body.get("fhir_draft_ref"), str) and draft.body["fhir_draft_ref"]:
+                    require(FHIR_REF.fullmatch(draft.body["fhir_draft_ref"]), "invalid FHIR draft reference")
+                    draft_or_detail_refs.add(draft.body["fhir_draft_ref"])
+                body_fhir = list(dict.fromkeys((*body_citations["fhir_refs"], *detail_fhir)))
+                validated_extra_refs = []
+                resolved_fhir_versions = {}
+                if body_fhir:
+                    fresh_fhir = {}
+                    async with asyncio.timeout(8.0):
+                        for ref in body_fhir:
+                            require(FHIR_REF.fullmatch(ref), "invalid FHIR reference")
+                            fetched = await read_verified(fhir_reader, ref)
+                            verify_resource(ref, fetched)
+                            res = fetched.get("resource", fetched)
+                            ver = res.get("meta", {}).get("versionId") if isinstance(res, dict) else None
+                            check_ref = ref if "/_history/" in ref else f"{ref}/_history/{ver or ''}"
+                            require(_fhir_valid(check_ref, {check_ref: res}, required=True),
+                                    "invalid re-fetched FHIR resource")
+                            if "/_history/" in ref:
+                                current_ref = ref.partition("/_history/")[0]
+                                current_fetched = await read_verified(fhir_reader, current_ref)
+                                verify_resource(current_ref, current_fetched)
+                                current_res = current_fetched.get("resource", current_fetched)
+                                cur_ver = (
+                                    current_res.get("meta", {}).get("versionId")
+                                    if isinstance(current_res, dict) else None
+                                )
+                                cur_check_ref = f"{current_ref}/_history/{cur_ver or ''}"
+                                require(
+                                    _fhir_valid(cur_check_ref, {cur_check_ref: current_res}, required=True),
+                                    "current FHIR resource invalidated",
+                                )
+                            fresh_fhir[ref] = res
+                            resolved_fhir_versions[ref] = check_ref
+                            if ref in draft_or_detail_refs and check_ref not in validated_extra_refs:
+                                validated_extra_refs.append(check_ref)
+                    v1_v9_context = replace(v1_v9_context, fhir_versions=fresh_fhir)
+                body_dicom = draft.body.get("dicom_refs") if isinstance(draft.body, dict) else None
+                cited_imaging = [
+                    *draft.cited_imaging_refs,
+                    *body_citations["imaging_refs"],
+                    *(body_dicom if isinstance(body_dicom, list) else ()),
+                ]
+                if cited_imaging:
+                    async with asyncio.timeout(8.0):
+                        for ref in cited_imaging:
+                            observed = await read_verified(imaging_reader, ref)
+                            require(observed is True or observed == ref, "unverified imaging reference")
                 result = verify_v1_v9(draft.body, v1_v9_context)
                 require(result.ok, "verbatim checks failed: " + ", ".join(result.failed_checks))
                 require(draft.peer_answer_envelope is None, "unverified verbatim peer envelope")
-                refs = list(result.cited_refs)
-                require(all(ref in refs for ref in (
+                bound_body_refs = list(result.cited_refs)
+                refs = [
+                    resolved_fhir_versions.get(r, r) if isinstance(r, str) else r
+                    for r in bound_body_refs
+                ]
+                for versioned_ref in validated_extra_refs:
+                    if versioned_ref not in refs:
+                        refs.append(versioned_ref)
+                bound_citations = (*bound_body_refs, *refs, *draft_or_detail_refs)
+                require(all(ref in bound_citations for ref in (
                     *draft.cited_fhir_refs, *draft.cited_imaging_refs, *draft.cited_guideline_refs
                 )), "unbound verbatim citation")
                 verified_body = canonicalize(draft.body)

@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from hilum.agents import runner
-from hilum.agents.patient import companion
+from hilum.agents.patient import _egress as patient_egress, companion
 from hilum.agents.traces import AgentTraceRecorder, derive_trace_idempotency_key
 from hilum.llm import LLMRequest, LLMResponse, LLMRouter, Message, ToolCall, ToolSpec, UnsignedTurnDraft
 from hilum.llm import egress as acute_egress
@@ -238,7 +238,7 @@ def test_e3_import_boundaries(tmp_path):
 def test_t12_egress_parity(provider, url, profile, allowed, hosts, cidrs, mtls, verified, accept, monkeypatch):
     monkeypatch.delenv("APP_PROFILE", raising=False)
     monkeypatch.delenv("HILUM_EGRESS_MTLS_REQUIRED", raising=False)
-    for policy in (egress, acute_egress):
+    for policy in (egress, acute_egress, patient_egress):
         args = dict(allowlist=allowed, profile=profile, pinned_hosts=hosts, pinned_cidrs=cidrs,
                     mtls_required=mtls, mtls_verified=verified)
         if accept:
@@ -250,7 +250,7 @@ def test_t12_egress_parity(provider, url, profile, allowed, hosts, cidrs, mtls, 
 
 def test_t12_mtls_environment_cannot_be_overridden(monkeypatch):
     monkeypatch.setenv("HILUM_EGRESS_MTLS_REQUIRED", "1")
-    for policy in (egress, acute_egress):
+    for policy in (egress, acute_egress, patient_egress):
         with pytest.raises(policy.EgressDeniedError, match="verified mTLS"):
             policy.check_destination_allowed("openai", "https://api.openai.com", allowlist={"openai"},
                                              mtls_required=False, mtls_verified=False)
@@ -261,7 +261,7 @@ def test_t12_mtls_environment_cannot_be_overridden(monkeypatch):
 def test_t12_unrecognized_profiles_drop_development_exemptions(profile, url, monkeypatch):
     monkeypatch.setenv("APP_PROFILE", profile)
     monkeypatch.delenv("HILUM_EGRESS_MTLS_REQUIRED", raising=False)
-    for policy in (egress, acute_egress):
+    for policy in (egress, acute_egress, patient_egress):
         with pytest.raises(policy.EgressDeniedError, match="destination"):
             policy.check_destination_allowed("ollama", url, allowlist={"ollama:remote"},
                                              pinned_hosts="", pinned_cidrs="")
@@ -564,18 +564,52 @@ def test_t9_fhir_citation_requires_authoritative_identity_version_and_status(res
     assert verify_v1_v9(payload, replace(context, fhir_versions={FHIR_REF: resource})).failed_checks == ("V6",)
 
 
-def _gate_and_draft(version):
+def _gate_and_draft(version, *, thread_reader=None, fhir_verifier=None):
     vector = WIRE[2]
     key = vector["private_jwk"]
     traces = AgentTraceRecorder(db_url=None)
-    gate = runner.ClinicalGroundingGate(key, key["kid"], verbatim_mode=True, contract_version=version,
-                                        trace_recorder=traces, chaos_check=lambda: False)
     wire = vector["unsigned_envelope"]
+    payload, context = _verbatim_case()
+    if version == "1.2.0":
+        board, appearance = "1" * 64, "2" * 64
+        tb_subject = {"board_ref_hash": board, "appearance_ref_hash": appearance, "manifest_revision": 1}
+        context = replace(context, subject=tb_subject, expected_subject_hash=subject_hash(tb_subject))
+        default_projection = {
+            "thread_id": wire["thread_id"],
+            "contract_version": "1.2.0",
+            "thread_kind": "tb_case_appearance",
+            "subject": {"board_ref_hash": board, "appearance_ref_hash": appearance},
+            "manifest_revision": 1,
+        }
+    else:
+        acute_subject = {"patient_ref": "Patient/syn-case-1", "accession": "SYN-ACC-001"}
+        context = replace(context, subject=acute_subject, expected_subject_hash=subject_hash(acute_subject))
+        default_projection = {
+            "thread_id": wire["thread_id"],
+            "contract_version": "1.1.0",
+            "patient_ref": "Patient/syn-case-1",
+            "accession": "SYN-ACC-001",
+            "category": 2,
+            "scenario_id": "synthetic",
+        }
+    if thread_reader is None:
+        def thread_reader(tid):
+            return deepcopy(default_projection)
+    if fhir_verifier is None:
+        live_fhir = deepcopy(context.fhir_versions)
+        for ref, resource in list(live_fhir.items()):
+            if "/_history/" in ref:
+                live_fhir.setdefault(ref.partition("/_history/")[0], deepcopy(resource))
+
+        def fhir_verifier(ref):
+            return deepcopy(live_fhir[ref])
+    gate = runner.ClinicalGroundingGate(key, key["kid"], verbatim_mode=True, contract_version=version,
+                                        trace_recorder=traces, chaos_check=lambda: False,
+                                        fhir_verifier=fhir_verifier, thread_reader=thread_reader)
     body = {"answered_by": "agent_proposed", "text": TEXT, "context_items": [{"fhir_refs": [FHIR_REF]}]}
     draft = UnsignedTurnDraft("answer", body, {"scope": "clinical_only"}, [FHIR_REF], [], [], None, [],
                               wire["in_reply_to"], "synthetic", "synthetic", "native")
     params = {key: wire[key] for key in ("thread_id", "sender", "authn", "sequence", "nonce", "created_at")}
-    payload, context = _verbatim_case()
     draft_schema = _closed_object({
         "answered_by": {"const": "agent_proposed"}, "text": {"type": "string"},
         "context_items": {"type": "array", "items": _closed_object(
@@ -644,6 +678,180 @@ async def test_t9_gate_detects_post_verify_rewrite(monkeypatch):
     result = await gate.verify_and_sign(draft, **params, v1_v9_context=context)
     assert not result.unlocked and result.signed_envelope is None
     assert [row.status for row in await gate.traces.list_for_thread(params["thread_id"])] == ["REFUSED"]
+
+
+async def test_t9_gate_binds_destination_thread_and_rejects_wrong_thread_or_stale_revision():
+    # Missing thread_reader fails closed before signing.
+    gate_no_reader = runner.ClinicalGroundingGate(
+        WIRE[2]["private_jwk"], WIRE[2]["private_jwk"]["kid"],
+        verbatim_mode=True, contract_version="1.2.0",
+        trace_recorder=AgentTraceRecorder(db_url=None), chaos_check=lambda: False,
+    )
+    _, draft, params, context = _gate_and_draft("1.2.0")
+    res_missing = await gate_no_reader.verify_and_sign(draft, **params, v1_v9_context=context)
+    assert not res_missing.unlocked and res_missing.signed_envelope is None
+
+    # Wrong destination thread (subject belongs to Thread A, destination is Thread B) is REFUSED.
+    board, app_a, app_b = "1" * 64, "2" * 64, "3" * 64
+    tb_subject_a = {"board_ref_hash": board, "appearance_ref_hash": app_a, "manifest_revision": 1}
+    tb_context_a = replace(context, subject=tb_subject_a, expected_subject_hash=subject_hash(tb_subject_a))
+
+    async def reader_other_thread(tid):
+        return {
+            "thread_id": tid, "thread_kind": "tb_case_appearance",
+            "subject": {"board_ref_hash": board, "appearance_ref_hash": app_b}, "manifest_revision": 1,
+        }
+
+    gate_wrong_thread, draft, params, _ = _gate_and_draft("1.2.0", thread_reader=reader_other_thread)
+    res_wrong = await gate_wrong_thread.verify_and_sign(draft, **params, v1_v9_context=tb_context_a)
+    assert not res_wrong.unlocked and res_wrong.signed_envelope is None
+
+    # Stale manifest_revision (context at rev 1, destination thread at rev 2) is REFUSED.
+    async def reader_stale_rev(tid):
+        return {
+            "thread_id": tid, "thread_kind": "tb_case_appearance",
+            "subject": {"board_ref_hash": board, "appearance_ref_hash": app_a}, "manifest_revision": 2,
+        }
+
+    gate_stale, draft, params, _ = _gate_and_draft("1.2.0", thread_reader=reader_stale_rev)
+    res_stale = await gate_stale.verify_and_sign(draft, **params, v1_v9_context=tb_context_a)
+    assert not res_stale.unlocked and res_stale.signed_envelope is None
+
+    # Matching destination TB thread & manifest_revision unlocks and signs.
+    async def reader_match(tid):
+        return {
+            "thread_id": tid, "thread_kind": "tb_case_appearance",
+            "subject": {"board_ref_hash": board, "appearance_ref_hash": app_a}, "manifest_revision": 1,
+        }
+
+    gate_ok, draft, params, _ = _gate_and_draft("1.2.0", thread_reader=reader_match)
+    res_ok = await gate_ok.verify_and_sign(draft, **params, v1_v9_context=tb_context_a)
+    assert res_ok.unlocked and res_ok.signed_envelope is not None
+
+    # Stale cached FHIR Observation: historical version 2 is still 'final',
+    # while current unversioned Observation (version 3) was invalidated to 'entered-in-error' -> REFUSED.
+    async def later_version_invalidated_fhir(ref):
+        if ref == FHIR_REF:
+            return {
+                "resourceType": "Observation", "id": "synthetic",
+                "meta": {"versionId": "2"}, "status": "final",
+            }
+        return {
+            "resourceType": "Observation", "id": "synthetic",
+            "meta": {"versionId": "3"}, "status": "entered-in-error",
+        }
+
+    gate_stale_fhir, draft, params, _ = _gate_and_draft(
+        "1.2.0", thread_reader=reader_match, fhir_verifier=later_version_invalidated_fhir,
+    )
+    res_stale_fhir = await gate_stale_fhir.verify_and_sign(draft, **params, v1_v9_context=tb_context_a)
+    assert not res_stale_fhir.unlocked and res_stale_fhir.signed_envelope is None
+
+    # Order draft top-level fhir_draft_ref (even if omitted from draft.cited_fhir_refs)
+    # must be validated against live FHIR and recorded in the gate receipt.
+    draft_ref = "ServiceRequest/syn-sr-1"
+    order_body = {
+        "order_key": "sr-1", "resource_type": "ServiceRequest", "fhir_draft_ref": draft_ref,
+        "code": "CT_CHEST", "system": "http://loinc.org", "display": "CT Chest",
+        "priority": "routine", "intent": "proposal", "status": "draft", "cautions": [],
+    }
+    order_schema = _closed_object(
+        {
+            "order_key": {"const": "sr-1"}, "resource_type": {"const": "ServiceRequest"},
+            "fhir_draft_ref": {"const": draft_ref}, "code": {"const": "CT_CHEST"},
+            "system": {"const": "http://loinc.org"}, "display": {"const": "CT Chest"},
+            "priority": {"const": "routine"}, "intent": {"const": "proposal"},
+            "status": {"const": "draft"}, "cautions": {"type": "array", "maxItems": 0},
+        },
+        ("order_key", "resource_type", "fhir_draft_ref", "code", "system", "display",
+         "priority", "intent", "status", "cautions"),
+    )
+    order_draft = UnsignedTurnDraft(
+        "order_draft", order_body, {"scope": "clinical_only"}, [], [], [], None, [],
+        draft.trigger_id, "synthetic", "synthetic", "native",
+    )
+    order_ctx = replace(tb_context_a, schema=order_schema, verbatim_spans=(), fhir_versions={})
+
+    async def bad_order_fhir(ref):
+        return {"resourceType": "ServiceRequest", "id": "syn-sr-1", "meta": {"versionId": "1"}, "status": "entered-in-error"}
+
+    gate_bad_order, _, _, _ = _gate_and_draft("1.2.0", thread_reader=reader_match, fhir_verifier=bad_order_fhir)
+    res_bad_order = await gate_bad_order.verify_and_sign(order_draft, **params, v1_v9_context=order_ctx)
+    assert not res_bad_order.unlocked and res_bad_order.signed_envelope is None
+
+    async def good_order_fhir(ref):
+        return {"resourceType": "ServiceRequest", "id": "syn-sr-1", "meta": {"versionId": "1"}, "status": "draft"}
+
+    gate_good_order, _, _, _ = _gate_and_draft("1.2.0", thread_reader=reader_match, fhir_verifier=good_order_fhir)
+    res_good_order = await gate_good_order.verify_and_sign(order_draft, **params, v1_v9_context=order_ctx)
+    assert res_good_order.unlocked and res_good_order.signed_envelope is not None
+    order_receipt, = await gate_good_order.traces.list_for_thread(params["thread_id"])
+    assert order_receipt.status == "UNLOCKED" and f"{draft_ref}/_history/1" in order_receipt.cited_refs
+
+    # Order draft that also lists its verified fhir_draft_ref in cited_fhir_refs unlocks with versioned receipt.
+    gate_cited_order, _, _, _ = _gate_and_draft("1.2.0", thread_reader=reader_match, fhir_verifier=good_order_fhir)
+    res_cited_order = await gate_cited_order.verify_and_sign(
+        replace(order_draft, cited_fhir_refs=[draft_ref]), **params, v1_v9_context=order_ctx,
+    )
+    assert res_cited_order.unlocked and res_cited_order.signed_envelope is not None
+    cited_order_receipt, = await gate_cited_order.traces.list_for_thread(params["thread_id"])
+    assert cited_order_receipt.status == "UNLOCKED" and cited_order_receipt.cited_refs == [f"{draft_ref}/_history/1"]
+
+    # Unmentioned / unversioned draft.cited_fhir_refs still fails with unbound verbatim citation.
+    unbound_draft = replace(draft, cited_fhir_refs=[FHIR_REF, "Observation/synthetic"])
+    res_unbound = await gate_ok.verify_and_sign(unbound_draft, **params, v1_v9_context=tb_context_a)
+    assert not res_unbound.unlocked and res_unbound.signed_envelope is None
+
+    # Ordinary body citation using unversioned Observation/synthetic records resolved /_history/2 in receipt.
+    unver_body = {"answered_by": "agent_proposed", "text": TEXT, "context_items": [{"fhir_refs": ["Observation/synthetic"]}]}
+    unver_draft = replace(draft, body=unver_body, cited_fhir_refs=["Observation/synthetic"])
+    gate_unver, _, _, _ = _gate_and_draft("1.2.0", thread_reader=reader_match)
+    res_unver = await gate_unver.verify_and_sign(unver_draft, **params, v1_v9_context=tb_context_a)
+    assert res_unver.unlocked and res_unver.signed_envelope is not None
+    unver_receipt, = await gate_unver.traces.list_for_thread(params["thread_id"])
+    assert unver_receipt.status == "UNLOCKED" and unver_receipt.cited_refs == ["Observation/synthetic/_history/2"]
+
+    # Proposal carrying its only FHIR citation in details.fhir_draft_ref or details.fhir_version_ref
+    # is re-fetched (refusing invalidated current resource) and recorded versioned in receipt.
+    for detail_key in ("fhir_draft_ref", "fhir_version_ref"):
+        prop_ref = "Observation/synthetic/_history/2" if detail_key == "fhir_version_ref" else draft_ref
+        prop_body = {"proposal_type": "order_prep", "summary": "ok", "details": {detail_key: prop_ref}}
+        prop_schema = _closed_object(
+            {
+                "proposal_type": {"const": "order_prep"}, "summary": {"const": "ok"},
+                "details": _closed_object({detail_key: {"const": prop_ref}}, (detail_key,)),
+            },
+            ("proposal_type", "summary", "details"),
+        )
+        prop_draft = UnsignedTurnDraft(
+            "proposal", prop_body, {"scope": "clinical_only"}, [], [], [], None, [],
+            draft.trigger_id, "synthetic", "synthetic", "native",
+        )
+        prop_ctx = replace(tb_context_a, schema=prop_schema, verbatim_spans=(), verified_text="ok", fhir_versions={})
+        bad_verifier = later_version_invalidated_fhir if detail_key == "fhir_version_ref" else bad_order_fhir
+        gate_bad_prop, _, _, _ = _gate_and_draft("1.2.0", thread_reader=reader_match, fhir_verifier=bad_verifier)
+        res_bad_prop = await gate_bad_prop.verify_and_sign(prop_draft, **params, v1_v9_context=prop_ctx)
+        assert not res_bad_prop.unlocked and res_bad_prop.signed_envelope is None
+
+        good_verifier = (None if detail_key == "fhir_version_ref" else good_order_fhir)
+        gate_good_prop, _, _, _ = _gate_and_draft("1.2.0", thread_reader=reader_match, fhir_verifier=good_verifier)
+        res_good_prop = await gate_good_prop.verify_and_sign(prop_draft, **params, v1_v9_context=prop_ctx)
+        assert res_good_prop.unlocked and res_good_prop.signed_envelope is not None
+        prop_receipt, = await gate_good_prop.traces.list_for_thread(params["thread_id"])
+        expected_rec = prop_ref if "/_history/" in prop_ref else f"{prop_ref}/_history/1"
+        assert prop_receipt.status == "UNLOCKED" and expected_rec in prop_receipt.cited_refs
+
+    # Genuine v1.1 acute relay projection (patient_ref + accession, no 'subject' key) unlocks when matching and refuses mismatch.
+    gate_v11, draft_v11, params_v11, ctx_v11 = _gate_and_draft("1.1.0")
+    res_v11 = await gate_v11.verify_and_sign(draft_v11, **params_v11, v1_v9_context=ctx_v11)
+    assert res_v11.unlocked and res_v11.signed_envelope is not None
+
+    bad_acute_sub = {"patient_ref": "Patient/other", "accession": "SYN-ACC-001"}
+    res_v11_bad = await gate_v11.verify_and_sign(
+        draft_v11, **params_v11,
+        v1_v9_context=replace(ctx_v11, subject=bad_acute_sub, expected_subject_hash=subject_hash(bad_acute_sub)),
+    )
+    assert not res_v11_bad.unlocked and res_v11_bad.signed_envelope is None
 
 
 def _cassette(directory, request, response):

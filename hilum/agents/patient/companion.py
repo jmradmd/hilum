@@ -12,7 +12,7 @@ from threading import Lock
 
 import httpx
 
-from hilum.llm.egress import (
+from ._egress import (
     EgressDeniedError, configured_mtls_client, mtls_required, post_checked, verified_mtls_client,
 )
 

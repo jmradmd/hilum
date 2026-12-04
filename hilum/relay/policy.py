@@ -71,11 +71,14 @@ def allowed_thread(thread, identity, role_feed=False):
     return member(thread, identity) or (role_feed and role_member(thread, identity))
 
 
-def board_assigned(c, board, identity, *, kid=None, lock=False):
+def board_assigned(c, board, identity, *, kid=None, lock=False, require_kid=True):
     """Check current assignment and key binding, including for existing sessions."""
     if not board or identity.get("side", "clinical") != "clinical":
         return False
     actor = identity["actor_type"]
+    kid = kid if kid is not None else identity.get("kid")
+    if require_kid and actor == "agent" and (not isinstance(kid, str) or not kid):
+        return False
     query = """SELECT 1 FROM agent_board_assignments a
                LEFT JOIN agent_directory d ON d.kid=a.kid AND d.participant_id=a.participant_id
                    AND d.role=a.role AND d.actor_type=%s AND d.revoked_at IS NULL
@@ -83,7 +86,6 @@ def board_assigned(c, board, identity, *, kid=None, lock=False):
                  AND a.active AND a.revoked_at IS NULL AND (%s::text IS NULL OR a.kid=%s)
                  AND (d.kid IS NOT NULL OR (%s='human' AND a.kid=%s))
                ORDER BY a.kid LIMIT 1"""
-    kid = kid if kid is not None else identity.get("kid")
     args = (
         actor, identity["participant_id"], canonical_role(identity["role"]), board, kid, kid,
         actor, HUMAN_SESSION_KID,

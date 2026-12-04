@@ -147,7 +147,7 @@ def create_app(
     async def lifespan(app):
         async with httpx.AsyncClient(transport=transport, timeout=3, trust_env=False) as http:
             models = router or LLMRouter(mode="replay" if os.getenv("AGENT_RUNTIME") == "replay" else None,
-                                         chaos_check=recorder.is_chaos_offline, http_client=http)
+                                         chaos_check=recorder.is_chaos_offline, http_client=http, profile=profile)
             sources = Sources(
                 http,
                 fhir=os.getenv("WINTEHR_FHIR_BASE", "") if fhir_base is None else fhir_base,

@@ -383,6 +383,33 @@ async def test_concurrent_workers_preserve_fifo_and_no_duplicate_delivery(tmp_pa
         assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
 
 
+async def test_failing_thread_does_not_starve_independent_thread_withdrawal(tmp_path, keypair):
+    relay = MockRelay(keypair)
+    failing_tid = str(uuid4())
+    healthy_tid = str(uuid4())
+
+    async def thread_specific_503(request):
+        if request.method == "POST" and f"/{failing_tid}/messages" in request.url.path:
+            return httpx.Response(503)
+        return await relay(request)
+
+    db_path = tmp_path / "isolation.sqlite"
+    async with httpx.AsyncClient(
+        base_url="https://relay.example", transport=httpx.MockTransport(thread_specific_503)
+    ) as http:
+        queue = HilumOutboxClient(db_path, client=http, **credentials(keypair))
+        fail_1 = await queue.enqueue("manifest_update", manifest_payload(failing_tid, 1))
+        fail_2 = await queue.enqueue("manifest_update", manifest_payload(failing_tid, 2))
+        healthy_withdraw = await queue.enqueue("manifest_update", manifest_payload(healthy_tid, 1))
+        summary = await queue.flush()
+    assert summary == {"status": "flushed", "delivered": 1, "retry": 1}
+    assert row(db_path, healthy_withdraw)["status"] == "DELIVERED"
+    assert row(db_path, fail_1)["status"] == "RETRY"
+    # Second event on the failing thread stays PENDING (per-thread FIFO preserved).
+    assert row(db_path, fail_2)["status"] == "PENDING"
+    assert list(relay.messages) == [healthy_withdraw]
+
+
 async def test_lost_thread_creation_response_uses_stable_uuid(tmp_path, keypair):
     relay = MockRelay(keypair)
     relay.lose_response = True

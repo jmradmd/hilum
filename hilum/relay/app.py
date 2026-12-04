@@ -463,7 +463,7 @@ def create_thread(body: ThreadInput | BoardThreadInput, person: Annotated[dict, 
             for participant in wire["participants"]:
                 if participant["actor_type"] == "agent":
                     require(
-                        policy.board_assigned(c, board, participant, lock=True),
+                        policy.board_assigned(c, board, participant, lock=True, require_kid=False),
                         "Agent participant requires an active board assignment",
                     )
             return insert_tb_thread(c, wire, person, app.state.signing)
