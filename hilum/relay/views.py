@@ -3,8 +3,9 @@ from .errors import require
 from .validator import ROLES, ROLES_V12, TB_THREAD_KIND, VERSION, VERSION_V120, validate
 
 
-def authorize_read(c, thread, identity, role_feed=False):
+def authorize_read(c, thread, identity, role_feed=False, *, lock_board=False):
     require(policy.allowed_thread(thread, identity, role_feed), "Thread access denied")
+    require(policy.board_access(c, thread, identity, lock=lock_board), "Active board assignment required")
     if identity["side"] == "patient":
         if identity.get("enrollment_id"):
             require(
@@ -59,24 +60,26 @@ def projection(c, thread, patient=False):
     return public
 
 
-def backlog(c, tid, identity, after=0, patient_view=False):
+def backlog(c, tid, identity, after=0, patient_view=False, *, limit=None):
     patient = patient_view or identity["side"] == "patient"
     # Filter before numbering, including on resume. Pinned role-specific messages
     # never create gaps that expose their existence to another recipient.
-    rows = c.execute(
-        """SELECT * FROM (
+    sql = """SELECT * FROM (
         SELECT row_number() OVER (ORDER BY thread_relay_seq) AS relay_seq, envelope_json, audit_hash
         FROM thread_messages WHERE thread_id=%s AND (NOT %s OR visibility_scope='all_participants')
           AND (visibility_roles IS NULL OR visibility_roles ?| %s::text[])
-        ) visible WHERE relay_seq>%s ORDER BY relay_seq""",
-        (
-            tid,
-            patient,
-            [r for r, canon in policy.MATRIX["deprecated_aliases"].items() if canon == identity["role"]]
-            + [identity["role"]],
-            after,
-        ),
-    )
+        ) visible WHERE relay_seq>%s ORDER BY relay_seq"""
+    args = [
+        tid,
+        patient,
+        [r for r, canon in policy.MATRIX["deprecated_aliases"].items() if canon == identity["role"]]
+        + [identity["role"]],
+        after,
+    ]
+    if limit is not None:
+        sql += " LIMIT %s"
+        args.append(limit)
+    rows = c.execute(sql, args)
     return [
         {
             "relay_seq": r["relay_seq"],

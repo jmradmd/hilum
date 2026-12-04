@@ -5,6 +5,27 @@ import math
 from hashlib import sha256
 
 
+def loads_strict(raw: bytes | str):
+    def unique_object(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError("duplicate JSON key")
+            obj[key] = value
+        return obj
+
+    def reject_constant(_):
+        raise ValueError("Non-finite number")
+
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            reject_constant(value)
+        return number
+
+    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant, parse_float=finite_float)
+
+
 def _number(value):
     try:
         number = float(value)
@@ -46,6 +67,8 @@ def _render(value):
         return "[" + ",".join(map(_render, value)) + "]"
     if value is None or isinstance(value, (str, bool)):
         return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, int) and abs(value) > 2**53 - 1:
+        raise ValueError("Integer exceeds the safe binary64 range")
     if isinstance(value, (int, float)):
         return _number(value)
     raise ValueError("Unsupported JSON value")

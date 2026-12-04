@@ -10,10 +10,11 @@ from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
 
 from hilum.relay import audit, crypto, db, views
-from hilum.relay.app import Registration, app, create_tb_thread_record, identity, register, tick
+from hilum.relay.app import Registration, app, create_tb_thread_record, register, tick
 from hilum.relay.engine import Engine, compute_deadline_at, validate_deadline_policy
 from hilum.relay.errors import RelayError
 from hilum.relay.jcs import subject_hash
+from hilum.relay.tests.test_relay_core import login, ok
 from hilum.relay.validator import ROLES, ROLES_V12, SCHEMAS_V12, VALIDATORS_V12, VERSION, VERSION_V120, validate
 
 V1_ROLE_HASH = "afc1d7f9af8f4e32d8b83150df4f864a5600ca2f2221f9d71ceb664ebbcec971"
@@ -116,17 +117,21 @@ def test_frozen_v1_bytes():
     assert actual == expected
 
 
-def test_http_creation_is_gated_before_model_parsing(monkeypatch):
-    monkeypatch.setitem(app.dependency_overrides, identity, lambda: CREATOR)
-    client = TestClient(app)
-    payload = tb_payload(contract_version=VERSION_V120)
-    response = client.post("/v1/threads", json=payload)
+def test_http_creation_requires_a_live_board_assignment(client):
+    creator = login(client, COORDINATOR)
+    admin = login(client, {**DOCTOR, "role": "admin"})
+    payload = tb_payload(contract_version=VERSION_V120, participants=[COORDINATOR, RADIOLOGIST])
+    response = client.post("/v1/threads", json=payload, headers=creator)
     assert response.status_code == 403, response.text
-    assert response.json()["error"] == {
-        "code": "NOT_PERMITTED", "message": "Tumor board profile requires board isolation",
-    }
+    assert response.json()["error"]["code"] == "NOT_PERMITTED"
+    ok(client.post("/v1/admin/board-assignments", headers=admin, json={
+        "participant_id": COORDINATOR["participant_id"], "role": COORDINATOR["role"],
+        "kid": "hilum-relay", "board_ref_hash": payload["subject"]["board_ref_hash"],
+    }))
+    created = ok(client.post("/v1/threads", json=payload, headers=creator), 201)
+    assert created["thread_id"] == payload["thread_id"]
     for field in FORBIDDEN_THREAD_FIELDS:
-        response = client.post("/v1/threads", json={**payload, field: None})
+        response = client.post("/v1/threads", json={**payload, field: None}, headers=creator)
         assert response.status_code == 422, response.text
         assert response.json()["error"]["code"] == "SCHEMA_INVALID"
     assert client.get("/healthz").json() == {
@@ -210,6 +215,13 @@ def test_t1_board_withdraw_and_revision_bound_approval(signing, monkeypatch):
         accession_hash="7" * 64,
     )
     with db.connect() as c:
+        board = payload["subject"]["board_ref_hash"]
+        for who, kid in ((COORDINATOR, signing[1]["kid"]), (RADIOLOGIST, signing[1]["kid"]), (BRIDGE, bridge_kid)):
+            c.execute(
+                """INSERT INTO agent_board_assignments(participant_id,kid,role,board_ref_hash,active)
+                   VALUES (%s,%s,%s,%s,true) ON CONFLICT DO NOTHING""",
+                (who["participant_id"], kid, who["role"], board),
+            )
         patient = {"participant_id": "synthetic-patient", "role": "patient_proxy", "actor_type": "human"}
         with pytest.raises(RelayError) as exc:
             create_tb_thread_record(c, {**payload, "participants": [COORDINATOR, patient]}, CREATOR, signing)
@@ -312,6 +324,11 @@ def test_t2_reanchor_skips_past_and_fires_notify_only(signing):
     deadline = policy_at("2099-01-10T12:00:00Z", ["-P3D", "-P2D", "-P1D", "-PT4H"])
     with db.connect() as c:
         thread = create_tb_thread_record(c, tb_payload(), CREATOR, signing)
+        c.execute(
+            """INSERT INTO agent_board_assignments(participant_id,kid,role,board_ref_hash,active)
+               VALUES (%s,%s,%s,%s,true) ON CONFLICT DO NOTHING""",
+            (COORDINATOR["participant_id"], signing[1]["kid"], COORDINATOR["role"], thread["subject"]["board_ref_hash"]),
+        )
         tid = thread["thread_id"]
         engine = Engine(c, tid, signing)
         engine.schedule_tb_deadlines(deadline, now_utc=datetime.fromisoformat("2099-01-08T12:00:00Z"))

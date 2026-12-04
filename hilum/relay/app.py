@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -16,8 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import audit, consents, crypto, db, policy, views, ws
 from .engine import MAX_MANIFEST_REVISION, Engine
 from .errors import RelayError, invalid, require
-from .jcs import subject_hash
-from .validator import LIBRARY, ROLES, TB_ROLES, TB_THREAD_KIND, VERSION, VERSION_V120, validate
+from .jcs import loads_strict, subject_hash
+from .validator import LIBRARY, ROLES, SUPPORTED_CONTRACT_VERSIONS, TB_ROLES, TB_THREAD_KIND, VERSION, VERSION_V120, validate
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +121,19 @@ class Login(BaseModel):
     actor_type: Literal["human", "agent"] = "human"
     actor_display: str | None = None
     actor_credential: str | None = None
+    kid: str | None = Field(default=None, min_length=1)
+
+
+def directory_role(c, name):
+    return db.role_definition(c, name, version=VERSION_V120 if name in TB_ROLES else VERSION)
+
+
+def active_registration(c, participant_id, role, kid):
+    return c.execute(
+        """SELECT actor_type FROM agent_directory
+           WHERE participant_id=%s AND role=%s AND kid=%s AND revoked_at IS NULL FOR SHARE""",
+        (participant_id, role, kid),
+    ).fetchone()
 
 
 @app.post("/v1/dev/login", dependencies=[Depends(demo)])
@@ -129,8 +143,11 @@ def login(body: Login):
     admin = person["role"] == "admin"
     person["role"] = "ordering_provider" if admin else policy.canonical_role(person["role"])
     with db.connect() as c:
-        definition = db.role_definition(c, person["role"])
+        definition = directory_role(c, person["role"])
         require(policy.principal(person, definition))
+        if body.kid is not None:
+            registration = active_registration(c, body.participant_id, person["role"], body.kid)
+            require(registration and registration["actor_type"] == body.actor_type, "Session key is not registered")
         person.update(side=definition["side"], admin=admin and body.actor_type == "human", method="dev_jwt")
         token = crypto.issue_session(app.state.signing[0], app.state.signing[1]["kid"], person)
         return {"token": token, "token_type": "Bearer"}
@@ -158,6 +175,7 @@ def agent_card():
             "name": "Hilum Relay",
             "version": VERSION,
             "contract_version": VERSION,
+            "supported_contract_versions": list(SUPPORTED_CONTRACT_VERSIONS),
             "jwks_uri": "/v1/jwks",
             "a2a_endpoint": "/v1/a2a",
             "role_registry_hash": db.meta(c, "role_registry_hash"),
@@ -176,7 +194,22 @@ def directory():
     with db.connect() as c:
         agents = c.execute("""SELECT agent_id,participant_id,role,actor_type,kid,agent_card_json AS agent_card,
                               jwk_json AS public_jwk FROM agent_directory WHERE revoked_at IS NULL ORDER BY agent_id""")
-        return {"agents": agents.fetchall(), "role_registry_hash": db.meta(c, "role_registry_hash")}
+        public = [{**agent, "agent_card": public_agent_card(agent["agent_card"])} for agent in agents]
+        return {"agents": public, "role_registry_hash": db.meta(c, "role_registry_hash")}
+
+
+def public_agent_card(value):
+    private_fields = {
+        "assignedboards", "boards", "boardassignments", "agentboardassignments", "boardrefhash", "boardrefhashes",
+    }
+    if isinstance(value, dict):
+        return {
+            key: public_agent_card(item) for key, item in value.items()
+            if re.sub(r"[^a-z]", "", key.lower()) not in private_fields
+        }
+    if isinstance(value, list):
+        return [public_agent_card(item) for item in value]
+    return value
 
 
 class Registration(BaseModel):
@@ -221,6 +254,8 @@ def register(body: Registration, person: Identity):
         if key is None and body.agent_card is None and role is not None:
             return {"role_definition": role, "role_registry_hash": db.meta(c, "role_registry_hash")}
         card = body.agent_card or {}
+        if public_agent_card(card) != card:
+            invalid("Board assignments belong in the private assignment registry")
         try:
             crypto.public_key(key or {})
         except (ValueError, TypeError, KeyError) as exc:
@@ -235,9 +270,8 @@ def register(body: Registration, person: Identity):
         if not all(isinstance(v, str) and v for v in (name, pid, aid)):
             invalid("Registration needs a role and participant identity")
         actor = card.get("actor_type", body.actor_type)
-        version = VERSION_V120 if name in TB_ROLES else VERSION
         require(
-            policy.principal({"role": name, "actor_type": actor}, db.role_definition(c, name, version=version))
+            policy.principal({"role": name, "actor_type": actor}, directory_role(c, name))
             not in {None, "relay"}
         )
         exposed = {k: key[k] for k in ("kid", "kty", "crv", "x")}
@@ -264,6 +298,61 @@ def register(body: Registration, person: Identity):
         return {"agent_id": aid, "participant_id": pid, "role": name, "kid": key["kid"]}
 
 
+class BoardAssignmentTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    participant_id: str = Field(min_length=1)
+    board_ref_hash: str = Field(pattern=r"^[0-9a-f]{64}$", min_length=64, max_length=64)
+
+
+class BoardAssignment(BoardAssignmentTarget):
+    kid: str = Field(min_length=1)
+    role: str = Field(min_length=1)
+
+
+class BoardRevocation(BoardAssignmentTarget):
+    kid: str | None = Field(default=None, min_length=1)
+
+
+@app.post("/v1/admin/board-assignments")
+def assign_board(body: BoardAssignment, person: Identity):
+    clinical(person)
+    require(person.get("admin"), "Board assignment requires an administrator")
+    role = policy.canonical_role(body.role)
+    with db.connect() as c:
+        definition = directory_role(c, role)
+        if body.kid == policy.HUMAN_SESSION_KID:
+            actor = "human"
+        else:
+            registration = active_registration(c, body.participant_id, role, body.kid)
+            require(registration, "Assignment key is not actively registered")
+            actor = registration["actor_type"]
+        require(
+            policy.principal({"role": role, "actor_type": actor}, definition) in {"clinical_human", "clinical_agent"},
+            "Board assignments require a clinical participant",
+        )
+        c.execute(
+            """INSERT INTO agent_board_assignments(participant_id,kid,role,board_ref_hash)
+               VALUES (%s,%s,%s,%s) ON CONFLICT (participant_id,kid,board_ref_hash)
+               DO UPDATE SET role=excluded.role,active=true,revoked_at=NULL,assigned_at=now()""",
+            (body.participant_id, body.kid, role, body.board_ref_hash),
+        )
+    return {"active": True}
+
+
+@app.post("/v1/admin/board-assignments/revoke")
+def revoke_board(body: BoardRevocation, person: Identity):
+    clinical(person)
+    require(person.get("admin"), "Board revocation requires an administrator")
+    with db.connect() as c:
+        rows = c.execute(
+            """UPDATE agent_board_assignments SET active=false,revoked_at=now()
+               WHERE participant_id=%s AND board_ref_hash=%s AND (%s::text IS NULL OR kid=%s)
+                 AND active AND revoked_at IS NULL""",
+            (body.participant_id, body.board_ref_hash, body.kid, body.kid),
+        )
+        return {"revoked": rows.rowcount}
+
+
 class ThreadInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     thread_id: UUID = Field(default_factory=uuid4)
@@ -275,6 +364,20 @@ class ThreadInput(BaseModel):
     discloses_result: Literal[False] = False
 
 
+class BoardThreadInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    thread_id: UUID = Field(default_factory=uuid4)
+    thread_kind: Literal["tb_case_appearance"]
+    contract_version: Literal["1.2.0"] = VERSION_V120
+    scenario_id: str
+    subject: dict
+    participants: list[dict]
+    accession_hash: str | None = None
+    deadline_policy: dict | None = None
+    manifest_revision: int = Field(default=0, strict=True, ge=0, le=MAX_MANIFEST_REVISION)
+    discloses_result: Literal[False] = False
+
+
 async def thread_creator(request: Request, person: Identity):
     try:
         raw = await request.json()
@@ -283,13 +386,10 @@ async def thread_creator(request: Request, person: Identity):
     if isinstance(raw, dict) and raw.get("thread_kind") == TB_THREAD_KIND:
         if {"accession", "category", "patient_ref"} & raw.keys():
             raise RelayError(422, "SCHEMA_INVALID", "Tumor board threads forbid accession, category and patient_ref")
-        raise RelayError(403, "NOT_PERMITTED", "Tumor board profile requires board isolation")
     return person
 
 
-def create_tb_thread_record(c, payload, person, signing):
-    """Create the internal board profile within the caller's transaction."""
-    clinical(person)
+def tb_thread_wire(c, payload, *, patient_status=403):
     stamp = db.iso(db.now())
     wire = {
         "thread_id": str(uuid4()),
@@ -306,12 +406,22 @@ def create_tb_thread_record(c, payload, person, signing):
     participants = [{**p, "role": policy.canonical_role(p["role"])} for p in wire["participants"]]
     for p in participants:
         definition = db.role_definition(c, p["role"], version=VERSION_V120)
-        require(
-            definition["side"] == "clinical" and policy.principal(p, definition),
-            "Tumor board participants must be clinical",
-        )
+        if definition["side"] != "clinical":
+            code = "SCHEMA_INVALID" if patient_status == 422 else "NOT_PERMITTED"
+            raise RelayError(patient_status, code, "Tumor board participants must be clinical")
+        require(policy.principal(p, definition))
     if len({p["participant_id"] for p in participants}) != len(participants):
         invalid("Duplicate thread participants")
+    return {**wire, "participants": participants}
+
+
+def create_tb_thread_record(c, payload, person, signing):
+    """Create an internal board profile within the caller's transaction."""
+    clinical(person)
+    return insert_tb_thread(c, tb_thread_wire(c, payload), person, signing)
+
+
+def insert_tb_thread(c, wire, person, signing):
     revision = wire.get("manifest_revision", 0)
     if revision > MAX_MANIFEST_REVISION:
         invalid("Manifest revision exceeds the supported database range")
@@ -322,19 +432,41 @@ def create_tb_thread_record(c, payload, person, signing):
            VALUES (%s,%s,%s,%s,%s,%s,'CREATED',%s,%s,%s,%s)""",
         (
             wire["thread_id"], VERSION_V120, TB_THREAD_KIND, wire["scenario_id"], Jsonb(wire["subject"]),
-            wire.get("accession_hash"), Jsonb(participants), db.meta(c, "role_registry_hash_v1_2"),
+            wire.get("accession_hash"), Jsonb(wire["participants"]), db.meta(c, "role_registry_hash_v1_2"),
             Jsonb(deadline) if deadline is not None else None, int(revision),
         ),
     )
     engine = Engine(c, wire["thread_id"], signing)
-    engine.log("thread_created", actor_role=person["role"], actor_type="human")
+    engine.log("thread_created", actor_role=person["role"], actor_type=person["actor_type"])
     if deadline is not None:
         engine.schedule_tb_deadlines(deadline)
     return views.projection(c, engine.t)
 
 
 @app.post("/v1/threads", status_code=201)
-def create_thread(body: ThreadInput, person: Annotated[dict, Depends(thread_creator)]):
+def create_thread(body: ThreadInput | BoardThreadInput, person: Annotated[dict, Depends(thread_creator)]):
+    if isinstance(body, BoardThreadInput):
+        bridge = person["actor_type"] == "agent" and policy.canonical_role(person["role"]) == "tb_bridge"
+        if bridge:
+            require(person["side"] == "clinical")
+        else:
+            clinical(person)
+        with db.connect() as c:
+            wire = tb_thread_wire(c, body.model_dump(mode="json", exclude_unset=True) | {
+                "thread_id": str(body.thread_id)
+            }, patient_status=422)
+            board = wire["subject"]["board_ref_hash"]
+            require(
+                person.get("admin") or policy.board_assigned(c, board, person, lock=True),
+                "Creator requires an active board assignment",
+            )
+            for participant in wire["participants"]:
+                if participant["actor_type"] == "agent":
+                    require(
+                        policy.board_assigned(c, board, participant, lock=True),
+                        "Agent participant requires an active board assignment",
+                    )
+            return insert_tb_thread(c, wire, person, app.state.signing)
     clinical(person)
     with db.connect() as c:
         stamp = db.iso(db.now())
@@ -387,13 +519,13 @@ def list_threads(
         )
         threads = []
         for t in rows.fetchall():
-            if policy.allowed_thread(t, person):
-                if person["side"] == "patient":
-                    try:
-                        views.authorize_read(c, t, person)
-                    except RelayError:
-                        continue
-                threads.append(views.projection(c, t, person["side"] == "patient"))
+            try:
+                views.authorize_read(c, t, person)
+            except RelayError as exc:
+                if exc.status == 403:
+                    continue
+                raise
+            threads.append(views.projection(c, t, person["side"] == "patient"))
         return {"threads": threads}
 
 
@@ -402,13 +534,32 @@ def get_thread(thread_id: UUID, person: Identity):
     with db.connect() as c:
         engine = Engine(c, thread_id, app.state.signing)
         views.authorize_read(c, engine.t, person)
-        if person["actor_type"] == "human" and person["role"] in policy.ACK_ROLES:
+        if engine.thread_kind != TB_THREAD_KIND and person["actor_type"] == "human" and person["role"] in policy.ACK_ROLES:
             engine.transition("recipient_opened")
         return views.projection(c, engine.t, person["side"] == "patient")
 
 
-@app.post("/v1/threads/{thread_id}/messages", status_code=202)
-def submit(thread_id: UUID, body: dict):
+async def strict_message_body(request: Request):
+    try:
+        body = loads_strict(await request.body())
+    except (ValueError, RecursionError) as exc:
+        raise RelayError(422, "SCHEMA_INVALID", "Invalid JSON message body") from exc
+    if not isinstance(body, dict):
+        raise RelayError(422, "SCHEMA_INVALID", "Expected a JSON object")
+    return body
+
+
+StrictMessageBody = Annotated[dict, Depends(strict_message_body)]
+SIGNED_MESSAGE_REQUEST = {
+    "requestBody": {
+        "required": True,
+        "content": {"application/json": {"schema": {"type": "object", "additionalProperties": True}}},
+    }
+}
+
+
+@app.post("/v1/threads/{thread_id}/messages", status_code=202, openapi_extra=SIGNED_MESSAGE_REQUEST)
+def submit(thread_id: UUID, body: StrictMessageBody):
     with db.connect() as c:
         return Engine(c, thread_id, app.state.signing).submit(body)
 
@@ -425,8 +576,8 @@ def messages(
         return {"messages": views.backlog(c, thread_id, person, after, view == "patient")}
 
 
-@app.post("/v1/a2a")
-def a2a(body: dict):
+@app.post("/v1/a2a", openapi_extra=SIGNED_MESSAGE_REQUEST)
+def a2a(body: StrictMessageBody):
     try:
         if body["jsonrpc"] != "2.0" or body["method"] != "message/send":
             invalid("Expected JSON-RPC message/send")
@@ -493,7 +644,11 @@ def human_action(action: Action, person: Identity):
     old = None
     with db.connect() as c:
         engine = Engine(c, action.thread_id, app.state.signing)
-        views.authorize_read(c, engine.t, person)
+        views.authorize_read(c, engine.t, person, lock_board=True)
+        require(
+            engine.thread_kind != TB_THREAD_KIND or action.action != "confirm_identity",
+            "Use the identity confirmation approval gate",
+        )
         fingerprint = subject_hash(action.model_dump(mode="json"))
         if action.idempotency_key:
             old = engine.prior(person["participant_id"], action.idempotency_key)
@@ -647,12 +802,28 @@ def verify(
 def export(person: Identity, format: Literal["fhir", "atna"] = "fhir", thread_id: UUID | None = None):
     clinical(person)
     with db.connect() as c:
+        if thread_id is not None:
+            thread = c.execute("SELECT * FROM threads WHERE thread_id=%s", (thread_id,)).fetchone()
+            if thread and thread["thread_kind"] == TB_THREAD_KIND:
+                require(person.get("admin") or (
+                    policy.member(thread, person) and policy.board_access(c, thread, person)
+                ), "Audit export requires an active board participant")
         rows = c.execute(
-            """SELECT a.event_json,t.participants_json FROM relay_audit a JOIN threads t USING(thread_id)
+            """SELECT a.event_json,t.thread_id,t.participants_json,t.thread_kind,t.subject_json
+               FROM relay_audit a JOIN threads t USING(thread_id)
               WHERE (%s::uuid IS NULL OR thread_id=%s) ORDER BY a.seq""",
             (thread_id, thread_id),
         )
-        events = [r["event_json"] for r in rows if person.get("admin") or policy.member(r, person)]
+        events = []
+        authorized = {}
+        for r in rows:
+            tid = r["thread_id"]
+            if tid not in authorized:
+                authorized[tid] = person.get("admin") or (
+                    policy.member(r, person) and policy.board_access(c, r, person)
+                )
+            if authorized[tid]:
+                events.append(r["event_json"])
         if format == "atna":
             return {
                 "audit_source": "hilum-relay",

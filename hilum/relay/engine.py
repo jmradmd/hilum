@@ -12,12 +12,14 @@ from psycopg.types.json import Jsonb
 from . import audit, crypto, db, policy
 from .errors import RelayError, invalid, require
 from .jcs import subject_hash
-from .validator import LOOP, MATRIX_V12, TB_GATES, TB_THREAD_KIND, VERSION, VERSION_V120, timestamp, validate
+from .validator import LOOP, TB_GATES, TB_THREAD_KIND, VERSION, VERSION_V120, timestamp, validate
 
 SYSTEM = {"participant_id": "hilum-relay", "role": "relay", "actor_type": "system"}
 TRANSITIONS = {(s["from"], s["event"]): s["to"] for s in LOOP["transitions"]}
 ACK_GATES = ("finding_ack", "safety_net_ack", "symptom_ack")
 MAX_MANIFEST_REVISION = 2**31 - 1
+MAX_REPLY_DEPTH = 256
+ACUTE_STAGING_TYPES = {"order_draft", "approval_request"}
 TB_OFFSET = re.compile(r"-P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?")
 
 
@@ -177,15 +179,7 @@ class Engine:
         sender = obj["sender"]
         role = policy.canonical_role(sender["role"])
         definition = db.role_definition(self.c, role, version=self.contract_version)
-        if self.contract_version == VERSION_V120:
-            actor = policy.principal(sender, definition)
-            rule = MATRIX_V12["rules"].get(policy.variant(obj["type"], obj["body"]), {})
-            require(obj["visibility"]["scope"] in rule.get("allow", {}).get(actor, ()))
-            if "allow_roles" in rule:
-                require(role in rule["allow_roles"].get(actor, ()))
-            if obj["type"] == "manifest_update":
-                return actor
-        return policy.authorize(obj, definition)
+        return policy.authorize(obj, definition, version=self.contract_version, thread_kind=self.thread_kind)
 
     def prior(self, pid, idem):
         return self.c.execute(
@@ -278,6 +272,52 @@ class Engine:
                 "Agent trace binding or grounding gate verification failed",
             )
 
+    def check_agent_hops(self, obj):
+        sender = obj["sender"]
+        if sender["actor_type"] != "agent":
+            return
+        is_tb = self.thread_kind == TB_THREAD_KIND
+        kind = obj["type"]
+        if is_tb and kind == "manifest_update" and policy.canonical_role(sender["role"]) == "tb_bridge":
+            if "hop_count" in obj and obj["hop_count"] != 0:
+                raise RelayError(403, "NOT_PERMITTED", "Spoofed or exceeded hop_count")
+            return
+
+        parent = obj.get("in_reply_to")
+        seen = {obj["message_id"].lower()}
+        agent_ancestors = 0
+        consecutive = True
+        while parent is not None:
+            parent = str(parent).lower()
+            if parent in seen or len(seen) > MAX_REPLY_DEPTH:
+                raise RelayError(403, "NOT_PERMITTED", "Invalid reply ancestry")
+            seen.add(parent)
+            row = self.c.execute(
+                """SELECT sender_actor_type,type,in_reply_to FROM thread_messages
+                   WHERE thread_id=%s AND message_id=%s""",
+                (self.tid, parent),
+            ).fetchone()
+            if row is None:
+                if is_tb:
+                    raise RelayError(403, "NOT_PERMITTED", "Invalid reply ancestry")
+                # Acute producers may reference a synthetic trigger outside the message log.
+                break
+            consecutive = consecutive and row["sender_actor_type"] == "agent"
+            if consecutive:
+                agent_ancestors += 1
+            parent = row["in_reply_to"]
+
+        computed_hops = agent_ancestors + 1
+        if is_tb:
+            limit = 1
+        else:
+            terminal = kind == "status" and obj["body"]["code"] == "agent_degraded"
+            limit = 7 if terminal else 6
+        if computed_hops > limit:
+            raise RelayError(403, "NOT_PERMITTED", "Autonomous hop limit exceeded")
+        if is_tb and "hop_count" in obj and (obj["hop_count"] != computed_hops or obj["hop_count"] > 1):
+            raise RelayError(403, "NOT_PERMITTED", "Spoofed or exceeded hop_count")
+
     def submit(self, obj):
         version = self.contract_version
         if not isinstance(obj, dict) or obj.get("contract_version") != version:
@@ -315,6 +355,11 @@ class Engine:
                     all(card.get(k) == obj["body"].get(k) for k in ("actor_display", "actor_credential")),
                     "Clinician identity must match the registered key holder",
                 )
+        bound_kid = kid if kid != self.jwk["kid"] else None
+        require(
+            policy.board_access(self.c, self.t, sender, kid=bound_kid, lock=True),
+            "Active board assignment required",
+        )
         prior = self.prior(sender["participant_id"], obj["idempotency_key"])
         if prior:
             if prior["unsigned_jcs_sha256"] == subject_hash(crypto.unsigned(obj)):
@@ -330,6 +375,7 @@ class Engine:
             raise RelayError(409, "REPLAY", "Nonce already used", reason="nonce_reused")
         if self.t["state"] == "CLOSED":
             raise RelayError(409, "THREAD_CLOSED", "Thread is closed")
+        self.check_agent_hops(obj)
         if obj["type"] == "approval":
             self.approve(obj["body"])
         if obj["type"] == "patient_instruction":

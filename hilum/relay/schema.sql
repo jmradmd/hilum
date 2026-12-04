@@ -13,6 +13,18 @@ CREATE TABLE IF NOT EXISTS agent_directory (
  kid text NOT NULL UNIQUE, revoked_at timestamptz, created_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE agent_directory DROP CONSTRAINT IF EXISTS agent_directory_role_fkey;
+CREATE TABLE IF NOT EXISTS agent_board_assignments (
+ participant_id text NOT NULL,
+ kid text NOT NULL,
+ role text NOT NULL,
+ board_ref_hash text NOT NULL,
+ active boolean NOT NULL DEFAULT true,
+ assigned_at timestamptz NOT NULL DEFAULT now(),
+ revoked_at timestamptz,
+ PRIMARY KEY (participant_id, kid, board_ref_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_board_assignments_lookup
+ ON agent_board_assignments(participant_id, role, board_ref_hash) WHERE active AND revoked_at IS NULL;
 CREATE TABLE IF NOT EXISTS threads (
  thread_id uuid PRIMARY KEY, accession text NOT NULL, scenario_id text NOT NULL, patient_ref text NOT NULL,
  category int NOT NULL CHECK (category BETWEEN 1 AND 3), state text NOT NULL,

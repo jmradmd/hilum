@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 from uuid import UUID
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -9,12 +10,15 @@ from starlette.concurrency import run_in_threadpool
 
 from . import crypto, db, policy, views
 from .errors import RelayError, require
+from .validator import TB_THREAD_KIND
 
 router = APIRouter()
 
 
-def role_page(after, identity):
+def role_page(after, identity, board_ref_hash=None):
     with db.connect() as c:
+        if board_ref_hash is not None:
+            require(policy.board_assigned(c, board_ref_hash, identity), "Active board assignment required")
         if after is None:
             head = c.execute("SELECT coalesce(max(seq),0) AS seq FROM relay_audit").fetchone()
             return head["seq"], []
@@ -27,11 +31,17 @@ def role_page(after, identity):
         for row in rows:
             if not policy.allowed_thread(row, identity, role_feed=True):
                 continue
+            is_tb = row["thread_kind"] == TB_THREAD_KIND
+            if board_ref_hash is not None and (not is_tb or row["subject_json"]["board_ref_hash"] != board_ref_hash):
+                continue
+            if not policy.board_access(c, row, identity):
+                continue
             event = {
                 "type": row["event_type"],
                 "thread_id": str(row["thread_id"]),
-                "accession": row["accession"],
             }
+            if not is_tb:
+                event["accession"] = row["accession"]
             if row["event_type"] == "thread_created":
                 events.append(event)
             elif row["event_type"] in {"message_accepted", "message_emitted"}:
@@ -72,11 +82,22 @@ def subscription(frame, identity):
 def thread_page(tid, after, identity):
     with db.connect() as c:
         views.authorize_read(c, db.thread(c, tid), identity)
-        rows = views.backlog(c, tid, identity, after)
+        rows = views.backlog(c, tid, identity, after, limit=32)
         return (
             rows[-1]["relay_seq"] if rows else after,
             [{"type": "message", "thread_id": tid, **r} for r in rows],
         )
+
+
+def event_authorized(tid, identity, by_role, board=None):
+    with db.connect() as c:
+        if by_role:
+            if board is not None:
+                require(policy.board_assigned(c, board, identity), "Active board assignment required")
+            thread = c.execute("SELECT * FROM threads WHERE thread_id=%s", (tid,)).fetchone()
+            return bool(thread and policy.allowed_thread(thread, identity, role_feed=True) and policy.board_access(c, thread, identity))
+        views.authorize_read(c, db.thread(c, tid), identity)
+        return True
 
 
 async def stream(ws, by_role):
@@ -95,7 +116,12 @@ async def stream(ws, by_role):
                 and identity["actor_type"] == "agent"
                 and identity["participant_id"]
             )
-            after, _ = await run_in_threadpool(role_page, None, identity)
+            frame_board = frame.get("board_ref_hash")
+            query_board = ws.query_params.get("board_ref_hash")
+            require(frame_board is None or query_board is None or frame_board == query_board)
+            board = frame_board if frame_board is not None else query_board
+            require(board is None or (isinstance(board, str) and re.fullmatch(r"[0-9a-f]{64}", board)))
+            after, _ = await run_in_threadpool(role_page, None, identity, board)
         await ws.send_json({"type": "authenticated"})
         if not by_role:
             sub_frame = await asyncio.wait_for(ws.receive_json(), timeout)
@@ -111,10 +137,12 @@ async def stream(ws, by_role):
                     disconnect = asyncio.create_task(ws.receive())
                 crypto.session_claims(token, jwk)
                 if by_role:
-                    after, events = await run_in_threadpool(role_page, after, identity)
+                    after, events = await run_in_threadpool(role_page, after, identity, board)
                 else:
                     after, events = await run_in_threadpool(thread_page, tid, after, identity)
                 for event in events:
+                    if not await run_in_threadpool(event_authorized, event["thread_id"], identity, by_role, board if by_role else None):
+                        continue
                     await ws.send_json(event)
                 await asyncio.wait([disconnect], timeout=0.1)
         finally:
