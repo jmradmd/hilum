@@ -1,6 +1,8 @@
-"""Compose synthetic thread participants from config/roles/arsenal/*.yaml."""
+"""Compose sandbox thread participants from config/roles/arsenal/*.yaml."""
 
 import json
+import os
+import re
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -168,8 +170,8 @@ class Sandbox(BaseModel):
     create_on_relay: bool = Field(
         default=False, validation_alias=AliasChoices("create_on_relay", "create_relay_thread")
     )
-    patient_ref: str = Field(default="Patient/syn-patient-casea", pattern=r"^Patient/syn-[A-Za-z0-9.-]+$")
-    accession: str = Field(default="SYN-ACC-A001", pattern=r"^SYN-[A-Za-z0-9.-]+$")
+    patient_ref: str = Field(default="Patient/syn-patient-casea", min_length=1, max_length=128)
+    accession: str = Field(default="SYN-ACC-A001", min_length=1, max_length=128)
     scenario_id: str = Field(default="hero.dvt-pe", min_length=1, max_length=128)
     category: Literal[1, 2, 3] = 3
 
@@ -188,7 +190,22 @@ def _resolve_sub_harness(harness: dict, raw_sub: str | None) -> str | None:
     raise ValueError(f"Unknown {harness['family_id']} sub-harness")
 
 
-async def spawn_sandbox(request: Sandbox, relay=None, *, caller: dict | None = None):
+def _require_synthetic_ids(profile: str | None, caller: dict | None, auth_method: str | None) -> bool:
+    return (
+        (profile or "").strip().lower() in {"", "demo"}
+        or caller is None
+        or auth_method not in ("oidc", "smart_pkce")
+    )
+
+
+async def spawn_sandbox(request: Sandbox, relay=None, *, caller: dict | None = None,
+                        auth_method: str | None = None):
+    if _require_synthetic_ids(os.getenv("APP_PROFILE"), caller, auth_method):
+        if not re.fullmatch(r"^Patient/syn-[A-Za-z0-9.-]+$", request.patient_ref):
+            raise ValueError("Synthetic patient reference required")
+        if not re.fullmatch(r"^SYN-[A-Za-z0-9.-]+$", request.accession):
+            raise ValueError("Synthetic accession required")
+
     participants, bindings, ids = [], [], set()
     for raw in request.roles:
         if isinstance(raw, str):

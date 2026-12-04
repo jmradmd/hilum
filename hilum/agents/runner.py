@@ -1,14 +1,18 @@
 """Bounded native runtime and the separate, verifier-controlled signing gate."""
 import asyncio
 import json
+import logging
 import time
 from collections import Counter, OrderedDict
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from hashlib import sha256
+from inspect import isawaitable
 from pathlib import Path
 from uuid import uuid4
 
+import yaml
 from jsonschema import Draft202012Validator
 from referencing import Registry
 
@@ -21,6 +25,9 @@ from hilum.llm.jcs import canonicalize
 from hilum.llm.signatures import private_handle, sign_envelope
 from hilum.llm.spend import LiveBudgetExceeded
 from .traces import AgentTraceRecorder, derive_trace_idempotency_key
+
+LOG = logging.getLogger(__name__)
+
 
 def _offline_badge():
     # The generated TS export is a JSON object literal, shared with the clinical apps.
@@ -56,10 +63,110 @@ def count_autonomous_hops(messages: list[dict], trigger_id: str | None) -> int:
 
 class ToolRegistry:
     """Register handlers accepting one JSON arguments dict. Mark peer delegates explicitly."""
-    def __init__(self):
+    def __init__(self, *, allowed_tools: frozenset[str] | None = None,
+                 forbidden_tools: frozenset[str] | None = None, role_id: str | None = None, audit_hook=None):
         self._tools = {}
+        self._allowed_tools = None if allowed_tools is None else frozenset(allowed_tools)
+        self._forbidden_tools = frozenset() if forbidden_tools is None else frozenset(forbidden_tools)
+        self.role_id = role_id
+        self._audit_hook = audit_hook
+        self._audit_tasks = set()
+        self.denial_audit_log: list[dict] = []
+
+    @classmethod
+    def from_arsenal(cls, role_or_path, *, arsenal_dir=None, audit_hook=None, expected_sha256=None):
+        def parse(raw):
+            try:
+                return yaml.safe_load(raw)
+            except yaml.YAMLError as exc:
+                raise ValueError("invalid arsenal policy YAML") from exc
+
+        def read(path):
+            try:
+                return path.read_bytes()
+            except OSError as exc:
+                raise ValueError("cannot read arsenal policy") from exc
+
+        if isinstance(role_or_path, Path):
+            raw = read(role_or_path)
+            if expected_sha256 is not None and sha256(raw).hexdigest() != expected_sha256:
+                raise ValueError("arsenal policy digest mismatch")
+            doc = parse(raw)
+        elif isinstance(role_or_path, str):
+            root = Path(__file__).resolve().parents[2] / "config/roles"
+            dirs = (Path(arsenal_dir),) if arsenal_dir is not None else (root / "tumor_board", root / "arsenal")
+            matches = []
+            for directory in dirs:
+                for path in sorted(directory.rglob("*.yaml")):
+                    if path.name == "index.yaml":
+                        continue
+                    raw = read(path)
+                    if expected_sha256 is not None and sha256(raw).hexdigest() != expected_sha256:
+                        continue
+                    candidate = parse(raw)
+                    if isinstance(candidate, dict) and candidate.get("role_id") == role_or_path:
+                        matches.append(candidate)
+            if not matches and expected_sha256 is not None:
+                raise ValueError("arsenal policy digest mismatch")
+            if len(matches) != 1:
+                raise ValueError("missing or ambiguous arsenal role")
+            doc = matches[0]
+        elif isinstance(role_or_path, dict):
+            if expected_sha256 is not None:
+                raise ValueError("arsenal policy digest requires file bytes")
+            doc = role_or_path
+        else:
+            raise ValueError("expected an arsenal role ID, YAML path, or policy dict")
+
+        if not isinstance(doc, dict):
+            raise ValueError("arsenal policy must be a mapping")
+        role_id = doc.get("role_id")
+        if role_id is not None and not isinstance(role_id, str):
+            raise ValueError("arsenal policy role_id must be a string")
+        for key in ("allowed_tools", "forbidden_tools"):
+            entries = doc.get(key)
+            if not isinstance(entries, list) or not all(isinstance(name, str) for name in entries):
+                raise ValueError(f"arsenal policy requires {key} as a list of strings")
+        return cls(allowed_tools=doc["allowed_tools"], forbidden_tools=doc["forbidden_tools"],
+                   role_id=role_id, audit_hook=audit_hook)
+
+    def _denial_reason(self, name):
+        if name in self._forbidden_tools:
+            return "FORBIDDEN_TOOL"
+        if self._allowed_tools is not None and name not in self._allowed_tools:
+            return "NOT_IN_ALLOWED_TOOLS"
+        return None
+
+    def _record_denial(self, name, reason, stage):
+        event = {"event": "tool_denied", "role_id": self.role_id, "tool_name": name, "reason": reason, "stage": stage}
+        self.denial_audit_log.append(event)
+        if self._audit_hook is not None:
+            try:
+                return self._audit_hook(event.copy())
+            except Exception as exc:
+                LOG.warning("Tool denial audit hook failed (%s)", type(exc).__name__)
+
+    @staticmethod
+    async def _await_audit(pending):
+        try:
+            await pending
+        except Exception as exc:
+            LOG.warning("Tool denial audit hook failed (%s)", type(exc).__name__)
 
     def register(self, spec: ToolSpec, handler, *, peer=False):
+        if reason := self._denial_reason(spec.name):
+            pending = self._record_denial(spec.name, reason, "register")
+            if isawaitable(pending):
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    asyncio.run(self._await_audit(pending))
+                else:
+                    # Registration cannot wait on the caller's running event loop.
+                    task = loop.create_task(self._await_audit(pending))
+                    self._audit_tasks.add(task)
+                    task.add_done_callback(self._audit_tasks.discard)
+            raise PermissionError(f"Tool not permitted by arsenal policy: {spec.name}")
         require(spec.name not in self._tools and spec.name != "grounding_gate", "reserved/duplicate tool")
         Draft202012Validator.check_schema(spec.parameters)
         self._tools[spec.name] = spec, handler, peer
@@ -72,8 +179,17 @@ class ToolRegistry:
         return name in self._tools and self._tools[name][2]
 
     async def call(self, call, peer_permitted=True):
-        entry = self._tools.get(call.name)
-        if entry is None or (entry[2] and not peer_permitted):
+        reason = self._denial_reason(call.name)
+        if reason is None:
+            entry = self._tools.get(call.name)
+            if entry is None:
+                reason = "UNREGISTERED_TOOL"
+            elif entry[2] and not peer_permitted:
+                reason = "PEER_NOT_PERMITTED"
+        if reason is not None:
+            pending = self._record_denial(call.name, reason, "call")
+            if isawaitable(pending):
+                await self._await_audit(pending)
             return {"error": "TOOL_NOT_PERMITTED"}
         spec, handler, _ = entry
         if not Draft202012Validator(spec.parameters, registry=Registry()).is_valid(call.arguments):

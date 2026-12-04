@@ -237,9 +237,10 @@ def create_app(*, service=None, technologist=None, authorizer=None):
         if spec.create_on_relay and not service.url:
             raise HTTPException(503, "Relay unavailable")
         caller = sender(claims) if claims else None
+        auth_method = claims.get("method") if claims else None
         async with service.session(token) as client:
             try:
-                manifest = await spawn_sandbox(spec, client, caller=caller)
+                manifest = await spawn_sandbox(spec, client, caller=caller, auth_method=auth_method)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
         # Anonymous manifests are stateless and cannot add work to another clinician's queue.
