@@ -1,6 +1,5 @@
 """State-gated, plain-English patient logistics helper (pure httpx, zero LLM SDK imports)."""
 
-import ipaddress
 import json
 import os
 import re
@@ -10,9 +9,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
-from urllib.parse import urlparse
 
 import httpx
+
+from hilum.llm.egress import (
+    EgressDeniedError, configured_mtls_client, mtls_required, post_checked, verified_mtls_client,
+)
 
 from . import gateway
 
@@ -36,7 +38,7 @@ def _parse_live_budget() -> int | None:
 
 
 def _record_live_spend(provider: str, model: str, caller: str) -> int:
-    """Enforce optional LIVE_CALL_BUDGET and append JSONL telemetry to LLM_SPEND_LOG without importing hilum.llm."""
+    """Enforce optional LIVE_CALL_BUDGET and append JSONL telemetry to LLM_SPEND_LOG."""
     global _SPEND_COUNT
     log_path = os.getenv("LLM_SPEND_LOG", "").strip()
     with _SPEND_LOCK:
@@ -167,46 +169,14 @@ def deterministic_reply(question: str) -> str:
     return SAFE_FALLBACKS["default"]
 
 
-def _egress_allowed(provider: str) -> bool:
-    raw = os.getenv("OPENPACS_PHI_EGRESS_ALLOW", "ollama,vllm,mlx")
-    allowed = {part.strip().lower() for part in raw.split(",") if part.strip()}
-    return provider.lower() in allowed
-
-
-_LOCAL_IP_NETS = (
-    ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("::1/128"),
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("fc00::/7"),
-)
-
-
-def _is_local_ollama_url(url: str) -> bool:
-    try:
-        parts = urlparse(url)
-    except ValueError:
-        return False
-    if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None or parts.password is not None:
-        return False
-    host = parts.hostname.strip().lower().rstrip(".")
-    if host in {"localhost", "host.docker.internal", "ollama"} or host.endswith((".localhost", ".test")):
-        return True
-    try:
-        addr = ipaddress.ip_address(host)
-        return any(addr in net for net in _LOCAL_IP_NETS)
-    except ValueError:
-        return False
-
-
 async def _call_local_ollama(question: str, client: httpx.AsyncClient) -> tuple[str | None, int]:
     base = (os.getenv("OLLAMA_BASE_URL") or "").strip().rstrip("/")
-    if not base or not _egress_allowed("ollama") or not _is_local_ollama_url(base):
+    if not base:
         return None, 0
     model = os.getenv("LOCAL_LLM_MODEL", "qwen2.5:3b")
     try:
-        resp = await client.post(
+        resp = await post_checked(
+            client, "ollama",
             f"{base}/api/chat",
             json={
                 "model": model,
@@ -222,6 +192,8 @@ async def _call_local_ollama(question: str, client: httpx.AsyncClient) -> tuple[
         data = resp.json()
         content = data.get("message", {}).get("content")
         return (content if isinstance(content, str) else None), 1
+    except EgressDeniedError:
+        return None, 0
     except (httpx.HTTPError, ValueError):
         return None, 1  # DETERMINISTIC_FALLBACK: local model unavailable, use vetted plain-English reply
 
@@ -237,13 +209,7 @@ def effective_demo_mode(demo_mode: str | None = None) -> str:
 
 
 async def _call_live_http(question: str, client: httpx.AsyncClient) -> tuple[str | None, int]:
-    provider = os.getenv("LIVE_LLM_PROVIDER", "").strip().lower()
-    auto_anthropic = bool(os.getenv("ANTHROPIC_API_KEY", "").strip()) and (
-        not provider or (provider == "openai" and not os.getenv("OPENAI_API_KEY", "").strip())
-    )
-    provider = "anthropic" if auto_anthropic else provider or "openai"
-    if not _egress_allowed(provider):
-        return None, 0
+    provider = os.getenv("LIVE_LLM_PROVIDER", "").strip().lower() or "openai"
     if provider == "openai" and (key := os.getenv("OPENAI_API_KEY", "").strip()):
         base = (os.getenv("LLM_BASE_URL") or "").strip().rstrip("/") or "https://api.openai.com/v1"
         model = (os.getenv("LIVE_LLM_MODEL") or "").strip() or "gpt-6.2-sol"
@@ -256,18 +222,21 @@ async def _call_live_http(question: str, client: httpx.AsyncClient) -> tuple[str
             attempts.append(("gpt-6.1-terra", "low", "default"))
         deadline = time.monotonic() + 6.0
         calls = 0
+
+        def charge_attempt(attempt_model):
+            nonlocal calls
+            _record_live_spend(provider, attempt_model, "patient_companion")
+            calls += 1
+
         for attempt_model, attempt_effort, attempt_tier in attempts:
             remaining = deadline - time.monotonic()
             if remaining < 0.5:
                 break
             try:
-                _record_live_spend("openai", attempt_model, "patient_companion")
-            except LiveBudgetExceeded:
-                return None, calls
-            calls += 1
-            try:
-                resp = await client.post(
+                resp = await post_checked(
+                    client, provider,
                     f"{base}/chat/completions",
+                    before_send=lambda: charge_attempt(attempt_model),
                     headers={"Authorization": f"Bearer {key}"},
                     json={
                         "model": attempt_model,
@@ -285,22 +254,19 @@ async def _call_live_http(question: str, client: httpx.AsyncClient) -> tuple[str
                 choices = resp.json().get("choices") or []
                 content = choices[0]["message"]["content"] if choices else None
                 return (content if isinstance(content, str) else None), calls
+            except (EgressDeniedError, LiveBudgetExceeded):
+                return None, calls
             except (httpx.HTTPError, ValueError, KeyError, IndexError):
                 continue  # DETERMINISTIC_FALLBACK: retry default tier / fallback model or vetted logistics copy
         return None, calls
     if provider == "anthropic" and (key := os.getenv("ANTHROPIC_API_KEY", "").strip()):
-        # Never forward an Anthropic key to a base URL configured for the other provider.
-        base, model = "https://api.anthropic.com", "claude-sonnet-4-6"
-        if not auto_anthropic:
-            base = (os.getenv("LLM_BASE_URL") or "").strip().rstrip("/") or base
-            model = (os.getenv("LIVE_LLM_MODEL") or "").strip() or model
+        base = (os.getenv("LLM_BASE_URL") or "").strip().rstrip("/") or "https://api.anthropic.com"
+        model = (os.getenv("LIVE_LLM_MODEL") or "").strip() or "claude-sonnet-4-6"
         try:
-            _record_live_spend("anthropic", model, "patient_companion")
-        except LiveBudgetExceeded:
-            return None, 0
-        try:
-            resp = await client.post(
+            resp = await post_checked(
+                client, provider,
                 f"{base}/v1/messages",
+                before_send=lambda: _record_live_spend(provider, model, "patient_companion"),
                 headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
                 json={
                     "model": model,
@@ -314,6 +280,8 @@ async def _call_live_http(question: str, client: httpx.AsyncClient) -> tuple[str
             blocks = resp.json().get("content") or []
             text = " ".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text").strip()
             return (text or None), 1
+        except (EgressDeniedError, LiveBudgetExceeded):
+            return None, 0
         except (httpx.HTTPError, ValueError, KeyError):
             return None, 1  # DETERMINISTIC_FALLBACK: live HTTP error falls back to vetted logistics copy
     return None, 0
@@ -429,18 +397,19 @@ async def respond(
     if model_caller is not None and mode != "replay":
         candidate = await model_caller(normalized)
         llm_calls = 1
-    elif mode == "local":
-        if http_client is not None:
-            candidate, llm_calls = await _call_local_ollama(normalized, http_client)
+    elif mode in {"local", "live"}:
+        call = _call_local_ollama if mode == "local" else _call_live_http
+        needs_mtls = mtls_required()
+        if http_client is not None and (not needs_mtls or verified_mtls_client(http_client)):
+            candidate, llm_calls = await call(normalized, http_client)
         else:
-            async with httpx.AsyncClient(timeout=4.0, trust_env=False) as client:
-                candidate, llm_calls = await _call_local_ollama(normalized, client)
-    elif mode == "live":
-        if http_client is not None:
-            candidate, llm_calls = await _call_live_http(normalized, http_client)
-        else:
-            async with httpx.AsyncClient(timeout=6.0, trust_env=False) as client:
-                candidate, llm_calls = await _call_live_http(normalized, client)
+            try:
+                owned = configured_mtls_client() if needs_mtls else httpx.AsyncClient(trust_env=False)
+            except EgressDeniedError:
+                owned = None  # DETERMINISTIC_FALLBACK: mTLS credentials unavailable
+            if owned is not None:
+                async with owned:
+                    candidate, llm_calls = await call(normalized, owned)
 
     # A denylist cannot recognize every paraphrase of a finding. Never release model prose.
     intent = _normalize(candidate).casefold() if candidate and is_safe_reply(candidate) else None

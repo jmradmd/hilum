@@ -23,7 +23,9 @@ def test_companion_rejects_case_findings_without_a_result_prefix(finding):
     assert not companion.is_safe_reply(f"Please ask the clinic about the {finding} before your appointment.")
 
 
-@pytest.mark.parametrize(("provider", "allowed"), [(None, True), ("openai", True), ("openai", False)])
+@pytest.mark.parametrize(("provider", "allowed"), [
+    (None, True), ("openai", True), ("anthropic", False), ("anthropic", True),
+])
 async def test_live_anthropic_selection_respects_egress_and_isolates_provider_credentials(monkeypatch, provider, allowed):
     if provider:
         monkeypatch.setenv("LIVE_LLM_PROVIDER", provider)
@@ -31,12 +33,14 @@ async def test_live_anthropic_selection_respects_egress_and_isolates_provider_cr
         monkeypatch.delenv("LIVE_LLM_PROVIDER", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-test-only")
-    monkeypatch.setenv("LIVE_LLM_MODEL", "gpt-6.2-sol")
-    monkeypatch.setenv("LLM_BASE_URL", "https://openai.invalid/v1")
+    explicit = provider == "anthropic"
+    monkeypatch.setenv("LIVE_LLM_MODEL", "" if explicit else "gpt-6.2-sol")
+    monkeypatch.setenv("LLM_BASE_URL", "" if explicit else "https://openai.invalid/v1")
     monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "anthropic" if allowed else "openai")
+    expected_call = explicit and allowed
 
     def provider_reply(request):
-        assert allowed
+        assert expected_call
         assert str(request.url) == "https://api.anthropic.com/v1/messages"
         assert json.loads(request.content)["model"] == "claude-sonnet-4-6"
         assert request.headers["x-api-key"] == "synthetic-test-only"
@@ -44,8 +48,8 @@ async def test_live_anthropic_selection_respects_egress_and_isolates_provider_cr
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(provider_reply)) as http:
         result = await companion.respond("How do I get there?", demo_mode="live", http_client=http)
-    assert result.llm_calls == int(allowed)
-    assert result.reply == companion.SAFE_FALLBACKS["transport" if allowed else "default"]
+    assert result.llm_calls == int(expected_call)
+    assert result.reply == companion.SAFE_FALLBACKS["transport" if expected_call else "default"]
 
 
 async def test_companion_never_releases_model_prose_even_without_a_denylisted_word():
@@ -228,6 +232,7 @@ async def test_companion_empty_llm_base_url_uses_provider_default(monkeypatch, p
     ("http://127.0.0.1:11434", True),
 ])
 async def test_companion_ollama_validates_local_host(monkeypatch, url, allowed):
+    monkeypatch.setenv("APP_PROFILE", "test")
     monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "ollama")
     monkeypatch.setenv("OLLAMA_BASE_URL", url)
     monkeypatch.delenv("AGENT_RUNTIME", raising=False)

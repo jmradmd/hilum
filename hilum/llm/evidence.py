@@ -138,10 +138,16 @@ def require(condition, reason):
 
 
 @cache
-def validator(definition=None):
+def validator(definition=None, *, version="1.1.0"):
+    if version == "1.1.0":
+        directory = _PROTOCOL
+    elif version == "1.2.0":
+        directory = _PROTOCOL.with_name("v1_2")
+    else:
+        raise ValueError("unsupported contract version")
     registry = Registry()
     for filename in ("common.schema.json", "thread-message.schema.json"):
-        schema = json.loads((_PROTOCOL / filename).read_bytes())
+        schema = json.loads((directory / filename).read_bytes())
         registry = registry.with_resource(schema["$id"], Resource.from_contents(schema))
     ref = schema["$id"] + (f"#/$defs/{definition}" if definition else "")
     return Draft202012Validator({"$ref": ref}, registry=registry, format_checker=FormatChecker())

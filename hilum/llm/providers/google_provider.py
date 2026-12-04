@@ -2,6 +2,7 @@ import json
 import os
 from urllib.parse import quote
 
+from ..egress import post_checked
 from ..types import LLMResponse, ToolCall
 
 
@@ -9,7 +10,7 @@ def _image_parts(m):
     return [{"inlineData": {"mimeType": img.media_type, "data": img.data_b64}} for img in m.images]
 
 
-async def complete(client, request, timeout_s):
+async def complete(client, request, timeout_s, *, post=post_checked):
     contents, system, names = [], [], {}
     for m in request.messages:
         if m.role == "system":
@@ -52,7 +53,7 @@ async def complete(client, request, timeout_s):
     model = quote(request.model.removeprefix("models/"), safe="")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY", "")
-    res = await client.post(url, headers={"x-goog-api-key": key}, json=payload, timeout=timeout_s, follow_redirects=False)
+    res = await post(client, "gemini", url, headers={"x-goog-api-key": key}, json=payload, timeout=timeout_s)
     res.raise_for_status()
     data = res.json()
     candidate = data["candidates"][0]

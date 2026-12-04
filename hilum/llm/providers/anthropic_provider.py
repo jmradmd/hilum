@@ -1,5 +1,6 @@
 import os
 
+from ..egress import post_checked
 from ..types import LLMResponse, ToolCall
 
 
@@ -8,7 +9,7 @@ def _image_blocks(m):
                                           "data": img.data_b64}} for img in m.images]
 
 
-async def complete(client, request, timeout_s):
+async def complete(client, request, timeout_s, *, post=post_checked):
     messages = []
     system = []
     for m in request.messages:
@@ -39,8 +40,8 @@ async def complete(client, request, timeout_s):
         payload["tools"] = [{"name": t.name, "description": t.description,
                              "input_schema": t.parameters} for t in request.tools]
     headers = {"anthropic-version": "2023-06-01", "x-api-key": os.getenv("ANTHROPIC_API_KEY", "")}
-    res = await client.post("https://api.anthropic.com/v1/messages", headers=headers,
-                            json=payload, timeout=timeout_s, follow_redirects=False)
+    res = await post(client, "anthropic", "https://api.anthropic.com/v1/messages",
+                             headers=headers, json=payload, timeout=timeout_s)
     res.raise_for_status()
     data = res.json()
     blocks = data["content"]

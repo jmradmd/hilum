@@ -27,7 +27,8 @@ def clean(monkeypatch):
                 "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "LIVE_LLM_PROVIDER", "LIVE_LLM_MODEL",
                 "LLM_SERVICE_TIER", "LLM_REASONING_EFFORT", "AGENT_RUNTIME", "DEMO_MODE",
                 "LLM_OPENAI_API_MODE", "OLLAMA_BASE_URL", "VLLM_BASE_URL", "MLX_BASE_URL",
-                "LIVE_CALL_BUDGET", "LLM_SPEND_LOG"):
+                "LIVE_CALL_BUDGET", "LLM_SPEND_LOG", "HILUM_EGRESS_PINNED_HOSTS",
+                "HILUM_EGRESS_PINNED_CIDRS", "HILUM_EGRESS_MTLS_REQUIRED"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("APP_PROFILE", "test")
     spend.reset_for_tests()
@@ -210,6 +211,7 @@ async def test_sol_fallback_chain(vision, terra_succeeds, monkeypatch):
     models, timeouts = [], []
 
     def respond(req):
+        assert req.url.host == "api.openai.com"
         payload = json.loads(req.content)
         models.append(payload["model"])
         timeouts.append(req.extensions["timeout"]["read"])
@@ -221,8 +223,7 @@ async def test_sol_fallback_chain(vision, terra_succeeds, monkeypatch):
             if not terra_succeeds:
                 return httpx.Response(503)
             return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
-        assert req.url.host == "api.anthropic.com"
-        return httpx.Response(200, json={"content": [{"type": "text", "text": "ok"}]})
+        pytest.fail("unexpected fallback model")
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         router = LLMRouter(mode="live", http_client=client)
@@ -231,17 +232,21 @@ async def test_sol_fallback_chain(vision, terra_succeeds, monkeypatch):
         images = [ImagePart("image/png", "dGlsZQ==")] if vision else []
         messages = [Message("user", "lookup", images=images), Message("assistant", "", [ToolCall(CALL_ID, "chart", {})]),
                     Message("tool", "{}", tool_call_id=CALL_ID)]
-        result = await router.complete(LLMRequest(messages, [SPEC], reasoning_effort="high", timeout_s=4))
-        expected = ["gpt-6.2-sol", "gpt-6.1-terra"] + ([] if terra_succeeds else ["claude-sonnet-4-6"])
-        assert models == expected and 4 >= timeouts[0] > timeouts[-1] > 1.5
-        assert (result.text, result.provider, result.model) == ("ok", "openai" if terra_succeeds else "anthropic",
-                                                               expected[-1])
-        selected = next(m for m in router.list_models() if m["selected"])
-        assert (selected["served_provider"], selected["served_model"]) == (result.provider, result.model)
+        request = LLMRequest(messages, [SPEC], reasoning_effort="high", timeout_s=4)
+        if terra_succeeds:
+            result = await router.complete(request)
+            assert (result.text, result.provider, result.model) == ("ok", "openai", "gpt-6.1-terra")
+            selected = next(m for m in router.list_models() if m["selected"])
+            assert (selected["served_provider"], selected["served_model"]) == (result.provider, result.model)
+        else:
+            with pytest.raises(LLMProviderError, match="openai HTTP 503"):
+                await router.complete(request)
+        assert models == ["gpt-6.2-sol", "gpt-6.1-terra"]
+        assert 4 >= timeouts[0] > timeouts[1] > 1.5
 
 
 @pytest.mark.parametrize(("openai_key", "allow", "timeout", "offline", "expected"), [
-    (False, "openai,anthropic", 8, False, ["gpt-6.2-sol", "claude-sonnet-4-6"]),
+    (False, "openai,anthropic", 8, False, ["gpt-6.2-sol"]),
     (True, "openai", 8, False, ["gpt-6.2-sol", "gpt-6.1-terra"]),
     (True, "openai,anthropic", 1.5, False, ["gpt-6.2-sol"]),
     (True, "openai,anthropic", 8, True, ["gpt-6.2-sol"]),
@@ -254,6 +259,7 @@ async def test_sol_fallback_guards(openai_key, allow, timeout, offline, expected
     models = []
 
     def respond(req):
+        assert req.url.host == "api.openai.com"
         models.append(json.loads(req.content)["model"])
         return httpx.Response(503)
 
@@ -404,19 +410,25 @@ async def test_served_tier_and_model_are_provider_metadata(monkeypatch):
         assert selected["requested_service_tier"] == "priority"
 
 
-def test_default_live_model_is_gpt_6_2_sol_low_priority_and_auto_selects_sonnet_when_only_anthropic_key(monkeypatch):
+def test_default_live_model_is_gpt_6_2_sol_low_priority_and_requires_anthropic_opt_in(monkeypatch):
     router = LLMRouter(mode="live")
     assert (router.provider, router.model) == ("openai", "gpt-6.2-sol")
     assert router.reasoning_effort == "low"
     assert router.service_tier == "priority"
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-synthetic")
-    auto_ant = LLMRouter(mode="live")
-    assert (auto_ant.provider, auto_ant.model) == ("anthropic", "claude-sonnet-4-6")
+    default = LLMRouter(mode="live")
+    assert (default.provider, default.model) == ("openai", "gpt-6.2-sol")
+    opted_in = LLMRouter(mode="live", allow_implicit_provider_switch=True)
+    assert (opted_in.provider, opted_in.model) == ("anthropic", "claude-sonnet-4-6")
 
     monkeypatch.setenv("OPENAI_API_KEY", "sk-proj-synthetic")
     auto_oai = LLMRouter(mode="live")
     assert (auto_oai.provider, auto_oai.model) == ("openai", "gpt-6.2-sol")
+
+    monkeypatch.setenv("LIVE_LLM_PROVIDER", "anthropic")
+    explicit = LLMRouter(mode="live")
+    assert (explicit.provider, explicit.model) == ("anthropic", "claude-sonnet-4-6")
 
 
 async def test_openai_responses_upgrade_for_function_tools_and_vision(monkeypatch):
@@ -491,6 +503,7 @@ async def test_gpt_6_2_sol_tools_direct_responses_and_store_false(
         monkeypatch.setenv("LLM_OPENAI_API_MODE", api_mode)
     if base_url is not None:
         monkeypatch.setenv("LLM_BASE_URL", base_url)
+        monkeypatch.setenv("HILUM_EGRESS_PINNED_HOSTS", "proxy.example")
     seen = []
 
     def respond(req):
@@ -610,32 +623,26 @@ async def test_stalled_sol_reserves_fallback_budget_and_enters_cooldown(monkeypa
     assert fast_models == ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.1-terra"]
 
 
-async def test_budget_reserves_guarantee_4s_on_8s_and_secondary_on_15s(monkeypatch):
+@pytest.mark.parametrize(("budget", "primary_max", "terra_min"), [(8.0, 4.05, 7.0), (15.0, 9.8, 14.0)])
+async def test_budget_reserves_for_same_vendor_only(budget, primary_max, terra_min, monkeypatch):
     monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai,anthropic")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-budget-test")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-budget-test")
-    timeouts_8, timeouts_15 = [], []
+    attempts = []
 
-    def fail_to_sonnet(bucket):
-        def handler(req):
-            body = json.loads(req.content)
-            bucket.append((body["model"], req.extensions["timeout"]["read"]))
-            if body["model"] != "claude-sonnet-4-6":
-                return httpx.Response(503)
-            return httpx.Response(200, json={"model": "claude-sonnet-4-6", "content": [{"type": "text", "text": "ok"}]})
-        return handler
+    def unavailable(req):
+        assert req.url.host == "api.openai.com"
+        body = json.loads(req.content)
+        attempts.append((body["model"], req.extensions["timeout"]["read"]))
+        return httpx.Response(503)
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(fail_to_sonnet(timeouts_8))) as client:
-        res = await LLMRouter(mode="live", http_client=client).complete(LLMRequest([Message("user", "a")], timeout_s=8.0))
-        assert res.model == "claude-sonnet-4-6"
-    assert [m for m, _ in timeouts_8] == ["gpt-6.2-sol", "gpt-6.1-terra", "claude-sonnet-4-6"]
-    assert timeouts_8[0][1] <= 4.05 and timeouts_8[1][1] <= 6.05 and timeouts_8[2][1] >= 7.0
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(fail_to_sonnet(timeouts_15))) as client:
-        res = await LLMRouter(mode="live", http_client=client).complete(LLMRequest([Message("user", "b")], timeout_s=15.0))
-        assert res.model == "claude-sonnet-4-6"
-    assert [m for m, _ in timeouts_15] == ["gpt-6.2-sol", "gpt-6.1-terra", "claude-sonnet-4-6"]
-    assert timeouts_15[0][1] <= 9.8 and timeouts_15[1][1] <= 13.05
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unavailable)) as client:
+        router = LLMRouter(mode="live", http_client=client)
+        with pytest.raises(LLMProviderError, match="openai HTTP 503"):
+            await router.complete(LLMRequest([Message("user", "a")], timeout_s=budget))
+    assert [model for model, _ in attempts] == ["gpt-6.2-sol", "gpt-6.1-terra"]
+    assert attempts[0][1] <= primary_max
+    assert terra_min <= attempts[1][1] <= budget
 
 
 async def test_llm_router_pools_owned_async_client_and_closes(monkeypatch):

@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.openpacs.example/hilum/v1_2/audit-event.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "contract_version": {
+      "$ref": "common.schema.json#/$defs/contract_version"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "prev_hash": {
+      "$ref": "common.schema.json#/$defs/sha256"
+    },
+    "hash": {
+      "$ref": "common.schema.json#/$defs/sha256"
+    },
+    "event_type": {
+      "enum": [
+        "thread_created",
+        "message_accepted",
+        "message_emitted",
+        "gate_opened",
+        "gate_resolved",
+        "timer_scheduled",
+        "timer_superseded",
+        "timer_fired",
+        "consent_updated",
+        "consent_revoked"
+      ]
+    },
+    "thread_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "created_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "details": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "message_id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "message_sha256": {
+          "$ref": "common.schema.json#/$defs/sha256"
+        },
+        "idempotency_key": {
+          "$ref": "common.schema.json#/$defs/idempotency_key"
+        },
+        "actor_role": {
+          "$ref": "common.schema.json#/$defs/role_id"
+        },
+        "actor_type": {
+          "$ref": "common.schema.json#/$defs/actor_type"
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  },
+  "required": [
+    "contract_version",
+    "seq",
+    "prev_hash",
+    "hash",
+    "event_type",
+    "thread_id",
+    "created_at",
+    "details"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "enum": [
+              "message_accepted",
+              "message_emitted"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "details": {
+            "required": [
+              "message_id",
+              "message_sha256"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

@@ -344,7 +344,10 @@ class GroundingGateResult:
 
 class ClinicalGroundingGate:
     def __init__(self, private_jwk, kid, *, fhir_verifier=None, imaging_verifier=None,
-                 peer_answer_verifier=None, trace_recorder=None, chaos_check=None):
+                 peer_answer_verifier=None, trace_recorder=None, chaos_check=None,
+                 verbatim_mode: bool = False, contract_version: str = "1.1.0"):
+        self.verbatim_mode = verbatim_mode
+        self.contract_version = contract_version
         self._key = private_handle(private_jwk, kid)
         self.kid = kid
         self.readers = fhir_verifier, imaging_verifier, peer_answer_verifier
@@ -360,7 +363,7 @@ class ClinicalGroundingGate:
         self._chaos_check = value
 
     async def verify_and_sign(self, draft, *, thread_id, sender, authn, sequence, nonce,
-                              in_reply_to=None, created_at=None) -> GroundingGateResult:
+                              in_reply_to=None, created_at=None, v1_v9_context=None) -> GroundingGateResult:
         # Snapshot mutable caller input before yielding to any asynchronous reader.
         draft, sender, authn = deepcopy((draft, sender, authn))
         meta = dict(thread_id=thread_id, in_reply_to=draft.trigger_id, role=sender["role"],
@@ -370,6 +373,10 @@ class ClinicalGroundingGate:
             draft.model == "deterministic" and draft.message_type in {"order_draft", "approval_request"}
         )
         try:
+            if self.verbatim_mode:
+                if v1_v9_context is None:
+                    raise ValueError("verbatim_mode requires v1_v9_context")
+                v1_v9_context = deepcopy(v1_v9_context)
             if not deterministic_staging:
                 await check_chaos(self.chaos_check)
             require(not draft.fallback, "degraded draft")
@@ -381,28 +388,40 @@ class ClinicalGroundingGate:
                     "clinical agent cannot sign this action")
             if draft.message_type == "answer":
                 require(draft.body.get("answered_by") == "agent_proposed", "invalid agent answer")
-            async with asyncio.timeout(8.0):
-                refs = await verify_evidence(draft, thread_id, self.traces, *self.readers)
-            cited = set(draft.cited_fhir_refs).union(citation_lists(draft.body)["fhir_refs"])
-            for field in ("text", "summary", "note", "reason"):
-                if isinstance(draft.body.get(field), str):
-                    draft.body[field] = sanitize_agent_prose(draft.body[field], cited)
-            for item in draft.body.get("context_items", []):
-                if isinstance(item.get("text"), str):
-                    item["text"] = sanitize_agent_prose(item["text"], cited)
-            details = draft.body.get("details")
-            if isinstance(details, dict):
-                for key, val in list(details.items()):
-                    if isinstance(val, str) and key not in STRUCTURED_DETAIL_KEYS:
-                        details[key] = sanitize_agent_prose(val, cited)
-            elif isinstance(details, str):
-                draft.body["details"] = sanitize_agent_prose(details, cited)
-            barriers = draft.body.get("barriers")
-            if isinstance(barriers, list):
-                draft.body["barriers"] = [
-                    sanitize_agent_prose(v, cited) if isinstance(v, str) else v for v in barriers
-                ]
-            unsigned = dict(contract_version="1.1.0", thread_id=thread_id, message_id=str(uuid4()),
+            if self.verbatim_mode:
+                from hilum_core.grounding import verify_v1_v9
+
+                result = verify_v1_v9(draft.body, v1_v9_context)
+                require(result.ok, "verbatim checks failed: " + ", ".join(result.failed_checks))
+                require(draft.peer_answer_envelope is None, "unverified verbatim peer envelope")
+                refs = list(result.cited_refs)
+                require(all(ref in refs for ref in (
+                    *draft.cited_fhir_refs, *draft.cited_imaging_refs, *draft.cited_guideline_refs
+                )), "unbound verbatim citation")
+                verified_body = canonicalize(draft.body)
+            else:
+                async with asyncio.timeout(8.0):
+                    refs = await verify_evidence(draft, thread_id, self.traces, *self.readers)
+                cited = set(draft.cited_fhir_refs).union(citation_lists(draft.body)["fhir_refs"])
+                for field in ("text", "summary", "note", "reason"):
+                    if isinstance(draft.body.get(field), str):
+                        draft.body[field] = sanitize_agent_prose(draft.body[field], cited)
+                for item in draft.body.get("context_items", []):
+                    if isinstance(item.get("text"), str):
+                        item["text"] = sanitize_agent_prose(item["text"], cited)
+                details = draft.body.get("details")
+                if isinstance(details, dict):
+                    for key, val in list(details.items()):
+                        if isinstance(val, str) and key not in STRUCTURED_DETAIL_KEYS:
+                            details[key] = sanitize_agent_prose(val, cited)
+                elif isinstance(details, str):
+                    draft.body["details"] = sanitize_agent_prose(details, cited)
+                barriers = draft.body.get("barriers")
+                if isinstance(barriers, list):
+                    draft.body["barriers"] = [
+                        sanitize_agent_prose(v, cited) if isinstance(v, str) else v for v in barriers
+                    ]
+            unsigned = dict(contract_version=self.contract_version, thread_id=thread_id, message_id=str(uuid4()),
                             sender=sender, authn=authn, type=draft.message_type, body=draft.body,
                             visibility=draft.visibility, sequence=sequence, nonce=nonce, in_reply_to=draft.trigger_id,
                             created_at=created_at or datetime.now(UTC).isoformat().replace("+00:00", "Z"))
@@ -443,11 +462,13 @@ class ClinicalGroundingGate:
                 bound = sorted([*rows, gate], key=lambda r: (r.created_at, r.trace_id))
                 hashes = [r.tool_result_sha256 for r in bound]
                 unsigned["idempotency_key"] = derive_trace_idempotency_key(hashes, draft.trigger_id)
-                validator("unsigned_envelope").validate(unsigned)
+                validator("unsigned_envelope", version=self.contract_version).validate(unsigned)
                 ids = [r.trace_id for r in bound]
                 await tx.attach_message_id(ids, unsigned["message_id"], self.kid)
                 if not deterministic_staging:
                     await check_chaos(self.chaos_check)
+                if self.verbatim_mode:
+                    require(canonicalize(unsigned["body"]) == verified_body, "V9: verified body changed")
                 signed = sign_envelope(unsigned, self._key, self.kid)
             return GroundingGateResult(True, signed, ids)
         except Exception as exc:

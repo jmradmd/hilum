@@ -1,0 +1,556 @@
+{
+  "contract_version": "1.2.0",
+  "default": "deny",
+  "denied_status": 403,
+  "default_visibility": "clinical_only",
+  "principals": [
+    "clinical_human",
+    "clinical_agent",
+    "patient_human",
+    "patient_agent",
+    "relay"
+  ],
+  "deprecated_aliases": {
+    "provider": "ordering_provider",
+    "care_team": "care_navigator",
+    "scheduler": "care_navigator"
+  },
+  "patient_reads": [
+    "all_participants"
+  ],
+  "human_only_actions": [
+    "approve",
+    "reject",
+    "acknowledge",
+    "post",
+    "confirm_identity"
+  ],
+  "system_status_requires_verified_evidence": true,
+  "custom_roles_default_deny": true,
+  "builtin_roles": [
+    "relay",
+    "radiologist",
+    "ordering_provider",
+    "covering_provider",
+    "department_on_call",
+    "care_navigator",
+    "technologist",
+    "patient",
+    "patient_proxy",
+    "caregiver",
+    "tb_submitter",
+    "tb_coordinator",
+    "tb_radiologist",
+    "tb_bridge"
+  ],
+  "thread_kinds": {
+    "tb_case_appearance": {
+      "allow": [
+        "proposal",
+        "question.clinician_directed",
+        "answer.human",
+        "answer.agent_proposed",
+        "approval_request",
+        "approval",
+        "status.reminder",
+        "status.agent_degraded",
+        "manifest_update"
+      ],
+      "scope": "clinical_only",
+      "gate_types": [
+        "review_attestation",
+        "identity_confirmation",
+        "agenda_publication"
+      ]
+    }
+  },
+  "rules": {
+    "finding": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ]
+      },
+      "requires": [
+        "sender.role == radiologist"
+      ],
+      "deny_roles": [
+        "tb_bridge",
+        "tb_coordinator",
+        "tb_submitter",
+        "tb_radiologist"
+      ]
+    },
+    "question.patient_directed": {
+      "allow": {
+        "clinical_human": [
+          "all_participants"
+        ],
+        "relay": [
+          "all_participants"
+        ]
+      },
+      "requires": [
+        "library_bound",
+        "relay_requires_human_authorized_plan_step"
+      ],
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "question.clinician_directed": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ],
+        "clinical_agent": [
+          "clinical_only"
+        ],
+        "patient_human": [
+          "all_participants"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "answer.human": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ],
+        "patient_human": [
+          "all_participants"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "answer.agent_proposed": {
+      "allow": {
+        "clinical_agent": [
+          "clinical_only"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "symptom_report": {
+      "allow": {
+        "patient_human": [
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only"
+        ]
+      },
+      "requires": [
+        "relay_requires_A7_free_text_screen"
+      ],
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "proposal": {
+      "allow": {
+        "clinical_agent": [
+          "clinical_only"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "order_draft": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ],
+        "clinical_agent": [
+          "clinical_only"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge",
+        "tb_coordinator",
+        "tb_submitter",
+        "tb_radiologist"
+      ]
+    },
+    "approval_request": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ],
+        "clinical_agent": [
+          "clinical_only"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge",
+        "tb_coordinator",
+        "tb_submitter"
+      ]
+    },
+    "approval": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ]
+      },
+      "requires": [
+        "role_may_approve_gate_type",
+        "subject_hash_matches"
+      ],
+      "deny_roles": [
+        "tb_bridge"
+      ],
+      "deny_actor_types": [
+        "agent"
+      ]
+    },
+    "patient_instruction": {
+      "allow": {
+        "clinical_human": [
+          "all_participants"
+        ]
+      },
+      "requires": [
+        "approved",
+        "library_bound"
+      ],
+      "deny_roles": [
+        "tb_bridge",
+        "tb_coordinator",
+        "tb_submitter",
+        "tb_radiologist"
+      ],
+      "deny_actor_types": [
+        "agent"
+      ]
+    },
+    "safety_net": {
+      "allow": {
+        "relay": [
+          "all_participants"
+        ]
+      },
+      "requires": [
+        "atomic_on_red_flag"
+      ],
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.acknowledged": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ]
+      },
+      "requires": [
+        "may_acknowledge"
+      ],
+      "deny_roles": [
+        "tb_bridge"
+      ],
+      "deny_actor_types": [
+        "agent"
+      ]
+    },
+    "status.result_communicated": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ]
+      },
+      "requires": [
+        "non_closing"
+      ],
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.reminder": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only"
+        ],
+        "clinical_agent": [
+          "clinical_only"
+        ],
+        "relay": [
+          "clinical_only"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.agent_degraded": {
+      "allow": {
+        "clinical_agent": [
+          "clinical_only"
+        ],
+        "relay": [
+          "clinical_only"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.delivery_failed": {
+      "allow": {
+        "clinical_agent": [
+          "clinical_only"
+        ],
+        "relay": [
+          "clinical_only"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.order_signed": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.report_signed": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.exam_completed": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.appointment_booked": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.exam_started": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.no_show": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.arrived": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "patient_human": [
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.en_route": {
+      "allow": {
+        "patient_human": [
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.instruction_understood": {
+      "allow": {
+        "patient_human": [
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.escalated": {
+      "allow": {
+        "relay": [
+          "clinical_only"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.timer_fired": {
+      "allow": {
+        "relay": [
+          "clinical_only"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.participant_joined": {
+      "allow": {
+        "relay": [
+          "clinical_only"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "status.participant_left": {
+      "allow": {
+        "relay": [
+          "clinical_only"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "handoff": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "patient_human": [
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      },
+      "deny_roles": [
+        "tb_bridge"
+      ]
+    },
+    "close": {
+      "allow": {
+        "clinical_human": [
+          "clinical_only",
+          "all_participants"
+        ],
+        "relay": [
+          "clinical_only",
+          "all_participants"
+        ]
+      },
+      "requires": [
+        "waivers_human_only"
+      ],
+      "deny_roles": [
+        "tb_bridge"
+      ],
+      "deny_actor_types": [
+        "agent"
+      ]
+    },
+    "manifest_update": {
+      "allow": {
+        "clinical_agent": [
+          "clinical_only"
+        ],
+        "clinical_human": [
+          "clinical_only"
+        ]
+      },
+      "allow_roles": {
+        "clinical_agent": [
+          "tb_bridge"
+        ],
+        "clinical_human": [
+          "tb_coordinator",
+          "tb_radiologist"
+        ]
+      },
+      "thread_kinds": [
+        "tb_case_appearance"
+      ]
+    }
+  }
+}

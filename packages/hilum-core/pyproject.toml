@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hilum-core"
+version = "1.2.0"
+requires-python = ">=3.12"
+dependencies = ["cryptography>=43.0", "jsonschema>=4.23", "pyyaml>=6.0.2", "referencing>=0.35"]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+hilum_core = ["vectors/*.json", "schemas/v1_2/*.json", "roles/tumor_board/*.yaml"]

@@ -4,7 +4,7 @@ import os
 import time
 from urllib.parse import urlsplit
 
-from ..egress import check_local_base_url
+from ..egress import post_checked
 from ..types import LLMResponse, ToolCall
 
 # Chat models that reject `reasoning_effort` (e.g. gpt-4.1). Reasoning models such as
@@ -101,7 +101,7 @@ def accepts_reasoning_effort(model):
     return not (model or "").lower().removeprefix("openai/").startswith(_NON_REASONING_PREFIXES)
 
 
-async def _complete_responses(client, base, headers, request, deadline):
+async def _complete_responses(client, base, headers, request, deadline, post):
     timeout_s = max(deadline - time.monotonic(), 0.05)
     effort = request.reasoning_effort if accepts_reasoning_effort(request.model) else None
     payload = {
@@ -126,7 +126,7 @@ async def _complete_responses(client, base, headers, request, deadline):
         url = url.removesuffix("/chat/completions") + "/responses"
     elif not url.endswith("/responses"):
         url += "/responses" if url.endswith("/v1") else "/v1/responses"
-    res = await client.post(url, json=payload, headers=headers, timeout=timeout_s, follow_redirects=False)
+    res = await post(client, request.provider, url, json=payload, headers=headers, timeout=timeout_s)
     tier_fallback = False
     if res.status_code == 400:
         retry_tier = payload.get("service_tier") not in (None, "default")
@@ -139,7 +139,7 @@ async def _complete_responses(client, base, headers, request, deadline):
             if drop_reasoning:
                 del payload["reasoning"]
                 payload["temperature"] = request.temperature
-            res = await client.post(url, json=payload, headers=headers, timeout=remaining, follow_redirects=False)
+            res = await post(client, request.provider, url, json=payload, headers=headers, timeout=remaining)
     res.raise_for_status()
     data = res.json()
     texts, calls = [], []
@@ -163,7 +163,7 @@ async def _complete_responses(client, base, headers, request, deadline):
     return LLMResponse(text, calls, "openai", data.get("model") or request.model, 0, usage, finish)
 
 
-async def complete(client, request, timeout_s):
+async def complete(client, request, timeout_s, *, post=post_checked):
     deadline = time.monotonic() + timeout_s
     provider = request.provider
     payload = {"model": request.model, "messages": [_message(m) for m in request.messages]}
@@ -176,7 +176,7 @@ async def complete(client, request, timeout_s):
         has_tools = bool(request.tools) or any(m.tool_calls or m.role == "tool" for m in request.messages)
         cache_key = (base, key_fp, request.model or "")
         if has_tools and (cache_key in _RESPONSES_REQUIRED or _prefers_responses_api(base, request.model, has_tools)):
-            return await _complete_responses(client, base, headers, request, deadline)
+            return await _complete_responses(client, base, headers, request, deadline, post)
         payload["max_completion_tokens"] = request.max_tokens
         payload["store"] = False
         effort = request.reasoning_effort if accepts_reasoning_effort(request.model) else None
@@ -188,7 +188,6 @@ async def complete(client, request, timeout_s):
             payload["service_tier"] = request.service_tier
     else:
         base = local_base_url(provider)
-        check_local_base_url(provider, base)
         headers = {}
         payload.update(max_tokens=request.max_tokens, temperature=request.temperature)
     if request.tools:
@@ -198,11 +197,11 @@ async def complete(client, request, timeout_s):
     url = base.rstrip("/")
     if not url.endswith("/chat/completions"):
         url += "/chat/completions" if url.endswith("/v1") else "/v1/chat/completions"
-    res = await client.post(url, json=payload, headers=headers, timeout=timeout_s, follow_redirects=False)
+    res = await post(client, request.provider, url, json=payload, headers=headers, timeout=timeout_s)
     if res.status_code == 400 and provider == "openai" and "/v1/responses" in res.text:
         if cache_key is not None:
             _RESPONSES_REQUIRED.add(cache_key)
-        return await _complete_responses(client, base, headers, request, deadline)
+        return await _complete_responses(client, base, headers, request, deadline, post)
     tier_fallback = False
     if res.status_code == 400 and provider == "openai":
         retry_tier = payload.get("service_tier") not in (None, "default")
@@ -214,8 +213,7 @@ async def complete(client, request, timeout_s):
                 tier_fallback = True
             if drop_effort:
                 del payload["reasoning_effort"]
-            res = await client.post(url, json=payload, headers=headers, timeout=remaining,
-                                    follow_redirects=False)
+            res = await post(client, provider, url, json=payload, headers=headers, timeout=remaining)
     res.raise_for_status()
     data = res.json()
     choice = data["choices"][0]

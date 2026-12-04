@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.openpacs.example/hilum/v1_2/common.schema.json",
+  "$defs": {
+    "contract_version": {
+      "const": "1.2.0"
+    },
+    "role_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{1,47}$"
+    },
+    "actor_type": {
+      "enum": [
+        "human",
+        "agent",
+        "system"
+      ]
+    },
+    "category": {
+      "enum": [
+        1,
+        2,
+        3
+      ]
+    },
+    "gate_type": {
+      "enum": [
+        "order_draft",
+        "patient_instruction",
+        "disclosure",
+        "handoff",
+        "contact_plan",
+        "review_attestation",
+        "identity_confirmation",
+        "agenda_publication"
+      ]
+    },
+    "uuid": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "maxLength": 64
+    },
+    "dicom_uid": {
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]+)+$",
+      "maxLength": 64
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{16,128}$"
+    },
+    "sender": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "participant_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actor_type": {
+          "$ref": "#/$defs/actor_type"
+        },
+        "role": {
+          "$ref": "#/$defs/role_id"
+        }
+      },
+      "required": [
+        "participant_id",
+        "actor_type",
+        "role"
+      ]
+    },
+    "authn": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "issuer": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subject_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "auth_time": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "method": {
+          "enum": [
+            "oidc",
+            "dev_jwt",
+            "smart_pkce",
+            "link+dob"
+          ]
+        }
+      },
+      "required": [
+        "issuer",
+        "subject_sha256",
+        "auth_time",
+        "method"
+      ]
+    },
+    "visibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "enum": [
+            "clinical_only",
+            "all_participants"
+          ]
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/role_id"
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        }
+      },
+      "required": [
+        "scope"
+      ]
+    },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "alg": {
+          "const": "EdDSA"
+        },
+        "kid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "jws": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+\\.\\.[A-Za-z0-9_-]+$"
+        }
+      },
+      "required": [
+        "alg",
+        "kid",
+        "jws"
+      ]
+    },
+    "thread_kind": {
+      "enum": [
+        "actionable_finding",
+        "tb_case_appearance"
+      ]
+    },
+    "tb_subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "board_ref_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "appearance_ref_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "episode_ref_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "patient_ref_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "assigning_authority_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "study_uid_hashes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/sha256"
+          },
+          "maxItems": 256,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "board_ref_hash",
+        "appearance_ref_hash",
+        "episode_ref_hash",
+        "patient_ref_hash",
+        "assigning_authority_hash",
+        "study_uid_hashes"
+      ]
+    },
+    "deadline_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "anchor": {
+          "const": "meeting_start"
+        },
+        "anchor_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "tzid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "offsets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^-P(?:(\\d+)D)?(?:T(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?)?$"
+          },
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "on_reanchor": {
+          "const": "reschedule_active_timers"
+        }
+      },
+      "required": [
+        "anchor",
+        "anchor_at",
+        "tzid",
+        "offsets",
+        "on_reanchor"
+      ]
+    }
+  }
+}

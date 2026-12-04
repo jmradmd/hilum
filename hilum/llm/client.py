@@ -7,18 +7,17 @@ from dataclasses import replace
 import httpx
 
 from . import spend
-from .egress import LOCAL_PROVIDERS, check_egress_allowed, check_local_base_url, parse_allowed_providers
+from .egress import (check_egress_allowed, configured_mtls_client, mtls_required, parse_allowed_providers,
+                     post_checked, require_mtls_client, verified_mtls_client)
 from .providers import anthropic_provider, google_provider, openai_compat
-from .replay import ReplayStore
-from .types import ChaosOfflineError, LLMProviderError, LLMRequest, LLMResponse, LLMTimeoutError
+from .replay import ReplayStore, replay_response
+from .types import ChaosOfflineError, LLMProviderError, LLMRequest, LLMResponse, LLMTimeoutError, ReplayMissError
 
 DEFAULT_TIMEOUT_S = 8.0
 MIN_FALLBACK_BUDGET_S = 1.5
 PRIMARY_RESERVE_MIN_BUDGET_S = 6.0
 PRIMARY_FALLBACK_RESERVE_S = 4.0
 PRIMARY_MIN_ATTEMPT_S = 3.5
-SECONDARY_RESERVE_MIN_REMAINING_S = 4.5
-SECONDARY_FALLBACK_RESERVE_S = 2.0
 PRIMARY_COOLDOWN_S = 15.0
 _ADAPTERS = {"openai": openai_compat, "ollama": openai_compat, "vllm": openai_compat,
              "mlx": openai_compat, "anthropic": anthropic_provider, "gemini": google_provider}
@@ -40,20 +39,19 @@ def _fallback_requests(req):
     if os.getenv("OPENAI_API_KEY", "").strip():
         yield replace(req, model="gpt-6.1-terra",
                       reasoning_effort="medium" if any(m.images for m in req.messages) else "low")
-    if os.getenv("ANTHROPIC_API_KEY", "").strip() and "anthropic" in parse_allowed_providers():
-        yield replace(req, provider="anthropic", model="claude-sonnet-4-6")
 
 
 class LLMRouter:
     def __init__(self, *, mode=None, replay_dir=None, record_to_replay=False, record=False,
-                 chaos_check=None, http_client: httpx.AsyncClient | None = None):
+                 chaos_check=None, http_client: httpx.AsyncClient | None = None,
+                 replay_store=None, allow_implicit_provider_switch: bool = False):
         from hilum.agents.traces import AgentTraceRecorder
 
         self.mode = mode or ("replay" if os.getenv("AGENT_RUNTIME", "").strip() == "replay"
                              else os.getenv("DEMO_MODE", "live"))
         if self.mode not in {"live", "local", "replay"}:
             raise ValueError("unknown DEMO_MODE")
-        self.replay_store = ReplayStore(replay_dir)
+        self.replay_store = ReplayStore(replay_dir) if replay_store is None else replay_store
         self.record_to_replay = record_to_replay or record or os.getenv("HILUM_REPLAY_RECORD") == "1"
         self.chaos_check = chaos_check or AgentTraceRecorder().is_chaos_offline
         self._observed = {}
@@ -64,7 +62,9 @@ class LLMRouter:
         self._local = (os.getenv("LOCAL_LLM_PROVIDER", "ollama"), os.getenv("LOCAL_LLM_MODEL", "qwen2.5:3b"))
         env_prov = os.getenv("LIVE_LLM_PROVIDER", "").strip()
         env_model = os.getenv("LIVE_LLM_MODEL", "").strip()
-        if not env_prov and not os.getenv("OPENAI_API_KEY", "").strip() and os.getenv("ANTHROPIC_API_KEY", "").strip():
+        if ((allow_implicit_provider_switch or parse_allowed_providers() == {"anthropic"})
+                and not env_prov and not os.getenv("OPENAI_API_KEY", "").strip()
+                and os.getenv("ANTHROPIC_API_KEY", "").strip()):
             default_prov, default_model = "anthropic", "claude-sonnet-4-6"
         else:
             default_prov = env_prov or "openai"
@@ -98,16 +98,21 @@ class LLMRouter:
         self._primary_down_until = 0.0
         return next(m for m in self.list_models() if m["selected"])
 
-    def _get_client(self) -> httpx.AsyncClient:
-        if self._client is not None:
+    async def _get_client(self) -> httpx.AsyncClient:
+        needs_mtls = mtls_required()
+        if self._client is not None and (not needs_mtls or verified_mtls_client(self._client)):
             return self._client
         loop = asyncio.get_running_loop()
-        if self._owned_client is None or self._owned_client.is_closed or self._owned_loop is not loop:
-            self._owned_client = httpx.AsyncClient(
-                trust_env=False,
-                limits=httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=60.0),
-            )
+        previous = self._owned_client
+        same_loop = self._owned_loop is loop
+        if (previous is None or previous.is_closed or not same_loop
+                or (needs_mtls and not verified_mtls_client(previous))):
+            limits = httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=60.0)
+            self._owned_client = (configured_mtls_client(limits=limits) if needs_mtls
+                                  else httpx.AsyncClient(trust_env=False, limits=limits))
             self._owned_loop = loop
+            if same_loop and previous is not None and not previous.is_closed:
+                await previous.aclose()
         return self._owned_client
 
     async def aclose(self) -> None:
@@ -125,6 +130,11 @@ class LLMRouter:
         await check_chaos(self.chaos_check)
         if self.mode == "replay":
             response = self.replay_store.replay(request)
+            if isinstance(response, dict):
+                try:
+                    response = replay_response(response)
+                except ValueError as exc:
+                    raise ReplayMissError("invalid injected replay response") from exc
             self._remember(request, response)
             return response
         req = replace(request, provider=request.provider or self.provider, model=request.model or self.model,
@@ -147,8 +157,6 @@ class LLMRouter:
                 for idx, attempt in enumerate(attempts):
                     await check_chaos(self.chaos_check)
                     check_egress_allowed(attempt.provider)
-                    if attempt.provider in LOCAL_PROVIDERS:
-                        check_local_base_url(attempt.provider, openai_compat.local_base_url(attempt.provider))
                     remaining = deadline - time.monotonic()
                     if remaining <= (0 if idx == 0 else MIN_FALLBACK_BUDGET_S):
                         raise LLMTimeoutError("insufficient time for LLM call")
@@ -160,8 +168,6 @@ class LLMRouter:
                             max(0.0, total_budget - PRIMARY_MIN_ATTEMPT_S),
                         )
                         attempt_timeout = min(remaining, max(PRIMARY_MIN_ATTEMPT_S, remaining - reserve))
-                    elif not is_primary and has_more and remaining >= SECONDARY_RESERVE_MIN_REMAINING_S:
-                        attempt_timeout = remaining - SECONDARY_FALLBACK_RESERVE_S
                     else:
                         attempt_timeout = remaining
                     try:
@@ -185,10 +191,22 @@ class LLMRouter:
         return response
 
     async def _call_provider(self, req, remaining):
-        spend.record(req.provider, req.model or "", caller="llm_router")
+        charged = False
+
+        def charge_attempt():
+            nonlocal charged
+            if not charged:
+                spend.record(req.provider, req.model or "", caller="llm_router")
+                charged = True
+
+        async def dispatch(client, provider, url, **kwargs):
+            return await post_checked(client, provider, url, before_send=charge_attempt, **kwargs)
+
         try:
             adapter = _ADAPTERS[req.provider]
-            response = await adapter.complete(self._get_client(), req, remaining)
+            client = await self._get_client()
+            require_mtls_client(client)
+            response = await adapter.complete(client, req, remaining, post=dispatch)
             ids = [c.id for c in response.tool_calls]
             if len(set(ids)) != len(ids) or any(
                 not isinstance(c.id, str) or not c.id or not isinstance(c.arguments, dict)

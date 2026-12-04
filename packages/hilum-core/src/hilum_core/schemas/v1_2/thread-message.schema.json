@@ -1,0 +1,1257 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.openpacs.example/hilum/v1_2/thread-message.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "contract_version": {
+      "$ref": "common.schema.json#/$defs/contract_version"
+    },
+    "message_id": {
+      "$ref": "common.schema.json#/$defs/uuid",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[47][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+    },
+    "thread_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "type": {
+      "enum": [
+        "finding",
+        "question",
+        "answer",
+        "symptom_report",
+        "proposal",
+        "order_draft",
+        "approval_request",
+        "approval",
+        "patient_instruction",
+        "status",
+        "safety_net",
+        "handoff",
+        "close",
+        "manifest_update"
+      ]
+    },
+    "sender": {
+      "$ref": "common.schema.json#/$defs/sender"
+    },
+    "authn": {
+      "$ref": "common.schema.json#/$defs/authn"
+    },
+    "visibility": {
+      "$ref": "common.schema.json#/$defs/visibility"
+    },
+    "in_reply_to": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "idempotency_key": {
+      "$ref": "common.schema.json#/$defs/idempotency_key"
+    },
+    "created_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "nonce": {
+      "type": "string",
+      "minLength": 22,
+      "pattern": "^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-][AQgw]|[A-Za-z0-9_-]{2}[AEIMQUYcgkosw048])?$"
+    },
+    "ack": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "required": {
+          "type": "boolean"
+        },
+        "accountable_roles": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/role_id"
+          },
+          "minItems": 1
+        },
+        "timer": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "enum": [
+                "escalation_policy_category",
+                "scenario_timer"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "source",
+            "id"
+          ]
+        }
+      },
+      "required": [
+        "required",
+        "accountable_roles",
+        "timer"
+      ]
+    },
+    "provenance": {
+      "$ref": "#/$defs/draft_provenance"
+    },
+    "draft_provenance": {
+      "$ref": "#/$defs/draft_provenance"
+    },
+    "body": {
+      "$comment": "Validated by the type-specific closed schema in message_constraints."
+    },
+    "signature": {
+      "$ref": "common.schema.json#/$defs/signature"
+    },
+    "hop_count": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "contract_version",
+    "message_id",
+    "thread_id",
+    "type",
+    "sender",
+    "authn",
+    "visibility",
+    "idempotency_key",
+    "created_at",
+    "sequence",
+    "nonce",
+    "body",
+    "signature"
+  ],
+  "allOf": [
+    {
+      "$ref": "#/$defs/message_constraints"
+    }
+  ],
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "$ref": "common.schema.json#/$defs/category"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "accession": {
+          "type": "string",
+          "minLength": 1
+        },
+        "study_instance_uid": {
+          "$ref": "common.schema.json#/$defs/dicom_uid"
+        },
+        "key_image": {
+          "$ref": "#/$defs/key_image"
+        },
+        "fhir_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "guideline_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "category",
+        "summary",
+        "accession"
+      ]
+    },
+    "question": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "item_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "prompt": {
+              "type": "string",
+              "minLength": 1
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "red_flag": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "id",
+                  "label"
+                ]
+              },
+              "minItems": 1,
+              "maxItems": 6
+            },
+            "allow_multi_select": {
+              "type": "boolean"
+            },
+            "free_text_link": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "prompt": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "free_text": {
+                  "const": true
+                }
+              },
+              "required": [
+                "label",
+                "prompt"
+              ]
+            },
+            "discloses_result": {
+              "const": false
+            }
+          },
+          "required": [
+            "item_id",
+            "prompt",
+            "options",
+            "discloses_result"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "context_items": {
+              "$ref": "#/$defs/context_items"
+            },
+            "client_request_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "text"
+          ]
+        }
+      ]
+    },
+    "answer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "item_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "selected_option_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "selected_option_ids": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "red_flag": {
+              "type": "boolean"
+            }
+          },
+          "anyOf": [
+            {
+              "required": [
+                "selected_option_id"
+              ]
+            },
+            {
+              "required": [
+                "selected_option_ids"
+              ]
+            },
+            {
+              "required": [
+                "text"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "answered_by": {
+              "const": "agent_proposed"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "context_items": {
+              "$ref": "#/$defs/context_items"
+            },
+            "imaging_refs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/key_image"
+              }
+            },
+            "guideline_refs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "answered_by",
+            "text"
+          ]
+        }
+      ]
+    },
+    "symptom_report": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "item_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "possible_red_flag": {
+          "type": "boolean"
+        },
+        "matched_terms": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "proposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "proposal_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "details": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[a-zA-Z][a-zA-Z0-9_.-]*$": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "context_items": {
+          "$ref": "#/$defs/context_items"
+        },
+        "possible_red_flag": {
+          "type": "boolean"
+        },
+        "barriers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "proposal_type",
+        "summary",
+        "details"
+      ]
+    },
+    "order_draft": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "order_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resource_type": {
+          "enum": [
+            "ServiceRequest",
+            "MedicationRequest"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "system": {
+          "type": "string",
+          "minLength": 1
+        },
+        "display": {
+          "type": "string",
+          "minLength": 1
+        },
+        "priority": {
+          "enum": [
+            "routine",
+            "urgent",
+            "asap",
+            "stat"
+          ]
+        },
+        "intent": {
+          "const": "proposal"
+        },
+        "status": {
+          "const": "draft"
+        },
+        "fhir_draft_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cautions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "prerequisite_claims": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "order_key",
+        "resource_type",
+        "code",
+        "system",
+        "display",
+        "priority",
+        "intent",
+        "status",
+        "cautions"
+      ]
+    },
+    "approval_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gate_type": {
+          "$ref": "common.schema.json#/$defs/gate_type"
+        },
+        "target_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subject_hash": {
+          "$ref": "common.schema.json#/$defs/sha256"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "gate_type",
+        "target_id",
+        "subject_hash",
+        "summary"
+      ]
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gate_type": {
+          "$ref": "common.schema.json#/$defs/gate_type"
+        },
+        "target_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "decision": {
+          "enum": [
+            "approved",
+            "rejected"
+          ]
+        },
+        "subject_hash": {
+          "$ref": "common.schema.json#/$defs/sha256"
+        },
+        "fhir_version_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "gate_type",
+        "target_id",
+        "decision",
+        "subject_hash"
+      ]
+    },
+    "patient_instruction": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "item_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rendered_text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "slots": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-zA-Z][a-zA-Z0-9_.-]*$": {
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            }
+          }
+        },
+        "locale": {
+          "const": "en"
+        },
+        "subject_hash": {
+          "$ref": "common.schema.json#/$defs/sha256"
+        },
+        "discloses_result": {
+          "const": false
+        }
+      },
+      "required": [
+        "item_id",
+        "rendered_text",
+        "slots",
+        "locale",
+        "subject_hash",
+        "discloses_result"
+      ]
+    },
+    "status": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "acknowledged",
+            "result_communicated",
+            "reminder",
+            "agent_degraded",
+            "delivery_failed",
+            "order_signed",
+            "report_signed",
+            "exam_started",
+            "exam_completed",
+            "arrived",
+            "en_route",
+            "instruction_understood",
+            "appointment_booked",
+            "no_show",
+            "escalated",
+            "timer_fired",
+            "participant_joined",
+            "participant_left"
+          ]
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target_message_id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "escalation_level": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "actor_display": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actor_credential": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "code"
+      ]
+    },
+    "safety_net": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "item_id": {
+          "const": "sn.emergency_now"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "instruction": {
+          "type": "string",
+          "minLength": 1
+        },
+        "escalated_to_category": {
+          "const": 1
+        },
+        "superseded_category": {
+          "$ref": "common.schema.json#/$defs/category"
+        },
+        "trigger_message_id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "discloses_result": {
+          "const": false
+        }
+      },
+      "required": [
+        "item_id",
+        "title",
+        "instruction",
+        "escalated_to_category",
+        "trigger_message_id",
+        "discloses_result"
+      ]
+    },
+    "handoff": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "to_role": {
+          "$ref": "common.schema.json#/$defs/role_id"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "to_role",
+        "reason",
+        "summary"
+      ]
+    },
+    "close": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "enum": [
+            "policy_closes_on_ack",
+            "followup_observed",
+            "human_withdraw",
+            "withdrawn_or_superseded"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "reason"
+      ]
+    },
+    "draft_provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "agent_draft",
+            "plan_execution"
+          ]
+        },
+        "source_message_id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "plan_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "unsigned_envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contract_version": {
+          "$ref": "#/properties/contract_version"
+        },
+        "message_id": {
+          "$ref": "#/properties/message_id"
+        },
+        "thread_id": {
+          "$ref": "#/properties/thread_id"
+        },
+        "type": {
+          "$ref": "#/properties/type"
+        },
+        "sender": {
+          "$ref": "#/properties/sender"
+        },
+        "authn": {
+          "$ref": "#/properties/authn"
+        },
+        "visibility": {
+          "$ref": "#/properties/visibility"
+        },
+        "in_reply_to": {
+          "$ref": "#/properties/in_reply_to"
+        },
+        "idempotency_key": {
+          "$ref": "#/properties/idempotency_key"
+        },
+        "created_at": {
+          "$ref": "#/properties/created_at"
+        },
+        "sequence": {
+          "$ref": "#/properties/sequence"
+        },
+        "nonce": {
+          "$ref": "#/properties/nonce"
+        },
+        "ack": {
+          "$ref": "#/properties/ack"
+        },
+        "provenance": {
+          "$ref": "#/properties/provenance"
+        },
+        "draft_provenance": {
+          "$ref": "#/properties/draft_provenance"
+        },
+        "body": {
+          "$ref": "#/properties/body"
+        },
+        "hop_count": {
+          "$ref": "#/properties/hop_count"
+        }
+      },
+      "required": [
+        "contract_version",
+        "message_id",
+        "thread_id",
+        "type",
+        "sender",
+        "authn",
+        "visibility",
+        "idempotency_key",
+        "created_at",
+        "sequence",
+        "nonce",
+        "body"
+      ],
+      "allOf": [
+        {
+          "$ref": "#/$defs/message_constraints"
+        }
+      ]
+    },
+    "message_constraints": {
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "finding"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/finding"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "question"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/question"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "answer"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/answer"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "symptom_report"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/symptom_report"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "proposal"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/proposal"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "order_draft"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/order_draft"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "approval_request"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/approval_request"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "approval"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/approval"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "patient_instruction"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/patient_instruction"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "status"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/status"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "safety_net"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/safety_net"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "handoff"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/handoff"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "close"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/close"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "manifest_update"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "$ref": "#/$defs/manifest_update"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "sender": {
+                "properties": {
+                  "actor_type": {
+                    "not": {
+                      "const": "human"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "provenance"
+                  ]
+                },
+                {
+                  "required": [
+                    "draft_provenance"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "context_items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fhir_refs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "imaging_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/key_image"
+            }
+          },
+          "guideline_refs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "required": [
+          "fhir_refs"
+        ]
+      }
+    },
+    "key_image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sop_instance_uid": {
+          "$ref": "common.schema.json#/$defs/dicom_uid"
+        },
+        "series_instance_uid": {
+          "$ref": "common.schema.json#/$defs/dicom_uid"
+        },
+        "frame": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "sop_instance_uid"
+      ]
+    },
+    "manifest_update": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "withdraw",
+            "add_late",
+            "reorder_unpresented"
+          ]
+        },
+        "board_ref_hash": {
+          "$ref": "common.schema.json#/$defs/sha256"
+        },
+        "appearance_ref_hash": {
+          "$ref": "common.schema.json#/$defs/sha256"
+        },
+        "manifest_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "order_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "deadline_policy": {
+          "$ref": "common.schema.json#/$defs/deadline_policy"
+        },
+        "reason_code": {
+          "enum": [
+            "case_withdrawn",
+            "late_addition",
+            "agenda_reordered",
+            "meeting_reanchored",
+            "patient_deferred",
+            "duplicate_appearance"
+          ]
+        }
+      },
+      "required": [
+        "action",
+        "board_ref_hash",
+        "appearance_ref_hash",
+        "manifest_revision"
+      ]
+    }
+  }
+}
