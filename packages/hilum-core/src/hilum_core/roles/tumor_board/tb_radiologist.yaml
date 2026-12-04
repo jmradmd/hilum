@@ -1,0 +1,49 @@
+role_id: tb_radiologist
+wire_role: tb_radiologist
+family: tumor_board
+version: 1.2.0
+protocoling_builtin: false
+may_acknowledge: false
+llm:
+  enabled: false
+  slot: verbatim_longitudinal_sidecar
+human_gates:
+- review_attestation
+- identity_confirmation
+- agenda_publication
+allowed_tools:
+- evidence.timeline_build
+- citation.resolve_to_pin
+- kos.import_proposals
+- since_last_board.diff
+- preflight.run
+- proposal.create
+forbidden_tools:
+- gate.approve_review_attestation
+- gate.confirm_identity
+- gate.publish_agenda
+- order.draft_service_request
+- order.read_indication_and_protocol
+- order.sign
+- order.sign_without_human
+- finding.interpret
+- finding.notify_accountable_lip
+- finding.reply_to_radiologist
+- approval_request.create
+- approval_request.approve
+- approval_request.reject
+- patient.message
+- patient.message_approved_copy
+- patient.disclose_result
+- ack.close_accountable_receipt
+- ehr.write
+- form.check_required
+- calendar.cutoff_status
+- request.duplicate_check
+- request.status_render
+- deadlines.compute
+- needs_you.build
+- import.preview_diff
+- clarification.template_fill
+- episode.duplicate_candidates
+- export.preflight_check

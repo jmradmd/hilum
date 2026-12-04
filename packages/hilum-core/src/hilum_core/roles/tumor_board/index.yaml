@@ -1,0 +1,7 @@
+arsenal_version: 1.2.0
+family: tumor_board
+files:
+- _family.yaml
+- tb_submitter.yaml
+- tb_coordinator.yaml
+- tb_radiologist.yaml

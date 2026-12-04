@@ -1,0 +1,31 @@
+role_id: tumor_board.family
+family: tumor_board
+version: 1.2.0
+protocoling_builtin: false
+may_acknowledge: false
+llm:
+  enabled: false
+human_gates:
+- review_attestation
+- identity_confirmation
+- agenda_publication
+allowed_tools: []
+forbidden_tools:
+- gate.approve_review_attestation
+- gate.confirm_identity
+- gate.publish_agenda
+- order.draft_service_request
+- order.read_indication_and_protocol
+- order.sign
+- order.sign_without_human
+- finding.interpret
+- finding.notify_accountable_lip
+- finding.reply_to_radiologist
+- approval_request.create
+- approval_request.approve
+- approval_request.reject
+- patient.message
+- patient.message_approved_copy
+- patient.disclose_result
+- ack.close_accountable_receipt
+- ehr.write
