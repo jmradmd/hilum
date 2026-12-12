@@ -50,8 +50,10 @@ class HilumOutboxClient(OpaqueOutbox):
     def __init__(
         self, db_path: str | Path, *, client: HilumClient | httpx.AsyncClient,
         participant_id: str, private_jwk: dict, authn: dict,
+        max_auth_retries: int = 5,
     ):
         super().__init__(
             db_path, participant_id=participant_id, private_jwk=private_jwk,
             authn=authn, transport=HilumOutboxTransport(client),
+            max_auth_retries=max_auth_retries,
         )

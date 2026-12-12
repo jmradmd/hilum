@@ -24,6 +24,7 @@ from hilum_core.outbox import (
     InboundAuthorityError,
     OpaqueOutbox,
     OutboundDisclosureError,
+    RelayTransportError,
     build_opaque_subject,
     verify_inbound_relay_event,
 )
@@ -1039,3 +1040,277 @@ for node in ast.walk(ast.parse(Path(outbox.__file__).read_text())):
 """
     result = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+
+async def test_outbox_permanent_4xx_rejected_and_auth_403_bounded(tmp_path, keypair):
+    class Permanent4xxTransport:
+        def __init__(self, status, code=None, *, get_status=404):
+            self.status = status
+            self.code = code
+            self.get_status = get_status
+            self.posts = 0
+            self.requests = 0
+
+        async def request(self, method, path, *, payload=None):
+            if path == CARD:
+                return {"supported_contract_versions": ["1.2.0"]}
+            self.requests += 1
+            if method == "GET" and path.endswith("/messages"):
+                return {"messages": []}
+            if method == "GET":
+                if self.get_status == 200:
+                    return {"manifest_revision": 0}
+                raise RelayTransportError(self.get_status)
+            self.posts += 1
+            raise RelayTransportError(self.status, self.code)
+
+    # 400 and 404 reject immediately on thread_create without looping.
+    for status in (400, 404):
+        db_case = tmp_path / f"outbox_{status}.sqlite"
+        transport = Permanent4xxTransport(status)
+        queue = OpaqueOutbox(db_case, **credentials(keypair), transport=transport)
+        eid = await queue.enqueue("thread_create", create_payload())
+        summary = await queue.flush()
+        assert summary["rejected"] == 1 and summary["rejected_event_ids"] == [eid]
+        assert row(db_case, eid)["status"] == "REJECTED"
+        assert row(db_case, eid)["last_error"] == f"relay_http_{status}"
+        assert transport.posts == 1
+
+    # Non-reconcilable manifest_update 409 (e.g., withdrawn thread with lower revision) rejects immediately.
+    db_409 = tmp_path / "outbox_409.sqlite"
+    transport_409 = Permanent4xxTransport(409, "SUBJECT_CHANGED", get_status=200)
+    queue_409 = OpaqueOutbox(db_409, **credentials(keypair), transport=transport_409)
+    eid_409 = await queue_409.enqueue("manifest_update", manifest_payload(revision=2))
+    s_409 = await queue_409.flush()
+    assert s_409["rejected"] == 1 and s_409["rejected_event_ids"] == [eid_409]
+    assert row(db_409, eid_409)["status"] == "REJECTED"
+    assert row(db_409, eid_409)["last_error"] == "relay_http_409"
+    assert transport_409.posts == 1
+
+    # 403 retries up to max_auth_retries then transitions to terminal REJECTED.
+    db_path = tmp_path / "outbox_403.sqlite"
+    transport_403 = Permanent4xxTransport(403, get_status=403)
+    queue_403 = OpaqueOutbox(
+        db_path, **credentials(keypair), transport=transport_403, max_auth_retries=2,
+    )
+    eid_403 = await queue_403.enqueue("thread_create", create_payload())
+    s1 = await queue_403.flush()
+    assert s1["retry"] == 1 and row(db_path, eid_403)["status"] == "RETRY"
+    s2 = await queue_403.flush()
+    assert s2["rejected"] == 1 and s2["rejected_event_ids"] == [eid_403]
+    assert row(db_path, eid_403)["status"] == "REJECTED"
+    assert row(db_path, eid_403)["last_error"] == "relay_http_403_exhausted"
+    s3 = await queue_403.flush()
+    assert s3["delivered"] == 0 and s3["retry"] == 0 and transport_403.requests == 2
+
+
+class RejectCreateTransport:
+    def __init__(self):
+        self.posts = 0
+
+    async def request(self, method, path, *, payload=None):
+        if path == CARD:
+            return {"supported_contract_versions": ["1.2.0"]}
+        self.posts += 1
+        raise RelayTransportError(422)
+
+
+async def test_late_manifest_inherits_terminal_create_rejection(tmp_path, keypair):
+    db = tmp_path / "late.sqlite"
+    relay = RejectCreateTransport()
+    queue = OpaqueOutbox(db, **credentials(keypair), transport=relay)
+    tid = str(uuid4())
+    create = await queue.enqueue("thread_create", {**create_payload(), "thread_id": tid})
+    assert (await queue.flush())["rejected_event_ids"] == [create]
+
+    queue = OpaqueOutbox(db, **credentials(keypair), transport=relay)
+    payload = manifest_payload(tid)
+    dep = await queue.enqueue("manifest_update", payload)
+    stored = row(db, dep)
+    assert (stored["status"], stored["last_error"], stored["attempts"]) == ("REJECTED", "thread_create_rejected", 0)
+    assert await queue.enqueue("manifest_update", payload, event_id=dep) == dep
+    with pytest.raises(ValueError, match="another payload"):
+        await queue.enqueue("manifest_update", manifest_payload(tid, revision=2), event_id=dep)
+    with pytest.raises(OutboundDisclosureError):
+        await queue.enqueue("manifest_update", {**payload, "mrn": MRN})
+    assert await queue.flush() == {"status": "flushed", "delivered": 0, "retry": 0}
+    assert relay.posts == 1 and row(db, dep) == stored
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_flush_repairs_stranded_manifest_once(tmp_path, keypair, monkeypatch, enabled):
+    db = tmp_path / "stranded.sqlite"
+    relay = RejectCreateTransport()
+    queue = OpaqueOutbox(db, **credentials(keypair), transport=relay)
+    tid = await queue.enqueue("thread_create", create_payload())
+    pending = await queue.enqueue("manifest_update", manifest_payload(tid))
+    retry = await queue.enqueue("manifest_update", manifest_payload(tid, revision=2))
+    # Reproduce a crash after the old parent-only commit, with a stale lease on a retry.
+    tamper(db, "UPDATE outbox SET status='REJECTED' WHERE event_id=?", (tid,))
+    tamper(db, """UPDATE outbox SET status='RETRY', claimed_by='old', claimed_at=1, wire_sequence=1,
+                  signed_envelope_json='{}', signed_at='old' WHERE event_id=?""", (retry,))
+    monkeypatch.setenv("TBP_HILUM_BRIDGE_ENABLED", "1" if enabled else "0")
+    summary = await queue.flush()
+    assert summary["rejected"] == 2 and summary["rejected_event_ids"] == [pending, retry]
+    for dep in (pending, retry):
+        stored = row(db, dep)
+        assert stored["status"] == "REJECTED" and stored["last_error"] == "thread_create_rejected"
+        assert all(stored[k] is None for k in ("claimed_by", "claimed_at", "wire_sequence", "signed_envelope_json", "signed_at"))
+    assert "rejected" not in await queue.flush()
+    assert relay.posts == 0
+
+
+async def test_create_rejection_rolls_back_if_cascade_aborts(tmp_path, keypair):
+    db = tmp_path / "atomic.sqlite"
+    queue = OpaqueOutbox(db, **credentials(keypair), transport=RejectCreateTransport())
+    tid = await queue.enqueue("thread_create", create_payload())
+    dep = await queue.enqueue("manifest_update", manifest_payload(tid))
+    tamper(db, """CREATE TRIGGER abort_cascade BEFORE UPDATE OF status ON outbox
+                  WHEN NEW.sequence > 0 AND NEW.status='REJECTED'
+                  BEGIN SELECT RAISE(ABORT, 'cascade interrupted'); END""", ())
+    with pytest.raises(sqlite3.IntegrityError, match="cascade interrupted"):
+        await queue.flush()
+    parent = row(db, tid)
+    assert parent["status"] == "RETRY" and parent["claimed_by"]
+    assert row(db, dep)["status"] == "PENDING"
+    tamper(db, "DROP TRIGGER abort_cascade", ())
+    tamper(db, "UPDATE outbox SET claimed_at=0 WHERE event_id=?", (tid,))
+    assert (await queue.flush())["rejected_event_ids"] == [tid, dep]
+
+
+async def test_standalone_manifest_needs_no_local_create(tmp_path, keypair):
+    db = tmp_path / "standalone.sqlite"
+    relay = MockRelay(keypair)
+    async with relay.client() as http:
+        queue = HilumOutboxClient(db, client=http, **credentials(keypair))
+        dep = await queue.enqueue("manifest_update", manifest_payload())
+        assert row(db, dep)["status"] == "PENDING"
+        assert await queue.flush() == {"status": "flushed", "delivered": 1, "retry": 0}
+    assert list(relay.messages) == [dep]
+    assert row(db, dep)["status"] == "DELIVERED"
+
+
+async def test_outbox_cascades_rejected_thread_create_separates_5xx_and_holds_ambiguous_seq(tmp_path, keypair):
+    # M1: terminal rejection of thread_create cascades REJECTED to queued dependent manifest_updates.
+    db_m1 = tmp_path / "cascade.sqlite"
+    t_m1 = RejectCreateTransport()
+    q_m1 = OpaqueOutbox(db_m1, **credentials(keypair), transport=t_m1)
+    tid = await q_m1.enqueue("thread_create", create_payload())
+    dep = await q_m1.enqueue("manifest_update", manifest_payload(tid, revision=1))
+    s_m1 = await q_m1.flush()
+    assert s_m1["rejected"] == 2 and s_m1["rejected_event_ids"] == [tid, dep]
+    assert row(db_m1, dep)["status"] == "REJECTED"
+    assert row(db_m1, dep)["last_error"] == "thread_create_rejected"
+    assert t_m1.posts == 1
+
+    # M2: transient 503 outages do not consume the max_auth_retries budget.
+    class MixedOutageTransport:
+        def __init__(self):
+            self.outcomes = [RelayTransportError(503), RelayTransportError(403), {"thread_id": None}]
+            self.calls = 0
+
+        async def request(self, method, path, *, payload=None):
+            if path == CARD:
+                return {"supported_contract_versions": ["1.2.0"]}
+            if method == "GET":
+                raise RelayTransportError(404)
+            outcome = self.outcomes[self.calls]
+            self.calls += 1
+            if isinstance(outcome, Exception):
+                raise outcome
+            return {"thread_id": payload["thread_id"]}
+
+    db_m2 = tmp_path / "mixed_5xx_403.sqlite"
+    t_m2 = MixedOutageTransport()
+    q_m2 = OpaqueOutbox(db_m2, **credentials(keypair), transport=t_m2, max_auth_retries=2)
+    eid_m2 = await q_m2.enqueue("thread_create", create_payload())
+    assert (await q_m2.flush()) == {"status": "local_only", "reason": "relay_unavailable"}
+    assert row(db_m2, eid_m2)["status"] == "RETRY" and row(db_m2, eid_m2)["auth_failures"] == 0
+    s_403 = await q_m2.flush()
+    assert s_403["retry"] == 1 and row(db_m2, eid_m2)["status"] == "RETRY"
+    assert row(db_m2, eid_m2)["auth_failures"] == 1
+    s_ok = await q_m2.flush()
+    assert s_ok == {"status": "flushed", "delivered": 1, "retry": 0}
+    assert row(db_m2, eid_m2)["status"] == "DELIVERED"
+
+    # B5: lost POST response followed by 403 exhaustion on reconciliation preserves wire_sequence
+    # and holds later manifest_updates instead of reusing sequence 1.
+    class AmbiguousSeqTransport:
+        def __init__(self):
+            self.phase = "drop_post"
+            self.posted_sequences = []
+
+        async def request(self, method, path, *, payload=None):
+            if path == CARD:
+                return {"supported_contract_versions": ["1.2.0"]}
+            if method == "POST":
+                self.posted_sequences.append(payload["sequence"])
+                if self.phase == "drop_post":
+                    self.phase = "forbid_reconcile"
+                    raise RelayTransportError()
+                return {"thread_id": payload["thread_id"], "message_id": payload["message_id"], "relay_seq": 2, "audit_hash": "a" * 64}
+            if method == "GET" and path.endswith("/messages"):
+                raise RelayTransportError(403)
+            return {}
+
+    db_b5 = tmp_path / "ambiguous_seq.sqlite"
+    t_b5 = AmbiguousSeqTransport()
+    q_b5 = OpaqueOutbox(db_b5, **credentials(keypair), transport=t_b5, max_auth_retries=2)
+    ambig_tid = str(uuid4())
+    e1 = await q_b5.enqueue("manifest_update", manifest_payload(ambig_tid, revision=1))
+    e2 = await q_b5.enqueue("manifest_update", manifest_payload(ambig_tid, revision=2))
+    assert (await q_b5.flush()) == {"status": "local_only", "reason": "relay_unavailable"}
+    assert row(db_b5, e1)["wire_sequence"] == 1 and row(db_b5, e1)["signed_envelope_json"] is not None
+    assert (await q_b5.flush())["retry"] == 1
+    s_exhaust = await q_b5.flush()
+    assert s_exhaust["rejected"] == 1 and s_exhaust["rejected_event_ids"] == [e1]
+    assert row(db_b5, e1)["status"] == "REJECTED"
+    assert row(db_b5, e1)["last_error"] == "relay_http_403_ambiguous_exhausted"
+    assert row(db_b5, e1)["wire_sequence"] == 1
+    assert row(db_b5, e1)["signed_envelope_json"] is not None
+    # Subsequent flush must NOT dispatch e2 with a reused wire_sequence=1.
+    assert (await q_b5.flush()) == {"status": "flushed", "delivered": 0, "retry": 0}
+    assert row(db_b5, e2)["status"] == "PENDING"
+    assert t_b5.posted_sequences == [1]
+
+    # M6: A first-time POST rejected with 409 SUBJECT_CHANGED where _find_message confirms absence
+    # is NOT an ambiguous delivery even if the subsequent GET /threads/{id} fails with 403; after
+    # exhausting auth retries, wire_sequence is cleared so a later withdrawal delivers at seq 1.
+    class Definite409Then403Transport:
+        def __init__(self):
+            self.forbid_thread_get = True
+            self.delivered_sequences = []
+
+        async def request(self, method, path, *, payload=None):
+            if path == CARD:
+                return {"supported_contract_versions": ["1.2.0"]}
+            if method == "GET" and path.endswith("/messages"):
+                return {"messages": []}
+            if method == "GET":
+                if self.forbid_thread_get:
+                    raise RelayTransportError(403)
+                return {"manifest_revision": 0}
+            if method == "POST":
+                if payload["body"]["manifest_revision"] == 1:
+                    raise RelayTransportError(409, "SUBJECT_CHANGED")
+                self.delivered_sequences.append(payload["sequence"])
+                return {
+                    "thread_id": payload["thread_id"], "message_id": payload["message_id"],
+                    "relay_seq": 2, "audit_hash": "b" * 64,
+                }
+            return {}
+
+    db_m6 = tmp_path / "definite_409_403.sqlite"
+    t_m6 = Definite409Then403Transport()
+    q_m6 = OpaqueOutbox(db_m6, **credentials(keypair), transport=t_m6, max_auth_retries=2)
+    m6_tid = str(uuid4())
+    stale_e = await q_m6.enqueue("manifest_update", manifest_payload(m6_tid, revision=1))
+    withdraw_e = await q_m6.enqueue("manifest_update", manifest_payload(m6_tid, revision=2))
+    assert (await q_m6.flush())["retry"] == 1
+    assert row(db_m6, stale_e)["wire_sequence"] is None
+    s_m6 = await q_m6.flush()
+    assert s_m6["rejected"] == 1 and s_m6["rejected_event_ids"] == [stale_e]
+    assert s_m6["delivered"] == 1
+    assert row(db_m6, stale_e)["status"] == "REJECTED" and row(db_m6, stale_e)["wire_sequence"] is None
+    assert row(db_m6, withdraw_e)["status"] == "DELIVERED"
+    assert t_m6.delivered_sequences == [1]

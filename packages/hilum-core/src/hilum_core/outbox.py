@@ -514,8 +514,10 @@ def _bridge_enabled():
     return os.getenv("TBP_HILUM_BRIDGE_ENABLED", "0").strip() == "1"
 
 
-def _local_only(reason):
-    return {"status": "local_only", "reason": reason}
+def _with_rejections(summary, rejected_ids):
+    if rejected_ids:
+        summary.update(rejected=len(rejected_ids), rejected_event_ids=rejected_ids)
+    return summary
 
 
 def _now():
@@ -550,6 +552,7 @@ CREATE TABLE IF NOT EXISTS outbox (
     signed_at TEXT,
     status TEXT NOT NULL CHECK (status IN ('PENDING', 'RETRY', 'DELIVERED', 'SUPERSEDED', 'REJECTED')),
     attempts INTEGER NOT NULL DEFAULT 0,
+    auth_failures INTEGER NOT NULL DEFAULT 0,
     receipt_json TEXT,
     last_error TEXT,
     created_at TEXT NOT NULL,
@@ -561,8 +564,17 @@ CREATE TABLE IF NOT EXISTS outbox (
 """
 
 
+# Client errors that no retry can fix. A 409 is terminal only once reconciliation has failed.
+_PERMANENT_HTTP = frozenset({400, 404, 422})
+_MAX_AUTH_RETRIES = 5
+
+
 class _ClaimLost(Exception):
     """Another worker now owns this row."""
+
+
+class _AmbiguousDeliveryError(RelayTransportError):
+    """Reconciliation failed after a prior POST whose relay acceptance is unknown."""
 
 
 class OpaqueOutbox:
@@ -571,12 +583,19 @@ class OpaqueOutbox:
     Enqueue performs only local I/O. Run flush from a background worker. All
     workers sharing a file must use the same dedicated sender and signing key.
     Include that sender in each thread's participants for retry reconciliation.
+
+    Permanent client rejections (400, 404, 422, and a 409 that cannot be reconciled
+    as delivered or superseded) are REJECTED at once. Auth failures (401, 403) and any
+    other client error retry, but only for ``max_auth_retries`` attempts in total, so
+    no row can hold its thread's FIFO forever.
     """
 
     def __init__(
         self, db_path: str | Path, *, participant_id: str, private_jwk: dict,
-        authn: dict, transport: OutboxTransport,
+        authn: dict, transport: OutboxTransport, max_auth_retries: int = _MAX_AUTH_RETRIES,
     ):
+        if type(max_auth_retries) is not int or max_auth_retries < 1:
+            raise ValueError("max_auth_retries must be a positive integer")
         _identifier(participant_id)
         _identifier(private_jwk["kid"])
         _authn(authn)
@@ -586,6 +605,7 @@ class OpaqueOutbox:
         self._authn = authn.copy()
         self._public_jwk = {name: private_jwk[name] for name in ("kty", "crv", "kid", "x")}
         self._key = private_handle(private_jwk, self._public_jwk["kid"])
+        self._max_auth_retries = max_auth_retries
 
     async def _write(self, operation):
         return await asyncio.to_thread(self._transaction, operation)
@@ -598,6 +618,11 @@ class OpaqueOutbox:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
             db.execute(_SCHEMA)
+            db.execute("""CREATE INDEX IF NOT EXISTS outbox_rejected_creates ON outbox(thread_id)
+                          WHERE event_kind='thread_create' AND status='REJECTED'""")
+            columns = {r["name"] for r in db.execute("PRAGMA table_info(outbox)").fetchall()}
+            if "auth_failures" not in columns:
+                db.execute("ALTER TABLE outbox ADD COLUMN auth_failures INTEGER NOT NULL DEFAULT 0")
             result = operation(db)
             db.commit()
             return result
@@ -623,15 +648,24 @@ class OpaqueOutbox:
                     raise ValueError("Outbox event ID already belongs to another payload")
                 return
             sequence = 0
+            status, error = "PENDING", None
             if event_kind == "manifest_update":
+                rejected = db.execute(
+                    """SELECT 1 FROM outbox WHERE thread_id=? AND sequence=0
+                       AND event_kind='thread_create' AND status='REJECTED'""",
+                    (thread_id,),
+                ).fetchone()
+                if rejected:
+                    status, error = "REJECTED", "thread_create_rejected"
                 sequence = db.execute(
                     "SELECT coalesce(max(sequence), 0) + 1 FROM outbox WHERE thread_id=?", (thread_id,)
                 ).fetchone()[0]
             now = _stamp(_now())
             db.execute(
-                """INSERT INTO outbox (event_id,event_kind,thread_id,sequence,payload_json,status,created_at,updated_at)
-                   VALUES (?,?,?,?,?,'PENDING',?,?)""",
-                (event_id, event_kind, thread_id, sequence, document, now, now),
+                """INSERT INTO outbox
+                   (event_id,event_kind,thread_id,sequence,payload_json,status,last_error,created_at,updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (event_id, event_kind, thread_id, sequence, document, status, error, now, now),
             )
 
         await self._write(insert)
@@ -648,7 +682,7 @@ class OpaqueOutbox:
                          SELECT 1 FROM outbox p WHERE p.thread_id=q.thread_id AND p.sequence<q.sequence
                          AND NOT (
                              p.status IN ('DELIVERED', 'SUPERSEDED')
-                             OR (p.event_kind='manifest_update' AND p.status='REJECTED')
+                             OR (p.event_kind='manifest_update' AND p.status='REJECTED' AND p.wire_sequence IS NULL)
                          )
                      )
                    ORDER BY q.attempts ASC, q.rowid ASC LIMIT 1""",
@@ -664,17 +698,18 @@ class OpaqueOutbox:
 
         return await self._write(claim)
 
-    async def _owned_update(self, row, worker, assignment, parameters):
-        def update(db):
-            result = db.execute(
-                f"""UPDATE outbox SET {assignment}, updated_at=?
-                    WHERE event_id=? AND status='RETRY' AND claimed_by=?""",
-                (*parameters, _stamp(_now()), row["event_id"], worker),
-            )
-            if result.rowcount != 1:
-                raise _ClaimLost()
+    @staticmethod
+    def _update_claimed(db, row, worker, assignment, parameters):
+        result = db.execute(
+            f"""UPDATE outbox SET {assignment}, updated_at=?
+                WHERE event_id=? AND status='RETRY' AND claimed_by=?""",
+            (*parameters, _stamp(_now()), row["event_id"], worker),
+        )
+        if result.rowcount != 1:
+            raise _ClaimLost()
 
-        await self._write(update)
+    async def _owned_update(self, row, worker, assignment, parameters):
+        await self._write(lambda db: self._update_claimed(db, row, worker, assignment, parameters))
 
     async def _next_wire_sequence(self, thread_id):
         def query(db):
@@ -686,18 +721,54 @@ class OpaqueOutbox:
 
         return await self._write(query)
 
-    async def _finish(self, row, worker, status, *, receipt=None, error=None):
-        if status in ("SUPERSEDED", "REJECTED"):
-            await self._owned_update(
-                row, worker,
-                "status=?, wire_sequence=NULL, receipt_json=?, last_error=?, claimed_by=NULL, claimed_at=NULL",
-                (status, None if receipt is None else _json(receipt), error),
-            )
-            return
-        await self._owned_update(
-            row, worker, "status=?, receipt_json=?, last_error=?, claimed_by=NULL, claimed_at=NULL",
-            (status, None if receipt is None else _json(receipt), error),
+    async def _finish(
+        self,
+        row,
+        worker,
+        status,
+        *,
+        receipt=None,
+        error=None,
+        preserve_sequence=False,
+        clear_envelope=False,
+        increment_auth_failure=False,
+    ):
+        sets = ["status=?", "receipt_json=?", "last_error=?", "claimed_by=NULL", "claimed_at=NULL"]
+        params: list[Any] = [status, None if receipt is None else _json(receipt), error]
+        if increment_auth_failure:
+            sets.append("auth_failures=auth_failures+1")
+        if clear_envelope:
+            sets.extend(["wire_sequence=NULL", "signed_envelope_json=NULL", "signed_at=NULL"])
+        elif status in ("SUPERSEDED", "REJECTED") and not preserve_sequence:
+            sets.append("wire_sequence=NULL")
+
+        def finish(db):
+            self._update_claimed(db, row, worker, ", ".join(sets), params)
+            if status == "REJECTED" and row["event_kind"] == "thread_create":
+                return self._reject_thread_dependents(db, row["thread_id"])
+            return []
+
+        return await self._write(finish)
+
+    @staticmethod
+    def _reject_thread_dependents(db, thread_id=None) -> list[str]:
+        # A specific create just failed, or a previous version crashed between commits.
+        if thread_id is None:
+            scope = """thread_id IN (SELECT thread_id FROM outbox
+                       WHERE event_kind='thread_create' AND status='REJECTED')"""
+            args = ()
+        else:
+            scope, args = "thread_id=?", (thread_id,)
+        rows = db.execute(
+            f"""UPDATE outbox
+                SET status='REJECTED', wire_sequence=NULL, signed_envelope_json=NULL, signed_at=NULL,
+                    last_error='thread_create_rejected', claimed_by=NULL, claimed_at=NULL, updated_at=?
+                WHERE {scope} AND sequence > 0 AND status IN ('PENDING', 'RETRY')
+                RETURNING thread_id, sequence, event_id""",
+            (_stamp(_now()), *args),
         )
+        # SQLite does not guarantee RETURNING order. Report dependents in FIFO order.
+        return [r["event_id"] for r in sorted(rows, key=lambda r: (r["thread_id"], r["sequence"]))]
 
     def _payload(self, row):
         payload = loads_strict(row["payload_json"])
@@ -840,7 +911,10 @@ class OpaqueOutbox:
         path = f"{_THREADS}/{row['thread_id']}/messages"
         wire_sequence = row["wire_sequence"]
         if envelope is not None:
-            receipt = await self._find_message(path, row, worker, payload, wire_sequence)
+            try:
+                receipt = await self._find_message(path, row, worker, payload, wire_sequence)
+            except RelayTransportError as exc:
+                raise _AmbiguousDeliveryError(exc.status, exc.code) from exc
             if receipt is not None:
                 return "DELIVERED", receipt
         now = _now()
@@ -860,13 +934,21 @@ class OpaqueOutbox:
             result = await self._request("POST", path, row=row, worker=worker, payload=envelope)
         except RelayTransportError as exc:
             if exc.status == 409 and exc.code == "IDEMPOTENCY_CONFLICT":
-                receipt = await self._find_message(path, row, worker, payload, wire_sequence)
+                try:
+                    receipt = await self._find_message(path, row, worker, payload, wire_sequence)
+                except RelayTransportError as recon_exc:
+                    raise _AmbiguousDeliveryError(recon_exc.status, recon_exc.code) from recon_exc
                 if receipt is not None:
                     return "DELIVERED", receipt
             if exc.status == 409 and exc.code == "SUBJECT_CHANGED":
-                receipt = await self._find_message(path, row, worker, payload, wire_sequence)
+                try:
+                    receipt = await self._find_message(path, row, worker, payload, wire_sequence)
+                except RelayTransportError as recon_exc:
+                    raise _AmbiguousDeliveryError(recon_exc.status, recon_exc.code) from recon_exc
                 if receipt is not None:
                     return "DELIVERED", receipt
+                # _find_message confirmed this message was NOT accepted by the relay, so a failure
+                # on the subsequent thread lookup is not an ambiguous delivery.
                 existing = await self._request("GET", f"{_THREADS}/{row['thread_id']}", row=row, worker=worker)
                 if (
                     isinstance(existing, dict)
@@ -904,20 +986,24 @@ class OpaqueOutbox:
 
     async def flush(self) -> dict[str, Any]:
         """Deliver eligible events in per-thread sequence after negotiating v1.2."""
+        rejected_ids = await self._write(self._reject_thread_dependents)
+
+        def local_only(reason):
+            return _with_rejections({"status": "local_only", "reason": reason}, rejected_ids)
+
         if not _bridge_enabled():
-            return _local_only("bridge_disabled")
+            return local_only("bridge_disabled")
         try:
             card = await self._request("GET", _CARD)
         except RelayTransportError as exc:
-            return _local_only("bridge_disabled" if exc.code == "bridge_disabled" else "relay_unavailable")
+            return local_only("bridge_disabled" if exc.code == "bridge_disabled" else "relay_unavailable")
         versions = card.get("supported_contract_versions") if isinstance(card, dict) else None
         if not isinstance(versions, list) or "1.2.0" not in versions:
-            return _local_only("contract_incompatible")
+            return local_only("contract_incompatible")
 
         delivered = retry = 0
         unavailable = False
         superseded_ids: list[str] = []
-        rejected_ids: list[str] = []
         worker = uuid4().hex
         cutoff = _stamp(_now())
         while (row := await self._claim(worker, cutoff)) is not None:
@@ -934,18 +1020,57 @@ class OpaqueOutbox:
                 except RelayTransportError as exc:
                     if exc.code == "bridge_disabled":
                         await self._finish(row, worker, "RETRY", error="bridge_disabled")
-                        return _local_only("bridge_disabled")
+                        return local_only("bridge_disabled")
                     if exc.status is None or exc.status >= 500 or exc.status in (408, 429):
                         await self._finish(row, worker, "RETRY", error="relay_unavailable")
                         retry += 1
                         unavailable = True
                         continue
-                    if exc.status == 422 and row["event_kind"] == "manifest_update":
-                        await self._finish(row, worker, "REJECTED", error="relay_http_422")
-                        rejected_ids.append(row["event_id"])
+                    ambiguous = isinstance(exc, _AmbiguousDeliveryError)
+                    if ambiguous:
+                        # A prior POST may already have been accepted by the relay. Preserve
+                        # wire_sequence and signed_envelope_json so later rows cannot reuse it.
+                        if exc.status in _PERMANENT_HTTP or row["auth_failures"] + 1 >= self._max_auth_retries:
+                            suffix = "ambiguous" if exc.status in _PERMANENT_HTTP else "ambiguous_exhausted"
+                            await self._finish(
+                                row, worker, "REJECTED",
+                                error=f"relay_http_{exc.status}_{suffix}",
+                                preserve_sequence=True,
+                                increment_auth_failure=True,
+                            )
+                            rejected_ids.append(row["event_id"])
+                            continue
+                        await self._finish(
+                            row, worker, "RETRY",
+                            error=f"relay_http_{exc.status}",
+                            increment_auth_failure=True,
+                        )
+                        retry += 1
                         continue
-                    await self._finish(row, worker, "RETRY", error=f"relay_http_{exc.status}")
-                    retry += 1
+                    # _send_message has already tried message reconciliation and the superseded
+                    # check, so a manifest_update 409 reaching here can never be delivered.
+                    # A thread_create 409 stays bounded-retryable: its thread may still converge.
+                    if exc.status in _PERMANENT_HTTP or (
+                        exc.status == 409 and row["event_kind"] == "manifest_update"
+                    ):
+                        dependents = await self._finish(row, worker, "REJECTED", error=f"relay_http_{exc.status}")
+                    elif row["auth_failures"] + 1 >= self._max_auth_retries:
+                        dependents = await self._finish(
+                            row, worker, "REJECTED",
+                            error=f"relay_http_{exc.status}_exhausted",
+                            increment_auth_failure=True,
+                        )
+                    else:
+                        await self._finish(
+                            row, worker, "RETRY",
+                            error=f"relay_http_{exc.status}",
+                            clear_envelope=row["event_kind"] == "manifest_update",
+                            increment_auth_failure=True,
+                        )
+                        retry += 1
+                        continue
+                    rejected_ids.append(row["event_id"])
+                    rejected_ids.extend(dependents)
                 else:
                     if outcome == "SUPERSEDED":
                         await self._finish(row, worker, "SUPERSEDED", receipt=receipt, error="superseded_revision")
@@ -956,12 +1081,9 @@ class OpaqueOutbox:
             except _ClaimLost:
                 continue
         if unavailable and delivered == 0 and not superseded_ids and not rejected_ids:
-            return _local_only("relay_unavailable")
+            return local_only("relay_unavailable")
         summary: dict[str, Any] = {"status": "flushed", "delivered": delivered, "retry": retry}
         if superseded_ids:
             summary["superseded"] = len(superseded_ids)
             summary["superseded_event_ids"] = superseded_ids
-        if rejected_ids:
-            summary["rejected"] = len(rejected_ids)
-            summary["rejected_event_ids"] = rejected_ids
-        return summary
+        return _with_rejections(summary, rejected_ids)
