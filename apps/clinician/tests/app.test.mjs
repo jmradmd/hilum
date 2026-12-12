@@ -15,7 +15,7 @@ const { AgentWire } = await import("../src/AgentWire.tsx");
 const { ClinicianChat } = await import("../src/ClinicianChat.tsx");
 const { CASE_BY_ID } = await import("../src/cases.ts");
 const { indexSessions, caseResolver } = await import("../src/inbox.ts");
-const { personas } = await import("../src/api.ts");
+const { isCat1Thread, isTerminalClosed, personas } = await import("../src/api.ts");
 hooks.deregister();
 
 globalThis.location = window.location;
@@ -464,6 +464,16 @@ test("feed signing retains the EHR receipt; verified revisions refresh the chart
         recommended_order_key: key, fhir_draft_ref: first.ref } }),
   ];
   row.open_gates = [first.gate];
+  const ackReceipt = approver.envelope({
+    ack_id: "ack",
+    thread_id: id,
+    category: row.category,
+    actor_display: personas[0].name,
+    actor_role: personas[0].role,
+    actor_credential: personas[0].credential,
+    acknowledged_at: "2026-11-17T12:00:00Z",
+    message_id: "ack",
+  });
   const actions = [], statuses = [], sockets = [];
   let chartReads = 0, ehr;
   t.mock.method(globalThis, "WebSocket", class {
@@ -480,6 +490,7 @@ test("feed signing retains the EHR receipt; verified revisions refresh the chart
     if (path === "/v1/directory/agents") return Response.json({ agents: [{ public_jwk: author.jwk }] });
     if (path === "/v1/threads/" + id) return Response.json(row);
     if (path === "/v1/threads/" + id + "/messages") return Response.json(events);
+    if (path === "/ext/openpacs/v1/threads/" + id + "/acknowledgment-identity/ack") return Response.json(ackReceipt);
     if (path === "/pr/v1/threads/" + id + "/context") {
       chartReads++;
       return Response.json({ ehr_readback: ehr });
@@ -698,4 +709,49 @@ test("Phase-7 3A: requested stage thread_id pins its case lead above stale Cat 1
   assert.ok(view.find(n => n.getAttribute("class") === "patient-header"));
   assert.ok(fetchedThreads.includes(freshCat2.thread_id));
   assert.match(view.container.text, /Fresh Case A DVT finding/);
+});
+
+test("expired Category 1 threads stay Urgent in inbox when sole episode, while newer open episodes still lead", () => {
+  const expiredCat1 = thread("b", { thread_id: "exp-cat1", category: 1, state: "EXPIRED", open_gates: [] });
+  const expiredSafetyNet = thread("a", {
+    thread_id: "exp-sn",
+    category: 2,
+    state: "EXPIRED",
+    open_gates: [{ gate_type: "safety_net_ack", target_id: "sn-1", category: 1 }],
+  });
+  const createdCat1 = thread("d", { thread_id: "created-cat1", category: 1, state: "CREATED", open_gates: [] });
+  const expiredCat2 = thread("c", { thread_id: "exp-cat2", category: 2, state: "EXPIRED", open_gates: [] });
+  const closedCat1 = thread("b", { thread_id: "closed-cat1", category: 1, state: "CLOSED", open_gates: [] });
+
+  assert.equal(isCat1Thread(expiredCat1), true);
+  assert.equal(isTerminalClosed(expiredCat1), false);
+  assert.equal(isCat1Thread(expiredSafetyNet), true);
+  assert.equal(isTerminalClosed(expiredSafetyNet), false);
+  assert.equal(isCat1Thread(expiredCat2), false);
+  assert.equal(isTerminalClosed(expiredCat2), true);
+  assert.equal(isTerminalClosed(closedCat1), true);
+
+  const sole = indexSessions([expiredCat1, expiredSafetyNet, createdCat1, expiredCat2]);
+  const byKey = Object.fromEntries(sole.sessions.map((s) => [s.key, s]));
+  assert.equal(byKey.b.status, "Urgent");
+  assert.equal(byKey.b.rank, 0);
+  assert.equal(byKey.a.status, "Urgent");
+  assert.equal(byKey.a.rank, 0);
+  assert.equal(byKey.d.status, "Urgent");
+  assert.equal(byKey.d.rank, 0);
+  assert.equal(byKey.c.status, "Expired");
+  assert.equal(byKey.c.rank, 5);
+
+  // When a newer active non-expired Cat 1 episode exists for the same accession, it still leads
+  // and the older EXPIRED Cat 1 episode collapses into earlier.
+  const activeCat1 = thread("b", {
+    thread_id: "active-cat1",
+    category: 1,
+    state: "DELIVERED",
+    updated_at: "2026-12-01T11:00:00Z",
+  });
+  const dual = indexSessions([expiredCat1, activeCat1]);
+  const leadB = dual.sessions.find((s) => s.key === "b");
+  assert.equal(leadB.thread.thread_id, "active-cat1");
+  assert.deepEqual(dual.earlier.map((s) => s.thread.thread_id), ["exp-cat1"]);
 });

@@ -139,57 +139,157 @@ export function engineLabel(engine: Engine, demoMode?: string): string | undefin
   return undefined;
 }
 
+export const MAX_VERIFIED_CACHE = 512;
+
 interface KeyCache {
   token: string;
   at: number;
+  gen: number;
   keys: Map<string, Ed25519PublicJwk>;
+  fingerprint: string;
+  verified: Set<string>;
 }
 let keyCache: KeyCache | undefined;
+let keyRefreshGen = 0;
 const KEY_TTL_MS = 60_000;
 
-function isJwk(value: unknown): value is Ed25519PublicJwk {
-  const k = value as Partial<Ed25519PublicJwk> | null;
-  return Boolean(k && k.kty === "OKP" && k.crv === "Ed25519" && typeof k.kid === "string" && typeof k.x === "string");
+export function resetSigningKeyCache() {
+  keyRefreshGen++;
+  keyCache = undefined;
 }
 
-// Signing service JWKS plus the agent directory, so agent-signed envelopes verify with their own keys.
-export async function signingKeys(token: string, signal?: AbortSignal, force = false) {
-  if (!force && keyCache && keyCache.token === token && Date.now() - keyCache.at < KEY_TTL_MS) return keyCache.keys;
+export function verifiedCacheSize() {
+  return keyCache?.verified.size ?? 0;
+}
+
+function isJwk(value: unknown): value is Ed25519PublicJwk {
+  const k = value as (Partial<Ed25519PublicJwk> & { key_ops?: unknown }) | null;
+  if (!k || k.kty !== "OKP" || k.crv !== "Ed25519" || typeof k.kid !== "string" || typeof k.x !== "string") return false;
+  if (k.use !== undefined && k.use !== "sig") return false;
+  if (k.key_ops !== undefined && (!Array.isArray(k.key_ops) || !k.key_ops.includes("verify"))) return false;
+  return true;
+}
+
+function keyFingerprint(map: Map<string, Ed25519PublicJwk>): string {
+  return JSON.stringify(
+    [...map.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([kid, jwk]) => [kid, jwk.x, jwk.use ?? ""]),
+  );
+}
+
+function rememberVerified(cache: Set<string>, canonicalEnvelope: string) {
+  if (cache.has(canonicalEnvelope)) return;
+  while (cache.size >= MAX_VERIFIED_CACHE) {
+    const oldest = cache.values().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+  cache.add(canonicalEnvelope);
+}
+
+async function resolveKeySnapshot(
+  token: string,
+  signal?: AbortSignal,
+  force = false,
+): Promise<{ snapshot: KeyCache; fetched: boolean }> {
+  if (!force && keyCache && keyCache.token === token && Date.now() - keyCache.at < KEY_TTL_MS) {
+    return { snapshot: keyCache, fetched: false };
+  }
+  const gen = ++keyRefreshGen;
   const found = new Map<string, Ed25519PublicJwk>();
+  const conflicted = new Set<string>();
+  const register = (jwk: unknown) => {
+    const raw = jwk as { kid?: unknown } | null;
+    const rawKid = typeof raw?.kid === "string" ? raw.kid : undefined;
+    if (!isJwk(jwk)) {
+      if (rawKid) {
+        found.delete(rawKid);
+        conflicted.add(rawKid);
+      }
+      return;
+    }
+    if (conflicted.has(jwk.kid)) return;
+    const existing = found.get(jwk.kid);
+    if (existing) {
+      if (existing.x !== jwk.x || (existing.use ?? "") !== (jwk.use ?? "")) {
+        found.delete(jwk.kid);
+        conflicted.add(jwk.kid);
+      }
+      return;
+    }
+    found.set(jwk.kid, jwk);
+  };
   const [jwks, directory] = await Promise.allSettled([
     keys(token, signal),
     api<{ agents?: { public_jwk?: unknown }[] }>("/v1/directory/agents", token, undefined, signal),
   ]);
-  if (jwks.status === "fulfilled") for (const k of jwks.value.keys ?? []) if (isJwk(k)) found.set(k.kid, k);
+  if (jwks.status === "fulfilled") for (const k of jwks.value.keys ?? []) register(k);
   if (directory.status === "fulfilled")
-    for (const a of directory.value.agents ?? []) if (isJwk(a.public_jwk)) found.set(a.public_jwk.kid, a.public_jwk);
-  if (!found.size) {
-    const failure = jwks.status === "rejected" ? jwks.reason : undefined;
+    for (const a of directory.value.agents ?? []) register(a.public_jwk);
+  if (!found.size && !conflicted.size) {
+    const failure =
+      jwks.status === "rejected"
+        ? jwks.reason
+        : directory.status === "rejected"
+          ? directory.reason
+          : undefined;
     throw failure instanceof Error ? failure : new Error("Signing keys unavailable.");
   }
-  keyCache = { token, at: Date.now(), keys: found };
-  return found;
+  const fingerprint = keyFingerprint(found);
+  const preserve = Boolean(
+    gen === keyRefreshGen && keyCache && keyCache.token === token && keyCache.fingerprint === fingerprint,
+  );
+  const snapshot: KeyCache = {
+    token,
+    at: Date.now(),
+    gen,
+    keys: found,
+    fingerprint,
+    verified: preserve ? keyCache!.verified : new Set<string>(),
+  };
+  if (gen === keyRefreshGen) {
+    keyCache = snapshot;
+  } else if (keyCache && keyCache.token === token && keyCache.gen > gen) {
+    return { snapshot: keyCache, fetched: true };
+  }
+  return { snapshot, fetched: true };
 }
 
-// Successful verifications are cached by the exact canonical envelope; failures are re-checked each poll.
-const verifiedEnvelopes = new Set<string>();
+// Signing service JWKS plus the agent directory, so agent-signed envelopes verify with their own keys.
+export async function signingKeys(token: string, signal?: AbortSignal, force = false) {
+  return (await resolveKeySnapshot(token, signal, force)).snapshot.keys;
+}
 
+// Successful verifications are scoped to the active trust snapshot and bounded; failures are re-checked each poll.
 export async function verifyAll(list: Message[], token: string, signal?: AbortSignal) {
   const result: Record<string, boolean> = {};
+  if (!list.length) return result;
+  let { snapshot, fetched } = await resolveKeySnapshot(token, signal);
   const canonical = new Map(list.map((m) => [m, canonicalizeJcs(m)]));
-  const pending = list.filter((m) => {
-    const cached = verifiedEnvelopes.has(canonical.get(m)!);
+  const uncached = list.filter((m) => {
+    const cached = snapshot.verified.has(canonical.get(m)!);
     if (cached) result[m.message_id] = true;
     return !cached;
   });
-  if (!pending.length) return result;
-  let found = await signingKeys(token, signal);
-  if (pending.some((m) => m.signature?.kid && !found.has(m.signature.kid))) found = await signingKeys(token, signal, true);
+  if (!uncached.length) return result;
+  if (!fetched && uncached.some((m) => m.signature?.kid && !snapshot.keys.has(m.signature.kid))) {
+    ({ snapshot } = await resolveKeySnapshot(token, signal, true));
+  }
+  const pending = list.filter((m) => {
+    const cached = snapshot.verified.has(canonical.get(m)!);
+    if (cached) {
+      result[m.message_id] = true;
+      return false;
+    }
+    delete result[m.message_id];
+    return true;
+  });
   await Promise.all(
     pending.map(async (m) => {
-      const key = m.signature?.kid ? found.get(m.signature.kid) : undefined;
+      const key = m.signature?.kid ? snapshot.keys.get(m.signature.kid) : undefined;
       const ok = Boolean(key && (await verifyDetachedEd25519Jws(m, key)));
-      if (ok) verifiedEnvelopes.add(canonical.get(m)!);
+      if (ok) rememberVerified(snapshot.verified, canonical.get(m)!);
       result[m.message_id] = ok;
     }),
   );

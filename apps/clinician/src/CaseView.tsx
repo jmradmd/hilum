@@ -3,8 +3,6 @@ import {
   CLINICAL_STRINGS,
   ORDER_CAUTIONS,
   computeSubjectHash,
-  formatCommunicationReceipt,
-  verifyDetachedEd25519Jws,
 } from "../../shared";
 import {
   ageSexOf,
@@ -18,17 +16,15 @@ import {
   humanize,
   isHero,
   isOpenThread,
-  keys,
   messages,
   mrnOf,
-  part,
   providerPath,
   reason,
   threadPath,
   type ChartPatient,
   type Context,
+  type Message,
   type Persona,
-  type Receipt,
   type Thread,
 } from "./api";
 import {
@@ -47,13 +43,14 @@ import {
   type ActionResult,
 } from "./approvals";
 import { STAGE_CASES } from "./cases";
-import { OrderCard, OrderSignedReceipts, orderState, readbackFor } from "./OrderCard";
+import { OrderCard, OrderSignedReceipts, orderState, proposalExpectation, readbackFor } from "./OrderCard";
 import { chooseOption, isSigningCard, OptionCard, recommendedOrder, SignOrderFollow, type PolicyPreset } from "./OptionCards";
 import { AgentTraceDrawer } from "./AgentTraceDrawer";
 import { ClinicalText } from "./ClinicalText";
 import { readable } from "./evidence";
 import { receiptGate } from "./receiptGate";
-import { ReadbackCard } from "./ReadbackCard";
+import { useVerifiedReceipt } from "./receiptVerification";
+import { ReadbackCard, readbackMatchesProposal } from "./ReadbackCard";
 import { Questions } from "./Questions";
 import { DisclosureCard, disclosureCards } from "./AgentWire";
 import { useFeed, useThreadSocket } from "./sync";
@@ -105,72 +102,22 @@ const FINDING_HEADING: Record<1 | 2 | 3, string> = {
 // Case D is a comparison study: follow-up is coordinated after receipt, not from an orderset.
 const COMPARISON_FOLLOWUP_ACCESSIONS = new Set(["SYN-ACC-D002"]);
 
-function VerifiedReceipt({
-  id,
-  ack,
-  token,
-  category,
-  onVerify,
-}: {
-  id: string;
-  ack: string;
-  token: string;
-  category: 1 | 2 | 3;
-  onVerify: (ack: string) => void;
-}) {
-  const load = useCallback(
-    async (signal: AbortSignal) => {
-      const [r, jwks] = await Promise.all([
-        api<Receipt>(
-          "/ext/openpacs/v1/threads/" + part(id) + "/acknowledgment-identity/" + part(ack),
-          token,
-          undefined,
-          signal,
-        ),
-        keys(token, signal),
-      ]);
-      const key = jwks.keys.find((k) => k.kid === r.signature?.kid);
-      const actorName = r.actor_display ?? r.name ?? "";
-      const actorRole = r.actor_role ?? r.role ?? "";
-      const actorCredential = r.actor_credential ?? r.credential;
-      const ackTimestamp = r.acknowledged_at ?? r.created_at ?? new Date().toISOString();
-      if (
-        !key ||
-        r.thread_id !== id ||
-        r.ack_id !== ack ||
-        r.category !== category ||
-        !canReceive({
-          name: actorName,
-          participant_id: "",
-          role: actorRole,
-          credential: actorCredential,
-          may_acknowledge: true,
-        }) ||
-        !(await verifyDetachedEd25519Jws(r, key))
-      )
-        throw new Error("Receipt could not be verified.");
-      const date = new Date(ackTimestamp).toISOString();
-      return formatCommunicationReceipt({
-        cat: r.category,
-        name: actorName,
-        credential: actorCredential!,
-        role: humanize(actorRole),
-        date: date.slice(0, 10),
-        time: date.slice(11, 19) + " UTC",
-        ack_id: ack,
-      });
-    },
-    [id, ack, token, category],
-  );
-  const check = useFeed(load, 30000);
-  useEffect(() => {
-    onVerify(check.data && !check.error ? ack : "");
-  }, [ack, check.data, check.error, onVerify]);
-  return (
-    <p className={check.data && !check.error ? "success" : "muted"} role="status">
-      {check.error || check.data || "Verifying receipt…"}
-    </p>
-  );
+// Which accountable receipt this case needs, and the acknowledgment (if any) that answers it.
+function receiptStatus(thread: Thread, events: Message[], received?: { target: string; id: string }) {
+  const safety = events.filter((m) => m.type === "safety_net").at(-1);
+  const safetyGate = thread.open_gates
+    .filter((g) => g.gate_type.includes("safety_net") || (g.category === 1 && g.gate_type.includes("ack")))
+    .at(-1);
+  const emergency = Boolean(safetyGate || safety || thread.category === 1);
+  const cat = emergency ? 1 : thread.category;
+  const receipt = receiptGate(thread, events);
+  const gate = receipt.gate;
+  const target = gate?.target_id;
+  const ackId = receipt.ack ?? (received?.target === target ? received?.id : undefined);
+  const needsAck = receipt.pending;
+  // The receipt shown (and verified) on the Alert tab.
+  const shown = ackId && (!needsAck || ackId === received?.id) ? ackId : "";
+  return { safety, safetyGate, emergency, cat, gate, target, ackId, needsAck, shown, category: gate?.category ?? cat };
 }
 
 type Props = {
@@ -204,9 +151,12 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
       for (const [key, m] of latest) orderHashes[key] = await computeSubjectHash(m.body);
       // Only a signature-verified disclosure request can back an approval card, and only a verified
       // order approval bound to a verified order draft reads as a signed order.
+      // The radiologist's companion question carries the disclosure subject, so it is verified too,
+      // exactly as the coordination feed does.
       const requests = events.filter(
         (m) =>
           (m.type === "approval_request" && m.body.gate_type === "disclosure") ||
+          (m.type === "question" && m.sender.role === "radiologist") ||
           m.type === "order_draft" ||
           (m.type === "approval" && m.body.gate_type === "order_draft"),
       );
@@ -252,7 +202,12 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
   const [processing, setProcessing] = useState(""),
     [error, setError] = useState("");
   const [received, setReceived] = useState<{ target: string; id: string }>();
-  const [verified, setVerified] = useState("");
+  // Draft revision whose EHR readback card confirmed an active order matching the signed proposal.
+  const [ehrConfirmedRef, setEhrConfirmedRef] = useState("");
+  const onCtaVerified = useCallback(
+    (ref: string, ok: boolean) => setEhrConfirmedRef((prev) => (ok ? ref : prev === ref ? "" : prev)),
+    [],
+  );
   const [choiceNote, setChoiceNote] = useState("");
   const [policy, setPolicy] = useState<PolicyPreset>("ACR");
   // The subject digest covers both order_key and the versioned draft ref.
@@ -318,25 +273,16 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
   useEffect(() => {
     if (prepareEpisode) void prepare(prepareEpisode, false);
   }, [prepareEpisode, prepare]);
+  const receiptView = snapshot ? receiptStatus(snapshot.thread, snapshot.events, received) : undefined;
+  const receiptAck = receiptView?.shown ?? "";
+  const receiptCategory = receiptView?.category ?? 1;
+  const { receiptCheck, verified } = useVerifiedReceipt(id, receiptAck, token, receiptCategory);
   if (!feed.data) return <p role="status">{feed.error || "Loading case…"}</p>;
   const { thread, events, orderHash, orderHashes, verified: verifiedRequests, verifyError, signedOrders = [] } = feed.data;
   const context = chart.data;
-  const last = (type: string) => events.filter((m) => m.type === type).at(-1);
-  const finding = last("finding"),
-    safety = last("safety_net"),
+  const finding = events.filter((m) => m.type === "finding").at(-1),
     gates = thread.open_gates;
-  const safetyGate = gates
-    .filter(
-      (g) => g.gate_type.includes("safety_net") || (g.category === 1 && g.gate_type.includes("ack")),
-    )
-    .at(-1);
-  const emergency = Boolean(safetyGate || safety || thread.category === 1);
-  const cat = emergency ? 1 : thread.category;
-  const receipt = receiptGate(thread, events);
-  const gate = receipt.gate;
-  const target = gate?.target_id;
-  const ackId = receipt.ack ?? (received?.target === target ? received?.id : undefined);
-  const needsAck = receipt.pending;
+  const { safety, safetyGate, emergency, cat, gate, target, ackId, needsAck } = receiptView!;
   const hero = isHero(thread),
     allowed = canReceive(persona),
     disabled = !allowed || Boolean(processing || feed.error);
@@ -398,15 +344,25 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
   const guidelineMissing = missingKeys.length > 0;
   const comparisonFollowup = !hero && COMPARISON_FOLLOWUP_ACCESSIONS.has(thread.accession);
   const hasOrders = pe || guidelineOrders.length > 0 || proposals.length > 0;
+  // Consequential actions need both the acknowledgment's Ed25519 receipt and the draft's signature to verify.
+  const ackVerified = Boolean(ackId && !needsAck && verified === ackId);
+  const isDraftVerified = (state: ReturnType<typeof orderState>) =>
+    Boolean(state.draft && verifiedRequests[state.draft.message_id]);
   const signWith = (key: string, state: ReturnType<typeof orderState>) => () =>
     void run("order", async () => {
+      if (!ackVerified) throw new Error("Verified accountable receipt required before signing.");
       const body = state.draft?.body;
-      if (!state.gate?.subject_hash || !body || !eligibleProposal(body, key)) throw new Error("Versioned proposal unavailable.");
+      if (!state.gate?.subject_hash || !body || !isDraftVerified(state) || !eligibleProposal(body, key))
+        throw new Error("Versioned proposal unavailable.");
       const hash = state.gate.subject_hash;
       const receipt = await signOrder(token, id, state.gate, body);
       setReceiptsByHash((prev) => ({ ...prev, [hash]: receipt }));
     });
-  const ackReady = Boolean(ackId && !needsAck);
+  const ackPrompt = !ackId || needsAck
+    ? "Acknowledge receipt before approving instructions or signing orders."
+    : receiptCheck?.error
+      ? "Receipt could not be verified. Instructions and orders stay locked until it is."
+      : "Verifying receipt before instructions or orders can be approved.";
   // The provider agent's sign card signs its bound order in place, with the same gate as the order card.
   const signFollow = (proposal: (typeof events)[number]) => {
     const bound = recommendedOrder(proposal, events, gates, orderHashes, signedOrders);
@@ -416,15 +372,14 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
       <SignOrderFollow
         orderKey={key}
         state={state}
-        ackReady={ackReady}
-        eligible={Boolean(state.draft && eligibleProposal(state.draft.body, key))}
+        ackReady={ackVerified}
+        eligible={Boolean(isDraftVerified(state) && state.draft && eligibleProposal(state.draft.body, key))}
         busy={disabled}
         onSign={signWith(key, state)}
       />
     );
   };
-  const confirmed = Boolean(ackReady && (!ackId || !verified || ackId === verified));
-  const complete = active && ackReady && !gates.length && (!pe || (delivered && signed)) && !feed.error;
+  const confirmed = ackVerified;
   const options = CLINICAL_STRINGS.items["pe.symptom_check"].options;
   const trigger = safety?.body.trigger_message_id;
   const triggerIndex = events.findIndex((m) => m.message_id === trigger);
@@ -463,7 +418,12 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
     (received?.id === ackId || ackEvent?.sender.participant_id === persona.participant_id);
   const personaLabel = persona.name + (persona.credential ? ", " + persona.credential : "");
   const signedReceipts = (
-    <OrderSignedReceipts orders={signedOrders} receiptsByHash={receiptsByHash} context={context?.ehr_readback} />
+    <OrderSignedReceipts
+      orders={signedOrders}
+      receiptsByHash={receiptsByHash}
+      context={context?.ehr_readback}
+      patient={thread.patient_ref}
+    />
   );
   const traceButton = (
     <button type="button" className="trace-trigger" onClick={() => setDrawer({ ref: "" })}>
@@ -472,6 +432,18 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
   );
   const { version: ctaVersion, readback: ctaReadback } = readbackFor(cta, receiptsByHash, context?.ehr_readback);
   const ctaSigned = signed && !orderGate;
+  // A signature on the relay is not an active EHR order. The acute episode completes only once the
+  // EHR readback (chart, sign receipt, or same-host readback card) matches the signed CTA proposal.
+  const ctaExpected = proposalExpectation(draft, draftRef, ctaVersion, thread.patient_ref);
+  const ctaEhrActive =
+    signed &&
+    Boolean(draftRef) &&
+    ((Boolean(ctaReadback?.source ?? ctaReadback?.fhir_source) &&
+      readbackMatchesProposal(ctaReadback?.resource ?? ctaReadback?.order, ctaExpected)) ||
+      ehrConfirmedRef === draftRef);
+  const tasksDone = active && ackVerified && !gates.length && !feed.error;
+  const complete = tasksDone && (!pe || (delivered && signed && ctaEhrActive));
+  const awaitingActivation = tasksDone && pe && delivered && signed && !ctaEhrActive;
   const orderCard = (
     key: string,
     state: ReturnType<typeof orderState>,
@@ -485,7 +457,8 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
       cautions={cautions}
       interval={ORDER_INTERVALS[key]}
       disabled={disabled}
-      ackReady={ackReady}
+      ackReady={ackVerified}
+      draftVerified={isDraftVerified(state)}
       {...readbackFor(state, receiptsByHash, context?.ehr_readback)}
       patient={thread.patient_ref}
       sign={signWith(key, state)}
@@ -524,6 +497,11 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
       {complete && (
         <div role="status" className="complete">
           No pending clinician tasks
+        </div>
+      )}
+      {awaitingActivation && (
+        <div role="status" className="muted" data-testid="awaiting-ehr-activation">
+          Order signed. Awaiting EHR activation confirmation.
         </div>
       )}
       <header className="patient-header">
@@ -631,14 +609,9 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
               {ackId && (!needsAck || ackId === received?.id) && (
                 <>
                   {ackedByMe && <p className="receipt-actor">Acknowledged by {personaLabel}</p>}
-                  <VerifiedReceipt
-                    key={ackId}
-                    id={id}
-                    token={token}
-                    ack={ackId}
-                    category={gate?.category ?? cat}
-                    onVerify={setVerified}
-                  />
+                  <p className={verified === ackId ? "success" : "muted"} role="status">
+                    {receiptCheck?.error || receiptCheck?.text || "Verifying receipt…"}
+                  </p>
                 </>
               )}
               {!needsAck && !ackId && <p className="muted">No receipt required.</p>}
@@ -651,9 +624,9 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
           </div>
           <div {...panel("action")}>
             {signedReceipts}
-            {hasOrders && !ackReady && (
+            {hasOrders && !ackVerified && (
               <div className="inline-prompt" role="note">
-                <p>Acknowledge receipt before approving instructions or signing orders.</p>
+                <p>{ackPrompt}</p>
                 <button type="button" className="link" onClick={() => setTab("alert")}>
                   Go to Alert
                 </button>
@@ -701,7 +674,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
                   ) : (
                     <button
                       className="primary block"
-                      disabled={disabled || !ackReady || !expectedInstruction}
+                      disabled={disabled || !ackVerified || !expectedInstruction}
                       onClick={() =>
                         void run("instruction", () =>
                           sendInstruction(token, id, episode!, instructionGate, instructionApproved, delivered),
@@ -737,13 +710,13 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
                       Retry draft order
                     </button>
                   )}
-                  {draft && !eligibleDraft(draft.body) && (
+                  {draft && (!isDraftVerified(cta) || !eligibleDraft(draft.body)) && (
                     <p role="alert">Draft details changed. Review the source order.</p>
                   )}
                   {(!signed || orderGate) && (
                     <button
                       className="primary block"
-                      disabled={disabled || !ackReady || !orderGate || !draft || !eligibleDraft(draft.body)}
+                      disabled={disabled || !ackVerified || !orderGate || !draft || !isDraftVerified(cta) || !eligibleDraft(draft.body)}
                       onClick={signWith("cta_pe", cta)}
                     >
                       Sign order
@@ -757,7 +730,11 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
                       display={draft?.body.display ? readable(draft.body.display) : "CTA Pulmonary Arteries"}
                       signed={signed}
                       patient={thread.patient_ref}
+                      code={ctaExpected.code}
+                      system={ctaExpected.system}
+                      priority={ctaExpected.priority}
                       open={(ref) => setDrawer({ ref })}
+                      onVerified={onCtaVerified}
                     />
                   )}
                 </section>
@@ -811,7 +788,7 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
                   This is a comparison multiphasic liver MRI. Specialty follow-up is coordinated after
                   receipt is acknowledged on the Alert tab, so there are no orders to sign here.
                 </p>
-                {!ackReady && (
+                {!ackVerified && (
                   <button type="button" className="link" onClick={() => setTab("alert")}>
                     Go to Alert
                   </button>

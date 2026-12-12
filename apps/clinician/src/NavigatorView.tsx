@@ -104,6 +104,7 @@ function CaseCard({
   patient,
   token,
   offline,
+  stale,
   operatorAllowed,
   refresh,
 }: {
@@ -111,6 +112,7 @@ function CaseCard({
   patient?: ChartPatient;
   token: string;
   offline: boolean;
+  stale: boolean;
   operatorAllowed: boolean;
   refresh: () => void;
 }) {
@@ -149,9 +151,10 @@ function CaseCard({
   // Read-only: a step shows as Prepared only when the navigation service reports it done.
   const prepared = normalizeChecklist(item.checklist).filter((entry) => entry.checked);
   const ageSex = ageSexOf(patient);
+  const actionable = operatorAllowed && !busy && !offline && !stale && !history.error;
 
   async function record(code: Milestone | "handoff") {
-    if (busy || offline || !operatorAllowed) return;
+    if (!actionable) return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -240,7 +243,7 @@ function CaseCard({
             <button
               className="primary"
               data-testid="nav-handoff-accept"
-              disabled={busy || offline}
+              disabled={!actionable}
               onClick={() => void record("handoff")}
             >
               Accept handoff
@@ -250,7 +253,7 @@ function CaseCard({
             <button
               key={code}
               data-testid={"nav-status-" + code}
-              disabled={busy || offline}
+              disabled={!actionable}
               onClick={() => void record(code)}
             >
               {milestoneActions[code]}
@@ -328,6 +331,7 @@ export function NavigatorView({
               patient={patients?.get(item.thread_id)}
               token={token}
               offline={data.offline}
+              stale={Boolean(error)}
               operatorAllowed={operatorAllowed}
               refresh={refresh}
             />

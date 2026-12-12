@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { test } from "node:test";
+import ts from "typescript";
 import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { mount, flush } from "./dom.mjs";
@@ -22,7 +25,7 @@ window.requestAnimationFrame ??= (fn) => setTimeout(fn, 0);
 
 const hooks = registerAppHooks({ "./sync": import.meta.resolve("./wire-feed.mjs") });
 const { Snapshot } = await import("./wire-feed.mjs");
-const { computeSubjectHash } = await import("../../shared/index.ts");
+const { canonicalizeJcs, computeSubjectHash } = await import("../../shared/index.ts");
 const { AgentWire, REVEAL_MS, senderLabel } = await import("../src/AgentWire.tsx");
 const { STAGE_CASES } = await import("../src/cases.ts");
 const { chooseOption, OptionCard } = await import("../src/OptionCards.tsx");
@@ -1929,4 +1932,498 @@ test("Phase-8: StageView Impeccable v4 Role-Harness Wizard overlay (25-role dire
   assert.equal(mounted.byTestId("harness-wizard-modal"), undefined);
   assert.equal(mounted.byTestId("stage-toggle-clinician").getAttribute("aria-pressed"), "false", "Escape in wizard must not reset solo");
   assert.deepEqual(mounted.all((n) => n.tagName === "IFRAME"), iframesBefore);
+});
+
+test("EXPIRED Category 1 threads stay visibly urgent and actionable in AgentWire without rendering Critical · thread closed", () => {
+  const cat1Finding = {
+    message_id: "f-cat1-exp",
+    thread_id: threadId,
+    type: "finding",
+    sender: sender("radiologist", "human"),
+    body: { category: 1, summary: "Massive pulmonary embolism" },
+  };
+  const openProp = proposal("cat1-prop", "ordering_provider");
+  const expiredCat1Thread = {
+    thread_id: threadId,
+    accession: "SYN-ACC-B001",
+    scenario_id: "critical.two-party",
+    patient_ref: "Patient/syn-patient-caseb",
+    category: 1,
+    state: "EXPIRED",
+    open_gates: [],
+    participants: [],
+    updated_at: "2026-12-01T10:00:00Z",
+  };
+  const reported = [];
+  const snapshot = {
+    thread: expiredCat1Thread,
+    messages: [cat1Finding, openProp],
+    verified: {},
+    traces: new Map(),
+    orderHashes: {},
+    signedOrders: [],
+  };
+  const mounted = mount(
+    createElement(
+      Snapshot.Provider,
+      { value: snapshot },
+      createElement(AgentWire, {
+        threadId,
+        caseLabel: "Case B",
+        token: "tok",
+        tokenFor: async () => "tok",
+        mode: "between",
+        casesRead: 1,
+        exchanges: 0,
+        display: "inline",
+        open: true,
+        canDock: true,
+        onCollapse: () => {},
+        onDock: () => {},
+        policy: "ACR",
+        onPolicy: () => {},
+        onStats: (s) => reported.push(s),
+        onStatus: () => {},
+      }),
+    ),
+  );
+  try {
+    const alert = mounted.find((n) => n.getAttribute("role") === "alert");
+    assert.ok(alert, "EXPIRED Cat 1 thread must render urgent role=alert banner");
+    assert.match(alert.text, /Critical/);
+    assert.match(alert.text, /Massive pulmonary embolism/);
+    assert.doesNotMatch(mounted.container.text, /Critical · thread closed/);
+    assert.equal(reported.at(-1)?.closed, false);
+    assert.equal(reported.at(-1)?.breakthroughId, cat1Finding.message_id);
+
+    const optBtn = mounted.find((n) => n.tagName === "BUTTON" && n.text.includes("Confirm cat1-prop"));
+    assert.ok(optBtn);
+    assert.equal(optBtn.disabled, false, "OptionCard must remain enabled on EXPIRED Cat 1 thread");
+    const noteInput = mounted.find((n) => n.tagName === "INPUT" && n.getAttribute("aria-label") === "Direct note to thread");
+    assert.equal(noteInput.disabled, false, "Interject note input must remain enabled on EXPIRED Cat 1 thread");
+
+    // Even when a Cat 1 finding is acknowledged on an EXPIRED Cat 1 thread, another open Cat 1 obligation
+    // (symptom_report) keeps it urgently active via receiptGate; once all are acknowledged it shows acknowledged, never closed.
+    const ackFinding = {
+      message_id: "ack-f1",
+      thread_id: threadId,
+      type: "status",
+      sender: { role: "ordering_provider", actor_type: "human", participant_id: "demo-provider" },
+      body: { code: "acknowledged", target_message_id: cat1Finding.message_id },
+    };
+    const symptom = {
+      message_id: "sym-cat1",
+      thread_id: threadId,
+      type: "symptom_report",
+      sender: { role: "patient", actor_type: "human", participant_id: "demo-patient" },
+      body: { text: "Chest tightness", possible_red_flag: true },
+    };
+    const stillPendingHtml = renderToStaticMarkup(
+      createElement(
+        Snapshot.Provider,
+        { value: { ...snapshot, messages: [cat1Finding, ackFinding, symptom] } },
+        createElement(AgentWire, {
+          threadId,
+          caseLabel: "Case B",
+          token: "tok",
+          tokenFor: async () => "tok",
+          mode: "between",
+          casesRead: 1,
+          exchanges: 0,
+          display: "inline",
+          open: true,
+          canDock: true,
+          onCollapse: () => {},
+          onDock: () => {},
+          policy: "ACR",
+          onStats: () => {},
+          onStatus: () => {},
+        }),
+      ),
+    );
+    assert.match(stillPendingHtml, /role="alert"[^>]*><strong>Critical<\/strong>/);
+    assert.doesNotMatch(stillPendingHtml, /Critical · thread closed/);
+
+    const ackedHtml = renderToStaticMarkup(
+      createElement(
+        Snapshot.Provider,
+        { value: { ...snapshot, messages: [cat1Finding, ackFinding] } },
+        createElement(AgentWire, {
+          threadId,
+          caseLabel: "Case B",
+          token: "tok",
+          tokenFor: async () => "tok",
+          mode: "between",
+          casesRead: 1,
+          exchanges: 0,
+          display: "inline",
+          open: true,
+          canDock: true,
+          onCollapse: () => {},
+          onDock: () => {},
+          policy: "ACR",
+          onStats: () => {},
+          onStatus: () => {},
+        }),
+      ),
+    );
+    assert.match(ackedHtml, /Critical · acknowledged/);
+    assert.doesNotMatch(ackedHtml, /Critical · thread closed/);
+
+    // Contrast: a terminally CLOSED Cat 1 thread renders "Critical · thread closed" and disables actions.
+    const closedHtml = renderToStaticMarkup(
+      createElement(
+        Snapshot.Provider,
+        { value: { ...snapshot, thread: { ...expiredCat1Thread, state: "CLOSED" } } },
+        createElement(AgentWire, {
+          threadId,
+          caseLabel: "Case B",
+          token: "tok",
+          tokenFor: async () => "tok",
+          mode: "between",
+          casesRead: 1,
+          exchanges: 0,
+          display: "inline",
+          open: true,
+          canDock: true,
+          onCollapse: () => {},
+          onDock: () => {},
+          policy: "ACR",
+          onStats: () => {},
+          onStatus: () => {},
+        }),
+      ),
+    );
+    assert.match(closedHtml, /Critical · thread closed/);
+  } finally {
+    mounted.unmount();
+  }
+});
+
+test("AgentWire stale feed keeps clinical data visible with role=status note, makes all consequential actions read-only, and recovers cleanly", async (t) => {
+  // Load AgentWire and receiptVerification against the real sync.ts useFeed so polling failures set feed.error end-to-end.
+  const baseHooks = registerAppHooks();
+  const realSyncHook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL?.endsWith("?real-sync") && specifier === "./receiptVerification") {
+        return nextResolve(new URL("../src/receiptVerification.ts?real-sync", import.meta.url).href, context);
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url.endsWith("AgentWire.tsx?real-sync")) {
+        const cleanUrl = url.replace("?real-sync", "");
+        const { outputText } = ts.transpileModule(readFileSync(new URL(cleanUrl), "utf8"), {
+          compilerOptions: {
+            target: ts.ScriptTarget.ES2022,
+            module: ts.ModuleKind.ESNext,
+            jsx: ts.JsxEmit.ReactJSX,
+          },
+        });
+        return { format: "module", source: outputText, shortCircuit: true };
+      }
+      return nextLoad(url, context);
+    },
+  });
+  let LiveAgentWire;
+  try {
+    ({ AgentWire: LiveAgentWire } = await import("../src/AgentWire.tsx?real-sync"));
+  } finally {
+    realSyncHook.deregister();
+    baseHooks.deregister();
+  }
+
+  const prevSetTimeout = window.setTimeout;
+  const prevClearTimeout = window.clearTimeout;
+  const scheduled = [];
+  window.setTimeout = (fn, ms) => {
+    const id = scheduled.length + 1;
+    scheduled.push({ id, fn, ms, cleared: false, ran: false });
+    return id;
+  };
+  window.clearTimeout = (id) => {
+    const item = scheduled.find((s) => s.id === id);
+    if (item) item.cleared = true;
+  };
+  t.after(() => {
+    window.setTimeout = prevSetTimeout;
+    window.clearTimeout = prevClearTimeout;
+  });
+
+  const prevWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = class {
+    close() {}
+  };
+  t.after(() => {
+    globalThis.WebSocket = prevWebSocket;
+  });
+
+  const makeSigner = (kid) => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const jwk = { ...publicKey.export({ format: "jwk" }), kid };
+    const header = Buffer.from(canonicalizeJcs({ alg: "EdDSA", kid })).toString("base64url");
+    return {
+      jwk,
+      wrap(m) {
+        const payload = Buffer.from(canonicalizeJcs(m)).toString("base64url");
+        const sig = sign(null, Buffer.from(`${header}.${payload}`), privateKey).toString("base64url");
+        return { ...m, signature: { alg: "EdDSA", kid, jws: `${header}..${sig}` } };
+      },
+    };
+  };
+  const agentSigner = makeSigner("stale-wire-agent");
+  const humanSigner = makeSigner("stale-wire-human");
+
+  const staleTid = "stale-wire-tid";
+  const orderKey = "adrenal_mri_or_ct_followup";
+  const prepKey = "adrenal_ct_washout";
+  const srType = "Service" + "Request";
+  const draftRef = `${srType}/syn-stale-order/_history/1`;
+  const draftBody = {
+    order_key: orderKey,
+    fhir_draft_ref: draftRef,
+    display: "Adrenal MRI follow-up",
+    status: "draft",
+    intent: "proposal",
+    resource_type: srType,
+    cautions: [],
+  };
+  const orderHash = await computeSubjectHash(draftBody);
+  const orderGate = { gate_type: "order_draft", target_id: orderKey, subject_hash: orderHash };
+
+  const studyUid = "2.25.339812623941248221255554995207735409444";
+  const discSummary = "Stable incidental nodule; awaiting clinician release.";
+  const discRefs = ["DiagnosticReport/syn-dr-c-prior"];
+  const discHash = await computeSubjectHash({
+    version: 1,
+    study_instance_uid: studyUid,
+    text: discSummary,
+    source_refs: discRefs,
+  });
+  const discGate = { gate_type: "disclosure", target_id: "disclosure:" + studyUid, subject_hash: discHash };
+
+  const liveThread = {
+    thread_id: staleTid,
+    accession: "SYN-ACC-C001",
+    scenario_id: "followup.incidental",
+    patient_ref: "Patient/syn-patient-casec",
+    category: 3,
+    state: "ACKNOWLEDGED",
+    open_gates: [orderGate, discGate],
+    participants: [],
+    updated_at: "2026-12-01T10:00:00Z",
+  };
+  const clinicianSender = { role: "ordering_provider", actor_type: "human", participant_id: "demo-provider" };
+  const agentSender = { role: "ordering_provider", actor_type: "agent", participant_id: "provider-agent" };
+  const radSender = { role: "radiologist", actor_type: "human", participant_id: "demo-radiologist" };
+
+  const events = [
+    humanSigner.wrap({
+      message_id: "st-finding",
+      thread_id: staleTid,
+      type: "finding",
+      sender: radSender,
+      body: { category: 3, summary: "Incidental adrenal nodule" },
+    }),
+    humanSigner.wrap({
+      message_id: "st-ack",
+      thread_id: staleTid,
+      type: "status",
+      sender: clinicianSender,
+      body: { code: "acknowledged", target_message_id: "st-finding" },
+    }),
+    agentSigner.wrap({
+      message_id: "st-draft",
+      thread_id: staleTid,
+      type: "order_draft",
+      sender: agentSender,
+      body: draftBody,
+    }),
+    agentSigner.wrap({
+      message_id: "st-sign-card",
+      thread_id: staleTid,
+      type: "proposal",
+      sender: agentSender,
+      body: {
+        proposal_type: "provider_sign_recommended_order",
+        summary: "Sign recommended MRI",
+        details: {
+          ...orderGate,
+          prompt_kind: "provider_sign_recommended_order",
+          option_a: "Sign Order",
+          order_key_a: orderKey,
+          recommended_order_key: orderKey,
+          fhir_draft_ref: draftRef,
+        },
+      },
+    }),
+    agentSigner.wrap({
+      message_id: "st-option-card",
+      thread_id: staleTid,
+      type: "proposal",
+      sender: sender("technologist", "agent"),
+      body: {
+        proposal_type: "coordination",
+        summary: "Confirm scan slot",
+        context_items: [address("ordering_provider")],
+        details: { option_a: "Confirm morning slot", option_b: "Defer to afternoon", recommended: "a" },
+      },
+    }),
+    agentSigner.wrap({
+      message_id: "st-prep-prop",
+      thread_id: staleTid,
+      type: "proposal",
+      sender: agentSender,
+      body: {
+        proposal_type: "incidental_provider",
+        summary: "Choose protocol",
+        details: { prompt_kind: "incidental_provider", option_a: "CT washout", order_key_a: prepKey },
+      },
+    }),
+    humanSigner.wrap({
+      message_id: "st-prep-ans",
+      thread_id: staleTid,
+      type: "answer",
+      in_reply_to: "st-prep-prop",
+      sender: clinicianSender,
+      body: { text: "CT washout" },
+    }),
+    humanSigner.wrap({
+      message_id: "st-disc-req",
+      thread_id: staleTid,
+      type: "approval_request",
+      sender: radSender,
+      body: { ...discGate, summary: discSummary },
+    }),
+    humanSigner.wrap({
+      message_id: "st-disc-q",
+      thread_id: staleTid,
+      type: "question",
+      sender: radSender,
+      body: { text: discSummary, context_items: [{ label: "to:ordering_provider", fhir_refs: discRefs }] },
+    }),
+  ];
+  const ackReceipt = humanSigner.wrap({
+    ack_id: "st-ack",
+    thread_id: staleTid,
+    category: 3,
+    actor_display: "Dr. Elena Rostova",
+    actor_role: "ordering_provider",
+    actor_credential: "MD",
+    acknowledged_at: "2026-12-01T10:01:00Z",
+    message_id: "st-ack",
+  });
+
+  let feedFails = false;
+  const posts = [];
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    if (init?.method === "POST") {
+      posts.push({ path, body: init.body && JSON.parse(init.body) });
+      return Response.json({ message_id: "post-" + posts.length });
+    }
+    if (path === "/v1/jwks") return Response.json({ keys: [humanSigner.jwk] });
+    if (path === "/v1/directory/agents") return Response.json({ agents: [{ public_jwk: agentSigner.jwk }] });
+    if (path === "/v1/threads/" + staleTid) {
+      return feedFails ? new Response(null, { status: 502 }) : Response.json(liveThread);
+    }
+    if (path === "/v1/threads/" + staleTid + "/messages") {
+      return feedFails ? new Response(null, { status: 502 }) : Response.json(events);
+    }
+    if (path === `/ext/openpacs/v1/threads/${staleTid}/acknowledgment-identity/st-ack`) {
+      return Response.json(ackReceipt);
+    }
+    if (path.endsWith("/traces")) return Response.json({ traces: [] });
+    return Response.json({});
+  });
+
+  const view = mount(
+    createElement(LiveAgentWire, {
+      threadId: staleTid,
+      caseLabel: "Case C",
+      token: "stale-wire-token",
+      tokenFor: async () => "stale-wire-token",
+      mode: "between",
+      casesRead: 1,
+      exchanges: 1,
+      display: "inline",
+      open: true,
+      canDock: true,
+      onCollapse: () => {},
+      onDock: () => {},
+      policy: "ACR",
+      onPolicy: () => {},
+      onStats: () => {},
+      onStatus: () => {},
+    }),
+  );
+  t.after(() => view.unmount());
+  await flush();
+  await flush();
+
+  const findBtn = (label) => view.find((n) => n.tagName === "BUTTON" && n.text.includes(label));
+  const noteInput = () => view.find((n) => n.tagName === "INPUT" && n.getAttribute("aria-label") === "Direct note to thread");
+
+  // 1. Healthy state: all consequential controls are enabled and no stale status note appears.
+  await t.waitFor(() => assert.equal(findBtn("Sign order")?.disabled, false));
+  assert.equal(view.byTestId("wire-stale"), undefined);
+  assert.equal(findBtn("Confirm morning slot")?.disabled, false);
+  assert.equal(view.byTestId("approve-disclosure")?.disabled, false);
+  assert.equal(findBtn("Prepare order proposal")?.disabled, false);
+  assert.equal(noteInput()?.disabled, false);
+  flushSync(() => Simulate.change(noteInput(), { target: { value: "Follow-up note" } }));
+  assert.equal(findBtn("Send")?.disabled, false);
+
+  // 2. Stale state (HTTP 502 poll): clinical info stays visible, quiet role=status stale note appears,
+  // every consequential action is disabled AND refuses to fire any POST.
+  feedFails = true;
+  const runPolls = async () => {
+    const due = scheduled.filter((s) => !s.cleared && !s.ran && s.ms === 3000);
+    for (const timer of due) {
+      timer.ran = true;
+      flushSync(() => timer.fn());
+    }
+    await flush();
+    await flush();
+  };
+  await runPolls();
+
+  const staleNote = view.byTestId("wire-stale");
+  assert.ok(staleNote, "Expected quiet stale status note when feed refresh fails");
+  assert.equal(staleNote.getAttribute("role"), "status");
+  assert.match(staleNote.text, /Showing last update/);
+  assert.match(view.container.text, /Incidental adrenal nodule/, "Stale clinical content must remain visible");
+
+  assert.equal(findBtn("Sign order")?.disabled, true);
+  assert.equal(findBtn("Confirm morning slot")?.disabled, true);
+  assert.equal(view.byTestId("approve-disclosure")?.disabled, true);
+  assert.equal(findBtn("Prepare order proposal")?.disabled, true);
+  assert.equal(noteInput()?.disabled, true);
+  assert.equal(findBtn("Send")?.disabled, true);
+
+  for (const el of [
+    findBtn("Sign order"),
+    findBtn("Confirm morning slot"),
+    view.byTestId("approve-disclosure"),
+    findBtn("Prepare order proposal"),
+  ]) {
+    flushSync(() => Simulate.click(el));
+  }
+  flushSync(() => Simulate.submit(noteInput().parentNode));
+  await flush();
+  assert.equal(posts.length, 0, "Stale AgentWire must block all consequential mutation requests");
+
+  // 3. Recovery: next healthy poll clears wire-stale and restores actionability.
+  feedFails = false;
+  await runPolls();
+  assert.equal(view.byTestId("wire-stale"), undefined);
+  assert.equal(findBtn("Sign order")?.disabled, false);
+  assert.equal(findBtn("Confirm morning slot")?.disabled, false);
+  assert.equal(view.byTestId("approve-disclosure")?.disabled, false);
+  assert.equal(findBtn("Prepare order proposal")?.disabled, false);
+  assert.equal(noteInput()?.disabled, false);
+  assert.equal(findBtn("Send")?.disabled, false);
+
+  flushSync(() => Simulate.submit(noteInput().parentNode));
+  await flush();
+  assert.ok(posts.some((p) => p.path === "/v1/human/actions" && p.body?.body?.text === "Follow-up note"));
 });

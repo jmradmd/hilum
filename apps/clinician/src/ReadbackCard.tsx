@@ -19,6 +19,54 @@ export function basedOnDraft(order: EhrOrder | undefined, draftRef: string, vers
   return refs.includes(draftRef) || (version !== undefined && refs.includes(logical));
 }
 
+// FHIR fields read back from the EHR beyond the shared EhrOrder shape.
+type EhrOrderDetail = EhrOrder & {
+  priority?: string;
+  code?: { text?: string; coding?: { system?: string; code?: string; display?: string }[] };
+};
+
+export interface ProposalExpectation {
+  draftRef: string;
+  version?: string;
+  // Omitted only where the caller has no patient context (the coordination feed summary).
+  patient?: string;
+  code?: string;
+  system?: string;
+  priority?: string;
+}
+
+// The one rule for "EHR order active": an active order of the draft's resource type for this patient,
+// based on the exact signed draft revision, with the proposal's code (and system) and priority.
+// A proposal that carries a code fails closed when the EHR order omits or changes it.
+export function readbackMatchesProposal(resource: EhrOrder | undefined, expected: ProposalExpectation): resource is EhrOrder {
+  const r = resource as EhrOrderDetail | undefined;
+  if (
+    !r ||
+    r.resourceType !== expected.draftRef.split("/")[0] ||
+    !r.id ||
+    r.status !== "active" ||
+    r.intent !== "order" ||
+    !r.meta?.versionId
+  )
+    return false;
+  if (expected.patient !== undefined && r.subject?.reference !== expected.patient) return false;
+  if (expected.priority && r.priority !== expected.priority) return false;
+  if (
+    expected.code &&
+    !(r.code?.coding ?? []).some(
+      (c) => c.code === expected.code && (!expected.system || c.system === expected.system),
+    )
+  )
+    return false;
+  return basedOnDraft(r, expected.draftRef, expected.version);
+}
+
+// The verified EHR order's own name, so the card never echoes the caller's label as the active order.
+export function ehrOrderDisplay(resource: EhrOrder | undefined, fallback: string) {
+  const code = (resource as EhrOrderDetail | undefined)?.code;
+  return code?.text || code?.coding?.find((c) => c.display)?.display || fallback;
+}
+
 export function ReadbackCard({
   value,
   version,
@@ -26,7 +74,11 @@ export function ReadbackCard({
   display,
   signed = false,
   patient,
+  code,
+  system,
+  priority,
   open,
+  onVerified,
 }: {
   value?: Readback;
   version?: string;
@@ -34,7 +86,12 @@ export function ReadbackCard({
   display: string;
   signed?: boolean;
   patient: string;
+  code?: string;
+  system?: string;
+  priority?: string;
   open: (ref: string) => void;
+  // Reports whether the EHR readback shown here confirms this exact proposal is active.
+  onVerified?: (draftRef: string, verified: boolean) => void;
 }) {
   const [local, setLocal] = useState<Readback>(),
     [failed, setFailed] = useState(false),
@@ -106,14 +163,11 @@ export function ReadbackCard({
   const record = value ?? local,
     r = record?.resource ?? record?.order,
     source = record?.source ?? record?.fhir_source;
-  const matches =
-    r?.resourceType === draftRef.split("/")[0] &&
-    r?.id &&
-    r?.status === "active" &&
-    r.intent === "order" &&
-    r.meta?.versionId &&
-    r.subject?.reference === patient &&
-    basedOnDraft(r, draftRef, version);
+  const matches = readbackMatchesProposal(r, { draftRef, version, patient, code, system, priority });
+  const confirmed = Boolean(r && matches && source);
+  useEffect(() => {
+    onVerified?.(draftRef, confirmed);
+  }, [draftRef, confirmed, onVerified]);
   if (!r || !matches || !source)
     return (
       <section className="readback">
@@ -144,7 +198,7 @@ export function ReadbackCard({
         <dt>Source</dt>
         <dd>{readable(source)}</dd>
         <dt>Active order</dt>
-        <dd>{readable(display)}</dd>
+        <dd>{readable(ehrOrderDisplay(r, display))}</dd>
         <dt>Order ID</dt>
         <dd>{readable(r.id)}</dd>
         <dt>Version</dt>

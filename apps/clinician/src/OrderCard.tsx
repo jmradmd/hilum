@@ -1,7 +1,7 @@
 import { humanize, type Gate, type Message, type Readback } from "./api";
 import { eligibleProposal, type ActionResult, type SignedOrder } from "./approvals";
 import { readable } from "./evidence";
-import { basedOnDraft, orderVersion, ReadbackCard } from "./ReadbackCard";
+import { basedOnDraft, orderVersion, ReadbackCard, readbackMatchesProposal, type ProposalExpectation } from "./ReadbackCard";
 
 export interface OrderState {
   draft?: Message;
@@ -43,32 +43,52 @@ export function readbackFor(state: OrderState, receiptsByHash: Record<string, Ac
   return { version, readback };
 }
 
+// What the EHR order must match for this draft: the shared proposal fields from the draft body.
+export function proposalExpectation(
+  draft: Message | undefined,
+  draftRef: string,
+  version?: string,
+  patient?: string,
+): ProposalExpectation {
+  const body = draft?.body;
+  const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  return { draftRef, version, patient, code: text(body?.code), system: text(body?.system), priority: text(body?.priority) };
+}
+
 // Verified signed orders with their EHR activation readback when one is on hand (sign receipt or chart).
+// "EHR order active" appears only when that readback matches the signed proposal itself.
 export function OrderSignedReceipts({
   orders,
   receiptsByHash = {},
   context,
+  patient,
 }: {
   orders: SignedOrder[];
   receiptsByHash?: Record<string, ActionResult>;
   context?: Readback;
+  patient?: string;
 }) {
   if (!orders.length) return null;
   const latestByKey = new Map(orders.map(o => [o.orderKey, o]));
   return (
     <section className="panel order-signed-card" data-testid="order-signed" aria-label="Signed orders">
       {[...latestByKey.values()].map((o) => {
-        const { readback } = readbackFor(
+        const { version, readback } = readbackFor(
           { draftRef: o.draftRef, subjectHash: o.approval.body.subject_hash, signed: true },
           receiptsByHash,
           context,
         );
         const ehr = readback?.resource ?? readback?.order;
+        const active = readbackMatchesProposal(ehr, proposalExpectation(o.draft, o.draftRef, version, patient));
         return (
           <div key={o.orderKey} className="order-signed-row" data-order-key={o.orderKey}>
             <span className="order-signed-badge">Order Signed</span>
             <strong className="order-signed-display">{readable(o.display)}</strong>
-            {ehr?.status && <span className="metadata">EHR order {humanize(ehr.status)}</span>}
+            {active ? (
+              <span className="metadata">EHR order {humanize(ehr.status)}</span>
+            ) : (
+              ehr && <span className="metadata">EHR activation not confirmed</span>
+            )}
           </div>
         );
       })}
@@ -83,6 +103,7 @@ export function OrderCard({
   interval,
   disabled,
   ackReady,
+  draftVerified = true,
   version,
   readback,
   patient,
@@ -97,6 +118,7 @@ export function OrderCard({
   interval?: string;
   disabled: boolean;
   ackReady: boolean;
+  draftVerified?: boolean;
   version?: string;
   readback?: Readback;
   patient: string;
@@ -108,12 +130,13 @@ export function OrderCard({
   const { draft, draftRef, gate, signed } = state;
   if (!draft) return null;
   const display = draft.body.display ? readable(draft.body.display) : "Order proposal";
-  const eligible = eligibleProposal(draft.body, orderKey);
+  const eligible = draftVerified && eligibleProposal(draft.body, orderKey);
   const isSigned = signed && !gate;
   const highRisk = !isSigned && (secondaryAction || cautions.some((c) => /HIGH BLEEDING RISK/i.test(c)));
   const cardClass =
     "panel approval-card " + (isSigned ? "is-signed" : "is-draft-unsigned" + (highRisk ? " is-high-risk" : ""));
   const priority = draft.body.priority ?? "routine";
+  const expected = proposalExpectation(draft, draftRef, version, patient);
   return (
     <section className={cardClass} data-testid={orderKey} data-order-state={isSigned ? "signed" : "draft"}>
       <div className="approval-head">
@@ -159,6 +182,9 @@ export function OrderCard({
           display={display}
           signed={signed}
           patient={patient}
+          code={expected.code}
+          system={expected.system}
+          priority={expected.priority}
           open={open}
         />
       )}

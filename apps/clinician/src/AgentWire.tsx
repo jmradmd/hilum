@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { EMS_SUMMARY_CARD, SN_EMERGENCY_NOW } from "../../shared";
-import { api, humanize, personas, reason, RequestFailure, type Gate, type Message } from "./api";
+import {
+  api,
+  humanize,
+  isCat1Thread,
+  isTerminalClosed,
+  personas,
+  reason,
+  RequestFailure,
+  type Gate,
+  type Message,
+} from "./api";
 import {
   approveDisclosure,
   disclosureRequest,
@@ -16,6 +26,7 @@ import { readable } from "./evidence";
 import { OrderSignedReceipts } from "./OrderCard";
 import { chooseOption, isSigningCard, OptionCard, recommendedOrder, SignOrderFollow, type PolicyPreset } from "./OptionCards";
 import { receiptGate } from "./receiptGate";
+import { useVerifiedReceipt } from "./receiptVerification";
 import { useFeed, useThreadSocket } from "./sync";
 import {
   answerTo,
@@ -311,16 +322,27 @@ function WireFeed({
   const events = snapshot?.messages ?? [];
   const byId = useMemo(() => new Map(events.map((m) => [m.message_id, m])), [events]);
   const thread = snapshot?.thread;
-  const critical = thread?.category === 1;
+  const receipt = thread ? receiptGate(thread, events) : undefined;
+  const receiptAck = receipt?.ack && !receipt.pending ? receipt.ack : "";
+  const receiptCategory: 1 | 2 | 3 = receipt?.gate?.category ?? (thread?.category ?? 1);
+  const { verified: verifiedAck } = useVerifiedReceipt(threadId, receiptAck, token, receiptCategory);
+  const ackVerified = Boolean(receiptAck && verifiedAck === receiptAck);
+  const critical = Boolean(thread && isCat1Thread(thread));
+  const stale = Boolean(feed.error);
   const open_ = useMemo(() => openProposals(events), [events]);
   // Non-emergent radiology choices wait for a pause between studies. Cat 1 always breaks through.
   const bufferable = (m: Message) => !critical && !isBreakthrough(m) && targetOf(m, byId) === "rad";
   const pinned = open_.filter(bufferable);
   const held = mode === "reading" ? pinned.length : 0;
   const breakthrough = events.filter((m) => isBreakthrough(m) || (critical && m.type === "finding")).at(-1);
-  // Once a human acknowledges the breakthrough, or the thread ends, it stops interrupting.
-  const closed = thread?.state === "CLOSED" || thread?.state === "EXPIRED";
-  const acknowledged =
+  // Once a human acknowledges every critical receipt obligation, or the thread terminally closes, it stops interrupting.
+  // An EXPIRED Category 1 thread stays open and actionable until acknowledged.
+  const pendingCat1Receipt = Boolean(
+    receipt?.pending && (receipt.gate?.category === 1 || receipt.gate?.gate_type === "safety_net_ack"),
+  );
+  const closed = Boolean(thread && isTerminalClosed(thread) && !(thread.state === "EXPIRED" && pendingCat1Receipt));
+  const readOnly = closed || stale;
+  const breakthroughAcked =
     Boolean(breakthrough) &&
     !thread?.open_gates.some((g) => g.target_id === breakthrough!.message_id) &&
     events.some(
@@ -330,6 +352,7 @@ function WireFeed({
         m.sender.actor_type === "human" &&
         (m.body.target_message_id ?? m.in_reply_to) === breakthrough!.message_id,
     );
+  const acknowledged = breakthroughAcked && !pendingCat1Receipt;
   const breakthroughActive = Boolean(breakthrough) && !closed && !acknowledged;
   const agentIds = events
     .filter((m) => m.sender.actor_type === "agent" && laneOf(m, byId) !== "clinician-patient")
@@ -441,7 +464,7 @@ function WireFeed({
   const failedCount = signatureChecks.filter((v) => v === false).length;
 
   async function run(kind: string, work: () => Promise<string | void>) {
-    if (busy) return;
+    if (busy || readOnly) return;
     setBusy(kind);
     try {
       const msg = await work();
@@ -498,7 +521,7 @@ function WireFeed({
           <button
             type="button"
             className="wire-pill"
-            disabled={Boolean(busy)}
+            disabled={Boolean(busy) || readOnly}
             onClick={() =>
               void run("draft:" + key, async () => {
                 await draftOnly(token, threadId, orderset, key);
@@ -514,18 +537,20 @@ function WireFeed({
     const bound = recommendedOrder(proposal, events, thread.open_gates, snapshot.orderHashes, snapshot.signedOrders ?? []);
     if (!bound) return undefined;
     const { key: orderKey, state } = bound;
-    const receipt = receiptGate(thread, events);
+    const draftVerified = Boolean(state.draft && snapshot.verified[state.draft.message_id]);
     return (
       <SignOrderFollow
         orderKey={orderKey}
         state={state}
-        ackReady={Boolean(receipt.ack && !receipt.pending)}
-        eligible={Boolean(state.draft && eligibleProposal(state.draft.body, orderKey))}
-        busy={Boolean(busy)}
+        ackReady={ackVerified}
+        eligible={Boolean(draftVerified && state.draft && eligibleProposal(state.draft.body, orderKey))}
+        busy={Boolean(busy) || readOnly}
         onSign={() =>
           void run("sign:" + orderKey, async () => {
+            if (!ackVerified) throw new Error("Verified accountable receipt required before signing.");
             const body = state.draft?.body;
-            if (!state.gate || !body || !eligibleProposal(body, orderKey)) throw new Error("Versioned proposal unavailable.");
+            if (!state.gate || !body || !draftVerified || !eligibleProposal(body, orderKey))
+              throw new Error("Versioned proposal unavailable.");
             const receipt = await signOrder(token, threadId, state.gate, body);
             if (state.gate.subject_hash)
               setReceiptsByHash((prev) => ({ ...prev, [state.gate!.subject_hash!]: receipt }));
@@ -539,7 +564,7 @@ function WireFeed({
   async function submitNote(e: FormEvent) {
     e.preventDefault();
     const text = note.trim();
-    if (!text || closed) return;
+    if (!text || readOnly) return;
     await run("note", async () => {
       const asRad = sender === "rad";
       const auth = asRad ? await tokenFor("rad") : token;
@@ -617,7 +642,7 @@ function WireFeed({
           className="wire-disclosure"
           gate={gate}
           match={match}
-          disabled={Boolean(busy) || closed}
+          disabled={Boolean(busy) || readOnly}
           onApprove={approve(gate, match)}
         />
       ))}
@@ -636,18 +661,23 @@ function WireFeed({
               key={p.message_id}
               proposal={p}
               busy={Boolean(busy)}
-              disabled={closed}
+              disabled={readOnly}
               onChoose={choose(p)}
               policy={policy}
-              onPolicy={closed ? undefined : onPolicy}
+              onPolicy={readOnly ? undefined : onPolicy}
               followUp={followUp(p)}
             />
           ))}
         </div>
       )}
-      {feed.error && (
+      {feed.error && snapshot && (
+        <p className="stale-note" role="status" data-testid="wire-stale">
+          Showing last update · reconnecting
+        </p>
+      )}
+      {feed.error && !snapshot && (
         <p className="wire-error" role="alert">
-          Feed update unavailable. {feed.error}
+          Feed update unavailable. {readable(feed.error)}
         </p>
       )}
       {snapshot?.verifyError && <p className="wire-error">Signature check unavailable. {snapshot.verifyError}</p>}
@@ -690,11 +720,11 @@ function WireFeed({
                   proposal={m}
                   answer={answerTo(events, m)}
                   busy={Boolean(busy)}
-                  disabled={closed}
+                  disabled={readOnly}
                   held={mode === "reading" && bufferable(m) && !answerTo(events, m)}
                   onChoose={choose(m)}
                   policy={policy}
-                  onPolicy={closed ? undefined : onPolicy}
+                  onPolicy={readOnly ? undefined : onPolicy}
                   followUp={followUp(m)}
                 />
               ) : draftInstruction ? (
@@ -758,10 +788,10 @@ function WireFeed({
             placeholder="Add context or redirect..."
             value={note}
             maxLength={2000}
-            disabled={closed}
+            disabled={readOnly}
             onChange={(e) => setNote(e.target.value)}
           />
-          <button type="submit" className="wire-send" disabled={closed || !note.trim() || Boolean(busy)}>
+          <button type="submit" className="wire-send" disabled={readOnly || !note.trim() || Boolean(busy)}>
             Send
           </button>
         </form>

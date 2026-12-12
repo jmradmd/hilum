@@ -148,6 +148,12 @@ export function clockUtc(iso?: string): string | undefined {
 }
 const ENDED_STATES = new Set(["CLOSED", "EXPIRED"]);
 export const isOpenThread = (t: Pick<Thread, "state">) => !ENDED_STATES.has(t.state);
+export function isCat1Thread(t: Pick<Thread, "category" | "open_gates">) {
+  return t.category === 1 || Boolean(t.open_gates?.some((g) => g.category === 1 || g.gate_type === "safety_net_ack"));
+}
+export function isTerminalClosed(t: Pick<Thread, "state" | "category" | "open_gates">) {
+  return t.state === "CLOSED" || (t.state === "EXPIRED" && !isCat1Thread(t));
+}
 // One card per accession: the newest open episode leads, every older or expired
 // episode for that accession is collapsed under "Earlier episodes".
 export function dedupeThreads<T extends Pick<Thread, "accession" | "state" | "updated_at" | "thread_id">>(

@@ -7,8 +7,9 @@ type Obligation = { target_id: string; gate_type: string; category: 1 | 2 | 3 };
 export function receiptGate(thread: Thread, events: Message[]) {
   const obligations = new Map<string, Obligation>();
   const acknowledgments = new Map<string, string>();
+  const ackOrder = new Map<string, number>();
   let category = thread.category;
-  for (const message of events) {
+  for (const [index, message] of events.entries()) {
     let kind: string | undefined;
     if (message.type === "finding") {
       category = message.body.category ?? category;
@@ -39,7 +40,10 @@ export function receiptGate(thread: Thread, events: Message[]) {
       message.sender.actor_type === "human"
     ) {
       const target = message.body.target_message_id ?? message.in_reply_to;
-      if (target) acknowledgments.set(target, message.message_id);
+      if (target) {
+        acknowledgments.set(target, message.message_id);
+        ackOrder.set(target, index);
+      }
     }
     if (kind)
       obligations.set(message.message_id, { target_id: message.message_id, gate_type: kind, category });
@@ -58,6 +62,20 @@ export function receiptGate(thread: Thread, events: Message[]) {
   const pending = [...obligations.values()]
     .filter((g) => open.has(g.target_id) || !acknowledgments.has(g.target_id))
     .sort((a, b) => priority(a) - priority(b));
-  const gate = pending[0] ?? [...obligations.values()].at(-1);
+  // Once every receipt obligation is answered, pick the latest acknowledgment in relay event
+  // order (preferring Category 1 when present) so the proof matches the relay's current cat1_ack_id.
+  const all = [...obligations.values()];
+  const cat1 = all.filter((g) => g.category === 1);
+  const resolvedPool = cat1.length ? cat1 : all;
+  let resolved = resolvedPool.at(-1);
+  let latestAck = resolved ? (ackOrder.get(resolved.target_id) ?? -1) : -1;
+  for (const candidate of resolvedPool) {
+    const order = ackOrder.get(candidate.target_id) ?? -1;
+    if (order >= latestAck) {
+      resolved = candidate;
+      latestAck = order;
+    }
+  }
+  const gate = pending[0] ?? resolved;
   return { gate, pending: pending.length > 0, ack: gate && acknowledgments.get(gate.target_id) };
 }

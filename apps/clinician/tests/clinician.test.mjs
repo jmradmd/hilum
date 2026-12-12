@@ -24,6 +24,13 @@ const { ClinicalText } = await import("../src/ClinicalText.tsx");
 const { readable, referenceLabel } = await import("../src/evidence.ts");
 const { quickPrompts } = await import("../src/Questions.tsx");
 const { receiptGate } = await import("../src/receiptGate.ts");
+const {
+  MAX_VERIFIED_CACHE,
+  resetSigningKeyCache,
+  signingKeys,
+  verifiedCacheSize,
+  verifyAll,
+} = await import("../src/wire.ts");
 hooks.deregister();
 
 test("protocol v1 fixture contains all six golden vectors", () => {
@@ -352,7 +359,7 @@ async function orderEpisode(caseB = false) {
     const signedOrders = verifiedSignedOrders(messages, { [v1.order.message_id]: v1.hash, [v2.order.message_id]: v2.hash }, verified);
     const snapshot = { thread: { ...thread, open_gates: gates }, events: messages, messages,
       orderHashes: { [key]: hash }, signedOrders, verified };
-    rendering = { feeds: [snapshot, chart], refreshed: Promise.withResolvers(), buttons: [] };
+    rendering = { feeds: [snapshot, chart, { ack: "ack", text: "Synthetic receipt" }], refreshed: Promise.withResolvers(), buttons: [] };
     const html = renderToStaticMarkup(createElement(View, {
       id: threadId, threadId, token, tokenFor: async () => token, persona: personas[0],
       mode: "between", display: "inline", policy: "ACR", links: new Map(), standalone: true, onStatus() {},
@@ -508,6 +515,7 @@ test("Case B standalone sign follows the current digest and a fresh Cat 1 receip
         verified: heroVerified,
       },
       undefined,
+      { ack: "hero-ack", text: "Synthetic receipt" },
     ],
   };
   const heroHtml = renderToStaticMarkup(
@@ -825,6 +833,7 @@ test("Seed #1: CaseView renders open verified disclosure gate card and approves 
     feeds: [
       { thread: caseDThread, events: [finding, reqMsg, companion], orderHashes: {}, verified: { "cv-disc-1": true, "cv-disc-q": true } },
       undefined,
+      undefined,
     ],
   };
   const html = renderToStaticMarkup(
@@ -1029,4 +1038,318 @@ test("B4-08a approvals.ts (F-02): disclosure requires verified radiologist compa
     });
   }
   assert.equal(noFetch.mock.callCount(), 0);
+});
+
+test("CaseView requires verified acknowledgment and EHR activation match before signing/completion", async () => {
+  const { readbackMatchesProposal } = await import("../src/ReadbackCard.tsx");
+  const { events, v2, thread } = await orderEpisode(true);
+  const snapshot = {
+    thread: { ...thread, open_gates: [v2.gate] },
+    events,
+    orderHashes: { [v2.order.body.order_key]: v2.hash },
+    signedOrders: [],
+    verified: Object.fromEntries(events.map((m) => [m.message_id, true])),
+  };
+  // Without verified receipt matching ack, Sign order remains disabled.
+  rendering = { feeds: [snapshot, undefined, undefined], refreshed: Promise.withResolvers(), buttons: [] };
+  renderToStaticMarkup(createElement(CaseView, {
+    id: threadId, token, persona: personas[0], offline: false, onProvenance: () => {},
+  }));
+  const signBtn = rendering.buttons.find((b) => b.children === "Sign order");
+  assert.equal(signBtn?.disabled, true);
+
+  // readbackMatchesProposal rejects mismatched code or priority while accepting matching active order.
+  const baseOrder = {
+    resourceType: draft.resource_type,
+    id: "syn-active-1",
+    status: "active",
+    intent: "order",
+    priority: "stat",
+    code: { text: "CTA Pulmonary Arteries", coding: [{ system: "http://loinc.org", code: "79077-4" }] },
+    subject: { reference: thread.patient_ref },
+    meta: { versionId: "1" },
+    basedOn: [{ reference: v2.ref }],
+  };
+  assert.equal(
+    readbackMatchesProposal(baseOrder, {
+      draftRef: v2.ref,
+      version: `${draft.resource_type}/syn-active-1/_history/1`,
+      patient: thread.patient_ref,
+      code: "79077-4",
+      system: "http://loinc.org",
+      priority: "stat",
+    }),
+    true,
+  );
+  assert.equal(
+    readbackMatchesProposal({ ...baseOrder, priority: "routine" }, {
+      draftRef: v2.ref,
+      version: `${draft.resource_type}/syn-active-1/_history/1`,
+      patient: thread.patient_ref,
+      code: "79077-4",
+      system: "http://loinc.org",
+      priority: "stat",
+    }),
+    false,
+  );
+  assert.equal(
+    readbackMatchesProposal({ ...baseOrder, code: { coding: [{ system: "http://loinc.org", code: "99999-9" }] } }, {
+      draftRef: v2.ref,
+      version: `${draft.resource_type}/syn-active-1/_history/1`,
+      patient: thread.patient_ref,
+      code: "79077-4",
+      system: "http://loinc.org",
+      priority: "stat",
+    }),
+    false,
+  );
+  // Missing EHR priority or malformed coding must fail closed when proposal requires them.
+  const { priority: _omitted, ...withoutPriority } = baseOrder;
+  assert.equal(
+    readbackMatchesProposal(withoutPriority, {
+      draftRef: v2.ref,
+      version: `${draft.resource_type}/syn-active-1/_history/1`,
+      patient: thread.patient_ref,
+      code: "79077-4",
+      system: "http://loinc.org",
+      priority: "stat",
+    }),
+    false,
+  );
+  assert.equal(
+    readbackMatchesProposal({ ...baseOrder, code: {} }, {
+      draftRef: v2.ref,
+      version: `${draft.resource_type}/syn-active-1/_history/1`,
+      patient: thread.patient_ref,
+      code: "79077-4",
+      system: "http://loinc.org",
+      priority: "stat",
+    }),
+    false,
+  );
+
+  // B1: AgentWire also locks Sign order when receipt verification is missing or draft signature is unverified.
+  const ep = await orderEpisode(false);
+  const wireSnap = {
+    thread: { ...ep.thread, open_gates: [ep.v2.gate] },
+    messages: ep.events,
+    events: ep.events,
+    orderHashes: { [ep.key]: ep.v2.hash },
+    signedOrders: [],
+    verified: Object.fromEntries(ep.events.map((m) => [m.message_id, true])),
+  };
+  rendering = { feeds: [wireSnap, undefined, undefined], refreshed: Promise.withResolvers(), buttons: [] };
+  renderToStaticMarkup(createElement(AgentWire, {
+    threadId, token, tokenFor: async () => token, mode: "between", display: "inline",
+    casesRead: 0, exchanges: 0, onStatus() {},
+  }));
+  const wireBtnNoReceipt = rendering.buttons.find((b) => b.children === "Sign order");
+  assert.equal(wireBtnNoReceipt?.disabled, true);
+
+  // Unverified order_draft signature disables signing on both CaseView and AgentWire even with a verified receipt.
+  const unverifiedSnap = { ...wireSnap, verified: { ...wireSnap.verified, [ep.v2.order.message_id]: false } };
+  for (const View of [AgentWire, CaseView]) {
+    rendering = {
+      feeds: [unverifiedSnap, undefined, { ack: "ack", text: "Synthetic receipt" }],
+      refreshed: Promise.withResolvers(),
+      buttons: [],
+    };
+    renderToStaticMarkup(createElement(View, {
+      id: threadId, threadId, token, tokenFor: async () => token, persona: personas[0],
+      mode: "between", display: "inline", offline: false, onProvenance() {}, onStatus() {},
+    }));
+    const btn = rendering.buttons.find((b) => b.children === "Sign order");
+    assert.equal(btn?.disabled, true);
+  }
+
+  // B2: When multiple Cat 1 obligations are answered, receiptGate returns the latest acknowledgment
+  // in relay event order regardless of whether safety_net or symptom_report was acknowledged first.
+  const cat1Thread = {
+    thread_id: threadId, accession: "SYN-ACC-A001", category: 1, scenario_id: "acute.pe",
+    patient_ref: "Patient/syn-patient-casea", participants: [provider], open_gates: [],
+  };
+  const sym = msg("sym-1", "symptom_report", { text: "Shortness of breath" }, { role: "patient", actor_type: "human" });
+  const sn = msg("sn-1", "safety_net", { text: "Red flag" }, { role: "system", actor_type: "system" });
+  const ackSn = msg("ack-sn", "status", { code: "acknowledged", target_message_id: "sn-1" }, provider);
+  const ackSym = msg("ack-sym", "status", { code: "acknowledged", target_message_id: "sym-1" }, provider);
+  assert.equal(receiptGate(cat1Thread, [sym, sn, ackSn, ackSym]).ack, "ack-sym");
+  assert.equal(receiptGate(cat1Thread, [sym, sn, ackSym, ackSn]).ack, "ack-sn");
+});
+
+function makeEd25519Signer(kid) {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid };
+  const header = Buffer.from(canonicalizeJcs({ alg: "EdDSA", kid })).toString("base64url");
+  return {
+    jwk,
+    signEnvelope(message) {
+      const payload = Buffer.from(canonicalizeJcs(message)).toString("base64url");
+      const sig = sign(null, Buffer.from(`${header}.${payload}`), privateKey).toString("base64url");
+      return { ...message, signature: { alg: "EdDSA", kid, jws: `${header}..${sig}` } };
+    },
+  };
+}
+
+test("verifyAll scopes verified-envelope cache to active trust snapshot, rejects key conflicts, isolates sessions, and bounds cache size", async (t) => {
+  const relaySigner = makeEd25519Signer("jwks-key-1");
+  const agentSigner = makeEd25519Signer("agent-key-1");
+  const altAgentSigner = makeEd25519Signer("agent-key-1"); // Same kid, different x
+  const extraSigner = makeEd25519Signer("agent-key-2");
+
+  const mkMsg = (signer, id) =>
+    signer.signEnvelope({
+      message_id: id,
+      thread_id: threadId,
+      type: "question",
+      sender: { role: "ordering_provider", actor_type: "agent", participant_id: "provider-agent" },
+      body: { text: "Synthetic message " + id },
+    });
+
+  // 1. Revoking a previously-trusted key in /v1/directory/agents + cache refresh makes verifyAll return false.
+  resetSigningKeyCache();
+  let jwksKeys = [relaySigner.jwk];
+  let dirAgents = [{ public_jwk: agentSigner.jwk }];
+  let keyFetches = 0;
+  t.mock.method(globalThis, "fetch", async (path) => {
+    if (path === "/v1/jwks") {
+      keyFetches++;
+      return Response.json({ keys: jwksKeys });
+    }
+    if (path === "/v1/directory/agents") {
+      return Response.json({ agents: dirAgents });
+    }
+    return Response.json({});
+  });
+
+  const agentMsg = mkMsg(agentSigner, "agent-m1");
+  assert.deepEqual(await verifyAll([agentMsg], "session-a"), { "agent-m1": true });
+  assert.equal(keyFetches, 1);
+  // Within TTL for same token, verifyAll hits the trust snapshot without refetching HTTP keys.
+  assert.deepEqual(await verifyAll([agentMsg], "session-a"), { "agent-m1": true });
+  assert.equal(keyFetches, 1);
+
+  // Remove agent key from directory and refresh snapshot -> previously verified envelope MUST return false!
+  dirAgents = [];
+  await signingKeys("session-a", undefined, true);
+  assert.deepEqual(await verifyAll([agentMsg], "session-a"), { "agent-m1": false });
+
+  // Also test revocation discovered when a second message with a new kid triggers a force refresh inside verifyAll.
+  dirAgents = [{ public_jwk: agentSigner.jwk }];
+  await signingKeys("session-a", undefined, true);
+  assert.deepEqual(await verifyAll([agentMsg], "session-a"), { "agent-m1": true });
+  dirAgents = [{ public_jwk: extraSigner.jwk }];
+  const extraMsg = mkMsg(extraSigner, "agent-m2");
+  assert.deepEqual(await verifyAll([agentMsg, extraMsg], "session-a"), {
+    "agent-m1": false,
+    "agent-m2": true,
+  });
+
+  // 2. Conflicting x for the same kid across JWKS and directory fails closed (false).
+  resetSigningKeyCache();
+  jwksKeys = [agentSigner.jwk];
+  dirAgents = [{ public_jwk: altAgentSigner.jwk }];
+  const conflictMsgA = mkMsg(agentSigner, "conflict-a");
+  const conflictMsgB = mkMsg(altAgentSigner, "conflict-b");
+  assert.deepEqual(await verifyAll([conflictMsgA, conflictMsgB], "session-conflict"), {
+    "conflict-a": false,
+    "conflict-b": false,
+  });
+
+  // 3. Switching session token triggers fresh key lookup without inheriting prior session's cache.
+  resetSigningKeyCache();
+  const seenTokens = [];
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    const auth = new Headers(init.headers).get("Authorization");
+    if (path === "/v1/jwks") {
+      seenTokens.push(auth);
+      return Response.json({ keys: [relaySigner.jwk] });
+    }
+    if (path === "/v1/directory/agents") {
+      return Response.json({
+        agents: auth === "Bearer session-1" ? [{ public_jwk: agentSigner.jwk }] : [],
+      });
+    }
+    return Response.json({});
+  });
+  assert.deepEqual(await verifyAll([agentMsg], "session-1"), { "agent-m1": true });
+  assert.deepEqual(await verifyAll([agentMsg], "session-2"), { "agent-m1": false });
+  assert.deepEqual(seenTokens, ["Bearer session-1", "Bearer session-2"]);
+
+  // 4. Out-of-order refresh: an older in-flight refresh cannot overwrite a newer keyCache.
+  resetSigningKeyCache();
+  const slowJwks = Promise.withResolvers();
+  let callNum = 0;
+  t.mock.method(globalThis, "fetch", async (path) => {
+    if (path === "/v1/jwks") {
+      callNum++;
+      if (callNum === 1) return slowJwks.promise;
+      return Response.json({ keys: [relaySigner.jwk] });
+    }
+    if (path === "/v1/directory/agents") {
+      return Response.json({ agents: callNum === 1 ? [{ public_jwk: agentSigner.jwk }] : [] });
+    }
+    return Response.json({});
+  });
+  const olderRefresh = signingKeys("session-race", undefined, true);
+  const newerRefresh = signingKeys("session-race", undefined, true);
+  const newerKeys = await newerRefresh;
+  assert.equal(newerKeys.has(agentSigner.jwk.kid), false);
+  slowJwks.resolve(Response.json({ keys: [relaySigner.jwk] }));
+  const olderResult = await olderRefresh;
+  assert.equal(olderResult.has(agentSigner.jwk.kid), false, "Older refresh must not resurrect revoked key");
+  assert.deepEqual(await verifyAll([agentMsg], "session-race"), { "agent-m1": false });
+
+  // 5. Verified cache stays bounded (<= MAX_VERIFIED_CACHE) across >600 distinct verified envelopes.
+  resetSigningKeyCache();
+  t.mock.method(globalThis, "fetch", async (path) => {
+    if (path === "/v1/jwks") return Response.json({ keys: [relaySigner.jwk] });
+    if (path === "/v1/directory/agents") return Response.json({ agents: [{ public_jwk: agentSigner.jwk }] });
+    return Response.json({});
+  });
+  const batch = Array.from({ length: 620 }, (_, i) => mkMsg(agentSigner, "bound-" + i));
+  const verified = await verifyAll(batch, "session-bound");
+  assert.equal(Object.values(verified).every(Boolean), true);
+  assert.equal(Object.keys(verified).length, 620);
+  assert.ok(verifiedCacheSize() <= MAX_VERIFIED_CACHE, `Expected cache <= ${MAX_VERIFIED_CACHE}, got ${verifiedCacheSize()}`);
+  assert.equal(verifiedCacheSize(), MAX_VERIFIED_CACHE);
+
+  // 6. Concurrent expired-TTL refreshes must never return an expired cache containing a revoked key,
+  // and keys whose use changes to "enc" must fail closed and invalidate cached verifications.
+  resetSigningKeyCache();
+  let dirState = "active";
+  let refreshCount = 0;
+  const secondRefreshGate = Promise.withResolvers();
+  let fakeNow = Date.now();
+  t.mock.method(Date, "now", () => fakeNow);
+  t.mock.method(globalThis, "fetch", async (path) => {
+    if (path === "/v1/jwks") {
+      refreshCount++;
+      if (refreshCount === 3) await secondRefreshGate.promise;
+      return Response.json({ keys: [relaySigner.jwk] });
+    }
+    if (path === "/v1/directory/agents") {
+      if (dirState === "active") return Response.json({ agents: [{ public_jwk: agentSigner.jwk }] });
+      if (dirState === "enc") return Response.json({ agents: [{ public_jwk: { ...agentSigner.jwk, use: "enc" } }] });
+      return Response.json({ agents: [] });
+    }
+    return Response.json({});
+  });
+  assert.deepEqual(await verifyAll([agentMsg], "session-ttl"), { "agent-m1": true });
+  // Expire TTL and revoke key; launch two concurrent verifyAll calls where the first completes before the second.
+  fakeNow += 61_000;
+  dirState = "revoked";
+  const firstExpiredRefresh = verifyAll([agentMsg], "session-ttl");
+  const secondExpiredRefresh = verifyAll([agentMsg], "session-ttl");
+  assert.deepEqual(await firstExpiredRefresh, { "agent-m1": false });
+  secondRefreshGate.resolve();
+  assert.deepEqual(await secondExpiredRefresh, { "agent-m1": false });
+
+  // Active key switched to use:"enc" must fail closed.
+  resetSigningKeyCache();
+  dirState = "active";
+  refreshCount = 0;
+  assert.deepEqual(await verifyAll([agentMsg], "session-use"), { "agent-m1": true });
+  fakeNow += 61_000;
+  dirState = "enc";
+  assert.deepEqual(await verifyAll([agentMsg], "session-use"), { "agent-m1": false });
 });

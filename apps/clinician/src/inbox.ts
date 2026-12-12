@@ -1,6 +1,6 @@
 import {
   ageSexOf, api, clockUtc, createHero, displayPatientName,
-  humanize, isOpenThread, list, part, RequestFailure, type ChartPatient, type Persona, type Thread,
+  humanize, isCat1Thread, isOpenThread, isTerminalClosed, list, part, RequestFailure, type ChartPatient, type Persona, type Thread,
 } from "./api";
 import {
   STAGE_CASES, createStageThread, devLogin, postStageFinding, RADIOLOGIST, type StageCaseSpec,
@@ -19,12 +19,11 @@ export const NOT_STARTED_STATUS = "In review";
 const UNACKNOWLEDGED_STATES = ["DELIVERED", "OPENED", "ESCALATED"];
 
 function session(spec?: StageCaseSpec, thread?: Thread, patient?: ChartPatient) {
-  const category = thread?.open_gates?.some(g => g.category === 1 || g.gate_type === "safety_net_ack")
-    ? 1 : thread?.category ?? spec!.category;
-  const closed = thread && !isOpenThread(thread);
-  const draft = Boolean(thread && thread.state === "CREATED" && !thread.open_gates?.length);
+  const category = thread && isCat1Thread(thread) ? 1 : thread?.category ?? spec!.category;
+  const closed = Boolean(thread && isTerminalClosed(thread));
+  const draft = Boolean(thread && thread.state === "CREATED" && category !== 1 && !thread.open_gates?.length);
   // A placeholder chart has no thread and no finding yet, so it stays neutral: no urgency, no preview.
-  const status = closed ? humanize(thread.state, true)
+  const status = closed && thread ? humanize(thread.state, true)
     : !thread ? (draft ? "Draft" : NOT_STARTED_STATUS)
     : draft ? "Draft"
     : category === 1 || (category === 2 && (UNACKNOWLEDGED_STATES.includes(thread.state) || Boolean(thread.open_gates?.length))) ? "Urgent"

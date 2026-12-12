@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement } from "react";
 import { flushSync } from "react-dom";
+import { Simulate } from "react-dom/test-utils";
 import registry from "../../../hilum/protocol/v1/roles.json" with { type: "json" };
 import { registerAppHooks } from "./app-hooks.mjs";
 import { flush, mount } from "./dom.mjs";
@@ -179,6 +180,8 @@ test("Phase-5 1.4: NavigatorView blocks raw proposal.details leak, renders read-
   });
 
   let queueFails = false;
+  let historyFails = false;
+  let patientsFails = false;
   const caseThread = { thread_id: "nav-t1", accession: "SYN-ACC-C001", state: "DELIVERED", category: 3 };
   const queueItem = {
     thread_id: "nav-t1",
@@ -206,15 +209,20 @@ test("Phase-5 1.4: NavigatorView blocks raw proposal.details leak, renders read-
     },
   };
 
-  mockRequests(t, ({ path }) => {
+  const calls = mockRequests(t, ({ path, method }) => {
+    if (method === "POST") return Response.json({ ok: true });
     if (path === "/nav/v1/queue") {
       return queueFails ? new Response(null, { status: 502 }) : Response.json({ queue: [queueItem] });
     }
     if (path === "/v1/threads") {
       return queueFails ? new Response(null, { status: 502 }) : Response.json({ threads: [caseThread] });
     }
-    if (path === "/pr/v1/inbox") return Response.json({ threads: [] });
-    if (path === "/v1/threads/nav-t1/messages") return Response.json({ messages: [leakyProposal] });
+    if (path === "/pr/v1/inbox") {
+      return patientsFails ? new Response(null, { status: 502 }) : Response.json({ threads: [] });
+    }
+    if (path === "/v1/threads/nav-t1/messages") {
+      return historyFails ? new Response(null, { status: 502 }) : Response.json({ messages: [leakyProposal] });
+    }
     return Response.json({});
   });
 
@@ -237,22 +245,69 @@ test("Phase-5 1.4: NavigatorView blocks raw proposal.details leak, renders read-
   assert.ok(scope);
   assert.equal(scope.all ? 0 : [...scope.descendants()].filter((n) => n.tagName === "H2").length, 0);
 
-  // 2. Switching to Care Navigator (Taylor Brooks) reveals milestone controls.
+  // 2. Switching to Care Navigator (Taylor Brooks) reveals enabled milestone controls.
   view.render(createElement(NavigatorView, { token, persona: personas[4] }));
   await flush();
-  assert.ok(view.byTestId("nav-handoff-accept"));
-  assert.ok(view.byTestId("nav-status-appointment_booked"));
+  assert.equal(view.byTestId("nav-handoff-accept")?.disabled, false);
+  assert.equal(view.byTestId("nav-status-appointment_booked")?.disabled, false);
 
-  // 3. Subsequent failed poll (502 on both /nav/v1/queue and /v1/threads) retains last good data + shows nav-stale.
+  const runPendingTimers = async (ms) => {
+    const due = scheduled.filter((s) => !s.cleared && !s.ran && s.ms === ms);
+    for (const timer of due) {
+      timer.ran = true;
+      flushSync(() => timer.fn());
+    }
+    await flush();
+  };
+  const postCalls = () => calls.filter((c) => c.method === "POST");
+
+  // 2b. Optional patients demographics failure must NOT disable navigation mutations.
+  patientsFails = true;
+  await runPendingTimers(30000);
+  assert.equal(view.byTestId("nav-handoff-accept")?.disabled, false);
+  assert.equal(view.byTestId("nav-status-arrived")?.disabled, false);
+  patientsFails = false;
+
+  // 3. Subsequent failed queue poll (502 on both /nav/v1/queue and /v1/threads) retains last good data,
+  // shows nav-stale, disables ALL mutation buttons, and fires zero POSTs while stale.
   queueFails = true;
-  const pollTimer = scheduled.find((s) => !s.cleared && !s.ran && s.ms === 7000);
-  assert.ok(pollTimer, "Expected 7000ms queue poll timer");
-  pollTimer.ran = true;
-  flushSync(() => pollTimer.fn());
-  await flush();
+  await runPendingTimers(7000);
   assert.ok(view.byTestId("navigator-case-card"), "Last good queue card must stay visible on 502 poll");
   assert.ok(view.byTestId("nav-stale"), "Expected subtle stale-data indicator on failed poll");
   assert.doesNotMatch(view.container.text, /Queue unavailable\./);
+  assert.equal(view.byTestId("nav-handoff-accept")?.disabled, true);
+  assert.equal(view.byTestId("nav-status-appointment_booked")?.disabled, true);
+  assert.equal(view.byTestId("nav-status-arrived")?.disabled, true);
+  flushSync(() => Simulate.click(view.byTestId("nav-handoff-accept")));
+  flushSync(() => Simulate.click(view.byTestId("nav-status-arrived")));
+  await flush();
+  assert.equal(postCalls().length, 0, "Stale queue must block all mutation requests");
+
+  // 4. Queue recovers healthy -> nav-stale clears, buttons re-enable, and mutations succeed again.
+  queueFails = false;
+  await runPendingTimers(7000);
+  assert.equal(view.byTestId("nav-stale"), undefined);
+  assert.equal(view.byTestId("nav-handoff-accept")?.disabled, false);
+  assert.equal(view.byTestId("nav-status-arrived")?.disabled, false);
+
+  // 5. Thread history feed failure (502 on /messages) also makes CaseCard read-only with zero POSTs.
+  historyFails = true;
+  await runPendingTimers(7000);
+  assert.equal(view.byTestId("nav-handoff-accept")?.disabled, true);
+  assert.equal(view.byTestId("nav-status-arrived")?.disabled, true);
+  flushSync(() => Simulate.click(view.byTestId("nav-handoff-accept")));
+  flushSync(() => Simulate.click(view.byTestId("nav-status-arrived")));
+  await flush();
+  assert.equal(postCalls().length, 0, "Stale thread history must block all mutation requests");
+
+  // 6. History recovers healthy -> restored actionability sends the mutation POST.
+  historyFails = false;
+  await runPendingTimers(7000);
+  assert.equal(view.byTestId("nav-handoff-accept")?.disabled, false);
+  flushSync(() => Simulate.click(view.byTestId("nav-handoff-accept")));
+  await flush();
+  assert.equal(postCalls().length, 1);
+  assert.equal(postCalls()[0].path, "/nav/v1/threads/nav-t1/handoff-accept");
 });
 
 test("live launcher posts dict[str, str] sub_harnesses and offline launcher maps canonical roles", async (t) => {
