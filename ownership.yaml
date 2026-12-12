@@ -150,3 +150,23 @@ worktrees:
     - tests/
     - scripts/demo.mjs
     - docs/evidence/argosx-own-endpoints.png
+  feat/tumor-board-harnesses-v120:
+    owned_paths:
+    - packages/hilum-core/
+    - hilum/protocol/v1_2/
+    - hilum/relay/
+    - hilum/agents/
+    - hilum/llm/
+    - hilum/sdk/py/
+    - config/roles/tumor_board/
+    - apps/clinician/
+    - apps/patient/
+    - openpacs/extension/
+    - openpacs/viewer/dist/
+    - deploy/mtls/
+    - docker-compose.v2.yml
+    - pyproject.toml
+    - Makefile
+    - .github/workflows/ci.yml
+    - tests/
+    - ownership.yaml
