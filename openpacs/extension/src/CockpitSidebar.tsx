@@ -106,6 +106,10 @@ type Turn = {
   badge: string;
   thumbs: Thumb[];
   actions: ProposedAction[];
+  // The dispatch_finding proposal this turn offered, so a later send can retire its pending prose.
+  dispatch?: { id: string; study: string; episodeId: string };
+  // Set once that finding is sent; the original reply then stays available but collapsed.
+  dispatched?: boolean;
 };
 type CineStatus = { playing?: boolean; current?: number; total?: number };
 
@@ -901,6 +905,11 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
           (err.message ?? firstText(result.reply_text) ?? 'The assistant declined this request.')
       );
     }
+    const offer = dispatchProposal(result.proposed_actions, {
+      study: liveStudy,
+      accession: liveAccession,
+      episodeId,
+    });
     setTurn({
       id: crypto.randomUUID(),
       reply: firstText(result.reply_text, result.answer) ?? '',
@@ -910,11 +919,7 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
       badge: firstText(result.badge) ?? '',
       thumbs: thumbnails(result.candidate_thumbnails),
       actions: proposedActions(result.proposed_actions),
-    });
-    const offer = dispatchProposal(result.proposed_actions, {
-      study: liveStudy,
-      accession: liveAccession,
-      episodeId,
+      dispatch: offer ? { id: offer.id, study: offer.study, episodeId: offer.episodeId } : undefined,
     });
     if (offer) offerDispatch(offer);
     // One agent turn is one Undo: its commands and cine share the pre-turn view.
@@ -1044,7 +1049,18 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
     });
   }
   function dispatched(threadId: string, patientEnrolled: boolean) {
+    const sent = liveContext.current;
     bindThread(threadId);
+    // The turn that proposed this finding (or any pending proposal for the same reading episode)
+    // is now resolved; its "pending" prose must not sit under the sent confirmation.
+    setTurn((t) =>
+      t?.dispatch &&
+      !t.dispatched &&
+      (t.dispatch.id === sent.proposal ||
+        (t.dispatch.study === sent.study && t.dispatch.episodeId === sent.episodeId))
+        ? { ...t, dispatched: true }
+        : t
+    );
     setProposal(null);
     setHint('Finding sent to ' + ORDERING_PROVIDER_NAME + '.');
     const subject = cases[accession];
@@ -1355,15 +1371,27 @@ export function CockpitSidebar({ viewer }: { viewer: Viewer }) {
           </article>
         )}
         {turn && (
-          <article className="agent-turn">
+          <article className="agent-turn" data-resolved={turn.dispatched ? 'dispatched' : undefined}>
             <h3>Assistant</h3>
             {turn.badge && (
               <span className="badge">{turn.badge === 'REPLAY' ? REPLAY_BADGE : turn.badge}</span>
             )}
-            {turn.reply && (
-              <p>
-                {clinicalText(turn.reply)}
-              </p>
+            {turn.dispatched ? (
+              <>
+                <p role="status">Finding sent. This proposal is complete.</p>
+                {turn.reply && (
+                  <details data-testid="original-assistant-proposal">
+                    <summary>Original assistant proposal</summary>
+                    <p>{clinicalText(turn.reply)}</p>
+                  </details>
+                )}
+              </>
+            ) : (
+              turn.reply && (
+                <p>
+                  {clinicalText(turn.reply)}
+                </p>
+              )
             )}
             {turn.provenance && <small className="provenance">{turn.provenance}</small>}
             {(turn.matches.length > 0 || turn.refs.length > 0) && (

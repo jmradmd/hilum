@@ -60,7 +60,7 @@ const { CockpitSidebar } = await import('../src/CockpitSidebar.tsx');
 const { Composer, stripWakeWord } = await import('../src/Composer.tsx');
 const { PartnerLauncher } = await import('../src/PartnerLauncher.tsx');
 const { sessionsFor, recordStageVariantMessage, latestStageVariant } = await import('../src/readingSessions.ts');
-const { Report, bindReport, reportState } = await import('../src/Report.tsx');
+const { Report, bindReport, isAckDocumented, reportState } = await import('../src/Report.tsx');
 const { Finding, FindingDispatchConfirm, cases } = await import('../src/Finding.tsx');
 const { Viewer, envelope } = await import('../src/viewerCommands.ts');
 const { api, refreshStatus, serializeMeasurements } = await import('../src/api.ts');
@@ -643,6 +643,90 @@ test('Report.tsx: missing thread disables Sign report, and Hold in draft blocks 
   }
 });
 
+function signingPane(t, fetch) {
+  // Unmount React before makeDom restores window and document.
+  let ui;
+  t.after(() => ui?.unmount());
+  const { doc, win } = makeDom(t);
+  win.config.openpacs.getAccessToken = async () => 'test-token';
+  setTestGlobal(t, 'fetch', fetch);
+  const { viewer } = makeViewer([displaySet(1)]);
+  const report = bindReport(viewer, STUDY_A);
+  report.findings = 'Original finding.';
+  viewer.threadId = randomUUID();
+  ui = mount(Report, {
+    viewer, thread: viewer.threadId, study: STUDY_A, accession: 'SYN-ACC-D002', visible: false, busy: false,
+  }, doc);
+  const fields = () => [...ui.container.descendants()].filter((n) => n.tagName === 'TEXTAREA');
+  return { ui, viewer, report, fields };
+}
+
+for (const delay of ['documentation', 'status', 'study switch']) {
+  test('Report rejects changes while awaiting ' + delay + ' and locks both fields', async (t) => {
+    const pending = Promise.withResolvers();
+    let posts = 0, waiting = false;
+    const { ui, report, fields } = signingPane(t, async (path) => {
+      if (path.endsWith('/forgotten-doc-check')) {
+        if (delay !== 'documentation') return Response.json({ ok: true, needed: false });
+      } else {
+        assert.equal(path, '/v1/human/actions');
+        posts++;
+      }
+      waiting = true;
+      return pending.promise;
+    });
+    const signing = ui.click('Sign report');
+    await t.waitFor(() => assert.ok(waiting));
+    assert.equal(fields().length, 2);
+    for (const field of fields()) {
+      assert.ok(field.attributes.has('readonly'));
+      flushSync(() => Simulate.change(field, { target: { value: 'Blocked edit.' } }));
+    }
+    assert.equal(report.findings, 'Original finding.');
+    assert.equal(report.impression, '');
+    if (delay === 'study switch') ui.render({ study: STUDY_B, thread: randomUUID() });
+    else report.findings = 'Changed outside the textarea.';
+    pending.resolve(Response.json({ ok: true, needed: false, message_id: randomUUID() }));
+    await assert.rejects(signing, /Active finding changed\./);
+    assert.equal(posts, delay === 'documentation' ? 0 : 1);
+    assert.equal(report.signed, false);
+    assert.equal(report.signedSnapshot, undefined);
+    await t.waitFor(() => assert.ok(fields().every((field) => !field.attributes.has('readonly'))));
+  });
+}
+
+test('Report retries bind keys to effective text and render the frozen local snapshot', async (t) => {
+  const posts = [];
+  const { ui, report, fields } = signingPane(t, async (path, init) => {
+    if (path.endsWith('/forgotten-doc-check')) return Response.json({ ok: true, needed: false });
+    assert.equal(path, '/v1/human/actions');
+    posts.push(JSON.parse(init.body));
+    return posts.length < 3 ? Response.json({}, { status: 503 }) : Response.json({ message_id: randomUUID() });
+  });
+  const sheet = () => renderedText(byAttribute(ui.container, 'id', 'openpacs-full-report'));
+  const initialImpression = ui.paragraphs()[5];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(ui.click('Sign report'), { status: 503 });
+    await t.waitFor(() => assert.ok(!fields()[0].attributes.has('readonly')));
+  }
+  assert.ok(posts[0].idempotency_key);
+  assert.equal(posts[0].idempotency_key, posts[1].idempotency_key);
+  flushSync(() => Simulate.change(fields()[0], { target: { value: 'Revised finding.' } }));
+  await ui.click('Sign report');
+  assert.notEqual(posts[2].idempotency_key, posts[1].idempotency_key);
+  assert.deepEqual(Object.keys(posts[2].body).sort(), ['code', 'note']);
+  assert.equal(report.signed, true);
+  assert.ok(Object.isFrozen(report.signedSnapshot));
+  assert.equal(report.signedSnapshot.impression, initialImpression);
+  Object.assign(report, { findings: 'Later edit.', impression: 'Later edit.', communication: 'Later edit.' });
+  ui.render();
+  assert.match(sheet(), /Revised finding\./);
+  assert.ok(sheet().includes(initialImpression));
+  assert.doesNotMatch(sheet(), /Later edit/);
+  assert.deepEqual(fields().map((field) => field.value), ['Revised finding.', initialImpression]);
+  assert.match(renderedText(ui.container), /Signed reportSigned/);
+});
+
 test('Report.tsx (F18): post-sign receipt stays out of signed Communication and appears as Addendum Zoop candidate', async (t) => {
   const { doc } = makeDom(t);
   const { viewer } = makeViewer([displaySet(1)]);
@@ -672,6 +756,7 @@ test('Report.tsx (F18): post-sign receipt stays out of signed Communication and 
       actor_role: 'ordering_provider',
     },
   });
+  const history = [{ envelope: ackEnvelope }];
   const proofPayload = signed({
     thread_id: threadId,
     ack_id: ackId,
@@ -699,7 +784,7 @@ test('Report.tsx (F18): post-sign receipt stays out of signed Communication and 
       return Response.json({ thread_id: threadId, category: 2, accession: 'SYN-ACC-D002', participants: [] });
     }
     if (path === `/v1/threads/${threadId}/messages`) {
-      return Response.json({ messages: [{ envelope: ackEnvelope }] });
+      return Response.json({ messages: history });
     }
     if (path === `/ext/openpacs/v1/threads/${threadId}/acknowledgment-identity/${ackId}`) {
       return Response.json(proofPayload);
@@ -729,6 +814,39 @@ test('Report.tsx (F18): post-sign receipt stays out of signed Communication and 
   } finally {
     ui.unmount();
   }
+
+  await t.test('remount recovers status only and routes a verified late receipt to the addendum', async (t) => {
+    history.unshift({ envelope: signed({
+      thread_id: threadId, message_id: randomUUID(), type: 'status',
+      sender: { role: 'radiologist', actor_type: 'human', participant_id: 'demo-radiologist' },
+      authn: { method: 'test-authentication' }, body: { code: 'report_signed' },
+    }) });
+    const { viewer } = makeViewer([displaySet(1)]);
+    viewer.threadId = threadId;
+    viewer.addEventListener('change', () => viewer.approval?.resolve(true));
+    const local = bindReport(viewer, STUDY_A);
+    local.findings = 'New local prose.';
+    local.communication = 'Existing communication.';
+    const pane = mount(Report, { viewer, thread: threadId, study: STUDY_A, visible: true, busy: false }, doc);
+    try {
+      await t.waitFor(() => assert.ok(pane.paragraphs().includes(lateStatement)));
+      assert.equal(local.signed, true);
+      assert.equal(local.signedSnapshot, undefined);
+      assert.equal(local.communication, 'Existing communication.');
+      const sheet = renderedText(byAttribute(pane.container, 'id', 'openpacs-full-report'));
+      assert.match(sheet, /New local prose\./);
+      assert.match(sheet, /signature does not verify this local text/);
+      assert.doesNotMatch(sheet, /Dr\. Chen|signed by|01:45:00/);
+      assert.match(renderedText(pane.container), /Signed status only/);
+      const badge = byAttribute(pane.container, 'data-testid', 'openpacs-ack-insert-badge');
+      assert.match(badge.textContent, /Insert into addendum/);
+      await pane.click(badge.textContent);
+      assert.equal(local.addendum, lateStatement);
+      assert.equal(local.communication, 'Existing communication.');
+    } finally {
+      pane.unmount();
+    }
+  });
 });
 
 test('Report.tsx: Export DICOM SR validates DICM bytes and delivers 1 .dcm Blob download; 0 downloads on bad responses', async (t) => {
@@ -1502,6 +1620,9 @@ test('Phase-5 (1.3): propose_finding_dispatch opens single episode-bound confirm
     assert.equal(findTestId('finding-dispatch-confirm'), undefined);
     assert.equal(createdThreads.length, 0);
     assert.equal(postedActions.length, 0);
+    const turnAfterCancel = [...ui.container.descendants()].find((n) => n.getAttribute?.('class') === 'agent-turn');
+    assert.equal(turnAfterCancel?.getAttribute?.('data-resolved'), null);
+    assert.equal(findTestId('original-assistant-proposal'), undefined);
 
     // 2. Propose again and Confirm & Notify -> clinical-only thread (NO patient enrollment!) + hilum:episode-started.
     flushSync(() => Simulate.change(input, { target: { value: 'patient has a DVT, notify the provider' } }));
@@ -1510,6 +1631,14 @@ test('Phase-5 (1.3): propose_finding_dispatch opens single episode-bound confirm
     flushSync(() => Simulate.click(findTestId('confirm-finding-dispatch')));
     await t.waitFor(() => assert.equal(postedActions.length, 1));
     assert.equal(createdThreads.length, 1);
+    const turnAfterDispatch = [...ui.container.descendants()].find((n) => n.getAttribute?.('class') === 'agent-turn');
+    assert.equal(turnAfterDispatch?.getAttribute?.('data-resolved'), 'dispatched');
+    assert.match(renderedText(turnAfterDispatch), /Finding sent\. This proposal is complete\./);
+    assert.ok(findTestId('original-assistant-proposal'));
+    assert.match(
+      renderedText(findTestId('original-assistant-proposal')),
+      /Original assistant proposal.*Prepared finding notification for your confirmation\./
+    );
     assert.equal(
       createdThreads[0].participants.some((p) => p.role === 'patient'),
       false,
@@ -2601,4 +2730,28 @@ test('Closed-sidebar hilum:scenario-variant posted before mount sets scenario_va
   } finally {
     uiA.unmount();
   }
+});
+
+test('isAckDocumented does not claim mirrored draft text was signed under historical status-only recovery', () => {
+  const sentence = 'Category 1 finding acknowledged by Dr. Patel, MD.';
+  const historical = {
+    study: STUDY_A,
+    threadId: 't-hist',
+    findings: '',
+    impression: '',
+    communication: sentence,
+    communicationEntries: [],
+    addendum: '',
+    signed: true,
+    heldInDraft: false,
+  };
+  assert.equal(isAckDocumented(historical, sentence), false);
+  assert.equal(isAckDocumented({ ...historical, addendum: sentence }, sentence), true);
+  assert.equal(
+    isAckDocumented(
+      { ...historical, signedSnapshot: { study: STUDY_A, threadId: 't-hist', findings: '', impression: '', communication: sentence } },
+      sentence
+    ),
+    true
+  );
 });

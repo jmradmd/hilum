@@ -24,6 +24,14 @@ import {
   type DispatchAttempt,
 } from './readingSessions';
 
+type SignedSnapshot = Readonly<{
+  study: string;
+  threadId: string;
+  findings: string;
+  impression: string;
+  communication: string;
+}>;
+
 export type ReportState = {
   findings: string;
   impression: string;
@@ -33,6 +41,9 @@ export type ReportState = {
   heldInDraft?: boolean;
   addendum?: string;
   signKey?: string;
+  signContentKey?: string;
+  signing?: boolean;
+  signedSnapshot?: SignedSnapshot;
   study?: string;
   threadId?: string;
   /** Export DICOM SR status for this study's draft only. */
@@ -65,6 +76,9 @@ function withMetadata(report: ReportState): ReportState {
     heldInDraft: false,
     addendum: '',
     signKey: undefined,
+    signContentKey: undefined,
+    signing: false,
+    signedSnapshot: undefined,
     study: undefined,
     threadId: undefined,
     exportStatus: '',
@@ -148,6 +162,8 @@ function resetCommunication(report: ReportState) {
   report.heldInDraft = false;
   report.addendum = '';
   report.signKey = undefined;
+  report.signContentKey = undefined;
+  report.signedSnapshot = undefined;
 }
 /** A new reading episode on the open study: no thread, communication or sign state carries over. */
 export function resetReportEpisode(viewer: Viewer) {
@@ -258,9 +274,10 @@ export type ThreadVerifiedAck = { thread: string; ack: VerifiedAcknowledgment };
 export function isAckDocumented(report: ReportState, sentence: string): boolean {
   if (!sentence) return false;
   return (
-    Boolean(report.communicationEntries?.includes(sentence)) ||
     splitLines(report.addendum).includes(sentence) ||
-    (Boolean(report.signed) && splitLines(report.communication).includes(sentence))
+    (report.signedSnapshot
+      ? splitLines(report.signedSnapshot.communication).includes(sentence)
+      : Boolean(report.communicationEntries?.includes(sentence)))
   );
 }
 
@@ -685,6 +702,13 @@ function studyHeader(viewer: Viewer, study: string, accession: string) {
   };
 }
 
+function effectiveProse(report: ReportState, header: ReturnType<typeof studyHeader>) {
+  return {
+    findings: String(report.findings ?? '').trim() || header.defaultFindings || 'Not yet dictated.',
+    impression: String(report.impression ?? '').trim() || header.defaultImpression || 'Not yet dictated.',
+  };
+}
+
 export function Report({
   viewer,
   thread,
@@ -717,8 +741,8 @@ export function Report({
   const [poll, setPoll] = useState<Poll>(NO_POLL),
     [pending, setPending] = useState<{ report: ReportState; check: Forgotten } | null>(null);
   // Latest props, so work resumed after an await can tell whether its study still owns the pane.
-  const live = useRef({ thread, study, report });
-  live.current = { thread, study, report };
+  const live = useRef({ thread, study, report, accession });
+  live.current = { thread, study, report, accession };
   const summary = useCommunicationSummary(thread, visible);
   const signedOrders = useSignedOrders(thread, visible);
   useEffect(() => {
@@ -750,10 +774,10 @@ export function Report({
       clearTimeout(timer);
       const reqSig = requestSignal(c.signal);
       try {
-        if (!target.signed) {
-          // Sign state lives in the viewer; a remounted pane recovers it from the signed thread.
+        if (!target.signed && !target.signing) {
+          // The v1.1 status recovers addendum routing, never the locally signed prose.
           const signedOnThread = await verifiedReportSigned(thread, reqSig).catch(() => false);
-          if (signedOnThread && owned() && !target.signed) {
+          if (signedOnThread && owned() && !target.signed && !target.signing) {
             target.signed = true;
             target.heldInDraft = false;
             viewer.notify();
@@ -819,9 +843,12 @@ export function Report({
     status = fresh ? poll.status : '';
   const forgotten = pending?.report === report ? pending.check : null;
   const signed = Boolean(report.signed),
+    signing = Boolean(report.signing),
     held = Boolean(report.heldInDraft);
+  const snapshot = signed && report.signedSnapshot?.study === study &&
+    report.signedSnapshot.threadId === (thread || report.threadId) ? report.signedSnapshot : undefined;
   // A signed report renders the Communication lines frozen at signing.
-  const lines = signed ? splitLines(report.communication) : [...report.communicationEntries!];
+  const lines = signed ? splitLines(snapshot?.communication ?? report.communication) : [...report.communicationEntries!];
   if (!signed && receipt && !lines.includes(receipt)) lines.push(receipt);
   const ackDocumented = isAckDocumented(report, receipt);
   const ackInsert: InsertParams | null = receipt
@@ -866,95 +893,113 @@ export function Report({
     subject.category === 3 &&
     patient === subject.patient;
 
-  /**
-   * Opens the clinical-only Cat 3 thread and posts its finding. Each step is recorded on the
-   * draft, so a retry after a partial failure resumes instead of opening a second thread.
-   */
-  async function openSignThread(target: ReportState) {
-    if (!subject || !accession) throw Error(FINDING_CHANGED);
-    target.signThread ??= newDispatch({
-      config: subject,
-      accession,
-      party: '',
-      body: { study_instance_uid: study, accession, category: subject.category, summary: subject.summary },
-      actionId: 'pacs-sign-finding:' + crypto.randomUUID(),
-    });
-    const a = target.signThread;
-    await ensureThread(a);
-    await postFinding(a);
-    if (live.current.report !== target || viewer.report !== target) throw Error(FINDING_CHANGED);
-    target.threadId = a.id;
-    if (!a.done) {
-      a.done = true;
-      onThread?.(a.id);
-      if (stageEmbed)
-        announceEpisodeStarted({
-          caseId: subject.letter,
-          threadId: a.id,
-          studyUid: study,
-          accession,
-          patientEnrolled: false,
-        });
-    }
-    return a.id;
-  }
-
   async function sign(force: boolean) {
-    // Snapshot what the radiologist is signing before any await.
-    const target = report,
-      frozen = [...lines];
-    let threadId: string = thread,
-      opened = false;
-    const owns = () =>
-      live.current.report === target &&
-      (live.current.thread === threadId || (opened && !live.current.thread)) &&
-      viewer.report === target &&
-      target.threadId === threadId;
-    if (target.signed) return;
+    const target = report;
+    if (target.signed || target.signing) return;
     if (target.heldInDraft) throw Error(HOLD_BLOCKS_SIGN);
-    if (!threadId) {
-      if (!opensThread)
+
+    // Allocate the Case C thread before capturing the subject. Retries resume its dispatch.
+    if (!thread) {
+      if (!opensThread || !subject || !accession)
         throw Error(
           stageEmbed
             ? 'Communication thread is still loading.'
             : 'Send the finding first to open a clinician thread.'
         );
-      threadId = await openSignThread(target);
-      opened = true;
+      target.signThread ??= newDispatch({
+        config: subject,
+        accession,
+        party: '',
+        body: { study_instance_uid: study, accession, category: subject.category, summary: subject.summary },
+        actionId: 'pacs-sign-finding:' + crypto.randomUUID(),
+      });
     }
-    const documented = frozen.length > 0 || Boolean(target.communication);
-    if (!force && !documented) {
-      let check: Forgotten | null;
-      try {
-        check = await forgottenDocCheck(threadId);
-      } catch {
-        check = { prompt: CHECK_UNAVAILABLE, insert: null };
-      }
-      if (!owns()) throw Error(FINDING_CHANGED);
-      if (check) {
-        if (!target.heldInDraft) setPending({ report: target, check });
-        return false;
-      }
-    }
-    if (!owns()) throw Error(FINDING_CHANGED);
-    if (target.heldInDraft) throw Error(HOLD_BLOCKS_SIGN);
-    target.signKey ??= crypto.randomUUID();
-    await api('/v1/human/actions', {
-      thread_id: threadId,
-      action: 'post',
-      type: 'status',
-      visibility: { scope: 'clinical_only' },
-      idempotency_key: target.signKey,
-      body: { code: 'report_signed', note: SIGNED_NOTE },
+    const opening = thread ? undefined : target.signThread;
+    const threadId = opening ? opening.id : thread;
+    const viewerWasBound = Boolean(viewer.threadId);
+    const prose = () => effectiveProse(target, studyHeader(viewer, study, live.current.accession ?? ''));
+    const frozen = Object.freeze({
+      study, threadId, ...prose(), communication: lines.join('\n') || target.communication,
     });
-    // The signature belongs to this draft's thread; never apply it to a draft that replaced it.
-    if (target.threadId !== threadId) throw Error(FINDING_CHANGED);
-    if (frozen.length) target.communication = frozen.join('\n');
-    target.signed = true;
-    target.heldInDraft = false;
-    setPending(null);
-    viewer.notify();
+    // Local only: the v1.1 status body has no report content or digest field.
+    const contentKey = JSON.stringify(frozen);
+    // New receipts may arrive during signing. Only explicit inserts change the draft.
+    const entries = [...target.communicationEntries!];
+    const assertCurrent = () => {
+      const current = prose();
+      const awaitingBinding = opening && !opening.done && !target.threadId;
+      const viewerBound = viewerWasBound || Boolean(viewer.threadId);
+      if (
+        live.current.report !== target || viewer.report !== target ||
+        live.current.study !== study || target.study !== study || currentStudy(viewer.imaging) !== study ||
+        (live.current.thread !== threadId && !(opening && !live.current.thread)) ||
+        (viewerBound && viewer.threadId !== threadId) ||
+        (opening && (target.signThread !== opening || opening.id !== threadId)) ||
+        (target.threadId !== threadId && !awaitingBinding) ||
+        current.findings !== frozen.findings || current.impression !== frozen.impression ||
+        entries.length !== target.communicationEntries!.length ||
+        entries.some((line, i) => line !== target.communicationEntries![i])
+      ) throw Error(FINDING_CHANGED);
+      if (target.heldInDraft) throw Error(HOLD_BLOCKS_SIGN);
+    };
+
+    target.signing = true;
     rerender();
+    try {
+      assertCurrent();
+      if (opening) {
+        await ensureThread(opening);
+        assertCurrent();
+        await postFinding(opening);
+        assertCurrent();
+        target.threadId = threadId;
+        if (!opening.done) {
+          opening.done = true;
+          onThread?.(threadId);
+          if (stageEmbed)
+            announceEpisodeStarted({
+              caseId: opening.config.letter, threadId, studyUid: study,
+              accession: opening.accession, patientEnrolled: false,
+            });
+        }
+      }
+      if (!force && !frozen.communication) {
+        let check: Forgotten | null;
+        try {
+          check = await forgottenDocCheck(threadId);
+        } catch {
+          check = { prompt: CHECK_UNAVAILABLE, insert: null };
+        }
+        if (check) {
+          assertCurrent();
+          setPending({ report: target, check });
+          return false;
+        }
+      }
+      assertCurrent();
+      if (target.signContentKey !== contentKey || !target.signKey) {
+        target.signKey = crypto.randomUUID();
+        target.signContentKey = contentKey;
+      }
+      await api('/v1/human/actions', {
+        thread_id: threadId,
+        action: 'post',
+        type: 'status',
+        visibility: { scope: 'clinical_only' },
+        idempotency_key: target.signKey,
+        body: { code: 'report_signed', note: SIGNED_NOTE },
+      });
+      assertCurrent();
+      target.signedSnapshot = frozen;
+      target.communication = frozen.communication;
+      target.signed = true;
+      target.heldInDraft = false;
+      setPending(null);
+      viewer.notify();
+    } finally {
+      target.signing = false;
+      rerender();
+    }
   }
 
   async function exportSr() {
@@ -1015,10 +1060,10 @@ export function Report({
       {key === 'findings' ? 'Findings' : 'Impression'}
       <textarea
         rows={3}
-        readOnly={signed}
-        value={report[key]}
+        readOnly={signed || signing}
+        value={snapshot?.[key] ?? report[key]}
         onChange={(e) => {
-          if (report.signed) return;
+          if (report.signed || signing) return;
           report[key] = e.target.value;
           viewer.notify();
           rerender();
@@ -1029,10 +1074,10 @@ export function Report({
 
   return (
     <section>
-      <h2>{signed ? 'Signed report' : 'Preliminary'}</h2>
+      <h2>{snapshot ? 'Signed report' : signed ? 'Local report text' : 'Preliminary'}</h2>
       <div className="report-state">
         <span className={'badge ' + (signed ? 'signed' : held ? 'held' : 'draft')}>
-          {signed ? 'Signed' : held ? 'Held in draft -- awaiting clinician contact' : 'Draft'}
+          {snapshot ? 'Signed' : signed ? 'Signed status only' : held ? 'Held in draft -- awaiting clinician contact' : 'Draft'}
         </span>
         <button
           className="full-report-toggle"
@@ -1062,6 +1107,7 @@ export function Report({
         <ReportSheet
           header={studyHeader(viewer, study, accession ?? '')}
           report={report}
+          snapshot={snapshot}
           lines={lines}
           status={status}
           signed={signed}
@@ -1165,6 +1211,7 @@ export function Report({
 function ReportSheet({
   header,
   report,
+  snapshot,
   lines,
   status,
   signed,
@@ -1172,22 +1219,21 @@ function ReportSheet({
 }: {
   header: ReturnType<typeof studyHeader>;
   report: ReportState;
+  snapshot?: SignedSnapshot;
   lines: string[];
   status: string;
   signed: boolean;
   lateReceipt: boolean;
 }) {
   const addendum = splitLines(report.addendum);
+  const prose = snapshot ?? effectiveProse(report, header);
   const sections: [string, string][] = [
     ['EXAM', header.exam],
     ['INDICATION', header.indication],
     ['TECHNIQUE', header.technique],
     ['COMPARISON', header.comparison],
-    ['FINDINGS', String(report.findings ?? '').trim() || header.defaultFindings || 'Not yet dictated.'],
-    [
-      'IMPRESSION',
-      String(report.impression ?? '').trim() || header.defaultImpression || 'Not yet dictated.',
-    ],
+    ['FINDINGS', prose.findings],
+    ['IMPRESSION', prose.impression],
   ];
   return (
     <article id="openpacs-full-report" className="report-sheet" aria-label="Full radiology report">
@@ -1246,7 +1292,9 @@ function ReportSheet({
           </>
         )}
       </section>
-      <small>{signed ? SIGNED_NOTE : 'Preliminary report, not signed.'}</small>
+      <small>{!signed ? 'Preliminary report, not signed.' : snapshot
+        ? SIGNED_NOTE
+        : 'Signing was recorded for this thread. The signature does not verify this local text.'}</small>
     </article>
   );
 }

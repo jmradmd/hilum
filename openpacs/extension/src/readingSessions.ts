@@ -144,7 +144,7 @@ type Thread = {
   category: number;
   updated_at: string;
   state: string;
-  open_gates: { gate_type: string; target_id: string }[];
+  open_gates: { gate_type: string; target_id: string; category?: number }[];
 };
 
 type Session = (typeof studies)[number] & {
@@ -192,20 +192,28 @@ export class ReadingSessions {
         );
         const choices = rows
           .map((t) => {
-            const open = !['CLOSED', 'EXPIRED'].includes(t.state);
+            const current = t.state !== 'CLOSED' && t.state !== 'EXPIRED';
+            const cat1 = isCat1(t);
+            const open = current || (t.state === 'EXPIRED' && cat1);
             const unread = Number(this.unread.has(t.thread_id));
             return {
               ...study,
-              category: t.category,
+              category: cat1 ? 1 : t.category,
               threadId: t.thread_id,
+              current,
               open,
               unread,
               urgentUnread: Boolean(unread && urgentActivity(t)),
               updated: Date.parse(t.updated_at) || 0,
             };
           })
-          .sort(priority);
-        const selected = choices[0] ?? { ...study, threadId: '', updated: 0, open: false };
+          // Expired emergencies still alert, but never replace a current reading episode.
+          .sort((a, b) =>
+            Number(b.current) - Number(a.current) || Number(b.open) - Number(a.open) || priority(a, b)
+          );
+        const { current: _, ...selected } = choices[0] ?? {
+          ...study, threadId: '', updated: 0, open: false, current: false,
+        };
         return {
           ...selected,
           unread: choices.reduce((n, item) => n + item.unread, 0),
@@ -311,13 +319,18 @@ export function sessionsFor(viewer: Viewer) {
   return sessions;
 }
 
+function isCat1(t: Thread) {
+  return t.category === 1 || t.open_gates?.some((g) => g.category === 1 || g.gate_type === 'safety_net_ack');
+}
+
 function urgentActivity(t: Thread) {
-  if (t.state === 'CLOSED' || t.state === 'EXPIRED') return false;
+  if (t.state === 'CLOSED') return false;
+  if (t.state === 'EXPIRED') return isCat1(t);
   return (
     t.state === 'ESCALATED' ||
-    (t.category === 1 &&
+    (isCat1(t) &&
       (['CREATED', 'DELIVERED', 'OPENED'].includes(t.state) ||
-        t.open_gates.some((g) =>
+        t.open_gates?.some((g) =>
           ['finding_ack', 'safety_net_ack', 'symptom_ack'].includes(g.gate_type)
         )))
   );

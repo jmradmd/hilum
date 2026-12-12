@@ -293,6 +293,35 @@ test('reading sessions merge matching threads, rank by urgency/recency, and scop
   assert.equal(session('c').unread, 0);
 });
 
+test('expired Cat 1 reminders stay urgent without displacing a current episode', () => {
+  const sessions = new ReadingSessions();
+  const session = () => sessions.snapshot().find((row) => row.caseId === 'a');
+  const expired = {
+    accession: session().accession, patient_ref: 'Patient/syn-patient-casea',
+    thread_id: 'expired', updated_at: '2026-12-01T12:00:00Z', state: 'EXPIRED', category: 1, open_gates: [],
+  };
+  sessions.setActiveThread(expired.thread_id);
+  assert.equal(sessions.update([expired]), false);
+  assert.equal(session().open, true);
+  const reminder = { ...expired, updated_at: '2026-12-01T12:05:00Z' };
+  assert.equal(sessions.update([reminder]), true);
+  assert.equal(session().urgentUnread, true);
+  sessions.clearUnread();
+  const current = { ...expired, thread_id: 'current', state: 'OPENED', category: 2 };
+  for (const gate of [{ gate_type: 'safety_net_ack' }, { gate_type: 'finding_ack', category: 1 }]) {
+    const gated = { ...reminder, category: 2, open_gates: [{ ...gate, target_id: 'urgent' }] };
+    assert.equal(sessions.update([gated, current]), true);
+    assert.equal(session().threadId, current.thread_id);
+    assert.equal(session().urgentUnread, true);
+    sessions.clearUnread();
+  }
+  for (const inactive of [{ ...expired, category: 2 }, { ...expired, state: 'CLOSED' }]) {
+    assert.equal(sessions.update([inactive]), false);
+    assert.equal(session().open, false);
+    assert.equal(session().urgentUnread, false);
+  }
+});
+
 test('Phase-5 episodeRetryKey binds dispatch retries to study, accession, episode, audience, and finding', async () => {
   const base = {
     study_uid: studyUid,
