@@ -34,15 +34,17 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
 }) {
   const [outbox] = useState(() => new OutboxQueue(token));
   const [, redraw] = useReducer(n => n + 1, 0);
-  const [selected, setSelected] = useState<string[]>(() => [...new Set([...reportedOptions(data), ...outbox.history
-    .filter(e => e.item === "pe.symptom_check" && e.option).map(e => e.option!)])]);
+  const [selected, setSelected] = useState<string[]>(() => [...new Set([
+    ...(outbox.checklistOccurrence === "" ? reportedOptions(data) : []),
+    ...outbox.history.filter(e => e.item === "pe.symptom_check" && e.option
+      && (e.occurrence ?? "") === outbox.checklistOccurrence).map(e => e.option!),
+  ])]);
   const [localEmergency, setLocalEmergency] = useState(() => outbox.history.some(e => e.urgent));
   const [localCircuit, setLocalCircuit] = useState(() => outbox.historyUnknown || outbox.history.some(e => e.urgent || e.possible));
   const [confirm, setConfirm] = useState(() => outbox.history.filter(e => e.possible && !outbox.history.some(choice => choice.after === e.key)).at(-1)?.key);
   const [summary, setSummary] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [checklistSubmitted, setChecklistSubmitted] = useState(false);
-  const [editingChecklist, setEditingChecklist] = useState(false);
+  const [editingChecklist, setEditingChecklist] = useState(() => outbox.checklistOccurrence !== "" && !outbox.checklistSubmitted);
   const [report, setReport] = useState("");
   const [question, setQuestion] = useState("");
   const [companionHistory, setCompanionHistory] = useState<CompanionEntry[]>([]);
@@ -133,15 +135,27 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
   useEffect(() => { if (emergency) onEmergency(); }, [emergency, onEmergency]);
   useEffect(() => { if (data.chaos_offline === false || data.llm_chaos_offline === false) setServerOffline(false); }, [data]);
 
+  const urgentKey = outbox.history.filter(e => e.urgent).at(-1)?.key ?? "";
   useLayoutEffect(() => {
-    if (!emergency) return;
+    if (!emergency) { urgentCard.remove(); return; }
     if (!urgentCard.isConnected) cardSlot.current?.append(urgentCard);
-    const frame = requestAnimationFrame(() => urgentCard.scrollIntoView({ block: "start" }));
-    return () => { cancelAnimationFrame(frame); urgentCard.remove(); };
-  }, [emergency, urgentCard]);
+    const frame = requestAnimationFrame(() => {
+      urgentCard.scrollIntoView({ block: "start" });
+      if (!urgentCard.contains(document.activeElement))
+        urgentCard.querySelector<HTMLHeadingElement>("#urgent-title")?.focus({ preventScroll: true });
+    });
+    return () => { cancelAnimationFrame(frame); };
+  }, [emergency, urgentCard, urgentKey]);
+  useLayoutEffect(() => () => { urgentCard.remove(); }, [urgentCard]);
 
   useLayoutEffect(() => {
-    if (activeConfirm) confirmPrompt.current?.scrollIntoView({ block: "start" });
+    if (!activeConfirm) return;
+    const frame = requestAnimationFrame(() => {
+      const prompt = confirmPrompt.current;
+      prompt?.scrollIntoView({ block: "start" });
+      if (!prompt?.parentElement?.contains(document.activeElement)) prompt?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [activeConfirm]);
 
   function openEmergency() {
@@ -169,7 +183,7 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
       const key = outbox.enqueue({ item_id: "pe.symptom_check", selected_option_id: option.id, red_flag: option.red_flag }, option.id);
       if (!option.red_flag) { setLastSent(key); setAfterText(PE_SYMPTOM_CHECK.after_text.none); }
     }
-    setChecklistSubmitted(true);
+    outbox.submitChecklist();
     setEditingChecklist(false);
     outbox.retry();
   }
@@ -250,11 +264,19 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
     await sendCompanionText(question);
   }
 
-  const receipt = outbox.allConfirmed && outbox.history.some(e => e.urgent) ||
-    data.care_team_alerted === true && outbox.history.every(e => !e.body);
+  const urgentEntries = outbox.history.filter(e => e.urgent);
+  const receipt = urgentEntries.length > 0
+    ? urgentEntries.every(e => !e.body)
+    : data.care_team_alerted === true;
   const reported = new Set([...selected, ...reportedOptions(data)]);
+  for (const entry of urgentEntries) {
+    if (entry.item === "pe.symptom_check" && entry.option) reported.add(entry.option);
+  }
   const selectedLabels = PE_SYMPTOM_CHECK.options.filter(opt => reported.has(opt.id)).map(opt => opt.label);
   const facts = data.ems_facts ?? data.ems_summary_card ?? data.ems_card ?? data.verified_facts;
+  // An older server receipt cannot confirm a newly pending emergency in the expanded card.
+  const summaryFacts = summary && urgentEntries.length && !receipt
+    ? { ...record(facts), care_team_alerted: false } : facts;
   const symptomLabels = [...selectedLabels, ...confirmedReportSymptoms(data)];
   for (const entry of outbox.history) {
     const symptom = entry.option === "yes" && entry.after && reportSymptoms.current.get(entry.after);
@@ -262,16 +284,16 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
   }
   const sent = lastSent && outbox.history.some(e => e.key === lastSent && !e.body);
   const summarySymptoms = [...new Set(symptomLabels)];
-  const checklistCollapsed = !editingChecklist && (checklistSubmitted || instructions.length > 0);
+  const checklistCollapsed = !editingChecklist && (outbox.checklistSubmitted || instructions.length > 0);
   return <>
     <div ref={cardSlot} />
     {createPortal(<>
-      <h2 id="urgent-title" role="alert">{SN_EMERGENCY_NOW.title}</h2>
+      <h2 id="urgent-title" role="alert" tabIndex={-1}>{SN_EMERGENCY_NOW.title}</h2>
       <p>{SN_EMERGENCY_NOW.instruction}</p>
       <SafeTelLink phone="911" label={SN_EMERGENCY_NOW.button_label} config={config} className="dial" />
       <p className="receipt" role="status">{receipt ? SN_EMERGENCY_NOW.status_confirmed : SN_EMERGENCY_NOW.status_sending}</p>
       <button className="summary-toggle" aria-expanded={summary} onClick={() => setSummary(!summary)}>{EMS_SUMMARY_CARD.button_label}</button>
-      {summary && <ul data-testid="ems-summary-card">{buildEmsSummaryLines(facts, symptomLabels, receipt).map(line => <li key={line}>{line}</li>)}</ul>}
+      {summary && <ul data-testid="ems-summary-card">{buildEmsSummaryLines(summaryFacts, symptomLabels, receipt).map(line => <li key={line}>{line}</li>)}</ul>}
     </>, urgentCard)}
     <CareTeamInstructionCard instructions={instructions} config={config} />
     {pausedForEmergency || circuitBreakerOpen || chaosOffline ? <p className="assistant-status" role="status" data-testid="companion-status">
@@ -284,7 +306,7 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
             : COMPANION_BANNERS.offline}</p> : null}
     {delivered.map(text => <section className="sheet" key={text}><ContactText text={text} config={config} /></section>)}
     {activeConfirm && <section className="sheet" aria-labelledby="confirm-prompt">
-      <h2 ref={confirmPrompt} id="confirm-prompt">{confirmItem.prompt}</h2>
+      <h2 ref={confirmPrompt} id="confirm-prompt" tabIndex={-1}>{confirmItem.prompt}</h2>
       {confirmItem.options.map(opt => <button className={opt.red_flag ? "primary" : "secondary"} key={opt.id}
         onClick={() => answerConfirm(opt)}>{opt.label}</button>)}
     </section>}
@@ -292,7 +314,15 @@ export function CheckIn({ token, config, data, onAccess, onEmergency, focusCompa
       ? <section className="sheet checklist-summary" data-testid="symptom-checklist-summary">
           <div className="checklist-summary-head">
             <h2>{summarySymptoms.length ? "Symptoms submitted" : "Symptom check-in"}</h2>
-            <button type="button" className="checklist-toggle" onClick={() => setEditingChecklist(true)}>
+            <button type="button" className="checklist-toggle" onClick={() => {
+              if (summarySymptoms.length) {
+                outbox.beginChecklistUpdate();
+                setSelected([]);
+                setLastSent("");
+                setAfterText("");
+              }
+              setEditingChecklist(true);
+            }}>
               {summarySymptoms.length ? "Update" : "Show checklist"}
             </button>
           </div>

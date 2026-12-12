@@ -5,6 +5,7 @@ import { chromium } from "playwright-core";
 import { EMS_SUMMARY_CARD, PE_SYMPTOM_CHECK, SN_EMERGENCY_NOW } from "../../shared/clinical-strings.ts";
 import { CASE_A_FACTS } from "../src/emsCard.ts";
 
+const accepted = () => ({ status: 202, json: { ok: true, receipts: [{ message_id: crypto.randomUUID() }] } });
 const origin = "https://patient.example";
 function serveShell(route, url) {
   if (url.pathname === "/app-env.js") return route.fulfill({ contentType: "text/javascript",
@@ -64,8 +65,30 @@ test("390x844 dark OS, emergency latency and two independent in-flight answers",
   await page.getByRole("button", { name: EMS_SUMMARY_CARD.button_label }).tap();
   assert.match(await page.getByTestId("ems-summary-card").innerText(), /chest pain, difficulty breathing/i);
   assert.equal(submissions.length, 2);
-  for (const route of submissions) await route.fulfill({ status: 202, json: {} });
+  for (const route of submissions) await route.fulfill(accepted());
   await page.getByText(SN_EMERGENCY_NOW.status_confirmed, { exact: true }).waitFor();
+
+  const send = page.getByRole("button", { name: "Send response", exact: true });
+  const update = page.getByRole("button", { name: "Update", exact: true });
+  await send.tap();
+  await update.tap();
+  assert.equal(await page.getByRole("checkbox", { checked: true }).count(), 0);
+  await first.tap();
+  await page.getByText(SN_EMERGENCY_NOW.status_sending, { exact: true }).waitFor();
+  assert.equal(submissions.length, 3);
+  const original = submissions[0].request().postDataJSON();
+  const renewed = submissions[2].request().postDataJSON();
+  assert.match(renewed.idempotency_key, new RegExp(`^${original.idempotency_key}:occ:[0-9a-f]{16}$`));
+  assert.deepEqual(renewed, { ...original, idempotency_key: renewed.idempotency_key });
+  await submissions[2].fulfill(accepted());
+  await page.getByText(SN_EMERGENCY_NOW.status_confirmed, { exact: true }).waitFor();
+  await page.reload();
+  await first.waitFor();
+  assert.ok(await first.isChecked());
+  assert.equal(await page.getByRole("checkbox", { checked: true }).count(), 1);
+  await send.tap();
+  await update.waitFor();
+  assert.equal(submissions.length, 3);
 });
 
 test("delivered ER address stays in the first screen on check-in and verified portal home", async t => {
@@ -139,8 +162,11 @@ test("keyboard submission brings the urgent prompt and emergency heading below t
       return rect && rect.top >= document.querySelector(".app-bar").getBoundingClientRect().bottom && rect.bottom <= innerHeight;
     }, selector, { timeout: 2000 });
     await visibleBelowHeader("#confirm-prompt");
+    await page.locator("#confirm-prompt:focus").waitFor({ timeout: 2000 });
     await page.getByRole("button", { name: "Yes, get emergency help" }).click();
     await visibleBelowHeader("#urgent-title");
+    await page.locator("#urgent-title:focus").waitFor({ timeout: 2000 });
+    assert.equal(await page.getByTestId("safe-dial-notice").count(), 0);
     assert.deepEqual(companionCalls, []);
     await page.close();
   }
@@ -162,7 +188,7 @@ test("keyboard submission brings the urgent prompt and emergency heading below t
       if (url.pathname.endsWith("/answer")) {
         const body = req.request().postDataJSON();
         if (body?.type === "symptom_report") reports.push(body.text);
-        return req.fulfill({ status: 202, json: {} });
+        return req.fulfill(accepted());
       }
       if (url.pathname.endsWith("/companion")) {
         companionCalls.push(req.request().postDataJSON().text);
@@ -215,7 +241,7 @@ test("keyboard submission brings the urgent prompt and emergency heading below t
       if (url.pathname.endsWith("/answer")) {
         const body = req.request().postDataJSON();
         if (body?.type === "symptom_report") reports.push(body.text);
-        return req.fulfill({ status: 202, json: {} });
+        return req.fulfill(accepted());
       }
       if (url.pathname.endsWith("/companion")) {
         companionCalls.push(req.request().postDataJSON().text);
@@ -260,7 +286,7 @@ test("keyboard submission brings the urgent prompt and emergency heading below t
       if (url.pathname.endsWith("/answer")) {
         const body = req.request().postDataJSON();
         if (body?.type === "symptom_report") reports.push(body.text);
-        return req.fulfill({ status: 202, json: {} });
+        return req.fulfill(accepted());
       }
       if (url.pathname.endsWith("/companion")) {
         companionCalls.push(req.request().postDataJSON().text);
@@ -307,7 +333,7 @@ test("keyboard submission brings the urgent prompt and emergency heading below t
       if (url.pathname.endsWith("/answer")) {
         const body = req.request().postDataJSON();
         if (body?.type === "symptom_report") reportsByToken.push([tok, body.text]);
-        return req.fulfill({ status: 202, json: {} });
+        return req.fulfill(accepted());
       }
       if (url.pathname.endsWith("/companion")) {
         companionByToken.push([tok, req.request().postDataJSON().text]);

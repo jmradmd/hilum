@@ -236,7 +236,7 @@ async def _call_live_http(question: str, client: httpx.AsyncClient) -> tuple[str
                 resp = await post_checked(
                     client, provider,
                     f"{base}/chat/completions",
-                    before_send=lambda: charge_attempt(attempt_model),
+                    before_send=lambda m=attempt_model: charge_attempt(m),
                     headers={"Authorization": f"Bearer {key}"},
                     json={
                         "model": attempt_model,
@@ -381,7 +381,14 @@ async def respond(
 
     candidate: str | None = None
     llm_calls = 0
-    if rate_limited:
+    # The gateway defaults to deterministic classification. Explicitly supplied
+    # classifiers and live clients opt in unless the operator disables them.
+    live_flag = os.getenv("PATIENT_COMPANION_LIVE_CLASSIFIER")
+    if live_flag is None:
+        live_enabled = model_caller is not None or ((demo_mode or "").strip().lower() == "live" and http_client is not None)
+    else:
+        live_enabled = live_flag.strip().lower() in {"1", "true", "yes", "on"}
+    if rate_limited or (mode == "live" and not live_enabled):
         return CompanionReply(
             reply=deterministic_reply(normalized),
             discloses_result=False,

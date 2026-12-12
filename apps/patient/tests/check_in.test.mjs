@@ -41,6 +41,10 @@ function handset(t, { route = "/l/synthetic", profile = "demo", dial = "1", hand
     const body = init.body && JSON.parse(init.body);
     calls.push({ path, body, init });
     const result = await handler?.(path, body, doc, init);
+    if (result instanceof Response) return result;
+    if (path.endsWith("/answer") && (!result || result.json?.verified !== undefined)) {
+      return Response.json({ ok: true, receipts: [{ message_id: "msg-" + calls.length }] }, { status: 202 });
+    }
     return Response.json(result?.json ?? initial, { status: result?.status ?? 200 });
   };
   window.eval(bundle);
@@ -119,6 +123,54 @@ test("verified handset latches an emergency before either answer returns", async
   assert.ok(answers.every(c => c.body.red_flag));
 });
 
+test("Update reports recurrent chest pain once and waits for its own receipt", async t => {
+  const answers = [];
+  let release;
+  const initial = { verified: true, care_team_alerted: true, ems_facts: { ...CASE_A_FACTS, care_team_alerted: true } };
+  const phone = handset(t, { initial, handler: async (path, body) => {
+    if (!path.endsWith("/answer")) return;
+    answers.push(body);
+    if (answers.length === 3) return { json: { ok: true, receipts: [] }, status: 202 };
+    if (answers.length === 4) await new Promise(resolve => { release = resolve; });
+  } });
+  const boxes = () => [...phone.doc.querySelectorAll("[type=checkbox]")];
+  await until(() => boxes().length === 6);
+  boxes()[0].click();
+  boxes()[1].click();
+  await until(() => phone.text().includes(SN_EMERGENCY_NOW.status_confirmed));
+  phone.button("Send response").click();
+  await until(() => phone.button("Update"));
+  phone.button("Update").click();
+  await until(() => boxes().length === 6);
+  assert.ok(boxes().every(box => !box.checked));
+  assert.equal(phone.button("Send response").disabled, true);
+  boxes()[0].click();
+  await until(() => phone.text().includes("Waiting for a connection."));
+  assert.ok(phone.text().includes(SN_EMERGENCY_NOW.status_sending));
+  phone.button(EMS_SUMMARY_CARD.button_label).click();
+  await until(() => phone.$('[data-testid="ems-summary-card"]'));
+  assert.ok(!phone.text().includes(EMS_SUMMARY_CARD.field_templates.care_team_alert_receipt));
+  boxes()[0].click();
+  await next();
+  boxes()[0].click();
+  await next();
+  phone.button("Send response").click();
+  await until(() => release && phone.button("Update"));
+  assert.ok(phone.text().includes(SN_EMERGENCY_NOW.status_sending));
+  assert.ok(!phone.text().includes(SN_EMERGENCY_NOW.status_confirmed));
+  release();
+  await until(() => phone.text().includes(SN_EMERGENCY_NOW.status_confirmed));
+  assert.ok(phone.text().includes(EMS_SUMMARY_CARD.field_templates.care_team_alert_receipt));
+  const key = optionKey("synthetic", "pe.symptom_check", "chest_pain");
+  const renewedKey = answers[2]?.idempotency_key;
+  assert.match(renewedKey, new RegExp(`^${key}:occ:[0-9a-f]{16}$`));
+  assert.deepEqual(answers.map(a => a.idempotency_key), [
+    key, optionKey("synthetic", "pe.symptom_check", "difficulty_breathing"), renewedKey, renewedKey,
+  ]);
+  assert.deepEqual(answers[2], { ...answers[0], idempotency_key: renewedKey });
+  assert.deepEqual(answers[3], answers[2]);
+});
+
 test("DOB is required before the checklist and lockout guards both clinic and emergency numbers", async t => {
   const phone = handset(t, { route: "/?token=code", handler: path =>
     path.endsWith("/verify-dob") ? { status: 423 } : { json: { verified: false } } });
@@ -147,10 +199,15 @@ test("an urgent logistics question takes the symptom report path before any comp
   await phone.input("#question", "I feel faint");
   phone.button("Ask a question").click();
   await until(() => receipt);
+  assert.equal(phone.$("#confirm-prompt").tabIndex, -1);
+  await until(() => phone.doc.activeElement === phone.$("#confirm-prompt"));
   assert.ok(!phone.calls.some(c => c.path.endsWith("/companion")));
   const yes = CLINICAL_STRINGS.items["pe.symptom_confirm"].options[0];
   phone.button(yes.label).click();
   assert.ok(phone.$(".emergency"));
+  assert.equal(phone.$("#urgent-title").tabIndex, -1);
+  await until(() => phone.doc.activeElement === phone.$("#urgent-title"));
+  assert.equal(phone.$('[data-testid="safe-dial-notice"]'), null);
   assert.equal(phone.calls.filter(c => c.body?.selected_option_id === "yes").length, 1);
   receipt();
   await until(() => phone.text().includes(SN_EMERGENCY_NOW.status_confirmed));
@@ -1073,4 +1130,39 @@ test("after typed-flag No dismissal, paused_emergency stays cleared across reloa
   phone.doc.querySelectorAll("[type=checkbox]")[0].click();
   await until(() => phone.$(".emergency"));
   assert.equal(phone.$('[data-testid="companion-status"]').textContent, COMPANION_BANNERS.paused_emergency);
+});
+
+for (const [status, payload] of [
+  [200, ""], [202, ""], [200, "{"], [200, '{"ok":false}'], [202, '{"ok":true}'],
+  [202, '{"ok":true,"receipts":[]}'],
+]) {
+  test(`unconfirmed urgent answer stays pending after ${status} ${payload || "empty body"}`, async t => {
+    const phone = handset(t, { initial: { verified: true, care_team_alerted: true },
+      handler: path => path.endsWith("/answer") ? new Response(payload, { status }) : undefined });
+    await until(() => phone.$("[type=checkbox]"));
+    phone.$("[type=checkbox]").click();
+    await until(() => phone.text().includes("Waiting for a connection."));
+    assert.ok(phone.text().includes(SN_EMERGENCY_NOW.status_sending));
+    assert.ok(!phone.text().includes(SN_EMERGENCY_NOW.status_confirmed));
+    phone.window.dispatchEvent(new phone.window.Event("online"));
+    await until(() => phone.calls.filter(c => c.path.endsWith("/answer")).length === 2);
+    await next();
+    assert.ok(!phone.text().includes(SN_EMERGENCY_NOW.status_confirmed));
+  });
+}
+
+test("a pending ordinary report does not block confirmation of an urgent checkbox", async t => {
+  let release;
+  const phone = handset(t, { initial: { verified: true }, handler: async (_, body) => {
+    if (body?.type === "symptom_report") await new Promise(resolve => { release = resolve; });
+  } });
+  await until(() => phone.$(".explain"));
+  phone.$(".explain").click();
+  await until(() => phone.$("#report"));
+  await phone.input("#report", "My knee feels sore");
+  phone.button("Send to care team").click();
+  await until(() => release);
+  phone.$("[type=checkbox]").click();
+  await until(() => phone.text().includes(SN_EMERGENCY_NOW.status_confirmed));
+  release();
 });

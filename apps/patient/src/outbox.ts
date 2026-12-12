@@ -12,6 +12,7 @@ interface Entry {
   key: string;
   item: string;
   option?: string;
+  occurrence?: string;
   urgent: boolean;
   possible: boolean;
   after?: string;
@@ -76,12 +77,40 @@ export function tokenFingerprint(token: string) {
   return sha256Hex(token).slice(0, 16);
 }
 
-export function optionKey(token: string, itemId: string, optionId: string) {
-  return `pat:${tokenFingerprint(token)}:${itemId}:${optionId}`;
+function randomOccurrence(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function normalizeOccurrence(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    if (value === "") return "";
+    return /^[0-9a-zA-Z_-]{1,32}$/.test(value) ? value : undefined;
+  }
+  if (Number.isSafeInteger(value) && (value as number) >= 0) {
+    return value === 0 ? "" : String(value);
+  }
+  return undefined;
+}
+
+export function optionKey(token: string, itemId: string, optionId: string, occurrence: string | number = "") {
+  const occ = normalizeOccurrence(occurrence) ?? "";
+  const suffix = occ ? `:occ:${occ}` : "";
+  return `pat:${tokenFingerprint(token)}:${itemId}:${optionId}${suffix}`;
 }
 
 export function linkPath(token: string) {
   return "/p/v1/link/" + encodeURIComponent(token);
+}
+
+function hasReceipts(data: unknown): boolean {
+  if (!data || typeof data !== "object" || Array.isArray(data)
+    || !("ok" in data) || data.ok !== true || !("receipts" in data)) return false;
+  const receipts = data.receipts;
+  return Array.isArray(receipts) && receipts.length > 0 && receipts.every(receipt =>
+    receipt && typeof receipt === "object" && !Array.isArray(receipt)
+    && typeof receipt.message_id === "string" && receipt.message_id.trim().length > 0);
 }
 
 export class OutboxQueue {
@@ -93,6 +122,8 @@ export class OutboxQueue {
   private attempts = new Map<string, number>();
   private storageKey: string;
   private storage?: Storage;
+  private occurrence = "";
+  private submitted = false;
   storageIssue = false;
   deliveryDelayed = false;
   historyUnknown = false;
@@ -107,14 +138,25 @@ export class OutboxQueue {
     try {
       this.storage = window.sessionStorage;
       const saved = JSON.parse(this.storage.getItem(this.storageKey) ?? "[]");
-      if (!Array.isArray(saved)) throw new Error("Invalid check-in history");
-      for (const entry of saved) {
+      // Legacy sessions stored just the entries for the initial checklist.
+      const entries = Array.isArray(saved) ? saved : saved?.entries;
+      if (!Array.isArray(entries)) throw new Error("Invalid check-in history");
+      if (!Array.isArray(saved)) {
+        const occ = normalizeOccurrence(saved.occurrence);
+        if (occ === undefined || typeof saved.submitted !== "boolean")
+          throw new Error("Invalid checklist occurrence");
+        this.occurrence = occ;
+        this.submitted = saved.submitted;
+      }
+      for (const entry of entries) {
         if (!entry || typeof entry.key !== "string" || !entry.key.startsWith("pat:" + fingerprint + ":")
           || typeof entry.item !== "string" || typeof entry.urgent !== "boolean"
           || typeof entry.possible !== "boolean" || (entry.body && entry.body.item_id !== entry.item)) {
           throw new Error("Invalid check-in answer");
         }
-        this.entries.set(entry.key, entry);
+        const entryOcc = entry.occurrence === undefined ? "" : normalizeOccurrence(entry.occurrence);
+        if (entryOcc === undefined) throw new Error("Invalid check-in answer");
+        this.entries.set(entry.key, { ...entry, occurrence: entryOcc });
       }
     } catch {
       this.storageIssue = true;
@@ -131,12 +173,30 @@ export class OutboxQueue {
 
   private save() {
     try {
-      this.storage?.setItem(this.storageKey, JSON.stringify([...this.entries.values()]));
+      this.storage?.setItem(this.storageKey, JSON.stringify({
+        occurrence: this.occurrence, submitted: this.submitted, entries: [...this.entries.values()],
+      }));
     } catch { this.storageIssue = true; }
     this.notify();
   }
 
   get history(): readonly Readonly<Entry>[] { return [...this.entries.values()]; }
+  get checklistOccurrence() { return this.occurrence; }
+  get checklistSubmitted() { return this.submitted; }
+
+  beginChecklistUpdate() {
+    let next = randomOccurrence();
+    while (next === this.occurrence) next = randomOccurrence();
+    this.occurrence = next;
+    this.submitted = false;
+    this.save();
+  }
+
+  submitChecklist() {
+    this.submitted = true;
+    this.save();
+  }
+
   get allConfirmed() { return this.entries.size > 0 && this.history.every(e => !e.body); }
   get rejected() { return this.history.some(e => e.rejected); }
 
@@ -156,9 +216,10 @@ export class OutboxQueue {
   }
 
   enqueue(answer: Answer, id: string, after?: string) {
-    const key = optionKey(this.token, answer.item_id, id);
+    const occurrence = answer.item_id === "pe.symptom_check" && answer.selected_option_id ? this.occurrence : "";
+    const key = optionKey(this.token, answer.item_id, id, occurrence);
     if (!this.entries.has(key)) {
-      this.entries.set(key, { key, body: answer, item: answer.item_id, option: answer.selected_option_id,
+      this.entries.set(key, { key, body: answer, item: answer.item_id, option: answer.selected_option_id, occurrence,
         urgent: answer.red_flag === true, possible: answer.possible_red_flag === true, after });
       this.save();
     }
@@ -194,6 +255,13 @@ export class OutboxQueue {
       });
       if (!this.running || controller.signal.aborted) return;
       if (response.ok) {
+        const data: unknown = await response.json();
+        if (!this.running || controller.signal.aborted) return;
+        if (!hasReceipts(data)) {
+          this.deliveryDelayed = true;
+          this.notify();
+          return;
+        }
         delete entry.body;
         this.attempts.delete(key);
         this.deliveryDelayed = false;
@@ -206,7 +274,7 @@ export class OutboxQueue {
         this.save();
       }
     } catch {
-      // The pending body and its original key survive transport errors and timeouts.
+      // The pending body and its original key survive invalid JSON, transport errors and timeouts.
       if (this.running) { this.deliveryDelayed = true; this.notify(); }
     } finally {
       clearTimeout(timeout);

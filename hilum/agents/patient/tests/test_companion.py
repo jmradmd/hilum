@@ -104,7 +104,31 @@ async def test_companion_honors_agent_runtime_replay_over_demo_mode_live(monkeyp
     assert result.reply == companion.SAFE_FALLBACKS["transport"]
 
 
-async def test_companion_openai_retries_default_tier_and_falls_back_to_terra(monkeypatch):
+@pytest.mark.parametrize("flag", [None, "0", "false", "unknown"])
+async def test_live_classifier_requires_opt_in(monkeypatch, flag):
+    if flag is None:
+        monkeypatch.delenv("PATIENT_COMPANION_LIVE_CLASSIFIER", raising=False)
+    else:
+        monkeypatch.setenv("PATIENT_COMPANION_LIVE_CLASSIFIER", flag)
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-test-only")
+    monkeypatch.setenv("LIVE_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai")
+    monkeypatch.setattr(companion, "_record_live_spend", lambda *_: pytest.fail("unexpected spend"))
+    monkeypatch.setattr(companion, "_call_live_http", lambda *_: pytest.fail("unexpected classification"))
+    result = await companion.respond("Where should I park?", demo_mode="live")
+    assert result.llm_calls == 0 and result.reply == companion.SAFE_FALLBACKS["transport"]
+    if flag is not None:
+        result = await companion.respond("Where should I park?", demo_mode="live",
+                                         model_caller=lambda _: pytest.fail("classifier disabled"))
+        assert result.llm_calls == 0
+
+
+async def test_companion_openai_retries_default_tier_and_falls_back_to_terra(monkeypatch, tmp_path):
+    spend_log = tmp_path / "retries.jsonl"
+    monkeypatch.setenv("LLM_SPEND_LOG", str(spend_log))
+    monkeypatch.setenv("LIVE_CALL_BUDGET", "3")
+    monkeypatch.setattr(companion, "_SPEND_COUNT", 0)
+    monkeypatch.setenv("PATIENT_COMPANION_LIVE_CLASSIFIER", "1")
     monkeypatch.setenv("LIVE_LLM_PROVIDER", "openai")
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic-test-only")
     monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai")
@@ -133,10 +157,13 @@ async def test_companion_openai_retries_default_tier_and_falls_back_to_terra(mon
         ("gpt-6.1-terra", "default"),
     ]
     assert result.llm_calls == 3
+    charges = [json.loads(line) for line in spend_log.read_text().splitlines()]
+    assert [charge["model"] for charge in charges] == [model for model, _ in seen]
     assert result.reply == companion.SAFE_FALLBACKS["prep"]
 
 
 async def test_companion_live_budget_exceeded_degrades_cleanly_to_deterministic(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATIENT_COMPANION_LIVE_CLASSIFIER", "1")
     monkeypatch.setenv("LIVE_LLM_PROVIDER", "openai")
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic-test-only")
     monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai")
@@ -171,6 +198,7 @@ async def test_companion_live_budget_exceeded_degrades_cleanly_to_deterministic(
 
 @pytest.mark.parametrize("bad_budget", ["0", "-1", "abc"])
 async def test_companion_live_budget_fails_closed_on_invalid_or_non_positive(monkeypatch, bad_budget):
+    monkeypatch.setenv("PATIENT_COMPANION_LIVE_CLASSIFIER", "1")
     monkeypatch.setenv("LIVE_LLM_PROVIDER", "openai")
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic-test-only")
     monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai")
@@ -198,6 +226,7 @@ async def test_companion_live_budget_fails_closed_on_invalid_or_non_positive(mon
     ("anthropic", "https://api.anthropic.com/v1/messages"),
 ])
 async def test_companion_empty_llm_base_url_uses_provider_default(monkeypatch, provider, expected_url):
+    monkeypatch.setenv("PATIENT_COMPANION_LIVE_CLASSIFIER", "true")
     monkeypatch.setenv("LIVE_LLM_PROVIDER", provider)
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic-test-only" if provider == "openai" else "")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-test-only" if provider == "anthropic" else "")

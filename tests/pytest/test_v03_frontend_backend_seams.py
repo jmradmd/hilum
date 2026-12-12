@@ -495,7 +495,10 @@ const mockFetch = async (url, init = {}) => {
   const method = (init.method || 'GET').toUpperCase();
   const body = init.body ? JSON.parse(init.body) : null;
   calls.push({ url: String(url), method, body });
-  return new Response(JSON.stringify({ ok: true }), { status: 202, headers: { 'Content-Type': 'application/json' } });
+  return new Response(
+    JSON.stringify({ ok: true, receipts: [{ message_id: 'msg-seam-' + calls.length }] }),
+    { status: 202, headers: { 'Content-Type': 'application/json' } },
+  );
 };
 
 const { serializeMeasurements } = await import('./openpacs/extension/src/api.ts');
