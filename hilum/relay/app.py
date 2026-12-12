@@ -31,7 +31,9 @@ def tick(signing):
     for row in due:
         try:
             with db.connect() as c:
-                Engine(c, row["thread_id"], signing).process_due_timers()
+                fired = Engine(c, row["thread_id"], signing).process_due_timers()
+            if fired:
+                ws.notify_commit()
         except Exception:
             logger.exception("Timer processing failed for thread %s", row["thread_id"])
 
@@ -466,7 +468,9 @@ def create_thread(body: ThreadInput | BoardThreadInput, person: Annotated[dict, 
                         policy.board_assigned(c, board, participant, lock=True, require_kid=False),
                         "Agent participant requires an active board assignment",
                     )
-            return insert_tb_thread(c, wire, person, app.state.signing)
+            created = insert_tb_thread(c, wire, person, app.state.signing)
+        ws.notify_commit()
+        return created
     clinical(person)
     with db.connect() as c:
         stamp = db.iso(db.now())
@@ -500,7 +504,9 @@ def create_thread(body: ThreadInput | BoardThreadInput, person: Annotated[dict, 
         engine = Engine(c, body.thread_id, app.state.signing)
         engine.log("thread_created", actor_role=person["role"], actor_type="human")
         engine.open_gate("finding_ack", str(body.thread_id))
-        return views.projection(c, engine.t)
+        created = views.projection(c, engine.t)
+    ws.notify_commit()
+    return created
 
 
 @app.get("/v1/threads")
@@ -561,7 +567,10 @@ SIGNED_MESSAGE_REQUEST = {
 @app.post("/v1/threads/{thread_id}/messages", status_code=202, openapi_extra=SIGNED_MESSAGE_REQUEST)
 def submit(thread_id: UUID, body: StrictMessageBody):
     with db.connect() as c:
-        return Engine(c, thread_id, app.state.signing).submit(body)
+        receipt = Engine(c, thread_id, app.state.signing).submit(body)
+    if not receipt.get("duplicate"):
+        ws.notify_commit()
+    return receipt
 
 
 @app.get("/v1/threads/{thread_id}/messages")
@@ -607,17 +616,18 @@ class Action(BaseModel):
 
 def wait_for_order_activation(thread_id, target_id, digest, message_id):
     deadline = time.monotonic() + 5.0
-    while True:
-        with db.connect() as c:
-            ready = c.execute(
-                """SELECT to_regclass('provider_order_activations') IS NOT NULL AS has_table,
-                          EXISTS(
-                              SELECT 1 FROM agent_directory
-                              WHERE role='ordering_provider' AND actor_type='agent' AND revoked_at IS NULL
-                          ) AS has_agent"""
-            ).fetchone()
-            if not ready or not (ready["has_table"] and ready["has_agent"]):
-                return None
+    with db.connect() as c:
+        c.autocommit = True
+        ready = c.execute(
+            """SELECT to_regclass('provider_order_activations') IS NOT NULL AS has_table,
+                      EXISTS(
+                          SELECT 1 FROM agent_directory
+                          WHERE role='ordering_provider' AND actor_type='agent' AND revoked_at IS NULL
+                      ) AS has_agent"""
+        ).fetchone()
+        if not ready or not (ready["has_table"] and ready["has_agent"]):
+            return None
+        while True:
             row = c.execute(
                 """SELECT hapi_order_version_ref FROM provider_order_activations
                    WHERE thread_id=%s AND target_id=%s AND subject_hash=%s LIMIT 1""",
@@ -632,9 +642,9 @@ def wait_for_order_activation(thread_id, target_id, digest, message_id):
                     (Jsonb(ref), message_id),
                 )
                 return ref
-        if time.monotonic() >= deadline:
-            return None
-        time.sleep(0.05)
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.05)
 
 
 @app.post("/v1/human/actions", status_code=202)
@@ -642,6 +652,7 @@ def human_action(action: Action, person: Identity):
     require(person["actor_type"] == "human")
     activation = None
     old = None
+    committed = False
     with db.connect() as c:
         engine = Engine(c, action.thread_id, app.state.signing)
         views.authorize_read(c, engine.t, person, lock_board=True)
@@ -705,6 +716,20 @@ def human_action(action: Action, person: Identity):
                 or (kind == "question" and "item_id" in body)
                 else "clinical_only"
             )
+            sender = policy.sender_of(person)
+            visibility = action.visibility or {"scope": scope}
+            if (
+                kind == "status"
+                and body.get("code") == "acknowledged"
+                and not body.get("target_message_id")
+                and action.in_reply_to is None
+                and isinstance(visibility, dict)
+                and isinstance(visibility.get("scope"), str)
+            ):
+                engine.authorize({"sender": sender, "type": kind, "body": body, "visibility": visibility})
+                if engine.t["state"] == "CLOSED":
+                    raise RelayError(409, "THREAD_CLOSED", "Thread is closed")
+                body["target_message_id"] = engine.resolve_ack_gate(body, None)["target_id"]
             authn = {
                 "issuer": person["iss"],
                 "subject_sha256": subject_hash(person["participant_id"]),
@@ -712,16 +737,17 @@ def human_action(action: Action, person: Identity):
                 "method": person["method"],
             }
             fields = action.model_dump(mode="json", include={"in_reply_to", "idempotency_key"}, exclude_none=True)
-            obj = engine.envelope(
-                policy.sender_of(person), kind, body, action.visibility or {"scope": scope}, authn, **fields
-            )
+            obj = engine.envelope(sender, kind, body, visibility, authn, **fields)
             receipt = engine.submit(obj)
             c.execute(
                 "UPDATE thread_messages SET action_hash=%s WHERE message_id=%s",
                 (fingerprint, receipt["message_id"]),
             )
+            committed = not receipt.get("duplicate")
             if kind == "approval" and body.get("decision") == "approved" and body.get("gate_type") == "order_draft":
                 activation = (action.thread_id, body["target_id"], body["subject_hash"], receipt["message_id"])
+    if committed:
+        ws.notify_commit()
     if activation is not None:
         ref = wait_for_order_activation(*activation)
         if ref:
@@ -968,12 +994,14 @@ def time_warp(body: TimeWarp, person: ClinicalCaller):
                VALUES (%s,%s,%s,%s,%s)""",
             (body.thread_id, body.milestone, label, body.outcome_hint, mid),
         )
-        return {
+        result = {
             **body.model_dump(mode="json"),
             "simulated_elapsed_label": label,
             "reminder_message_id": mid,
             "milestones": milestones(c, body.thread_id),
         }
+    ws.notify_commit()
+    return result
 
 
 @app.get("/v1/demo/time-warp/{thread_id}", dependencies=[Depends(demo_only)])
@@ -1041,12 +1069,15 @@ def advance(body: Advance):
             (engine.t["clock_offset_seconds"], body.thread_id),
         )
         fired = engine.process_due_timers()
-        return {
+        result = {
             "thread_id": str(body.thread_id),
             "fired_timers": fired,
             "thread_state": engine.t["state"],
             "clock_offset_seconds": engine.t["clock_offset_seconds"],
         }
+    if fired:
+        ws.notify_commit()
+    return result
 
 
 app.include_router(consents.routes(identity))

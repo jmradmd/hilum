@@ -1,8 +1,10 @@
 """Stream committed PostgreSQL rows. Durable cursors span reconnects and workers."""
 
 import asyncio
+from contextlib import suppress
 import os
 import re
+import threading
 from uuid import UUID
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -13,6 +15,48 @@ from .errors import RelayError, require
 from .validator import TB_THREAD_KIND
 
 router = APIRouter()
+
+_WAITERS_LOCK = threading.Lock()
+_WAITERS: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
+
+
+class _SendTimeout(Exception):
+    pass
+
+
+def _register_waiter(loop: asyncio.AbstractEventLoop, event: asyncio.Event):
+    waiter = (loop, event)
+    with _WAITERS_LOCK:
+        _WAITERS.add(waiter)
+    return waiter
+
+
+def _unregister_waiter(waiter):
+    with _WAITERS_LOCK:
+        _WAITERS.discard(waiter)
+
+
+def notify_commit():
+    """Wake in-process WebSocket streams immediately after a database commit."""
+    with _WAITERS_LOCK:
+        waiters = list(_WAITERS)
+    for loop, event in waiters:
+        if loop.is_closed():
+            with _WAITERS_LOCK:
+                _WAITERS.discard((loop, event))
+            continue
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:
+            with _WAITERS_LOCK:
+                _WAITERS.discard((loop, event))
+
+
+async def _send_json_bounded(ws, payload, timeout):
+    try:
+        await asyncio.wait_for(ws.send_json(payload), timeout)
+    except TimeoutError as exc:
+        raise _SendTimeout() from exc
 
 
 def role_page(after, identity, board_ref_hash=None):
@@ -104,6 +148,10 @@ async def stream(ws, by_role):
     await ws.accept()
     try:
         timeout = float(os.environ.get("WS_AUTH_TIMEOUT_SECONDS", "10.0"))
+        send_timeout = float(os.environ.get("WS_SEND_TIMEOUT_SECONDS", "10.0"))
+        default_max_poll = "0.4" if by_role else "0.8"
+        max_delay = float(os.environ.get("WS_MAX_POLL_SECONDS", default_max_poll))
+        min_delay = min(0.1, max_delay)
         frame = await asyncio.wait_for(ws.receive_json(), timeout)
         if not isinstance(frame, dict) or frame.get("type") != "auth":
             raise RelayError(401, "UNAUTHENTICATED", "Expected authentication")
@@ -122,12 +170,15 @@ async def stream(ws, by_role):
             board = frame_board if frame_board is not None else query_board
             require(board is None or (isinstance(board, str) and re.fullmatch(r"[0-9a-f]{64}", board)))
             after, _ = await run_in_threadpool(role_page, None, identity, board)
-        await ws.send_json({"type": "authenticated"})
+        await _send_json_bounded(ws, {"type": "authenticated"}, send_timeout)
         if not by_role:
             sub_frame = await asyncio.wait_for(ws.receive_json(), timeout)
             tid, after = await run_in_threadpool(subscription, sub_frame, identity)
-        # Listen for disconnects even when no new database rows arrive.
+        # Listen for disconnects and in-process commits even when no new database rows arrive.
         disconnect = asyncio.create_task(ws.receive())
+        wakeup = asyncio.Event()
+        waiter = _register_waiter(asyncio.get_running_loop(), wakeup)
+        poll_delay = min_delay
         try:
             while True:
                 if disconnect.done():
@@ -135,21 +186,50 @@ async def stream(ws, by_role):
                     if frame_msg.get("type") == "websocket.disconnect":
                         break
                     disconnect = asyncio.create_task(ws.receive())
+                wakeup.clear()
                 crypto.session_claims(token, jwk)
+                prev_after = after
                 if by_role:
                     after, events = await run_in_threadpool(role_page, after, identity, board)
+                    full_page = (after - prev_after) >= 256 or len(events) >= 256
                 else:
                     after, events = await run_in_threadpool(thread_page, tid, after, identity)
+                    full_page = len(events) >= 32
                 for event in events:
-                    if not await run_in_threadpool(event_authorized, event["thread_id"], identity, by_role, board if by_role else None):
+                    crypto.session_claims(token, jwk)
+                    if not await run_in_threadpool(
+                        event_authorized, event["thread_id"], identity, by_role, board if by_role else None
+                    ):
                         continue
-                    await ws.send_json(event)
-                await asyncio.wait([disconnect], timeout=0.1)
+                    await _send_json_bounded(ws, event, send_timeout)
+                if after != prev_after:
+                    poll_delay = min_delay
+                if full_page:
+                    continue
+                wakeup_wait = asyncio.create_task(wakeup.wait())
+                try:
+                    await asyncio.wait(
+                        [disconnect, wakeup_wait],
+                        timeout=poll_delay,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    woke_by_commit = wakeup_wait.done()
+                finally:
+                    if not wakeup_wait.done():
+                        wakeup_wait.cancel()
+                if after == prev_after and not woke_by_commit:
+                    poll_delay = min(poll_delay * 2, max_delay)
         finally:
-            disconnect.cancel()
-            await asyncio.gather(disconnect, return_exceptions=True)
+            _unregister_waiter(waiter)
+            if not disconnect.done():
+                disconnect.cancel()
+            elif not disconnect.cancelled():
+                disconnect.exception()
     except WebSocketDisconnect:
         return
+    except _SendTimeout:
+        with suppress(Exception):
+            await asyncio.wait_for(ws.close(code=4408), timeout=1.0)
     except RelayError as exc:
         await ws.close(code=4401 if exc.status == 401 else 4403)
     except (TimeoutError, ValueError, TypeError, KeyError, AttributeError):

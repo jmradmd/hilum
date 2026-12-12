@@ -662,3 +662,153 @@ def test_o1a_canonical_role_trace_verification_and_threaded_digest_cache(client,
             fut.result()
     assert cache_set == {"k-0", "k-1", "k-2", "k-3"}
 
+
+def test_ws_adaptive_backoff_and_in_process_commit_wakeup(client, sessions, tid, monkeypatch):
+    import time
+    from hilum.relay import ws as relay_ws
+
+    calls = []
+    orig_thread_page = relay_ws.thread_page
+
+    def counted_thread_page(*args, **kwargs):
+        calls.append(time.monotonic())
+        return orig_thread_page(*args, **kwargs)
+
+    monkeypatch.setattr(relay_ws, "thread_page", counted_thread_page)
+    monkeypatch.setenv("WS_MAX_POLL_SECONDS", "0.8")
+
+    with client.websocket_connect("/v1/ws") as sock:
+        ws_auth(sock, sessions["ordering"])
+        sock.send_json({"type": "subscribe", "thread_id": tid, "after": 0})
+        # Let socket sit idle for 1.1s: adaptive backoff (0.1 -> 0.2 -> 0.4 -> 0.8)
+        # should issue <= 5 DB polls instead of 11+ at fixed 0.1s.
+        time.sleep(1.1)
+        idle_polls = len(calls)
+        assert idle_polls <= 5, f"Expected adaptive backoff to cut idle DB polls, saw {idle_polls}"
+
+        # Now while backed off near 0.8s, an in-process HTTP commit must wake the socket immediately.
+        started = time.monotonic()
+        posted = ok(
+            action(client, tid, sessions["ordering"], type="question", body={"text": "Wakeup test"}),
+            202,
+        )
+        event = sock.receive_json()
+        latency = time.monotonic() - started
+        assert event["type"] == "message"
+        assert event["envelope"]["message_id"] == posted["message_id"]
+        assert latency < 0.25, f"Expected fast in-process commit wakeup, took {latency:.3f}s"
+
+
+def test_ws_send_timeout_closes_stalled_client(client, sessions, tid, monkeypatch):
+    import asyncio
+    from hilum.relay import ws as relay_ws
+
+    monkeypatch.setenv("WS_SEND_TIMEOUT_SECONDS", "0.05")
+    token = sessions["ordering"]["Authorization"].split()[1]
+
+    class StalledWS:
+        def __init__(self, stall_on_auth: bool):
+            self.app = app
+            self.query_params = {}
+            self.stall_on_auth = stall_on_auth
+            self.closed_codes = []
+            self.sent = []
+            self._incoming = [
+                {"type": "auth", "token": token},
+                {"type": "subscribe", "thread_id": tid, "after": 0},
+            ]
+
+        async def accept(self):
+            return None
+
+        async def receive_json(self):
+            return self._incoming.pop(0)
+
+        async def receive(self):
+            await asyncio.sleep(10)
+            return {"type": "websocket.disconnect"}
+
+        async def send_json(self, payload):
+            if self.stall_on_auth or payload.get("type") != "authenticated":
+                await asyncio.sleep(5)
+            self.sent.append(payload)
+
+        async def close(self, code=1000):
+            self.closed_codes.append(code)
+
+    # 1. Stalled on authenticated frame closes cleanly with 4408.
+    stalled_auth = StalledWS(stall_on_auth=True)
+    asyncio.run(relay_ws.stream(stalled_auth, False))
+    assert stalled_auth.closed_codes == [4408]
+
+    # 2. Stalled on event frame closes cleanly with 4408 and cleans up waiters.
+    ok(action(client, tid, sessions["ordering"], type="question", body={"text": "Event to stall"}), 202)
+    stalled_event = StalledWS(stall_on_auth=False)
+    asyncio.run(relay_ws.stream(stalled_event, False))
+    assert stalled_event.closed_codes == [4408]
+    assert len(relay_ws._WAITERS) == 0
+
+
+def test_wait_for_order_activation_uses_single_db_connection(client, database, monkeypatch):
+    import threading
+    import time
+    import psycopg
+    from hilum.relay import app as relay_app
+
+    admin = login(client, {**DOCTOR, "role": "admin"})
+    key = Ed25519PrivateKey.generate()
+    ok(
+        client.post(
+            "/v1/directory/agents",
+            headers=admin,
+            json={
+                "agent_id": "provider-single-conn",
+                "participant_id": "provider-single-conn",
+                "role": "ordering_provider",
+                "actor_type": "agent",
+                "public_jwk": crypto.public_jwk(key, f"prov-sc-{uuid4().hex[:8]}"),
+            },
+        ),
+        201,
+    )
+    with psycopg.connect(database[0]) as c:
+        c.execute(
+            """CREATE TABLE IF NOT EXISTS provider_order_activations (
+                thread_id uuid NOT NULL,
+                approval_id uuid NOT NULL,
+                target_id text NOT NULL,
+                subject_hash text NOT NULL,
+                hapi_order_version_ref text NOT NULL,
+                PRIMARY KEY (thread_id, approval_id, subject_hash)
+            )"""
+        )
+
+    tid_val = str(uuid4())
+    digest = subject_hash({"order": "single-conn-check"})
+    msg_id = str(uuid4())
+    expected_ref = "ServiceRequest/single-conn/_history/1"
+
+    def writer():
+        time.sleep(0.18)
+        with psycopg.connect(database[0]) as c:
+            c.execute(
+                "INSERT INTO provider_order_activations VALUES (%s,%s,%s,%s,%s)",
+                (tid_val, str(uuid4()), "cta_pe", digest, expected_ref),
+            )
+
+    connect_count = 0
+    orig_connect = db.connect
+
+    def counting_connect():
+        nonlocal connect_count
+        connect_count += 1
+        return orig_connect()
+
+    monkeypatch.setattr(db, "connect", counting_connect)
+    t = threading.Thread(target=writer, daemon=True)
+    t.start()
+    ref = relay_app.wait_for_order_activation(tid_val, "cta_pe", digest, msg_id)
+    t.join(timeout=2)
+    assert ref == expected_ref
+    assert connect_count == 1, f"Expected single DB connection across wait loop, opened {connect_count}"
+

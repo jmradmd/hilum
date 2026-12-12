@@ -232,8 +232,12 @@ class Orders:
                 original = body["fhir_draft_ref"]
                 require(REF.fullmatch(original), "Unversioned draft")
                 expected = fhir_body(body, turn.chart.patient)
-                draft = await turn.chart.read(original, authoritative=True)
-                check_resource(draft, expected)
+                logical = original.partition("/_history/")[0]
+                current = await turn.chart.read(logical, authoritative=True)
+                if version_ref(current) != original or current.get("status") != "draft":
+                    raise changed()
+                check_resource(current, expected)
+                draft = current
                 active = fhir_body(body, turn.chart.patient, original)
                 if "occurrenceTiming" in draft:
                     active["occurrenceTiming"] = draft["occurrenceTiming"]

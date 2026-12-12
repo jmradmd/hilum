@@ -44,6 +44,7 @@ ALTER TABLE threads
  ALTER COLUMN accession DROP NOT NULL,
  ALTER COLUMN patient_ref DROP NOT NULL,
  ALTER COLUMN category DROP NOT NULL;
+ALTER TABLE threads ADD COLUMN IF NOT EXISTS withdrawn_at timestamptz;
 DO $$
 BEGIN
  IF NOT EXISTS (
@@ -80,6 +81,18 @@ CREATE TABLE IF NOT EXISTS thread_messages (
  receipt_json jsonb, action_hash text,
  UNIQUE(thread_id, thread_relay_seq), UNIQUE(thread_id, sender_participant_id, idempotency_key), UNIQUE(thread_id, nonce)
 );
+UPDATE threads t
+SET withdrawn_at = latest.created_at
+FROM (
+ SELECT DISTINCT ON (thread_id) thread_id, created_at, envelope_json->'body'->>'action' AS action
+ FROM thread_messages
+ WHERE type = 'manifest_update'
+ ORDER BY thread_id, thread_relay_seq DESC
+) latest
+WHERE t.thread_id = latest.thread_id
+  AND t.thread_kind = 'tb_case_appearance'
+  AND t.withdrawn_at IS NULL
+  AND latest.action = 'withdraw';
 CREATE TABLE IF NOT EXISTS message_sequences (
  thread_id uuid NOT NULL REFERENCES threads, participant_id text NOT NULL, audience text NOT NULL,
  last_sequence int NOT NULL, PRIMARY KEY(thread_id, participant_id, audience)
@@ -132,6 +145,7 @@ CREATE TABLE IF NOT EXISTS agent_traces (
  tool_result_sha256 text NOT NULL, duration_ms int NOT NULL, cited_refs jsonb NOT NULL DEFAULT '[]'::jsonb,
  status text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE agent_traces ADD COLUMN IF NOT EXISTS manifest_revision int;
 CREATE INDEX IF NOT EXISTS traces_by_message ON agent_traces(thread_id,message_id,created_at,trace_id);
 CREATE OR REPLACE FUNCTION forbid_agent_traces_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'agent_traces is append-only'; END;
@@ -150,6 +164,7 @@ BEGIN
   AND NEW.cited_refs IS NOT DISTINCT FROM OLD.cited_refs
   AND NEW.status IS NOT DISTINCT FROM OLD.status
   AND NEW.created_at IS NOT DISTINCT FROM OLD.created_at
+  AND NEW.manifest_revision IS NOT DISTINCT FROM OLD.manifest_revision
   AND (
    (OLD.message_id IS NULL AND NEW.message_id IS NOT NULL AND (OLD.kid IS NULL OR NEW.kid IS NOT DISTINCT FROM OLD.kid))
    OR (NEW.message_id IS NOT DISTINCT FROM OLD.message_id AND NEW.kid IS NOT DISTINCT FROM OLD.kid)

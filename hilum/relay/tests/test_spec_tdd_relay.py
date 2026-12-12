@@ -420,6 +420,54 @@ def test_cat1_ack_rejects_ineligible_identity(client, emergency, database, perso
     assert _gate(database, thread_id, safety_net) == (1, "OPEN", None, True)
 
 
+def test_cat1_safety_net_blocks_order_draft_approval_even_after_cat2_ack(client, actors, emergency, database):
+    thread_id, _, safety_net = emergency
+    draft = {
+        "order_key": "cta_pe",
+        "resource_type": "ServiceRequest",
+        "code": "79077-4",
+        "system": "http://loinc.org",
+        "display": "CTA Pulmonary Arteries",
+        "priority": "stat",
+        "intent": "proposal",
+        "status": "draft",
+        "fhir_draft_ref": "ServiceRequest/spec-draft-1/_history/1",
+        "cautions": [],
+    }
+    _json(_action(client, thread_id, actors["ordering"], type="order_draft", body=draft), 202)
+    digest = _sha256(_jcs(draft))
+    _error(
+        _action(
+            client,
+            thread_id,
+            actors["ordering"],
+            "approve",
+            gate_type="order_draft",
+            target_id="cta_pe",
+            subject_hash=digest,
+        ),
+        403,
+        "NOT_PERMITTED",
+    )
+    assert _gate(database, thread_id, "cta_pe") == (1, "OPEN", None, True)
+
+    _json(_action(client, thread_id, actors["ordering"], "acknowledge", target_message_id=safety_net), 202)
+    _json(
+        _action(
+            client,
+            thread_id,
+            actors["ordering"],
+            "approve",
+            gate_type="order_draft",
+            target_id="cta_pe",
+            subject_hash=digest,
+        ),
+        202,
+    )
+    assert _gate(database, thread_id, "cta_pe") == (1, "APPROVED", None, False)
+    assert _json(client.get(VERIFY, params={"thread_id": thread_id}))["ok"] is True
+
+
 @pytest.mark.parametrize("profile", ["demo", "prod"])
 def test_advance_clock_returns_404_outside_test_profile(monkeypatch, profile):
     from hilum.relay.app import app

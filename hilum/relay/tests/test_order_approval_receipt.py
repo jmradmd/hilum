@@ -178,3 +178,165 @@ def test_order_approval_waits_for_provider_activation_and_persists_fhir_version_
     repeat = client.post("/v1/human/actions", headers=prov, json={**req, "idempotency_key": f"approve-{uuid4()}"})
     assert repeat.status_code == 202
     assert repeat.json()["fhir_version_ref"] == expected_ref
+
+
+def test_cat1_finding_ack_blocks_order_approval_until_acknowledged_but_allows_staging_and_rejection(client):
+    rad = _login(client, "radiologist", "rad-cat1", actor_display="Dr. Chen", actor_credential="MD")
+    prov = _login(client, "ordering_provider", "prov-cat1", actor_display="Dr. Elena Rostova", actor_credential="MD")
+    thread = client.post(
+        "/v1/threads",
+        headers=rad,
+        json={
+            "accession": "SYN-ACC-B001",
+            "scenario_id": "critical.two-party",
+            "patient_ref": "Patient/syn-patient-caseb",
+            "category": 1,
+            "participants": [
+                {"role": "radiologist", "actor_type": "human", "participant_id": "rad-cat1"},
+                {"role": "ordering_provider", "actor_type": "human", "participant_id": "prov-cat1"},
+            ],
+        },
+    )
+    assert thread.status_code == 201
+    tid = thread.json()["thread_id"]
+
+    draft_a = {
+        "order_key": "cta_pe",
+        "resource_type": "ServiceRequest",
+        "code": "79077-4",
+        "system": "http://loinc.org",
+        "display": "CTA Pulmonary Arteries",
+        "priority": "stat",
+        "intent": "proposal",
+        "status": "draft",
+        "fhir_draft_ref": "ServiceRequest/draft-cat1-a/_history/1",
+        "cautions": [],
+    }
+    draft_b = {**draft_a, "order_key": "consult", "fhir_draft_ref": "ServiceRequest/draft-cat1-b/_history/1"}
+
+    # Staging order_draft messages while Cat 1 finding_ack is OPEN must keep working.
+    for draft in (draft_a, draft_b):
+        staged = client.post(
+            "/v1/human/actions",
+            headers=prov,
+            json={"thread_id": tid, "action": "post", "type": "order_draft", "body": draft},
+        )
+        assert staged.status_code == 202, staged.text
+
+    # Rejecting an order_draft while Cat 1 finding_ack is OPEN is permitted.
+    rejected = client.post(
+        "/v1/human/actions",
+        headers=prov,
+        json={
+            "thread_id": tid,
+            "action": "reject",
+            "gate_type": "order_draft",
+            "target_id": "consult",
+            "subject_hash": subject_hash(draft_b),
+        },
+    )
+    assert rejected.status_code == 202, rejected.text
+
+    # Approving an order_draft while Cat 1 finding_ack is OPEN fails closed with 403 NOT_PERMITTED.
+    approve_req = {
+        "thread_id": tid,
+        "action": "approve",
+        "gate_type": "order_draft",
+        "target_id": "cta_pe",
+        "subject_hash": subject_hash(draft_a),
+        "body": {"fhir_version_ref": draft_a["fhir_draft_ref"]},
+    }
+    blocked = client.post("/v1/human/actions", headers=prov, json=approve_req)
+    assert blocked.status_code == 403, blocked.text
+    assert blocked.json()["error"]["code"] == "NOT_PERMITTED"
+
+    # After acknowledging the Cat 1 gate, approving the exact order_draft succeeds.
+    ack = client.post(
+        "/v1/human/actions",
+        headers=prov,
+        json={"thread_id": tid, "action": "acknowledge"},
+    )
+    assert ack.status_code == 202, ack.text
+
+    approved = client.post("/v1/human/actions", headers=prov, json=approve_req)
+    assert approved.status_code == 202, approved.text
+    assert approved.json()["thread_id"] == tid
+    assert client.get("/v1/audit/verify", params={"thread_id": tid}).json()["ok"] is True
+
+
+def test_cat1_safety_net_ack_blocks_order_approval_until_acknowledged(client):
+    rad = _login(client, "radiologist", "rad-sn", actor_display="Dr. Chen", actor_credential="MD")
+    prov = _login(client, "ordering_provider", "prov-sn", actor_display="Dr. Elena Rostova", actor_credential="MD")
+    pat = _login(client, "patient", "pat-sn")
+    thread = client.post(
+        "/v1/threads",
+        headers=rad,
+        json={
+            "accession": "SYN-ACC-A001",
+            "scenario_id": "hero.dvt-pe",
+            "patient_ref": "Patient/syn-patient-casea",
+            "category": 2,
+            "participants": [
+                {"role": "radiologist", "actor_type": "human", "participant_id": "rad-sn"},
+                {"role": "ordering_provider", "actor_type": "human", "participant_id": "prov-sn"},
+                {"role": "patient", "actor_type": "human", "participant_id": "pat-sn"},
+            ],
+        },
+    )
+    assert thread.status_code == 201
+    tid = thread.json()["thread_id"]
+
+    # Escalate Cat 2 thread to Cat 1 via patient red-flag answer (opens safety_net_ack).
+    red_flag = client.post(
+        "/v1/human/actions",
+        headers=pat,
+        json={
+            "thread_id": tid,
+            "action": "post",
+            "type": "answer",
+            "body": {"item_id": "pe.symptom_check", "selected_option_id": "chest_pain"},
+        },
+    )
+    assert red_flag.status_code == 202, red_flag.text
+
+    draft_body = {
+        "order_key": "cta_pe",
+        "resource_type": "ServiceRequest",
+        "code": "79077-4",
+        "system": "http://loinc.org",
+        "display": "CTA Pulmonary Arteries",
+        "priority": "stat",
+        "intent": "proposal",
+        "status": "draft",
+        "fhir_draft_ref": "ServiceRequest/draft-sn-1/_history/1",
+        "cautions": ["Review contrast allergy."],
+    }
+    staged = client.post(
+        "/v1/human/actions",
+        headers=prov,
+        json={"thread_id": tid, "action": "post", "type": "order_draft", "body": draft_body},
+    )
+    assert staged.status_code == 202, staged.text
+
+    approve_req = {
+        "thread_id": tid,
+        "action": "approve",
+        "gate_type": "order_draft",
+        "target_id": "cta_pe",
+        "subject_hash": subject_hash(draft_body),
+        "body": {"fhir_version_ref": draft_body["fhir_draft_ref"]},
+    }
+    blocked = client.post("/v1/human/actions", headers=prov, json=approve_req)
+    assert blocked.status_code == 403, blocked.text
+    assert blocked.json()["error"]["code"] == "NOT_PERMITTED"
+
+    ack = client.post(
+        "/v1/human/actions",
+        headers=prov,
+        json={"thread_id": tid, "action": "acknowledge"},
+    )
+    assert ack.status_code == 202, ack.text
+
+    approved = client.post("/v1/human/actions", headers=prov, json=approve_req)
+    assert approved.status_code == 202, approved.text
+    assert client.get("/v1/audit/verify", params={"thread_id": tid}).json()["ok"] is True

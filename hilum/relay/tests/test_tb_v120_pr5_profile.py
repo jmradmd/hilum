@@ -232,6 +232,7 @@ def test_t1_board_withdraw_and_revision_bound_approval(signing, monkeypatch):
         assert all(field not in thread for field in FORBIDDEN_THREAD_FIELDS)
         assert thread["accession_hash"] == payload["accession_hash"]
         engine = Engine(c, tid, signing)
+        assert engine.t["withdrawn_at"] is None
         assert all(engine.t[field] is None for field in FORBIDDEN_THREAD_FIELDS)
         assert engine.t["role_registry_hash"] == db.meta(c, "role_registry_hash_v1_2")
         assert c.execute("SELECT count(*) AS n FROM open_gates WHERE thread_id=%s", (tid,)).fetchone()["n"] == 0
@@ -264,6 +265,7 @@ def test_t1_board_withdraw_and_revision_bound_approval(signing, monkeypatch):
             assert exc.value.error["code"] == code
         engine.submit(update)
         after = views.projection(c, engine.t)
+        assert engine.t["withdrawn_at"] is not None
         assert after["state"] == thread["state"] == "CREATED"
         assert after["manifest_revision"] == 2
         assert after["subject"] == thread["subject"]
@@ -273,16 +275,134 @@ def test_t1_board_withdraw_and_revision_bound_approval(signing, monkeypatch):
             "SELECT DISTINCT status FROM open_gates WHERE thread_id=%s", (tid,)
         ).fetchall() == [{"status": "SUPERSEDED"}]
 
+        # While withdrawn, fresh gates, approval_requests, approvals, and reorder_unpresented all fail 409.
+        rev2_digest = gate_digest(thread, 2)
+        for candidate_digest in (old_digest, rev2_digest):
+            with pytest.raises(RelayError) as exc:
+                engine.subject_gate("review_attestation", "appearance", candidate_digest)
+            assert (exc.value.status, exc.value.error["code"]) == (409, "SUBJECT_CHANGED")
+
+        rev2_req = {
+            "gate_type": "review_attestation", "target_id": "appearance",
+            "subject_hash": rev2_digest, "summary": "Review synthetic appearance.",
+        }
         with pytest.raises(RelayError) as exc:
-            engine.subject_gate("review_attestation", "appearance", old_digest)
-        assert exc.value.error["code"] == "SUBJECT_CHANGED"
-        digest = gate_digest(thread, 2)
-        engine.subject_gate("review_attestation", "appearance", digest)
-        with pytest.raises(RelayError) as exc:
-            engine.submit(stale)
+            engine.submit(engine.envelope(RADIOLOGIST, "approval_request", rev2_req, CLINICAL_ONLY))
         assert (exc.value.status, exc.value.error["code"]) == (409, "SUBJECT_CHANGED")
-        fresh = {**old_approval, "subject_hash": digest}
+
+        for candidate_env in (
+            stale,
+            engine.envelope(RADIOLOGIST, "approval", {**old_approval, "subject_hash": rev2_digest}, CLINICAL_ONLY),
+        ):
+            with pytest.raises(RelayError) as exc:
+                engine.submit(candidate_env)
+            assert (exc.value.status, exc.value.error["code"]) == (409, "SUBJECT_CHANGED")
+
+        reorder_while_withdrawn = manifest_body(
+            thread, 3, "reorder_unpresented", order_index=1, reason_code="agenda_reordered",
+        )
+        with pytest.raises(RelayError) as exc:
+            engine.submit(engine.envelope(COORDINATOR, "manifest_update", reorder_while_withdrawn, CLINICAL_ONLY))
+        assert (exc.value.status, exc.value.error["code"]) == (409, "SUBJECT_CHANGED")
+        assert engine.t["manifest_revision"] == 2 and engine.t["withdrawn_at"] is not None
+
+        # Explicit add_late at strictly higher manifest_revision=3 reinstates the appearance.
+        reinstated_deadline = policy_at("2099-01-15T12:00:00Z", ["-PT4H"])
+        add_late_body = manifest_body(
+            thread, 3, "add_late", deadline_policy=reinstated_deadline, reason_code="late_addition",
+        )
+        engine.submit(engine.envelope(COORDINATOR, "manifest_update", add_late_body, CLINICAL_ONLY))
+        assert engine.t["withdrawn_at"] is None
+        reinstated = views.projection(c, engine.t)
+        assert reinstated["state"] == "CREATED"
+        assert reinstated["manifest_revision"] == 3
+        assert reinstated["deadline_policy"] == reinstated_deadline
+        assert [db.iso(t["due_at"]) for t in timers(c, tid) if t["status"] == "ACTIVE"] == ["2099-01-15T08:00:00Z"]
+
+        rev3_digest = gate_digest(thread, 3)
+        rev3_req = {**rev2_req, "subject_hash": rev3_digest}
+        engine.submit(engine.envelope(RADIOLOGIST, "approval_request", rev3_req, CLINICAL_ONLY))
+        assert [g["gate_type"] for g in views.projection(c, engine.t)["open_gates"]] == ["review_attestation"]
+
+        # Stale rev-1 and rev-2 approvals still fail closed with 409 SUBJECT_CHANGED.
+        for stale_digest in (old_digest, rev2_digest):
+            with pytest.raises(RelayError) as exc:
+                engine.submit(
+                    engine.envelope(
+                        RADIOLOGIST, "approval", {**old_approval, "subject_hash": stale_digest}, CLINICAL_ONLY,
+                    )
+                )
+            assert (exc.value.status, exc.value.error["code"]) == (409, "SUBJECT_CHANGED")
+
+        fresh = {**old_approval, "subject_hash": rev3_digest}
         engine.submit(engine.envelope(RADIOLOGIST, "approval", fresh, CLINICAL_ONLY))
+        statuses = c.execute(
+            """SELECT manifest_revision,status FROM open_gates WHERE thread_id=%s
+               AND gate_type='review_attestation' ORDER BY manifest_revision""",
+            (tid,),
+        ).fetchall()
+        assert statuses == [
+            {"manifest_revision": 1, "status": "SUPERSEDED"}, {"manifest_revision": 3, "status": "APPROVED"},
+        ]
+        assert db.meta(c, "role_registry_hash") == V1_ROLE_HASH
+    with db.connect() as c:
+        assert audit.verify_chain(c, signing[1], tid)["ok"]
+
+
+def test_t1_reorder_unpresented_supersedes_and_permits_fresh_gate_approval(signing):
+    payload = tb_payload(manifest_revision=1)
+    with db.connect() as c:
+        board = payload["subject"]["board_ref_hash"]
+        for who in (COORDINATOR, RADIOLOGIST):
+            c.execute(
+                """INSERT INTO agent_board_assignments(participant_id,kid,role,board_ref_hash,active)
+                   VALUES (%s,%s,%s,%s,true) ON CONFLICT DO NOTHING""",
+                (who["participant_id"], signing[1]["kid"], who["role"], board),
+            )
+        thread = create_tb_thread_record(c, payload, CREATOR, signing)
+        tid = thread["thread_id"]
+        engine = Engine(c, tid, signing)
+        rev1_digest = gate_digest(thread, 1)
+        req1 = {
+            "gate_type": "review_attestation", "target_id": "appearance",
+            "subject_hash": rev1_digest, "summary": "Review synthetic appearance.",
+        }
+        engine.submit(engine.envelope(RADIOLOGIST, "approval_request", req1, CLINICAL_ONLY))
+        stale_approval = engine.envelope(
+            RADIOLOGIST,
+            "approval",
+            {
+                "gate_type": "review_attestation", "target_id": "appearance",
+                "subject_hash": rev1_digest, "decision": "approved",
+            },
+            CLINICAL_ONLY,
+        )
+
+        reorder = manifest_body(thread, 2, "reorder_unpresented", order_index=2, reason_code="agenda_reordered")
+        engine.submit(engine.envelope(COORDINATOR, "manifest_update", reorder, CLINICAL_ONLY))
+        assert engine.t["withdrawn_at"] is None
+        assert views.projection(c, engine.t)["manifest_revision"] == 2
+        assert views.projection(c, engine.t)["open_gates"] == []
+
+        with pytest.raises(RelayError) as exc:
+            engine.submit(stale_approval)
+        assert (exc.value.status, exc.value.error["code"]) == (409, "SUBJECT_CHANGED")
+
+        rev2_digest = gate_digest(thread, 2)
+        engine.submit(
+            engine.envelope(RADIOLOGIST, "approval_request", {**req1, "subject_hash": rev2_digest}, CLINICAL_ONLY)
+        )
+        engine.submit(
+            engine.envelope(
+                RADIOLOGIST,
+                "approval",
+                {
+                    "gate_type": "review_attestation", "target_id": "appearance",
+                    "subject_hash": rev2_digest, "decision": "approved",
+                },
+                CLINICAL_ONLY,
+            )
+        )
         statuses = c.execute(
             """SELECT manifest_revision,status FROM open_gates WHERE thread_id=%s
                AND gate_type='review_attestation' ORDER BY manifest_revision""",
@@ -291,7 +411,6 @@ def test_t1_board_withdraw_and_revision_bound_approval(signing, monkeypatch):
         assert statuses == [
             {"manifest_revision": 1, "status": "SUPERSEDED"}, {"manifest_revision": 2, "status": "APPROVED"},
         ]
-        assert db.meta(c, "role_registry_hash") == V1_ROLE_HASH
     with db.connect() as c:
         assert audit.verify_chain(c, signing[1], tid)["ok"]
 
@@ -468,3 +587,226 @@ def test_upgrade_preserves_existing_v1_thread_and_registry(db_env):
         assert (card["version"], card["contract_version"], card["role_registry_hash"]) == (
             VERSION, VERSION, V1_ROLE_HASH,
         )
+
+
+def test_upgrade_backfills_withdrawn_at_and_reinstatement_without_deadline_reschedules(signing):
+    payload = tb_payload(manifest_revision=1, deadline_policy=policy_at("2099-01-15T12:00:00Z", ["-PT4H"]))
+    with db.connect() as c:
+        board = payload["subject"]["board_ref_hash"]
+        for who in (COORDINATOR, RADIOLOGIST):
+            c.execute(
+                """INSERT INTO agent_board_assignments(participant_id,kid,role,board_ref_hash,active)
+                   VALUES (%s,%s,%s,%s,true) ON CONFLICT DO NOTHING""",
+                (who["participant_id"], signing[1]["kid"], who["role"], board),
+            )
+        thread = create_tb_thread_record(c, payload, CREATOR, signing)
+        tid = thread["thread_id"]
+        engine = Engine(c, tid, signing)
+        engine.submit(
+            engine.envelope(
+                COORDINATOR, "manifest_update", manifest_body(thread, 2, "withdraw", reason_code="case_withdrawn"),
+                CLINICAL_ONLY,
+            )
+        )
+        assert [t["status"] for t in timers(c, tid)] == ["SUPERSEDED"]
+        # Simulate a pre-migration database row whose withdrawn_at column was added as NULL.
+        c.execute("UPDATE threads SET withdrawn_at=NULL WHERE thread_id=%s", (tid,))
+    db.ensure_schema()
+    with db.connect() as c:
+        backfilled = db.thread(c, tid)
+        assert backfilled["withdrawn_at"] is not None
+        engine = Engine(c, tid, signing)
+        rev2_req = {
+            "gate_type": "review_attestation", "target_id": "appearance",
+            "subject_hash": gate_digest(thread, 2), "summary": "Review withdrawn appearance.",
+        }
+        with pytest.raises(RelayError) as exc:
+            engine.submit(engine.envelope(RADIOLOGIST, "approval_request", rev2_req, CLINICAL_ONLY))
+        assert (exc.value.status, exc.value.error["code"]) == (409, "SUBJECT_CHANGED")
+
+        # Reinstating via add_late without a replacement deadline_policy reschedules the retained policy.
+        engine.submit(
+            engine.envelope(
+                COORDINATOR, "manifest_update", manifest_body(thread, 3, "add_late", reason_code="late_addition"),
+                CLINICAL_ONLY,
+            )
+        )
+        assert engine.t["withdrawn_at"] is None
+        assert [db.iso(t["due_at"]) for t in timers(c, tid) if t["status"] == "ACTIVE"] == ["2099-01-15T08:00:00Z"]
+    # Running ensure_schema again after reinstatement keeps withdrawn_at NULL.
+    db.ensure_schema()
+    with db.connect() as c:
+        assert db.thread(c, tid)["withdrawn_at"] is None
+    with db.connect() as c:
+        assert audit.verify_chain(c, signing[1], tid)["ok"]
+
+
+def test_t1_withdrawn_tb_thread_blocks_clinical_posts_until_reinstated(signing, monkeypatch):
+    monkeypatch.setattr(app.state, "signing", signing, raising=False)
+    rad_agent = {"participant_id": "board-rad-agent", "role": "tb_radiologist", "actor_type": "agent"}
+    rad_agent_key, rad_agent_kid = Ed25519PrivateKey.generate(), str(uuid4())
+    register(
+        Registration(**rad_agent, public_jwk=crypto.public_jwk(rad_agent_key, rad_agent_kid)),
+        {**DOCTOR, "side": "clinical", "admin": True},
+    )
+    payload = tb_payload(
+        manifest_revision=1,
+        participants=[COORDINATOR, RADIOLOGIST, BRIDGE, rad_agent],
+    )
+    with db.connect() as c:
+        board = payload["subject"]["board_ref_hash"]
+        for who, kid in (
+            (COORDINATOR, signing[1]["kid"]),
+            (RADIOLOGIST, signing[1]["kid"]),
+            (rad_agent, rad_agent_kid),
+        ):
+            c.execute(
+                """INSERT INTO agent_board_assignments(participant_id,kid,role,board_ref_hash,active)
+                   VALUES (%s,%s,%s,%s,true) ON CONFLICT DO NOTHING""",
+                (who["participant_id"], kid, who["role"], board),
+            )
+        thread = create_tb_thread_record(c, payload, CREATOR, signing)
+        tid = thread["thread_id"]
+        engine = Engine(c, tid, signing)
+
+        # Submit a pre-withdraw clinical message so we can verify idempotent replay survives withdrawal.
+        pre_env = engine.envelope(
+            RADIOLOGIST,
+            "question",
+            {"text": "Initial staging review ready?"},
+            CLINICAL_ONLY,
+        )
+        pre_receipt = engine.submit(pre_env)
+
+        # Withdraw the appearance at manifest_revision=2.
+        engine.submit(
+            engine.envelope(
+                COORDINATOR,
+                "manifest_update",
+                manifest_body(thread, 2, "withdraw", reason_code="case_withdrawn"),
+                CLINICAL_ONLY,
+            )
+        )
+        assert engine.t["withdrawn_at"] is not None
+
+        def snapshot():
+            seqs = c.execute(
+                """SELECT participant_id,audience,last_sequence FROM message_sequences
+                   WHERE thread_id=%s ORDER BY participant_id,audience""",
+                (tid,),
+            ).fetchall()
+            msg_count = c.execute(
+                "SELECT count(*) AS n FROM thread_messages WHERE thread_id=%s", (tid,)
+            ).fetchone()["n"]
+            audit_count = c.execute(
+                "SELECT count(*) AS n FROM relay_audit WHERE thread_id=%s", (tid,)
+            ).fetchone()["n"]
+            return seqs, msg_count, audit_count
+
+        before = snapshot()
+
+        # Idempotent retry of already-accepted pre-withdraw message still returns its prior receipt.
+        assert engine.submit(pre_env) == {**pre_receipt, "duplicate": True}
+
+        # Human answer/status and agent proposal posts to a withdrawn TB thread fail 409 SUBJECT_CHANGED.
+        human_answer = engine.envelope(
+            RADIOLOGIST,
+            "answer",
+            {"text": "Should be blocked while withdrawn."},
+            CLINICAL_ONLY,
+        )
+        human_status = engine.envelope(
+            COORDINATOR,
+            "status",
+            {"code": "reminder", "note": "Should be blocked while withdrawn."},
+            CLINICAL_ONLY,
+        )
+        # Agent proposal (even with valid bound grounding_gate trace) fails 409 SUBJECT_CHANGED.
+        agent_msg_id = str(uuid4())
+        trace_sha = subject_hash({"gate": "UNLOCKED", "mid": agent_msg_id})
+        c.execute(
+            """INSERT INTO agent_traces
+               (trace_id,thread_id,message_id,in_reply_to,role,kid,runtime,
+                tool_name,tool_result_sha256,duration_ms,status,manifest_revision)
+               VALUES (%s,%s,%s,%s,%s,%s,'native','grounding_gate',%s,2,'UNLOCKED',%s)""",
+            (str(uuid4()), tid, agent_msg_id, pre_receipt["message_id"], rad_agent["role"], rad_agent_kid, trace_sha, 2),
+        )
+        agent_unsigned = crypto.unsigned(
+            engine.envelope(
+                rad_agent,
+                "proposal",
+                {
+                    "proposal_type": "tb_summary",
+                    "summary": "Agent draft while withdrawn.",
+                    "details": "Synthetic agent tumor board summary details.",
+                },
+                CLINICAL_ONLY,
+                message_id=agent_msg_id,
+                in_reply_to=pre_receipt["message_id"],
+                idempotency_key=f"tr:{subject_hash([trace_sha])[:32]}:{pre_receipt['message_id'][:16]}",
+                hop_count=1,
+            )
+        )
+        agent_proposal = crypto.sign(agent_unsigned, rad_agent_key, rad_agent_kid)
+
+        for blocked in (human_answer, human_status, agent_proposal):
+            with pytest.raises(RelayError) as exc:
+                engine.submit(blocked)
+            assert (exc.value.status, exc.value.error["code"]) == (409, "SUBJECT_CHANGED")
+
+        # Rejected posts must advance zero sequences and write zero messages or audit rows.
+        assert snapshot() == before
+
+        # Reinstate via add_late at manifest_revision=3; human posts succeed, stale rev-2 agent
+        # proposal remains rejected, and a freshly grounded rev-3 agent proposal succeeds.
+        engine.submit(
+            engine.envelope(
+                COORDINATOR,
+                "manifest_update",
+                manifest_body(thread, 3, "add_late", reason_code="late_addition"),
+                CLINICAL_ONLY,
+            )
+        )
+        assert engine.t["withdrawn_at"] is None
+        assert engine.submit(human_answer)["duplicate"] is False
+        assert engine.submit(
+            engine.envelope(
+                COORDINATOR,
+                "status",
+                {"code": "reminder", "note": "Allowed after reinstatement."},
+                CLINICAL_ONLY,
+            )
+        )["duplicate"] is False
+        with pytest.raises(RelayError) as exc:
+            engine.submit(agent_proposal)
+        assert (exc.value.status, exc.value.error["code"]) == (409, "SUBJECT_CHANGED")
+
+        fresh_agent_mid = str(uuid4())
+        fresh_trace_sha = subject_hash({"gate": "UNLOCKED", "mid": fresh_agent_mid, "rev": 3})
+        c.execute(
+            """INSERT INTO agent_traces
+               (trace_id,thread_id,message_id,in_reply_to,role,kid,runtime,
+                tool_name,tool_result_sha256,duration_ms,status,manifest_revision)
+               VALUES (%s,%s,%s,%s,%s,%s,'native','grounding_gate',%s,2,'UNLOCKED',%s)""",
+            (str(uuid4()), tid, fresh_agent_mid, pre_receipt["message_id"], rad_agent["role"], rad_agent_kid, fresh_trace_sha, 3),
+        )
+        fresh_unsigned = crypto.unsigned(
+            engine.envelope(
+                rad_agent,
+                "proposal",
+                {
+                    "proposal_type": "tb_summary",
+                    "summary": "Agent draft freshly grounded at rev 3.",
+                    "details": "Synthetic agent tumor board summary at rev 3.",
+                },
+                CLINICAL_ONLY,
+                message_id=fresh_agent_mid,
+                in_reply_to=pre_receipt["message_id"],
+                idempotency_key=f"tr:{subject_hash([fresh_trace_sha])[:32]}:{pre_receipt['message_id'][:16]}",
+                hop_count=1,
+            )
+        )
+        fresh_proposal = crypto.sign(fresh_unsigned, rad_agent_key, rad_agent_kid)
+        assert engine.submit(fresh_proposal)["duplicate"] is False
+    with db.connect() as c:
+        assert audit.verify_chain(c, signing[1], tid)["ok"] is True

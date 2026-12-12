@@ -200,3 +200,54 @@ async def test_activation_accepts_hapi_stripped_based_on_reference_and_rejects_w
     check_resource(stripped, expected)
     with pytest.raises(ValueError, match="HAPI order content mismatch"):
         check_resource(wrong, expected)
+
+
+async def test_activate_rejects_draft_modified_to_history_v2_in_hapi(world):
+    w = world
+    staged = (await stage(w)).json()
+    draft = staged["order_drafts"][0]
+    action = w.approval("cta_pe", sha256_jcs(draft))
+    logical = draft["fhir_draft_ref"].partition("/_history/")[0]
+    v2 = {**w.resources[logical], "priority": "routine", "meta": {"versionId": "2"}}
+    w.resources[logical] = w.resources[f"{logical}/_history/2"] = v2
+
+    denied = await activate(w, action)
+    assert denied.status_code == 409, denied.text
+    assert denied.json()["error"]["code"] == "SUBJECT_CHANGED"
+    assert len(w.writes) == 2 and all(r["status"] == "draft" for r in w.writes)
+    assert not w.service.orders.activations
+
+
+@pytest.mark.parametrize("revoked_version", ["1", "2"])
+async def test_activate_rejects_draft_cancelled_revoked_in_hapi(world, revoked_version):
+    w = world
+    staged = (await stage(w)).json()
+    draft = staged["order_drafts"][0]
+    action = w.approval("cta_pe", sha256_jcs(draft))
+    logical = draft["fhir_draft_ref"].partition("/_history/")[0]
+    revoked = {**w.resources[logical], "status": "revoked", "meta": {"versionId": revoked_version}}
+    w.resources[logical] = w.resources[f"{logical}/_history/{revoked_version}"] = revoked
+
+    denied = await activate(w, action)
+    assert denied.status_code == 409, denied.text
+    assert denied.json()["error"]["code"] == "SUBJECT_CHANGED"
+    assert len(w.writes) == 2 and all(r["status"] == "draft" for r in w.writes)
+    assert not w.service.orders.activations
+
+
+async def test_activate_succeeds_when_live_head_matches_approved_draft_v1(world):
+    w = world
+    staged = (await stage(w)).json()
+    draft = staged["order_drafts"][0]
+    action = w.approval("cta_pe", sha256_jcs(draft))
+    logical = draft["fhir_draft_ref"].partition("/_history/")[0]
+    w.reads.clear()
+
+    ok = await activate(w, action)
+    assert ok.status_code == 200, ok.text
+    assert logical in w.reads
+    active = w.writes[-1]
+    assert ok.json()["fhir_version_ref"] == f"ServiceRequest/{active['id']}/_history/1"
+    assert active["status"] == "active" and active["intent"] == "order"
+    assert active["basedOn"] == [{"reference": draft["fhir_draft_ref"]}]
+    assert len(w.writes) == 3

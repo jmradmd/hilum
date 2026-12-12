@@ -32,6 +32,7 @@ class TraceRecord:
     cited_refs: list
     status: str
     created_at: datetime
+    manifest_revision: int | None = None
 
 
 def compute_tool_result_sha256(result: Any) -> str:
@@ -52,6 +53,7 @@ CREATE TABLE IF NOT EXISTS agent_traces (
  tool_result_sha256 text NOT NULL, duration_ms int NOT NULL, cited_refs jsonb NOT NULL DEFAULT '[]'::jsonb,
  status text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE agent_traces ADD COLUMN IF NOT EXISTS manifest_revision int;
 CREATE INDEX IF NOT EXISTS traces_by_message ON agent_traces(thread_id,message_id,created_at,trace_id)
 """
 _ENV = object()
@@ -98,20 +100,22 @@ class AgentTraceRecorder:
                 self._rows.update(view._rows.maps[0])
 
     async def record(self, *, thread_id, in_reply_to, role, runtime, model, tool_name,
-                     result, duration_ms=0, cited_refs=(), status="OK", message_id=None, kid=None):
+                     result, duration_ms=0, cited_refs=(), status="OK", message_id=None, kid=None,
+                     manifest_revision=None):
         row = TraceRecord(str(uuid4()), thread_id, message_id, in_reply_to, role, kid,
                           runtime, model, tool_name, compute_tool_result_sha256(result),
-                          duration_ms, deepcopy(list(cited_refs)), status, datetime.now(UTC))
+                          duration_ms, deepcopy(list(cited_refs)), status, datetime.now(UTC),
+                          manifest_revision=manifest_revision)
         if self._db:
             params = asdict(row)
             params["cited_refs"] = Jsonb(row.cited_refs)
             async with self._connect() as conn:
                 await conn.execute("""INSERT INTO agent_traces
                     (trace_id,thread_id,message_id,in_reply_to,role,kid,runtime,model,tool_name,
-                     tool_result_sha256,duration_ms,cited_refs,status,created_at)
+                     tool_result_sha256,duration_ms,cited_refs,status,created_at,manifest_revision)
                     VALUES (%(trace_id)s,%(thread_id)s,%(message_id)s,%(in_reply_to)s,%(role)s,
                      %(kid)s,%(runtime)s,%(model)s,%(tool_name)s,%(tool_result_sha256)s,
-                     %(duration_ms)s,%(cited_refs)s,%(status)s,%(created_at)s)""", params)
+                     %(duration_ms)s,%(cited_refs)s,%(status)s,%(created_at)s,%(manifest_revision)s)""", params)
         else:
             self._rows[row.trace_id] = deepcopy(row)
         return row

@@ -219,3 +219,57 @@ async def test_client_ignores_ambient_proxy_environment(monkeypatch):
         assert [frame async for frame in client.subscribe_role()] == [{"type": "ready"}]
 
     assert ws_kwargs == [("ws://relay.example:8100/v1/ws/role", {"open_timeout": 3, "proxy": None})]
+
+
+async def test_websocket_auth_response_timeout_raises(monkeypatch):
+    sent_frames = []
+
+    class HungSocket:
+        async def send(self, frame):
+            sent_frames.append(json.loads(frame))
+
+        async def recv(self):
+            await asyncio.Future()
+
+        async def __aiter__(self):
+            yield await self.recv()
+
+    @asynccontextmanager
+    async def connect(_url, **_kwargs):
+        yield HungSocket()
+
+    monkeypatch.setattr("hilum.sdk.py.client.connect", connect)
+    async with HilumClient("https://relay.example", "synthetic", timeout=0.05) as client:
+        with pytest.raises(TimeoutError):
+            async for _ in client.subscribe_role():
+                pass
+        with pytest.raises(TimeoutError):
+            async for _ in client.subscribe_thread(thread_id="thread-1", after=0):
+                pass
+    assert sent_frames[0] == {"type": "auth", "token": "synthetic"}
+
+
+async def test_websocket_recv_yields_auth_then_stream_frames(monkeypatch):
+    class RecvSocket:
+        def __init__(self):
+            self.sent = []
+            self._frames = ['{"type":"authenticated"}', '{"type":"message","relay_seq":1}']
+
+        async def send(self, frame):
+            self.sent.append(json.loads(frame))
+
+        async def recv(self):
+            return self._frames.pop(0)
+
+        async def __aiter__(self):
+            while self._frames:
+                yield self._frames.pop(0)
+
+    @asynccontextmanager
+    async def connect(_url, **_kwargs):
+        yield RecvSocket()
+
+    monkeypatch.setattr("hilum.sdk.py.client.connect", connect)
+    async with HilumClient("https://relay.example", "synthetic", timeout=1.0) as client:
+        frames = [frame async for frame in client.subscribe_role()]
+    assert frames == [{"type": "authenticated"}, {"type": "message", "relay_seq": 1}]

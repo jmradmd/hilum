@@ -261,7 +261,7 @@ class Engine:
         # Match the UUID text used by the trace trigger, including for uppercase wire IDs.
         self.c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (str(obj["message_id"]).lower(),))
         traces = self.c.execute(
-            """SELECT tool_name,status,tool_result_sha256,in_reply_to,role,kid FROM agent_traces
+            """SELECT tool_name,status,tool_result_sha256,in_reply_to,role,kid,manifest_revision FROM agent_traces
                WHERE thread_id=%s AND message_id=%s ORDER BY created_at,trace_id""",
             (self.tid, obj["message_id"]),
         ).fetchall()
@@ -271,6 +271,11 @@ class Engine:
                 "TRACE_HASH_MISMATCH",
                 "Agent trace binding or grounding gate verification failed",
             )
+        if self.thread_kind == TB_THREAD_KIND:
+            for tr in traces:
+                if tr["tool_name"] == "grounding_gate" and tr["manifest_revision"] is not None:
+                    if tr["manifest_revision"] != self.t["manifest_revision"]:
+                        subject_changed()
 
     def check_agent_hops(self, obj):
         sender = obj["sender"]
@@ -375,12 +380,24 @@ class Engine:
             raise RelayError(409, "REPLAY", "Nonce already used", reason="nonce_reused")
         if self.t["state"] == "CLOSED":
             raise RelayError(409, "THREAD_CLOSED", "Thread is closed")
+        if (
+            self.thread_kind == TB_THREAD_KIND
+            and self.t.get("withdrawn_at") is not None
+            and obj["type"] != "manifest_update"
+        ):
+            subject_changed()
         self.check_agent_hops(obj)
         if obj["type"] == "approval":
             self.approve(obj["body"])
         if obj["type"] == "patient_instruction":
             self.check_instruction(obj["body"])
         self.check_agent_traces(obj)
+        if obj["type"] == "approval_request":
+            self.validate_subject_gate(
+                obj["body"]["gate_type"], obj["body"]["target_id"], obj["body"]["subject_hash"]
+            )
+        elif obj["type"] == "manifest_update":
+            self.validate_manifest_update(obj["body"])
         receipt = self.store(obj, "message_accepted")
         self.apply(obj, actor)
         receipt["thread_state"] = self.t["state"]
@@ -492,11 +509,10 @@ class Engine:
         self.set_state("CREATED")
         self.open_gate("safety_net_ack", safety)
 
-    def acknowledge(self, obj):
-        body = obj["body"]
+    def resolve_ack_gate(self, body, in_reply_to=None):
         args = [self.tid, list(ACK_GATES)]
         sql = """SELECT * FROM open_gates WHERE thread_id=%s AND status='OPEN' AND gate_type=ANY(%s)"""
-        target = body.get("target_message_id") or obj.get("in_reply_to")
+        target = body.get("target_message_id") or in_reply_to
         if target:
             sql += " AND target_id=%s"
             args.append(target)
@@ -507,7 +523,11 @@ class Engine:
                 gates = safety_gates
         if len(gates) != 1:
             raise RelayError(409, "GATE_MISMATCH", "Identify one open receipt obligation")
-        gate = gates[0]
+        return gates[0]
+
+    def acknowledge(self, obj):
+        body = obj["body"]
+        gate = self.resolve_ack_gate(body, obj.get("in_reply_to"))
         mid = obj["message_id"]
         self.c.execute(
             """UPDATE open_gates SET status='ACKNOWLEDGED',ack_message_id=%s,ack_actor_display=%s,
@@ -577,13 +597,16 @@ class Engine:
             "manifest_revision": self.t["manifest_revision"],
         })
 
-    def subject_gate(self, kind, target, digest):
-        if kind in TB_GATES and digest != self.tb_subject_hash():
+    def validate_subject_gate(self, kind, target, digest):
+        if kind in TB_GATES and (self.t.get("withdrawn_at") is not None or digest != self.tb_subject_hash()):
             subject_changed()
         if kind == "order_draft":
             draft = self.draft(target)
             if not draft or subject_hash(draft["body"]) != digest:
                 subject_changed()
+
+    def subject_gate(self, kind, target, digest):
+        self.validate_subject_gate(kind, target, digest)
         prior = self.c.execute(
             """SELECT * FROM open_gates WHERE thread_id=%s AND gate_type=%s
                                   AND target_id=%s AND status IN ('OPEN','APPROVED')""",
@@ -602,10 +625,110 @@ class Engine:
         )
         self.open_gate(kind, target, digest)
 
+    def verify_disclosure_subject(self, body):
+        target_id = body["target_id"]
+        if not isinstance(target_id, str) or not target_id.startswith("disclosure:"):
+            subject_changed()
+        study_uid = target_id.removeprefix("disclosure:")
+        if not study_uid:
+            subject_changed()
+        req = self.c.execute(
+            """SELECT a.seq,a.prev_hash,a.hash,a.event_type,a.thread_id,a.created_at,a.details,a.event_json,
+                      m.sender_participant_id,m.sender_role,m.envelope_json
+               FROM thread_messages m
+               LEFT JOIN relay_audit a
+                 ON a.hash=m.audit_hash AND a.thread_id=m.thread_id AND a.event_type='message_accepted'
+               WHERE m.thread_id=%s
+                 AND m.type='approval_request'
+                 AND m.envelope_json->'body'->>'gate_type'='disclosure'
+                 AND m.envelope_json->'body'->>'target_id'=%s
+                 AND m.envelope_json->'body'->>'subject_hash'=%s
+                 AND jsonb_typeof(m.envelope_json->'body'->'summary')='string'
+                 AND length(m.envelope_json->'body'->>'summary')>0
+               ORDER BY m.thread_relay_seq DESC LIMIT 1""",
+            (self.tid, target_id, body["subject_hash"]),
+        ).fetchone()
+        if not req or req["hash"] is None:
+            subject_changed()
+        summary = req["envelope_json"]["body"]["summary"]
+        finding_rows = self.c.execute(
+            """SELECT a.seq,a.prev_hash,a.hash,a.event_type,a.thread_id,a.created_at,a.details,a.event_json,
+                      m.envelope_json,m.envelope_json->'body'->>'study_instance_uid' AS uid
+               FROM thread_messages m
+               LEFT JOIN relay_audit a
+                 ON a.hash=m.audit_hash AND a.thread_id=m.thread_id AND a.event_type='message_accepted'
+               WHERE m.thread_id=%s AND m.type='finding'
+                 AND envelope_json->'body' ? 'study_instance_uid'""",
+            (self.tid,),
+        ).fetchall()
+        finding_rows = [row for row in finding_rows if isinstance(row["uid"], str) and row["uid"]]
+        if not finding_rows or any(row["uid"] != study_uid for row in finding_rows):
+            subject_changed()
+        candidates = self.c.execute(
+            """SELECT a.seq,a.prev_hash,a.hash,a.event_type,a.thread_id,a.created_at,a.details,a.event_json,
+                      m.envelope_json
+               FROM thread_messages m
+               LEFT JOIN relay_audit a
+                 ON a.hash=m.audit_hash AND a.thread_id=m.thread_id AND a.event_type='message_accepted'
+               WHERE m.thread_id=%s
+                 AND m.type='question'
+                 AND m.sender_role='radiologist'
+                 AND m.sender_participant_id=%s
+                 AND jsonb_typeof(m.envelope_json->'body'->'text')='string'
+                 AND m.envelope_json->'body'->>'text'=%s
+               ORDER BY m.thread_relay_seq DESC""",
+            (self.tid, req["sender_participant_id"], summary),
+        ).fetchall()
+        companions = []
+        for row in candidates:
+            q_body = row["envelope_json"]["body"]
+            source_refs = [
+                ref
+                for item in (q_body.get("context_items") or [])
+                if isinstance(item, dict)
+                for ref in (item.get("fhir_refs") or [])
+                if isinstance(ref, str)
+            ]
+            if source_refs:
+                companions.append((row, source_refs))
+        if not companions:
+            subject_changed()
+        if len({tuple(refs) for _, refs in companions}) != 1:
+            subject_changed()
+        source_refs = companions[0][1]
+        expected = subject_hash(
+            {
+                "version": 1,
+                "study_instance_uid": study_uid,
+                "text": summary,
+                "source_refs": source_refs,
+            }
+        )
+        if expected != body["subject_hash"]:
+            subject_changed()
+        for evidence in (req, *finding_rows, *(row for row, _ in companions)):
+            if evidence["hash"] is None:
+                subject_changed()
+            try:
+                if audit.check_message(self.c, evidence, self.jwk):
+                    subject_changed()
+            except (RelayError, ValueError, KeyError, TypeError):
+                subject_changed()
+
     def approve(self, body):
         tb_gate = body["gate_type"] in TB_GATES
-        if tb_gate and body["subject_hash"] != self.tb_subject_hash():
+        if tb_gate and (self.t.get("withdrawn_at") is not None or body["subject_hash"] != self.tb_subject_hash()):
             subject_changed()
+        if body["gate_type"] == "order_draft" and body["decision"] == "approved":
+            open_cat1 = self.c.execute(
+                """SELECT 1 FROM open_gates WHERE thread_id=%s AND status='OPEN'
+                   AND category=1 AND gate_type=ANY(%s)""",
+                (self.tid, list(ACK_GATES)),
+            ).fetchone()
+            require(
+                not self.t["cat1_gate_open"] and not open_cat1,
+                "Acknowledge Category 1 gate before approving orders",
+            )
         allowed = (
             ("OPEN", "APPROVED")
             if body["gate_type"] == "order_draft" and body["decision"] == "approved"
@@ -626,6 +749,8 @@ class Engine:
                 "fhir_version_ref" in body and body["fhir_version_ref"] != draft["body"].get("fhir_draft_ref")
             ):
                 subject_changed()
+        elif body["gate_type"] == "disclosure" and body["decision"] == "approved":
+            self.verify_disclosure_subject(body)
         if gate["status"] == "OPEN":
             self.c.execute(
                 "UPDATE open_gates SET status=%s,updated_at=now() WHERE gate_id=%s",
@@ -686,7 +811,7 @@ class Engine:
             self.log("timer_superseded", message_id=mid, note="demo_snooze_cancelled:+5m_snooze")
         return len(cancelled)
 
-    def update_manifest(self, body):
+    def validate_manifest_update(self, body):
         require(self.thread_kind == TB_THREAD_KIND, "Manifest updates require a tumor board thread")
         subject = self.t["subject_json"]
         if any(body[key] != subject[key] for key in ("board_ref_hash", "appearance_ref_hash")):
@@ -696,15 +821,25 @@ class Engine:
             subject_changed()
         if revision > MAX_MANIFEST_REVISION:
             invalid("Manifest revision exceeds the supported database range")
+        if body["action"] == "reorder_unpresented" and self.t.get("withdrawn_at") is not None:
+            subject_changed()
+        if body.get("deadline_policy") is not None:
+            validate_deadline_policy(body["deadline_policy"])
+
+    def update_manifest(self, body):
+        self.validate_manifest_update(body)
+        revision = body["manifest_revision"]
         deadline = body.get("deadline_policy")
         withdrawing = body["action"] == "withdraw"
-        if deadline is not None and withdrawing:
-            validate_deadline_policy(deadline)
+        was_withdrawn = self.t.get("withdrawn_at") is not None
         updated = self.c.execute(
             """UPDATE threads SET manifest_revision=%s,
-                   deadline_policy_json=coalesce(%s,deadline_policy_json),updated_at=now()
-               WHERE thread_id=%s RETURNING manifest_revision,deadline_policy_json,updated_at""",
-            (int(revision), Jsonb(deadline) if deadline is not None else None, self.tid),
+                   deadline_policy_json=coalesce(%s,deadline_policy_json),
+                   withdrawn_at=CASE WHEN %s THEN now() ELSE NULL END,
+                   updated_at=now()
+               WHERE thread_id=%s
+               RETURNING manifest_revision,deadline_policy_json,withdrawn_at,updated_at""",
+            (int(revision), Jsonb(deadline) if deadline is not None else None, withdrawing, self.tid),
         ).fetchone()
         self.t.update(updated)
         gates = self.c.execute(
@@ -718,6 +853,8 @@ class Engine:
             self.stop_timers(timer_kind="tb_deadline")
         elif deadline is not None:
             self.schedule_tb_deadlines(deadline)
+        elif was_withdrawn and updated["deadline_policy_json"] is not None:
+            self.schedule_tb_deadlines(updated["deadline_policy_json"])
 
     def apply(self, obj, actor):
         kind, body, mid = obj["type"], obj["body"], obj["message_id"]

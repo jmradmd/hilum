@@ -794,3 +794,503 @@ def test_health_and_proof_are_thread_scoped(client, tid, sessions):
     receipt = ok(action(client, tid, sessions["ordering"], "acknowledge"), 202)
     path = f"/ext/openpacs/v1/threads/{other}/acknowledgment-identity/{receipt['ack_id']}"
     error(client.get(path, headers=sessions["ordering"]), 404, "NOT_FOUND")
+
+
+def test_implicit_human_acknowledge_populates_target_message_id_in_signed_envelope(client, sessions):
+    tid = create(client, sessions, category=2)
+    finding = ok(
+        action(
+            client,
+            tid,
+            sessions["reader"],
+            type="finding",
+            body={
+                "category": 2,
+                "summary": "Synthetic DVT finding",
+                "accession": "SYN-ACC-A001",
+                "study_instance_uid": "1.2.840.113619.2.55.3.100",
+            },
+        ),
+        202,
+    )
+    ack_receipt = ok(action(client, tid, sessions["ordering"], "acknowledge"), 202)
+    msgs = ok(client.get(f"/v1/threads/{tid}/messages", headers=sessions["ordering"]))["messages"]
+    ack_env = next(m["envelope"] for m in msgs if m["envelope"]["message_id"] == ack_receipt["message_id"])
+    assert ack_env["type"] == "status"
+    assert ack_env["body"]["code"] == "acknowledged"
+    assert ack_env["body"]["target_message_id"] == finding["message_id"]
+    crypto.verify(ack_env, ok(client.get("/v1/jwks"))["keys"][0])
+
+    # With no open receipt gates left, another implicit ack fails 409 GATE_MISMATCH,
+    # while an unauthorized role still gets 403 NOT_PERMITTED.
+    error(action(client, tid, sessions["ordering"], "acknowledge"), 409, "GATE_MISMATCH")
+    error(action(client, tid, sessions["reader"], "acknowledge"), 403, "NOT_PERMITTED")
+
+    # Patient red-flag escalation opens safety_net_ack; implicit ack binds its target_message_id.
+    ok(answer(client, tid, sessions["patient-1"], "chest_pain"), 202)
+    msgs = ok(client.get(f"/v1/threads/{tid}/messages", headers=sessions["ordering"]))["messages"]
+    safety_id = next(m["envelope"]["message_id"] for m in msgs if m["envelope"]["type"] == "safety_net")
+    cat1_ack = ok(action(client, tid, sessions["ordering"], "acknowledge"), 202)
+    msgs = ok(client.get(f"/v1/threads/{tid}/messages", headers=sessions["ordering"]))["messages"]
+    cat1_env = next(m["envelope"] for m in msgs if m["envelope"]["message_id"] == cat1_ack["message_id"])
+    assert cat1_env["body"]["target_message_id"] == safety_id
+    assert ok(client.get("/v1/audit/verify", params={"thread_id": tid}))["ok"] is True
+
+
+def test_disclosure_approval_server_side_subject_integrity(client, sessions):
+    rad2 = {"participant_id": "reader-2", "role": "radiologist", "actor_type": "human"}
+    rad2_headers = login(client, rad2, actor_display="Second Radiologist", actor_credential="MD")
+    study_uid = "1.2.840.113619.2.55.3.200"
+    refs = ["ImagingStudy/syn-study-1", "DiagnosticReport/syn-report-1"]
+
+    def make_thread():
+        created = ok(
+            client.post(
+                "/v1/threads",
+                headers=sessions["ordering"],
+                json={
+                    "accession": "SYN-ACC-DISC1",
+                    "scenario_id": "hero.dvt-pe",
+                    "patient_ref": "synthetic-A",
+                    "category": 2,
+                    "participants": [DOCTOR, RAD, rad2, PATIENT],
+                },
+            ),
+            201,
+        )["thread_id"]
+        ok(
+            action(
+                client,
+                created,
+                sessions["reader"],
+                type="finding",
+                body={
+                    "category": 2,
+                    "summary": "Synthetic finding for disclosure test",
+                    "accession": "SYN-ACC-DISC1",
+                    "study_instance_uid": study_uid,
+                },
+            ),
+            202,
+        )
+        return created
+
+    def disc_digest(uid, text, source_refs):
+        return subject_hash(
+            {"version": 1, "study_instance_uid": uid, "text": text, "source_refs": source_refs}
+        )
+
+    def gate_status(thread_id, target_id, digest):
+        with db.connect() as c:
+            row = c.execute(
+                """SELECT status FROM open_gates
+                   WHERE thread_id=%s AND gate_type='disclosure' AND target_id=%s AND subject_hash=%s""",
+                (thread_id, target_id, digest),
+            ).fetchone()
+            return row["status"] if row else None
+
+    target_id = f"disclosure:{study_uid}"
+    summary = "Your scan is stable compared to prior imaging."
+    valid_digest = disc_digest(study_uid, summary, refs)
+
+    # 1. Missing companion question -> 409 SUBJECT_CHANGED, gate stays OPEN; rejection still works.
+    tid_missing = make_thread()
+    ok(
+        action(
+            client,
+            tid_missing,
+            sessions["reader"],
+            type="approval_request",
+            body={
+                "gate_type": "disclosure",
+                "target_id": target_id,
+                "subject_hash": valid_digest,
+                "summary": summary,
+            },
+        ),
+        202,
+    )
+    error(
+        action(
+            client,
+            tid_missing,
+            sessions["ordering"],
+            "approve",
+            gate_type="disclosure",
+            target_id=target_id,
+            subject_hash=valid_digest,
+        ),
+        409,
+        "SUBJECT_CHANGED",
+    )
+    assert gate_status(tid_missing, target_id, valid_digest) == "OPEN"
+    ok(
+        action(
+            client,
+            tid_missing,
+            sessions["ordering"],
+            "reject",
+            gate_type="disclosure",
+            target_id=target_id,
+            subject_hash=valid_digest,
+        ),
+        202,
+    )
+    assert gate_status(tid_missing, target_id, valid_digest) == "REJECTED"
+
+    # 2. Wrong radiologist participant on companion question -> 409 SUBJECT_CHANGED, gate stays OPEN.
+    tid_wrong_rad = make_thread()
+    ok(
+        action(
+            client,
+            tid_wrong_rad,
+            sessions["reader"],
+            type="approval_request",
+            body={
+                "gate_type": "disclosure",
+                "target_id": target_id,
+                "subject_hash": valid_digest,
+                "summary": summary,
+            },
+        ),
+        202,
+    )
+    ok(
+        action(
+            client,
+            tid_wrong_rad,
+            rad2_headers,
+            type="question",
+            body={"text": summary, "context_items": [{"label": "to:ordering_provider", "fhir_refs": refs}]},
+        ),
+        202,
+    )
+    error(
+        action(
+            client,
+            tid_wrong_rad,
+            sessions["ordering"],
+            "approve",
+            gate_type="disclosure",
+            target_id=target_id,
+            subject_hash=valid_digest,
+        ),
+        409,
+        "SUBJECT_CHANGED",
+    )
+    assert gate_status(tid_wrong_rad, target_id, valid_digest) == "OPEN"
+
+    # 3. Reordered source_refs -> 409 SUBJECT_CHANGED, gate stays OPEN.
+    tid_reordered = make_thread()
+    reordered_digest = disc_digest(study_uid, summary, list(reversed(refs)))
+    ok(
+        action(
+            client,
+            tid_reordered,
+            sessions["reader"],
+            type="approval_request",
+            body={
+                "gate_type": "disclosure",
+                "target_id": target_id,
+                "subject_hash": reordered_digest,
+                "summary": summary,
+            },
+        ),
+        202,
+    )
+    ok(
+        action(
+            client,
+            tid_reordered,
+            sessions["reader"],
+            type="question",
+            body={"text": summary, "context_items": [{"label": "to:ordering_provider", "fhir_refs": refs}]},
+        ),
+        202,
+    )
+    error(
+        action(
+            client,
+            tid_reordered,
+            sessions["ordering"],
+            "approve",
+            gate_type="disclosure",
+            target_id=target_id,
+            subject_hash=reordered_digest,
+        ),
+        409,
+        "SUBJECT_CHANGED",
+    )
+    assert gate_status(tid_reordered, target_id, reordered_digest) == "OPEN"
+
+    # 4. Altered summary text -> 409 SUBJECT_CHANGED, gate stays OPEN.
+    tid_altered = make_thread()
+    altered_summary = "Altered summary text."
+    altered_digest = disc_digest(study_uid, altered_summary, refs)
+    ok(
+        action(
+            client,
+            tid_altered,
+            sessions["reader"],
+            type="approval_request",
+            body={
+                "gate_type": "disclosure",
+                "target_id": target_id,
+                "subject_hash": altered_digest,
+                "summary": altered_summary,
+            },
+        ),
+        202,
+    )
+    ok(
+        action(
+            client,
+            tid_altered,
+            sessions["reader"],
+            type="question",
+            body={"text": summary, "context_items": [{"label": "to:ordering_provider", "fhir_refs": refs}]},
+        ),
+        202,
+    )
+    error(
+        action(
+            client,
+            tid_altered,
+            sessions["ordering"],
+            "approve",
+            gate_type="disclosure",
+            target_id=target_id,
+            subject_hash=altered_digest,
+        ),
+        409,
+        "SUBJECT_CHANGED",
+    )
+    assert gate_status(tid_altered, target_id, altered_digest) == "OPEN"
+
+    # 5. Mismatched study UID against thread finding -> 409 SUBJECT_CHANGED, gate stays OPEN.
+    tid_wrong_uid = make_thread()
+    wrong_uid = "1.2.840.113619.2.55.3.999"
+    wrong_target = f"disclosure:{wrong_uid}"
+    wrong_uid_digest = disc_digest(wrong_uid, summary, refs)
+    ok(
+        action(
+            client,
+            tid_wrong_uid,
+            sessions["reader"],
+            type="approval_request",
+            body={
+                "gate_type": "disclosure",
+                "target_id": wrong_target,
+                "subject_hash": wrong_uid_digest,
+                "summary": summary,
+            },
+        ),
+        202,
+    )
+    ok(
+        action(
+            client,
+            tid_wrong_uid,
+            sessions["reader"],
+            type="question",
+            body={"text": summary, "context_items": [{"label": "to:ordering_provider", "fhir_refs": refs}]},
+        ),
+        202,
+    )
+    error(
+        action(
+            client,
+            tid_wrong_uid,
+            sessions["ordering"],
+            "approve",
+            gate_type="disclosure",
+            target_id=wrong_target,
+            subject_hash=wrong_uid_digest,
+        ),
+        409,
+        "SUBJECT_CHANGED",
+    )
+    assert gate_status(tid_wrong_uid, wrong_target, wrong_uid_digest) == "OPEN"
+
+    # 6. Conflicting duplicate companions -> 409 SUBJECT_CHANGED, gate stays OPEN.
+    tid_conflict = make_thread()
+    ok(
+        action(
+            client,
+            tid_conflict,
+            sessions["reader"],
+            type="approval_request",
+            body={
+                "gate_type": "disclosure",
+                "target_id": target_id,
+                "subject_hash": valid_digest,
+                "summary": summary,
+            },
+        ),
+        202,
+    )
+    ok(
+        action(
+            client,
+            tid_conflict,
+            sessions["reader"],
+            type="question",
+            body={"text": summary, "context_items": [{"label": "to:ordering_provider", "fhir_refs": refs}]},
+        ),
+        202,
+    )
+    ok(
+        action(
+            client,
+            tid_conflict,
+            sessions["reader"],
+            type="question",
+            body={
+                "text": summary,
+                "context_items": [{"label": "to:ordering_provider", "fhir_refs": ["ImagingStudy/other"]}],
+            },
+        ),
+        202,
+    )
+    error(
+        action(
+            client,
+            tid_conflict,
+            sessions["ordering"],
+            "approve",
+            gate_type="disclosure",
+            target_id=target_id,
+            subject_hash=valid_digest,
+        ),
+        409,
+        "SUBJECT_CHANGED",
+    )
+    assert gate_status(tid_conflict, target_id, valid_digest) == "OPEN"
+
+    # 7. Valid 2-message disclosure approval succeeds.
+    tid_valid = make_thread()
+    ok(
+        action(
+            client,
+            tid_valid,
+            sessions["reader"],
+            type="approval_request",
+            body={
+                "gate_type": "disclosure",
+                "target_id": target_id,
+                "subject_hash": valid_digest,
+                "summary": summary,
+            },
+        ),
+        202,
+    )
+    ok(
+        action(
+            client,
+            tid_valid,
+            sessions["reader"],
+            type="question",
+            body={"text": summary, "context_items": [{"label": "to:ordering_provider", "fhir_refs": refs}]},
+        ),
+        202,
+    )
+    ok(
+        action(
+            client,
+            tid_valid,
+            sessions["ordering"],
+            "approve",
+            gate_type="disclosure",
+            target_id=target_id,
+            subject_hash=valid_digest,
+        ),
+        202,
+    )
+    assert gate_status(tid_valid, target_id, valid_digest) == "APPROVED"
+    assert ok(client.get("/v1/audit/verify", params={"thread_id": tid_valid}))["ok"] is True
+
+    # 8. Tampered supporting companion message fails audit.check_message -> 409 SUBJECT_CHANGED, gate stays OPEN.
+    tid_tampered = make_thread()
+    ok(
+        action(
+            client,
+            tid_tampered,
+            sessions["reader"],
+            type="approval_request",
+            body={
+                "gate_type": "disclosure",
+                "target_id": target_id,
+                "subject_hash": valid_digest,
+                "summary": summary,
+            },
+        ),
+        202,
+    )
+    q_receipt = ok(
+        action(
+            client,
+            tid_tampered,
+            sessions["reader"],
+            type="question",
+            body={"text": summary, "context_items": [{"label": "to:ordering_provider", "fhir_refs": refs}]},
+        ),
+        202,
+    )
+    with db.connect() as c:
+        c.execute(
+            "UPDATE thread_messages SET message_sha256=%s WHERE message_id=%s",
+            ("0" * 64, q_receipt["message_id"]),
+        )
+    error(
+        action(
+            client,
+            tid_tampered,
+            sessions["ordering"],
+            "approve",
+            gate_type="disclosure",
+            target_id=target_id,
+            subject_hash=valid_digest,
+        ),
+        409,
+        "SUBJECT_CHANGED",
+    )
+    assert gate_status(tid_tampered, target_id, valid_digest) == "OPEN"
+
+    # 9. Thread with no signed finding study_instance_uid fails closed even with self-consistent request+companion.
+    tid_no_finding = ok(
+        client.post(
+            "/v1/threads",
+            headers=sessions["ordering"],
+            json={
+                "accession": "SYN-ACC-DISC-NOFIND",
+                "scenario_id": "hero.dvt-pe",
+                "patient_ref": "synthetic-A",
+                "category": 2,
+                "participants": [DOCTOR, RAD, rad2, PATIENT],
+            },
+        ),
+        201,
+    )["thread_id"]
+    ok(
+        action(
+            client, tid_no_finding, sessions["reader"], type="approval_request",
+            body={"gate_type": "disclosure", "target_id": target_id, "subject_hash": valid_digest, "summary": summary},
+        ),
+        202,
+    )
+    ok(
+        action(
+            client, tid_no_finding, sessions["reader"], type="question",
+            body={"text": summary, "context_items": [{"label": "to:ordering_provider", "fhir_refs": refs}]},
+        ),
+        202,
+    )
+    error(
+        action(
+            client, tid_no_finding, sessions["ordering"], "approve",
+            gate_type="disclosure", target_id=target_id, subject_hash=valid_digest,
+        ),
+        409,
+        "SUBJECT_CHANGED",
+    )
+    assert gate_status(tid_no_finding, target_id, valid_digest) == "OPEN"

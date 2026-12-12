@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import httpx
 from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosedOK
 
 from .crypto import Ed25519KeyPair, generate_nonce, sign_envelope
 from .jcs import canonicalize_bytes
@@ -262,8 +263,23 @@ class HilumClient:
                 await socket.send(json.dumps({"type": "auth", "token": self._token}))
                 if send_subscribe_frame and filtered:
                     await socket.send(json.dumps({"type": "subscribe", **filtered}))
-            async for frame in socket:
-                yield json.loads(frame)
+            if hasattr(socket, "recv"):
+                try:
+                    first = await asyncio.wait_for(socket.recv(), timeout=self._timeout)
+                except ConnectionClosedOK:
+                    return
+                yield json.loads(first)
+                async for frame in socket:
+                    yield json.loads(frame)
+            else:
+                frames = aiter(socket)
+                try:
+                    first = await asyncio.wait_for(anext(frames), timeout=self._timeout)
+                except StopAsyncIteration:
+                    return
+                yield json.loads(first)
+                async for frame in frames:
+                    yield json.loads(frame)
 
     def subscribe_thread(
         self, thread_id: str | None = None, accession: str | None = None,
