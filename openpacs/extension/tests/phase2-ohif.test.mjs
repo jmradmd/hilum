@@ -658,8 +658,43 @@ function signingPane(t, fetch) {
     viewer, thread: viewer.threadId, study: STUDY_A, accession: 'SYN-ACC-D002', visible: false, busy: false,
   }, doc);
   const fields = () => [...ui.container.descendants()].filter((n) => n.tagName === 'TEXTAREA');
-  return { ui, viewer, report, fields };
+  return { ui, viewer, report, fields, win };
 }
+
+test('Report leaves the draft unsigned for invalid or unrelated signing receipts', async (t) => {
+  let receipt;
+  const { ui, report, fields } = signingPane(t, async (path) => {
+    if (path.endsWith('/forgotten-doc-check')) return Response.json({ ok: true, needed: false });
+    assert.equal(path, '/v1/human/actions');
+    return Response.json(receipt);
+  });
+  for (receipt of [null, {}, [], { message_id: 1 }, { message_id: '  ' },
+    { message_id: randomUUID(), thread_id: randomUUID() }]) {
+    await assert.rejects(ui.click('Sign report'), /Report signing receipt could not be confirmed\./);
+    assert.equal(report.signed, false);
+    assert.equal(report.signedSnapshot, undefined);
+    await t.waitFor(() => assert.ok(!fields()[0].attributes.has('readonly')));
+  }
+});
+
+test('Report posts and retains authenticated radiologist attribution after a session change', async (t) => {
+  let post;
+  const { ui, report, win } = signingPane(t, async (path, init) => {
+    if (path.endsWith('/forgotten-doc-check')) return Response.json({ ok: true, needed: false });
+    assert.equal(path, '/v1/human/actions');
+    post = JSON.parse(init.body);
+    return Response.json({ thread_id: post.thread_id, message_id: randomUUID() });
+  });
+  await ui.click('Sign report');
+  const note = 'Radiology report signed by authenticated radiologist';
+  assert.deepEqual(post.body, { code: 'report_signed', note });
+  assert.equal(report.signedSnapshot.note, note);
+  delete win.config.openpacs.getAccessToken;
+  ui.render();
+  const sheet = renderedText(byAttribute(ui.container, 'id', 'openpacs-full-report'));
+  assert.ok(sheet.includes(note));
+  assert.doesNotMatch(sheet, /Dr\. Chen/);
+});
 
 for (const delay of ['documentation', 'status', 'study switch']) {
   test('Report rejects changes while awaiting ' + delay + ' and locks both fields', async (t) => {
@@ -1793,6 +1828,7 @@ test('Phase-5 (1.1): Case C unstarted Sign report atomically opens Cat 3 thread,
     assert.equal(threadsCreated.length, 1);
     assert.equal(findingPosts.length, 1);
     assert.equal(signPosts.length, 2);
+    assert.equal(signPosts[1].body.note, 'Radiology report signed by Dr. Chen, MD');
     assert.equal(signPosts[1].idempotency_key, signPosts[0].idempotency_key);
     assert.equal(reportState(viewer).signed, true);
     assert.deepEqual(postedToParent, [

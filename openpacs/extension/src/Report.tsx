@@ -27,6 +27,7 @@ import {
 type SignedSnapshot = Readonly<{
   study: string;
   threadId: string;
+  note: string;
   findings: string;
   impression: string;
   communication: string;
@@ -59,6 +60,7 @@ export type InsertParams = {
 };
 const SECTIONS = ['findings', 'impression', 'communication'];
 const SIGNED_NOTE = 'Radiology report signed by Dr. Chen, MD';
+const AUTHENTICATED_SIGNED_NOTE = 'Radiology report signed by authenticated radiologist';
 const CHECK_UNAVAILABLE =
   'Documentation check unavailable. Confirm the communication section before signing.';
 const HOLD_BLOCKS_SIGN = 'Release the draft hold to sign.';
@@ -918,11 +920,9 @@ export function Report({
     const threadId = opening ? opening.id : thread;
     const viewerWasBound = Boolean(viewer.threadId);
     const prose = () => effectiveProse(target, studyHeader(viewer, study, live.current.accession ?? ''));
-    const frozen = Object.freeze({
+    const draft = {
       study, threadId, ...prose(), communication: lines.join('\n') || target.communication,
-    });
-    // Local only: the v1.1 status body has no report content or digest field.
-    const contentKey = JSON.stringify(frozen);
+    };
     // New receipts may arrive during signing. Only explicit inserts change the draft.
     const entries = [...target.communicationEntries!];
     const assertCurrent = () => {
@@ -936,7 +936,7 @@ export function Report({
         (viewerBound && viewer.threadId !== threadId) ||
         (opening && (target.signThread !== opening || opening.id !== threadId)) ||
         (target.threadId !== threadId && !awaitingBinding) ||
-        current.findings !== frozen.findings || current.impression !== frozen.impression ||
+        current.findings !== draft.findings || current.impression !== draft.impression ||
         entries.length !== target.communicationEntries!.length ||
         entries.some((line, i) => line !== target.communicationEntries![i])
       ) throw Error(FINDING_CHANGED);
@@ -963,7 +963,7 @@ export function Report({
             });
         }
       }
-      if (!force && !frozen.communication) {
+      if (!force && !draft.communication) {
         let check: Forgotten | null;
         try {
           check = await forgottenDocCheck(threadId);
@@ -977,19 +977,29 @@ export function Report({
         }
       }
       assertCurrent();
+      const note = typeof window.config?.openpacs?.getAccessToken === 'function'
+        ? AUTHENTICATED_SIGNED_NOTE : SIGNED_NOTE;
+      const frozen = Object.freeze({ ...draft, note });
+      // Local only: the v1.1 status body has no report content or digest field.
+      const contentKey = JSON.stringify(frozen);
       if (target.signContentKey !== contentKey || !target.signKey) {
         target.signKey = crypto.randomUUID();
         target.signContentKey = contentKey;
       }
-      await api('/v1/human/actions', {
+      const receipt = await api('/v1/human/actions', {
         thread_id: threadId,
         action: 'post',
         type: 'status',
         visibility: { scope: 'clinical_only' },
         idempotency_key: target.signKey,
-        body: { code: 'report_signed', note: SIGNED_NOTE },
+        body: { code: 'report_signed', note: frozen.note },
       });
       assertCurrent();
+      if (
+        !receipt || typeof receipt !== 'object' || Array.isArray(receipt) ||
+        typeof receipt.message_id !== 'string' || !receipt.message_id.trim() ||
+        ('thread_id' in receipt && receipt.thread_id !== threadId)
+      ) throw Error('Report signing receipt could not be confirmed.');
       target.signedSnapshot = frozen;
       target.communication = frozen.communication;
       target.signed = true;
@@ -1293,7 +1303,7 @@ function ReportSheet({
         )}
       </section>
       <small>{!signed ? 'Preliminary report, not signed.' : snapshot
-        ? SIGNED_NOTE
+        ? snapshot.note
         : 'Signing was recorded for this thread. The signature does not verify this local text.'}</small>
     </article>
   );

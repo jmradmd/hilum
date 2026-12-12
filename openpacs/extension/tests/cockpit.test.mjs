@@ -1105,7 +1105,7 @@ test('Zoop, draft hold, signed base and addendum survive report updates and rece
     assert.equal(ui.button('Sign report').attributes.has('disabled'), true);
     ui.click('Hold in draft');
     ui.render();
-    responses.set('/v1/human/actions', {});
+    responses.set('/v1/human/actions', { thread_id: threadId, message_id: randomUUID() });
     await ui.click('Sign report');
     ui.render();
     const actions = fetch.mock.calls.filter(({ arguments: [url] }) => url === '/v1/human/actions');
