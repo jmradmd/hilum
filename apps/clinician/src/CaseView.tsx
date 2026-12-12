@@ -194,6 +194,18 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
     if (lastChartKey.current && lastChartKey.current !== chartKey) chart.refresh();
     lastChartKey.current = chartKey;
   }, [chartKey, chart.refresh]);
+  useEffect(() => {
+    const onFocus = () => chart.refresh();
+    const onVisibility = () => {
+      if (!document.hidden) chart.refresh();
+    };
+    window.addEventListener?.("focus", onFocus);
+    document?.addEventListener?.("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener?.("focus", onFocus);
+      document?.removeEventListener?.("visibilitychange", onVisibility);
+    };
+  }, [chart.refresh]);
   const [tab, setTab] = useState<CaseTab>("alert");
   useEffect(() => {
     if (focusRequest) setTab("assistant");
@@ -204,6 +216,9 @@ export function CaseView({ id, token, persona, offline, onProvenance, initialPat
   const [received, setReceived] = useState<{ target: string; id: string }>();
   // Draft revision whose EHR readback card confirmed an active order matching the signed proposal.
   const [ehrConfirmedRef, setEhrConfirmedRef] = useState("");
+  useEffect(() => {
+    setEhrConfirmedRef("");
+  }, [id]);
   const onCtaVerified = useCallback(
     (ref: string, ok: boolean) => setEhrConfirmedRef((prev) => (ok ? ref : prev === ref ? "" : prev)),
     [],

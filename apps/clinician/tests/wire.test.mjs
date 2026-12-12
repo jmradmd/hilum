@@ -1037,6 +1037,123 @@ test("G4-3 ReadbackCard: empty HAPI searchset Bundle stays awaiting, bounds retr
   }
 });
 
+test("M5 ReadbackCard: versioned readback checks logical head (active, revoked, 404/mismatch) and revalidates on focus and visibilitychange", async (t) => {
+  const srType = "Service" + "Request";
+  const patient = "Patient/syn-patient-casea";
+  const draftRef = `${srType}/syn-draft-m5/_history/1`;
+  const version = `${srType}/syn-act-m5/_history/1`;
+  const versionUrl = `http://127.0.0.1:8888/fhir/${version}`;
+  const headUrl = `http://127.0.0.1:8888/fhir/${srType}/syn-act-m5`;
+  const v1 = {
+    resourceType: srType,
+    id: "syn-act-m5",
+    status: "active",
+    intent: "order",
+    priority: "stat",
+    code: { text: "CTA Pulmonary Arteries", coding: [{ system: "http://loinc.org", code: "79077-4" }] },
+    subject: { reference: patient },
+    meta: { versionId: "1" },
+    basedOn: [{ reference: draftRef }],
+  };
+  let headResponse = () => Response.json({ ...v1, meta: { versionId: "1" } });
+  const requested = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = String(url);
+    requested.push(u);
+    if (u === versionUrl) return Response.json(v1);
+    if (u === headUrl) return headResponse();
+    return new Response(null, { status: 404 });
+  });
+
+  const verifiedEvents = [];
+  const props = {
+    version,
+    draftRef,
+    display: "CTA Pulmonary Arteries",
+    signed: true,
+    patient,
+    code: "79077-4",
+    system: "http://loinc.org",
+    priority: "stat",
+    open: () => {},
+    onVerified: (ref, ok) => verifiedEvents.push([ref, ok]),
+  };
+
+  let mounted;
+  try {
+    // 1. Version 1 active + logical head active -> confirmed
+    mounted = mount(createElement(ReadbackCard, props));
+    await flush();
+    assert.ok(requested.includes(versionUrl), "Must fetch exact versioned activation receipt");
+    assert.ok(requested.includes(headUrl), "Must fetch logical head alongside versioned receipt");
+    assert.deepEqual(verifiedEvents.at(-1), [draftRef, true]);
+    assert.match(mounted.container.text, /Active order/);
+    assert.match(mounted.container.text, /CTA Pulmonary Arteries/);
+
+    // 2. Logical head becomes revoked -> window focus flips onVerified true -> false and drops Active order claim
+    headResponse = () => Response.json({ ...v1, status: "revoked", meta: { versionId: "2" } });
+    flushSync(() => window.dispatchEvent(new Event("focus")));
+    await flush();
+    assert.deepEqual(verifiedEvents.at(-1), [draftRef, false]);
+    assert.match(mounted.container.text, /Order no longer active in EHR \(revoked\)/);
+    assert.doesNotMatch(mounted.container.text, /Active order/);
+    assert.match(mounted.container.text, /Historical activation/);
+    assert.match(mounted.container.text, /syn-act-m5/);
+    assert.match(mounted.container.text, /View original proposal/);
+
+    // 3. visibilitychange respects document.hidden: ignored while hidden, revalidates when visible
+    const countBeforeHidden = requested.length;
+    document.hidden = true;
+    flushSync(() => document.dispatchEvent(new Event("visibilitychange")));
+    await flush();
+    assert.equal(requested.length, countBeforeHidden, "Must not refetch while tab is hidden");
+
+    headResponse = () => Response.json({ ...v1, status: "active", meta: { versionId: "3" } });
+    document.hidden = false;
+    flushSync(() => document.dispatchEvent(new Event("visibilitychange")));
+    await flush();
+    assert.ok(requested.length > countBeforeHidden, "Must revalidate when tab becomes visible");
+    assert.deepEqual(verifiedEvents.at(-1), [draftRef, true]);
+
+    // 4. Logical head 404 fails closed and exposes Retry readback
+    headResponse = () => new Response(null, { status: 404 });
+    flushSync(() => window.dispatchEvent(new Event("focus")));
+    await flush();
+    assert.deepEqual(verifiedEvents.at(-1), [draftRef, false]);
+    assert.match(mounted.container.text, /EHR readback unavailable\./);
+    assert.ok(mounted.button("Retry readback"));
+
+    // 5. Logical head active with wrong intent/patient fails closed
+    headResponse = () => Response.json({ ...v1, intent: "proposal", meta: { versionId: "4" } });
+    flushSync(() => Simulate.click(mounted.button("Retry readback")));
+    await flush();
+    assert.deepEqual(verifiedEvents.at(-1), [draftRef, false]);
+    assert.match(mounted.container.text, /could not be matched to this proposal/);
+  } finally {
+    mounted?.unmount();
+  }
+
+  // 6. Fresh mount with version 1 active + logical head entered-in-error never confirms
+  const freshEvents = [];
+  headResponse = () => Response.json({ ...v1, status: "entered-in-error", meta: { versionId: "2" } });
+  let fresh;
+  try {
+    fresh = mount(
+      createElement(ReadbackCard, {
+        ...props,
+        onVerified: (ref, ok) => freshEvents.push([ref, ok]),
+      }),
+    );
+    await flush();
+    assert.equal(freshEvents.some(([, ok]) => ok), false, "Revoked/entered-in-error head must never confirm");
+    assert.deepEqual(freshEvents.at(-1), [draftRef, false]);
+    assert.match(fresh.container.text, /Order no longer active in EHR \(entered-in-error\)/);
+    assert.doesNotMatch(fresh.container.text, /Active order/);
+  } finally {
+    fresh?.unmount();
+  }
+});
+
 test("StageView Reset participants: Case A enrolls unique per-thread patient party while B/C/D remain clinical-only", () => {
   const tid = "87654321-abcd-4ef0-9123-456789abcdef";
   const caseA = stageThreadParticipants("a", tid);
@@ -2044,10 +2161,77 @@ test("EXPIRED Category 1 threads stay visibly urgent and actionable in AgentWire
     assert.match(stillPendingHtml, /role="alert"[^>]*><strong>Critical<\/strong>/);
     assert.doesNotMatch(stillPendingHtml, /Critical · thread closed/);
 
-    const ackedHtml = renderToStaticMarkup(
+    const unverifiedAckHtml = renderToStaticMarkup(
       createElement(
         Snapshot.Provider,
         { value: { ...snapshot, messages: [cat1Finding, ackFinding] } },
+        createElement(AgentWire, {
+          threadId,
+          caseLabel: "Case B",
+          token: "tok",
+          tokenFor: async () => "tok",
+          mode: "between",
+          casesRead: 1,
+          exchanges: 0,
+          display: "inline",
+          open: true,
+          canDock: true,
+          onCollapse: () => {},
+          onDock: () => {},
+          policy: "ACR",
+          onStats: () => {},
+          onStatus: () => {},
+        }),
+      ),
+    );
+    assert.match(unverifiedAckHtml, /Critical · verifying receipt/);
+    assert.doesNotMatch(unverifiedAckHtml, /Critical · acknowledged/);
+    assert.doesNotMatch(unverifiedAckHtml, /Critical · thread closed/);
+
+    const failedAckHtml = renderToStaticMarkup(
+      createElement(
+        Snapshot.Provider,
+        {
+          value: {
+            ...snapshot,
+            messages: [cat1Finding, ackFinding],
+            ack: ackFinding.message_id,
+            error: "Receipt could not be verified.",
+          },
+        },
+        createElement(AgentWire, {
+          threadId,
+          caseLabel: "Case B",
+          token: "tok",
+          tokenFor: async () => "tok",
+          mode: "between",
+          casesRead: 1,
+          exchanges: 0,
+          display: "inline",
+          open: true,
+          canDock: true,
+          onCollapse: () => {},
+          onDock: () => {},
+          policy: "ACR",
+          onStats: () => {},
+          onStatus: () => {},
+        }),
+      ),
+    );
+    assert.match(failedAckHtml, /Critical · receipt unverified/);
+    assert.doesNotMatch(failedAckHtml, /Critical · acknowledged/);
+
+    const ackedHtml = renderToStaticMarkup(
+      createElement(
+        Snapshot.Provider,
+        {
+          value: {
+            ...snapshot,
+            messages: [cat1Finding, ackFinding],
+            ack: ackFinding.message_id,
+            text: "Cat 1 · Dr. Elena Rostova, MD",
+          },
+        },
         createElement(AgentWire, {
           threadId,
           caseLabel: "Case B",
@@ -2426,4 +2610,219 @@ test("AgentWire stale feed keeps clinical data visible with role=status note, ma
   flushSync(() => Simulate.submit(noteInput().parentNode));
   await flush();
   assert.ok(posts.some((p) => p.path === "/v1/human/actions" && p.body?.body?.text === "Follow-up note"));
+});
+
+test("M5 CaseView: signing with version-only receipt confirms via logical head and focus after revocation clears No pending clinician tasks", async (t) => {
+  const baseHooks = registerAppHooks();
+  const realSyncHook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL?.endsWith("?real-sync-m5") && specifier === "./receiptVerification") {
+        return nextResolve(new URL("../src/receiptVerification.ts?real-sync-m5", import.meta.url).href, context);
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url.endsWith("CaseView.tsx?real-sync-m5")) {
+        const cleanUrl = url.replace("?real-sync-m5", "");
+        const { outputText } = ts.transpileModule(readFileSync(new URL(cleanUrl), "utf8"), {
+          compilerOptions: {
+            target: ts.ScriptTarget.ES2022,
+            module: ts.ModuleKind.ESNext,
+            jsx: ts.JsxEmit.ReactJSX,
+          },
+        });
+        return { format: "module", source: outputText, shortCircuit: true };
+      }
+      return nextLoad(url, context);
+    },
+  });
+  let LiveCaseView, personas, instructionSubject;
+  try {
+    ({ CaseView: LiveCaseView } = await import("../src/CaseView.tsx?real-sync-m5"));
+    ({ personas } = await import("../src/api.ts"));
+    ({ instructionSubject } = await import("../src/approvals.ts"));
+  } finally {
+    realSyncHook.deregister();
+    baseHooks.deregister();
+  }
+
+  const prevWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = class {
+    close() {}
+  };
+  t.after(() => {
+    globalThis.WebSocket = prevWebSocket;
+  });
+
+  const makeSigner = (kid) => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const jwk = { ...publicKey.export({ format: "jwk" }), kid };
+    const header = Buffer.from(canonicalizeJcs({ alg: "EdDSA", kid })).toString("base64url");
+    return {
+      jwk,
+      wrap(m) {
+        const payload = Buffer.from(canonicalizeJcs(m)).toString("base64url");
+        const sig = sign(null, Buffer.from(`${header}.${payload}`), privateKey).toString("base64url");
+        return { ...m, signature: { alg: "EdDSA", kid, jws: `${header}..${sig}` } };
+      },
+    };
+  };
+  const agentSigner = makeSigner("m5-case-agent");
+  const humanSigner = makeSigner("m5-case-human");
+
+  const tid = "m5-case-tid";
+  const srType = "Service" + "Request";
+  const patient = "Patient/syn-patient-casea";
+  const draftRef = `${srType}/syn-cta-draft-m5/_history/1`;
+  const activeVersion = `${srType}/syn-cta-act-m5/_history/1`;
+  const versionUrl = `http://127.0.0.1:8888/fhir/${activeVersion}`;
+  const headUrl = `http://127.0.0.1:8888/fhir/${srType}/syn-cta-act-m5`;
+  const draftBody = {
+    order_key: "cta_pe",
+    fhir_draft_ref: draftRef,
+    display: "CTA Pulmonary Arteries",
+    status: "draft",
+    intent: "proposal",
+    resource_type: srType,
+    priority: "stat",
+    code: "79077-4",
+    system: "http://loinc.org",
+    cautions: ["Consider V/Q scan if severe contrast allergy."],
+  };
+  const orderHash = await computeSubjectHash(draftBody);
+  const instructionHash = await computeSubjectHash(instructionSubject);
+  const orderGate = { gate_type: "order_draft", target_id: "cta_pe", subject_hash: orderHash };
+  const clinicianSender = { role: "ordering_provider", actor_type: "human", participant_id: "demo-provider" };
+  const agentSender = { role: "ordering_provider", actor_type: "agent", participant_id: "provider-agent" };
+  const systemSender = { role: "system", actor_type: "system", participant_id: "system" };
+
+  let signed = false;
+  let headStatus = "active";
+  let headVersion = "1";
+  const baseEvents = [
+    humanSigner.wrap({
+      message_id: "m5-safety",
+      thread_id: tid,
+      type: "safety_net",
+      sender: systemSender,
+      body: { category: 1, summary: "Red flag dyspnea" },
+    }),
+    humanSigner.wrap({
+      message_id: "m5-ack",
+      thread_id: tid,
+      type: "status",
+      sender: clinicianSender,
+      body: { code: "acknowledged", target_message_id: "m5-safety" },
+    }),
+    humanSigner.wrap({
+      message_id: "m5-instr",
+      thread_id: tid,
+      type: "patient_instruction",
+      sender: clinicianSender,
+      body: { ...instructionSubject, subject_hash: instructionHash },
+    }),
+    agentSigner.wrap({
+      message_id: "m5-draft",
+      thread_id: tid,
+      type: "order_draft",
+      sender: agentSender,
+      body: draftBody,
+    }),
+  ];
+  const approvalEvent = humanSigner.wrap({
+    message_id: "m5-approval",
+    thread_id: tid,
+    type: "approval",
+    sender: clinicianSender,
+    body: { ...orderGate, decision: "approved", fhir_version_ref: draftRef },
+  });
+  const ackReceipt = humanSigner.wrap({
+    ack_id: "m5-ack",
+    thread_id: tid,
+    category: 1,
+    actor_display: "Dr. Elena Rostova",
+    actor_role: "ordering_provider",
+    actor_credential: "MD",
+    acknowledged_at: "2026-12-01T10:01:00Z",
+    message_id: "m5-ack",
+  });
+  const activeV1 = {
+    resourceType: srType,
+    id: "syn-cta-act-m5",
+    status: "active",
+    intent: "order",
+    priority: "stat",
+    code: { text: "CTA Pulmonary Arteries", coding: [{ system: "http://loinc.org", code: "79077-4" }] },
+    subject: { reference: patient },
+    meta: { versionId: "1" },
+    basedOn: [{ reference: draftRef }],
+  };
+
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    const p = String(path);
+    if (p === "/v1/jwks") return Response.json({ keys: [humanSigner.jwk] });
+    if (p === "/v1/directory/agents") return Response.json({ agents: [{ public_jwk: agentSigner.jwk }] });
+    if (p === "/v1/threads/" + tid) {
+      return Response.json({
+        thread_id: tid,
+        accession: "SYN-ACC-A001",
+        scenario_id: "hero.dvt-pe",
+        patient_ref: patient,
+        category: 1,
+        state: "ACKNOWLEDGED",
+        open_gates: signed ? [] : [orderGate],
+        participants: [],
+        updated_at: "2026-12-01T10:02:00Z",
+      });
+    }
+    if (p === "/v1/threads/" + tid + "/messages") {
+      return Response.json(signed ? [...baseEvents, approvalEvent] : baseEvents);
+    }
+    if (p === "/pr/v1/threads/" + tid + "/context") {
+      return Response.json({});
+    }
+    if (p === `/ext/openpacs/v1/threads/${tid}/acknowledgment-identity/m5-ack`) {
+      return Response.json(ackReceipt);
+    }
+    if (p === "/v1/human/actions" && init?.method === "POST") {
+      signed = true;
+      return Response.json({ fhir_version_ref: activeVersion });
+    }
+    if (p === versionUrl) return Response.json(activeV1);
+    if (p === headUrl) return Response.json({ ...activeV1, status: headStatus, meta: { versionId: headVersion } });
+    return new Response(null, { status: 404 });
+  });
+
+  const view = mount(
+    createElement(LiveCaseView, {
+      id: tid,
+      token: "m5-tok",
+      persona: personas[0],
+      offline: false,
+      onProvenance: () => {},
+    }),
+  );
+  t.after(() => view.unmount());
+
+  // Wait for receipt verification + order gate ready, then sign order with version-only receipt
+  await t.waitFor(() => {
+    const btn = view.find((n) => n.tagName === "BUTTON" && n.text.trim() === "Sign order");
+    assert.ok(btn && btn.disabled === false);
+  });
+  flushSync(() => Simulate.click(view.button("Sign order")));
+
+  // Version 1 active + logical head active -> CaseView marks episode complete ("No pending clinician tasks")
+  await t.waitFor(() => {
+    assert.match(view.container.text, /No pending clinician tasks/);
+    assert.match(view.container.text, /Active order/);
+  });
+
+  // Order is revoked in EHR (version 2) -> returning to tab clears ehrConfirmedRef and "No pending clinician tasks"
+  headStatus = "revoked";
+  headVersion = "2";
+  flushSync(() => window.dispatchEvent(new Event("focus")));
+  await t.waitFor(() => {
+    assert.doesNotMatch(view.container.text, /No pending clinician tasks/);
+    assert.match(view.container.text, /Order no longer active in EHR \(revoked\)/);
+  });
 });

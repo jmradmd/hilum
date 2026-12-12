@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { config, type EhrOrder, type Readback } from "./api";
+import { config, humanize, type EhrOrder, type Readback } from "./api";
 import { readable } from "./evidence";
 
 const MAX_EMPTY_POLLS = 10;
@@ -94,15 +94,18 @@ export function ReadbackCard({
   onVerified?: (draftRef: string, verified: boolean) => void;
 }) {
   const [local, setLocal] = useState<Readback>(),
+    [head, setHead] = useState<EhrOrder>(),
     [failed, setFailed] = useState(false),
     [retry, setRetry] = useState(0);
   const emptyPolls = useRef(0);
-  const ref = version?.match(/^ServiceRequest\/([\w.-]+)\/_history\/([\w.-]+)$/);
+  const prevFetchKey = useRef("");
+  const ref = version?.match(/^(ServiceRequest\/[\w.-]+)\/_history\/([\w.-]+)$/);
   const localDemo =
     ["demo", "test"].includes(config.APP_PROFILE) &&
     ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
   const logicalDraft = draftRef.split("/_history/")[0];
-  // A version-only receipt can be resolved against the documented same-host demo HAPI.
+  // A version-only receipt can be resolved against the documented same-host demo HAPI,
+  // alongside its current logical head so later revocations clear stale active status.
   // Without a receipt (for example after a reload), search for the active order based on this draft.
   // Browser credentials and the clinical session token stay on their own origins.
   const hapi = "http://127.0.0.1:8888/fhir/";
@@ -118,30 +121,61 @@ export function ReadbackCard({
             encodeURIComponent(logicalDraft) +
             "&status=active&_sort=-_lastUpdated&_count=1"
           : "";
+  const headUrl = !localDemo || value || !ref ? "" : hapi + ref[1];
+  const fetchKey = localUrl + "|" + headUrl;
   useEffect(() => {
-    emptyPolls.current = 0;
+    if (!localUrl) return;
+    const revalidate = () => {
+      emptyPolls.current = 0;
+      setRetry((n) => n + 1);
+    };
+    const onVisibility = () => {
+      if (!document.hidden) revalidate();
+    };
+    window.addEventListener?.("focus", revalidate);
+    document?.addEventListener?.("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener?.("focus", revalidate);
+      document?.removeEventListener?.("visibilitychange", onVisibility);
+    };
   }, [localUrl]);
   useEffect(() => {
-    setLocal(undefined);
-    setFailed(false);
+    const keyChanged = prevFetchKey.current !== fetchKey;
+    prevFetchKey.current = fetchKey;
+    if (keyChanged) {
+      emptyPolls.current = 0;
+      setLocal(undefined);
+      setHead(undefined);
+      setFailed(false);
+    }
     if (!localUrl) return;
     const ctl = new AbortController();
     let timer: number | undefined;
-    async function read() {
-      const res = await fetch(localUrl, {
-        signal: ctl.signal,
-        credentials: "omit",
-        referrerPolicy: "no-referrer",
-        redirect: "error",
-        cache: "no-store",
-        headers: { Accept: "application/fhir+json" },
-      });
+    const fetchOpts: RequestInit = {
+      signal: ctl.signal,
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      redirect: "error",
+      cache: "no-store",
+      headers: { Accept: "application/fhir+json" },
+    };
+    async function readJson(url: string) {
+      const res = await fetch(url, fetchOpts);
       if (!res.ok) throw new Error("Readback unavailable.");
-      const payload: (EhrOrder & { entry?: { resource?: EhrOrder }[] }) | null = await res.json();
+      return (await res.json()) as (EhrOrder & { entry?: { resource?: EhrOrder }[] }) | null;
+    }
+    async function read() {
+      const [payload, headPayload] = await Promise.all([
+        readJson(localUrl),
+        headUrl ? readJson(headUrl) : Promise.resolve(null),
+      ]);
       const resource = payload?.resourceType === "Bundle" ? payload.entry?.[0]?.resource : payload;
+      const headResource = headPayload?.resourceType === "Bundle" ? undefined : (headPayload ?? undefined);
       if (ctl.signal.aborted) return;
       // Activation can land a moment after the approval; poll briefly until it appears.
-      if (!resource) {
+      if (!resource || (headUrl && !headResource)) {
+        setLocal(undefined);
+        setHead(undefined);
         if (emptyPolls.current >= MAX_EMPTY_POLLS) setFailed(true);
         else {
           emptyPolls.current += 1;
@@ -149,26 +183,76 @@ export function ReadbackCard({
         }
       } else {
         emptyPolls.current = 0;
+        setFailed(false);
         setLocal({ source: "WintEHR HAPI R4", resource });
+        setHead(headUrl ? headResource : undefined);
       }
     }
     void read().catch(() => {
-      if (!ctl.signal.aborted) setFailed(true);
+      if (!ctl.signal.aborted) {
+        setLocal(undefined);
+        setHead(undefined);
+        setFailed(true);
+      }
     });
     return () => {
       ctl.abort();
       window.clearTimeout(timer);
     };
-  }, [localUrl, retry]);
+  }, [localUrl, headUrl, fetchKey, retry]);
   const record = value ?? local,
     r = record?.resource ?? record?.order,
     source = record?.source ?? record?.fhir_source;
   const matches = readbackMatchesProposal(r, { draftRef, version, patient, code, system, priority });
-  const confirmed = Boolean(r && matches && source);
+  const headChecked = Boolean(headUrl);
+  const headMatchesIdentity = Boolean(
+    head &&
+      r &&
+      head.resourceType === r.resourceType &&
+      head.id === r.id &&
+      (patient === undefined || head.subject?.reference === patient),
+  );
+  const headActive = !headChecked || (headMatchesIdentity && head!.status === "active" && head!.intent === "order");
+  const headInactive = Boolean(headChecked && headMatchesIdentity && head!.status !== "active");
+  const confirmed = Boolean(r && matches && source && headActive);
+  const onVerifiedRef = useRef(onVerified);
+  onVerifiedRef.current = onVerified;
   useEffect(() => {
-    onVerified?.(draftRef, confirmed);
-  }, [draftRef, confirmed, onVerified]);
-  if (!r || !matches || !source)
+    onVerifiedRef.current?.(draftRef, confirmed);
+  }, [draftRef, confirmed]);
+  useEffect(() => () => onVerifiedRef.current?.(draftRef, false), [draftRef]);
+  if (r && matches && source && headInactive)
+    return (
+      <section className="readback">
+        <h3>Live EHR Readback</h3>
+        <p role="status">
+          Order no longer active in EHR ({readable(humanize(head!.status || "inactive"))})
+        </p>
+        <dl>
+          <dt>Source</dt>
+          <dd>{readable(source)}</dd>
+          <dt>Historical activation</dt>
+          <dd>{readable(ehrOrderDisplay(r, display))}</dd>
+          <dt>Order ID</dt>
+          <dd>{readable(r.id)}</dd>
+          <dt>Activated version</dt>
+          <dd>{r.meta.versionId}</dd>
+          {head?.meta?.versionId && (
+            <>
+              <dt>Current version</dt>
+              <dd>{head.meta.versionId}</dd>
+            </>
+          )}
+          <dt>Based on</dt>
+          <dd>
+            <button className="link" data-fhir-ref={draftRef} onClick={() => open(draftRef)}>
+              View original proposal
+            </button>
+          </dd>
+        </dl>
+      </section>
+    );
+  if (!confirmed || !r || !source)
     return (
       <section className="readback">
         <h3>Live EHR Readback</h3>
@@ -183,6 +267,7 @@ export function ReadbackCard({
           <button
             onClick={() => {
               emptyPolls.current = 0;
+              setFailed(false);
               setRetry((n) => n + 1);
             }}
           >

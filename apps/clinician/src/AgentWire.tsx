@@ -325,7 +325,7 @@ function WireFeed({
   const receipt = thread ? receiptGate(thread, events) : undefined;
   const receiptAck = receipt?.ack && !receipt.pending ? receipt.ack : "";
   const receiptCategory: 1 | 2 | 3 = receipt?.gate?.category ?? (thread?.category ?? 1);
-  const { verified: verifiedAck } = useVerifiedReceipt(threadId, receiptAck, token, receiptCategory);
+  const { verified: verifiedAck, receiptCheck } = useVerifiedReceipt(threadId, receiptAck, token, receiptCategory);
   const ackVerified = Boolean(receiptAck && verifiedAck === receiptAck);
   const critical = Boolean(thread && isCat1Thread(thread));
   const stale = Boolean(feed.error);
@@ -632,7 +632,15 @@ function WireFeed({
       )}
       {breakthrough && !breakthroughActive && (
         <div className="wire-breakthrough is-resolved" role="status">
-          <strong>{closed ? "Critical · thread closed" : "Critical · acknowledged"}</strong>
+          <strong>
+            {closed
+              ? "Critical · thread closed"
+              : ackVerified
+                ? "Critical · acknowledged"
+                : receiptCheck?.error
+                  ? "Critical · receipt unverified"
+                  : "Critical · verifying receipt"}
+          </strong>
           <span><ClinicalText text={readable(bodyText(breakthrough))} /></span>
         </div>
       )}
