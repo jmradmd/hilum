@@ -65,5 +65,9 @@ async def complete(client, request, timeout_s, *, post=post_checked):
             calls.append(ToolCall(call_id, c["name"], c.get("args", {}), part.get("thoughtSignature")))
         elif "text" in part and not part.get("thought"):
             texts.append(part["text"])
+    finish = candidate.get("finishReason")
+    # Gemini reports truncation as MAX_TOKENS; use the shared lowercase spelling. Other values pass through.
+    if isinstance(finish, str) and finish.strip().upper() == "MAX_TOKENS":
+        finish = "max_tokens"
     return LLMResponse("".join(texts), calls, "gemini", data.get("modelVersion") or request.model,
-                       0, data.get("usageMetadata", {}), candidate.get("finishReason"))
+                       0, data.get("usageMetadata", {}), finish)

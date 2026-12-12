@@ -7,6 +7,7 @@ import time
 from hilum.agents.runner import DETERMINISTIC_FALLBACK, MAX_AUTONOMOUS_A2A_HOPS, count_autonomous_hops
 from hilum.llm import ChaosOfflineError, EgressDeniedError, LLMProviderError, LLMRequest, LLMResponse, LLMTimeoutError, Message
 from hilum.llm.evidence import citation_lists, sanitize_agent_prose
+from hilum.llm.spend import LiveBudgetExceeded
 
 from .ask import protocol_key
 from .chart import patient_first_name
@@ -125,13 +126,15 @@ async def generate(turn, action, prompt, facts):
         reply = await router.complete(LLMRequest([Message("system", prompt), Message("user", facts)],
             model=model, reasoning_effort=effort, service_tier=tier, temperature=0.6,
             cassette_name="provider.followup." + action))
+    except LiveBudgetExceeded as exc:
+        raise ProviderError(503, "LLM_BUDGET_EXCEEDED", "Live model call budget exceeded") from exc
     except ChaosOfflineError as exc:
         raise ProviderError(503, "LLM_CHAOS_OFFLINE", DETERMINISTIC_FALLBACK) from exc
     except (LLMProviderError, LLMTimeoutError, EgressDeniedError) as exc:
         raise ProviderError(503, "LLM_UNAVAILABLE", "Could not generate the clinical message") from exc
     elapsed_ms = max(int(getattr(reply, "latency_ms", 0) or 0), round((time.monotonic() - started) * 1000))
     text = sanitize_agent_prose((reply.text or "").strip())
-    if (not text or reply.tool_calls or (reply.text or "").strip() == DETERMINISTIC_FALLBACK or
+    if (not text or reply.tool_calls or reply.is_truncated or (reply.text or "").strip() == DETERMINISTIC_FALLBACK or
             router.mode != "replay" and (reply.from_replay or reply.model in {"", "deterministic"})):
         raise ProviderError(503, "LLM_UNAVAILABLE", "Model returned no publishable message")
     return text, reply, elapsed_ms

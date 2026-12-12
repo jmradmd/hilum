@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import os
+import random
 import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -18,8 +19,9 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 from websockets.exceptions import WebSocketException
 
 from hilum.agents.runner import DETERMINISTIC_FALLBACK
-from hilum.llm import ReplayMissError
+from hilum.llm import ChaosOfflineError, EgressDeniedError, LLMProviderError, LLMTimeoutError, ReplayMissError
 from hilum.llm.jcs import canonicalize
+from hilum.llm.spend import LiveBudgetExceeded
 from .ask import Ask, a2a_chart_qa
 from .chart import patient_first_name
 from .followup import PRESETS, activate_order, coordinate, incidental, react
@@ -154,6 +156,7 @@ async def activate_event(service, relay, thread, message):
 
 async def listen(service):
     """Reconcile committed triggers on reconnect, then consume new role events."""
+    delay = 0.5
     while True:
         try:
             await service.register()
@@ -165,6 +168,7 @@ async def listen(service):
                             backlog = (await relay.list_messages(thread["thread_id"]))["messages"]
                             for entry in backlog:
                                 await handle_event(service, relay, thread, entry["envelope"])
+                        delay = 0.5
                     elif provider_trigger(event.get("envelope", {})):
                         try:
                             thread = await relay.get_thread(event["thread_id"])
@@ -176,7 +180,8 @@ async def listen(service):
                         await handle_event(service, relay, thread, event["envelope"])
         except (WebSocketException, OSError, httpx.HTTPError, psycopg.Error, ValueError) as exc:
             log.warning("Provider role subscription unavailable (%s)", type(exc).__name__)
-        await asyncio.sleep(1)
+        await asyncio.sleep(min(20, delay * random.uniform(0.8, 1.2)))
+        delay = min(delay * 2, 20)
 
 
 async def handle_event(service, relay, thread, message):
@@ -188,6 +193,8 @@ async def handle_event(service, relay, thread, message):
         log.warning("Unverifiable provider trigger %s", message["message_id"])
     except ReplayMissError:
         log.warning("Missing replay exchange for provider trigger %s", message["message_id"])
+    except (LiveBudgetExceeded, ChaosOfflineError, LLMProviderError, LLMTimeoutError, EgressDeniedError) as exc:
+        log.warning("Provider model unavailable for trigger %s (%s)", message["message_id"], type(exc).__name__)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code >= 500:
             raise
@@ -256,9 +263,12 @@ def create_app(*, service=None):
     @asynccontextmanager
     async def lifespan(app):
         task = asyncio.create_task(listen(service))
+        app.state.listener_tasks = [task]
+        app.state.shutting_down = False
         try:
             yield
         finally:
+            app.state.shutting_down = True
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             if http is not None:
@@ -273,6 +283,10 @@ def create_app(*, service=None):
     @app.exception_handler(ProviderError)
     async def provider_error(request, exc):
         return error(exc.status, exc.code, str(exc))
+
+    @app.exception_handler(LiveBudgetExceeded)
+    async def budget_exceeded(request, exc):
+        return error(503, "LLM_BUDGET_EXCEEDED", "Live model call budget exceeded")
 
     @app.exception_handler(ReplayMissError)
     async def replay_miss(request, exc):
@@ -294,10 +308,17 @@ def create_app(*, service=None):
     @app.get("/healthz")
     async def health():
         mode = getattr(service.router, "mode", None)
-        return dict(ok=True, service="provider-agent", contract_version="1.1.0", role=SENDER["role"],
-                    demo_mode="replay" if mode == "replay" else "live",
-                    agent_runtime="replay" if mode == "replay" else (os.getenv("AGENT_RUNTIME", "").strip() or "native"),
-                    agent_id=SENDER["participant_id"], kid=service.gate.kid)
+        payload = dict(
+            ok=True, service="provider-agent", contract_version="1.1.0", role=SENDER["role"],
+            demo_mode="replay" if mode == "replay" else "live",
+            agent_runtime="replay" if mode == "replay" else (os.getenv("AGENT_RUNTIME", "").strip() or "native"),
+            agent_id=SENDER["participant_id"], kid=service.gate.kid,
+        )
+        if not getattr(app.state, "shutting_down", False) and any(
+            t.done() for t in getattr(app.state, "listener_tasks", ())
+        ):
+            return JSONResponse({**payload, "ok": False}, status_code=503)
+        return payload
 
     @app.get("/pr/v1/inbox")
     async def inbox(auth=Depends(authorized)):

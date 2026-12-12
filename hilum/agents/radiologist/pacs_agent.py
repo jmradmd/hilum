@@ -18,6 +18,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 from hilum.agents.runner import AgentRunner, DETERMINISTIC_FALLBACK, ToolRegistry
 from hilum.llm import EgressDeniedError, ImagePart, LLMProviderError, LLMRequest, Message, ReplayMissError, ToolSpec
 from hilum.llm.evidence import sanitize_agent_prose
+from hilum.llm.spend import LiveBudgetExceeded
 from hilum.sdk.py import subject_hash
 
 from .hanging import CatalogSeries
@@ -691,9 +692,12 @@ async def pacs_turn(turns, req, progress, patient=None):
                 deadline_monotonic=turn_deadline - SIGN_BUDGET_S,
                 timeout_s=min(6.0, remaining),
             )
-            repaired = await router.complete(repair_req)
-            if repaired.tool_calls:
-                raise ModelOutputError("Repair reply unexpectedly called tools") from exc
+            try:
+                repaired = await router.complete(repair_req)
+            except LiveBudgetExceeded:
+                return failed("LIVE_BUDGET_EXCEEDED", "Viewer turn did not complete.")
+            if repaired.tool_calls or repaired.is_truncated:
+                raise ModelOutputError("Repair reply incomplete or unexpectedly called tools") from exc
             draft.model, draft.provider = repaired.model, repaired.provider
             if hasattr(draft, "llm_latency_ms"):
                 draft.llm_latency_ms += max(0, int(repaired.latency_ms or 0))
@@ -776,7 +780,7 @@ async def run_pacs(turns, req, progress, patient=None):
         )
     except (ValueError, KeyError):
         return failed("INVALID_PARAMS", "Viewer parameters or chart evidence could not be verified.")
-    except (EgressDeniedError, LLMProviderError, TimeoutError) as exc:
+    except (LiveBudgetExceeded, EgressDeniedError, LLMProviderError, TimeoutError) as exc:
         return failed(type(exc).__name__, "The model is unavailable. No viewer action was applied.")
     except httpx.HTTPError:
         return failed("SOURCE_UNAVAILABLE", "The evidence source is unavailable.")

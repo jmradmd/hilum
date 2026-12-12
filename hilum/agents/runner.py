@@ -276,11 +276,12 @@ class AgentRunner:
             draft.llm_latency_ms += max(0, int(reply.latency_ms or 0))
             if reply.from_replay:
                 draft.runtime = "replay"
+            has_text = bool((reply.text or "").strip())
+            if reply.is_truncated:
+                _degrade(draft, "TRUNCATED_REPLY" if has_text or reply.tool_calls else "EMPTY_REPLY")
+                return
             if not reply.tool_calls:
-                if not (reply.text or "").strip() and (
-                    reply.raw_finish_reason in {"length", "max_tokens"}
-                    or reply.provider not in {"", "deterministic"}
-                ):
+                if not has_text and reply.provider not in {"", "deterministic"}:
                     _degrade(draft, "EMPTY_REPLY")
                     return
                 draft.body["text"] = reply.text
@@ -365,6 +366,67 @@ class ClinicalGroundingGate:
     def chaos_check(self, value):
         self._chaos_check = value
 
+    async def _check_destination_thread(self, thread_id, v1_v9_context):
+        from hilum_core.jcs import subject_hash
+
+        async with asyncio.timeout(8.0):
+            live_thread = self.thread_reader(thread_id)
+            if isawaitable(live_thread):
+                live_thread = await live_thread
+        require(
+            isinstance(live_thread, dict) and live_thread.get("thread_id") == thread_id,
+            "destination thread mismatch",
+        )
+        require(live_thread.get("withdrawn_at") is None, "destination thread withdrawn")
+        if live_thread.get("thread_kind") == "tb_case_appearance":
+            live_subject = live_thread.get("subject")
+            live_rev = live_thread.get("manifest_revision")
+            require(
+                isinstance(live_subject, dict)
+                and isinstance(live_subject.get("board_ref_hash"), str)
+                and isinstance(live_subject.get("appearance_ref_hash"), str)
+                and type(live_rev) is int and live_rev >= 0,
+                "invalid destination tumor board thread",
+            )
+            allowed_keys = set(live_subject.keys()) | {"manifest_revision"}
+            require(
+                isinstance(v1_v9_context.subject, dict)
+                and {"board_ref_hash", "appearance_ref_hash", "manifest_revision"}
+                <= set(v1_v9_context.subject.keys()) <= allowed_keys
+                and v1_v9_context.subject["board_ref_hash"] == live_subject["board_ref_hash"]
+                and v1_v9_context.subject["appearance_ref_hash"] == live_subject["appearance_ref_hash"]
+                and v1_v9_context.subject["manifest_revision"] == live_rev,
+                "destination thread subject or revision mismatch",
+            )
+            for key, val in v1_v9_context.subject.items():
+                if key != "manifest_revision":
+                    require(live_subject.get(key) == val, "destination thread subject field mismatch")
+            require(
+                subject_hash(v1_v9_context.subject) == v1_v9_context.expected_subject_hash,
+                "destination thread subject hash mismatch",
+            )
+            return live_rev
+        else:
+            require(
+                isinstance(live_thread.get("patient_ref"), str) and live_thread["patient_ref"]
+                and isinstance(live_thread.get("accession"), str) and live_thread["accession"],
+                "destination acute thread missing patient_ref or accession",
+            )
+            authoritative_acute = {
+                k: live_thread[k]
+                for k in ("thread_id", "patient_ref", "accession", "category", "scenario_id")
+                if k in live_thread
+            }
+            require(
+                isinstance(v1_v9_context.subject, dict)
+                and {"patient_ref", "accession"} <= set(v1_v9_context.subject.keys())
+                <= set(authoritative_acute.keys())
+                and all(v1_v9_context.subject[k] == authoritative_acute[k] for k in v1_v9_context.subject)
+                and subject_hash(v1_v9_context.subject) == v1_v9_context.expected_subject_hash,
+                "destination acute thread subject mismatch",
+            )
+            return None
+
     async def verify_and_sign(self, draft, *, thread_id, sender, authn, sequence, nonce,
                               in_reply_to=None, created_at=None, v1_v9_context=None) -> GroundingGateResult:
         # Snapshot mutable caller input before yielding to any asynchronous reader.
@@ -372,6 +434,7 @@ class ClinicalGroundingGate:
         meta = dict(thread_id=thread_id, in_reply_to=draft.trigger_id, role=sender["role"],
                     kid=self.kid, runtime=draft.runtime, model=draft.model, tool_name="grounding_gate")
         refs = []
+        bound_manifest_revision = None
         deterministic_staging = (
             draft.model == "deterministic" and draft.message_type in {"order_draft", "approval_request"}
         )
@@ -395,63 +458,9 @@ class ClinicalGroundingGate:
                 require(draft.body.get("answered_by") == "agent_proposed", "invalid agent answer")
             if self.verbatim_mode:
                 from hilum_core.grounding import _fhir_valid, verify_v1_v9
-                from hilum_core.jcs import subject_hash
 
                 fhir_reader, imaging_reader, _ = self.readers
-                async with asyncio.timeout(8.0):
-                    live_thread = self.thread_reader(thread_id)
-                    if isawaitable(live_thread):
-                        live_thread = await live_thread
-                require(
-                    isinstance(live_thread, dict) and live_thread.get("thread_id") == thread_id,
-                    "destination thread mismatch",
-                )
-                if live_thread.get("thread_kind") == "tb_case_appearance":
-                    live_subject = live_thread.get("subject")
-                    live_rev = live_thread.get("manifest_revision")
-                    require(
-                        isinstance(live_subject, dict)
-                        and isinstance(live_subject.get("board_ref_hash"), str)
-                        and isinstance(live_subject.get("appearance_ref_hash"), str)
-                        and type(live_rev) is int and live_rev >= 0,
-                        "invalid destination tumor board thread",
-                    )
-                    allowed_keys = set(live_subject.keys()) | {"manifest_revision"}
-                    require(
-                        isinstance(v1_v9_context.subject, dict)
-                        and {"board_ref_hash", "appearance_ref_hash", "manifest_revision"}
-                        <= set(v1_v9_context.subject.keys()) <= allowed_keys
-                        and v1_v9_context.subject["board_ref_hash"] == live_subject["board_ref_hash"]
-                        and v1_v9_context.subject["appearance_ref_hash"] == live_subject["appearance_ref_hash"]
-                        and v1_v9_context.subject["manifest_revision"] == live_rev,
-                        "destination thread subject or revision mismatch",
-                    )
-                    for key, val in v1_v9_context.subject.items():
-                        if key != "manifest_revision":
-                            require(live_subject.get(key) == val, "destination thread subject field mismatch")
-                    require(
-                        subject_hash(v1_v9_context.subject) == v1_v9_context.expected_subject_hash,
-                        "destination thread subject hash mismatch",
-                    )
-                else:
-                    require(
-                        isinstance(live_thread.get("patient_ref"), str) and live_thread["patient_ref"]
-                        and isinstance(live_thread.get("accession"), str) and live_thread["accession"],
-                        "destination acute thread missing patient_ref or accession",
-                    )
-                    authoritative_acute = {
-                        k: live_thread[k]
-                        for k in ("thread_id", "patient_ref", "accession", "category", "scenario_id")
-                        if k in live_thread
-                    }
-                    require(
-                        isinstance(v1_v9_context.subject, dict)
-                        and {"patient_ref", "accession"} <= set(v1_v9_context.subject.keys())
-                        <= set(authoritative_acute.keys())
-                        and all(v1_v9_context.subject[k] == authoritative_acute[k] for k in v1_v9_context.subject)
-                        and subject_hash(v1_v9_context.subject) == v1_v9_context.expected_subject_hash,
-                        "destination acute thread subject mismatch",
-                    )
+                await self._check_destination_thread(thread_id, v1_v9_context)
                 body_citations = citation_lists(draft.body)
                 detail_fhir = []
                 details_obj = draft.body.get("details")
@@ -517,6 +526,8 @@ class ClinicalGroundingGate:
                         for ref in cited_imaging:
                             observed = await read_verified(imaging_reader, ref)
                             require(observed is True or observed == ref, "unverified imaging reference")
+                # The destination can change while cited evidence is being re-fetched.
+                bound_manifest_revision = await self._check_destination_thread(thread_id, v1_v9_context)
                 result = verify_v1_v9(draft.body, v1_v9_context)
                 require(result.ok, "verbatim checks failed: " + ", ".join(result.failed_checks))
                 require(draft.peer_answer_envelope is None, "unverified verbatim peer envelope")
@@ -560,6 +571,8 @@ class ClinicalGroundingGate:
                             visibility=draft.visibility, sequence=sequence, nonce=nonce, in_reply_to=draft.trigger_id,
                             created_at=created_at or datetime.now(UTC).isoformat().replace("+00:00", "Z"))
             decision = {"status": "UNLOCKED", "cited_refs": refs}
+            if bound_manifest_revision is not None:
+                decision["manifest_revision"] = bound_manifest_revision
             if not deterministic_staging:
                 await check_chaos(self.chaos_check)
             async with self.traces.signing_transaction(thread_id, draft.trigger_id, sender["role"]) as tx:
@@ -591,6 +604,7 @@ class ClinicalGroundingGate:
                     status="UNLOCKED",
                     cited_refs=refs,
                     duration_ms=max(0, int(getattr(draft, "llm_latency_ms", 0) or 0)),
+                    manifest_revision=bound_manifest_revision,
                 )
                 # Match the relay audit's ordering even across worker clock skew.
                 bound = sorted([*rows, gate], key=lambda r: (r.created_at, r.trace_id))
@@ -602,6 +616,8 @@ class ClinicalGroundingGate:
                 if not deterministic_staging:
                     await check_chaos(self.chaos_check)
                 if self.verbatim_mode:
+                    final_rev = await self._check_destination_thread(thread_id, v1_v9_context)
+                    require(final_rev == bound_manifest_revision, "destination manifest revision changed before signing")
                     require(canonicalize(unsigned["body"]) == verified_body, "V9: verified body changed")
                 signed = sign_envelope(unsigned, self._key, self.kid)
             return GroundingGateResult(True, signed, ids)

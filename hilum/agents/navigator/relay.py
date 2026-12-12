@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import random
 import stat
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
@@ -22,6 +23,7 @@ from hilum.agents.runner import ClinicalGroundingGate, MAX_AUTONOMOUS_A2A_HOPS, 
 from hilum.agents.traces import AgentTraceRecorder
 from hilum.llm import EgressDeniedError, LLMProviderError, ReplayMissError, UnsignedTurnDraft
 from hilum.llm.evidence import require
+from hilum.llm.spend import LiveBudgetExceeded
 from hilum.relay.crypto import session_claims
 from hilum.relay.errors import RelayError
 from hilum.sdk.py import Ed25519KeyPair, HilumClient, generate_nonce, subject_hash, verify_envelope_or_raise
@@ -37,7 +39,7 @@ SENDER = {"participant_id": "navigator-agent", "role": "care_navigator", "actor_
 TECH = {"participant_id": "technologist-agent", "role": "technologist", "actor_type": "agent"}
 CLINICAL = {"scope": "clinical_only"}
 CURRENT_CHART = ContextVar("navigator_chart")
-MODEL_ERRORS = (LLMProviderError, EgressDeniedError, ReplayMissError, TimeoutError)
+MODEL_ERRORS = (LiveBudgetExceeded, LLMProviderError, EgressDeniedError, ReplayMissError, TimeoutError)
 
 
 class OutreachCancelled(Exception):
@@ -535,7 +537,6 @@ class Service:
             try:
                 async with self.agent_session() as (client, authn):
                     async for event in client.subscribe_role():
-                        delay = 1
                         if event["type"] == "authenticated":
                             for thread in (await client.list_threads())["threads"]:
                                 if thread["state"] != "CLOSED":
@@ -543,6 +544,7 @@ class Service:
                                         await self.dispatch(
                                             client, {"thread_id": thread["thread_id"], "envelope": m}, authn
                                         )
+                            delay = 1
                         else:
                             await self.dispatch(client, event, authn)
             except (
@@ -554,7 +556,7 @@ class Service:
                 RelayError,
             ) as exc:
                 LOG.warning("Navigator subscription interrupted (%s)", type(exc).__name__)
-            await asyncio.sleep(delay)
+            await asyncio.sleep(min(20, delay * random.uniform(0.8, 1.2)))
             delay = min(delay * 2, 20)
 
     async def dispatch(self, client, event, authn):

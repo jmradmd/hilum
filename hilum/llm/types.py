@@ -75,6 +75,9 @@ class LLMRequest:
     timeout_s: float = 8.0
 
 
+TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens", "max_output_tokens"})
+
+
 @dataclass
 class LLMResponse:
     text: str
@@ -85,6 +88,10 @@ class LLMResponse:
     usage: dict
     raw_finish_reason: str | None = None
     from_replay: bool = False
+
+    @property
+    def is_truncated(self) -> bool:
+        return (self.raw_finish_reason or "").strip().lower() in TRUNCATED_FINISH_REASONS
 
 
 @dataclass

@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import random
 import stat
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -21,6 +22,7 @@ from hilum.agents.runner import MAX_AUTONOMOUS_A2A_HOPS, count_autonomous_hops
 from hilum.llm import EgressDeniedError, LLMProviderError, LLMTimeoutError, ReplayMissError
 from hilum.llm.evidence import validator
 from hilum.llm.signatures import verify_envelope
+from hilum.llm.spend import LiveBudgetExceeded
 from hilum.relay.crypto import session_claims
 from hilum.relay.errors import RelayError
 from hilum.sdk.py import Ed25519KeyPair, HilumClient, subject_hash, verify_envelope_or_raise
@@ -30,6 +32,7 @@ from . import consult
 from .sources import ROOT, identifiers
 
 LOG = logging.getLogger(__name__)
+MODEL_ERRORS = (LiveBudgetExceeded, EgressDeniedError, ReplayMissError, LLMProviderError, LLMTimeoutError)
 RELAY_KID = "hilum-relay"
 INSTITUTION = yaml.safe_load((ROOT / "config/institution.yaml").read_text())
 TEMPLATE = yaml.safe_load((ROOT / "config/question-library/core.v1.yaml").read_text())[
@@ -190,28 +193,25 @@ class Relay:
                         async with self.client(admin) as registry:
                             await registry.register_agent(registration)
                     async for event in client.subscribe_role():
-                        delay = 0.5
                         if event["type"] == "authenticated":
                             # The role socket starts at the current head. Recover the interval before subscription.
                             threads = (await client.list_threads(participant_id=sender["participant_id"]))[
                                 "threads"
                             ]
+                            caught_up = True
                             for thread in threads:
                                 if thread["state"] != "CLOSED":
                                     try:
                                         await worker.catch_up(client, thread["thread_id"], authn)
-                                    except (
-                                        EgressDeniedError,
-                                        ReplayMissError,
-                                        LLMProviderError,
-                                        LLMTimeoutError,
-                                        httpx.HTTPStatusError,
-                                    ) as exc:
+                                    except (*MODEL_ERRORS, httpx.HTTPStatusError) as exc:
+                                        caught_up = False
                                         LOG.warning(
                                             "Catch-up failed for thread %s (%s); continuing",
                                             thread["thread_id"],
                                             type(exc).__name__,
                                         )
+                            if caught_up:
+                                delay = 0.5
                         elif (envelope := event.get("envelope")) and worker.question(envelope):
                             if envelope.get("thread_id") == event["thread_id"]:
                                 try:
@@ -224,7 +224,7 @@ class Relay:
                                             "Role event rejected (%d); keeping subscription alive",
                                             exc.response.status_code,
                                         )
-                                except (EgressDeniedError, ReplayMissError, LLMProviderError, LLMTimeoutError) as exc:
+                                except MODEL_ERRORS as exc:
                                     LOG.warning("Role event model error (%s); keeping subscription alive", type(exc).__name__)
             except (
                 httpx.HTTPError,
@@ -234,16 +234,14 @@ class Relay:
                 PermissionError,
                 RelayError,
                 psycopg.Error,
-                EgressDeniedError,
-                ReplayMissError,
-                LLMProviderError,
+                *MODEL_ERRORS,
                 ValueError,
                 KeyError,
             ) as exc:
                 LOG.warning(
                     "Role subscription interrupted (%s). Retrying in %.1fs", type(exc).__name__, delay
                 )
-            await asyncio.sleep(delay)
+            await asyncio.sleep(min(20, delay * random.uniform(0.8, 1.2)))
             delay = min(delay * 2, 20)
 
 
@@ -296,13 +294,7 @@ class RoleWorker:
             if self.question(question) and question["message_id"] not in answered:
                 try:
                     await self.handle(client, question, authn)
-                except (
-                    EgressDeniedError,
-                    ReplayMissError,
-                    LLMProviderError,
-                    LLMTimeoutError,
-                    httpx.HTTPStatusError,
-                ) as exc:
+                except (*MODEL_ERRORS, httpx.HTTPStatusError) as exc:
                     LOG.warning(
                         "Catch-up question %s on thread %s failed (%s); continuing",
                         question["message_id"],

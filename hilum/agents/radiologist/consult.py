@@ -10,8 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from hilum.agents.runner import AgentRunner, ToolRegistry
 from hilum.agents.traces import compute_tool_result_sha256
-from hilum.llm import LLMRequest, Message, UnsignedTurnDraft
+from hilum.llm import LLMProviderError, LLMRequest, Message, UnsignedTurnDraft
 from hilum.llm.evidence import citation_lists, sanitize_agent_prose
+from hilum.llm.spend import LiveBudgetExceeded
 
 from .pacs_agent import strip_json_fence
 from .sources import ROOT, guideline, identifiers, patient_of, ref_of
@@ -481,25 +482,27 @@ async def compose(
                 "technologist answer was supplied. Omit any imaging location claim unsupported by "
                 "the signed answer and cited active_location_refs."
             )
-        repair = await router.complete(
-            LLMRequest(
-                [
-                    Message("system", ctx.system_prompt),
-                    Message("user", ctx.user_prompt),
-                    Message("assistant", draft.body["text"]),
-                    Message(
-                        "user",
-                        "Reformat your previous reply as strict raw JSON only (no markdown fences) matching "
-                        "{text, cited_refs, options?, primary_order_key?} using only the supplied chart keys."
-                        + line_hint,
-                    ),
-                ],
-                tools=[],
-                max_tokens=512,
-                cassette_name="radiologist." + task.kind + ".repair",
-            )
+        repair_request = LLMRequest(
+            [
+                Message("system", ctx.system_prompt),
+                Message("user", ctx.user_prompt),
+                Message("assistant", draft.body["text"]),
+                Message(
+                    "user",
+                    "Reformat your previous reply as strict raw JSON only (no markdown fences) matching "
+                    "{text, cited_refs, options?, primary_order_key?} using only the supplied chart keys."
+                    + line_hint,
+                ),
+            ],
+            tools=[],
+            max_tokens=512,
+            cassette_name="radiologist." + task.kind + ".repair",
         )
-        if repair.tool_calls or not (repair.text or "").strip():
+        try:
+            repair = await router.complete(repair_request)
+        except LiveBudgetExceeded as exc:
+            raise LLMProviderError("Live model call budget exceeded") from exc
+        if repair.tool_calls or repair.is_truncated or not (repair.text or "").strip():
             raise ValueError("Incomplete clinical card summary")
         reply = parse_composition(repair.text, task.kind)
         _check_signed_tech_answer(reply, task.kind)

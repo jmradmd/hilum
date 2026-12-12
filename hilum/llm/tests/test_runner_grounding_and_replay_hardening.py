@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
 import pytest
 
 from hilum.agents.runner import AgentRunner, ClinicalGroundingGate, ToolRegistry
@@ -714,3 +715,236 @@ async def test_o1b_verify_evidence_rejects_fabricated_alpha_fhir_ref_before_sani
     assert res2.signed_envelope["body"]["text"] == (
         f"Contact patient or proxy at Encounter ED; see {fabricated} and Patient/syn-patient-casea."
     )
+
+
+async def test_truncation_normalized_across_providers_and_degraded_before_tools(monkeypatch):
+    from hilum.llm.providers import google_provider, openai_compat
+    from hilum.llm.types import ToolCall, ToolSpec
+
+    # 1. OpenAI Responses API: incomplete max_output_tokens with partial tool_calls still reports "length".
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai,gemini")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-synthetic-trunc")
+    monkeypatch.setenv("GEMINI_API_KEY", "gm-synthetic-trunc")
+    monkeypatch.setenv("LLM_OPENAI_API_MODE", "responses")
+
+    def openai_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "model": "gpt-6.2-sol",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "output": [
+                    {"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": '{"id":"1"}'},
+                ],
+                "usage": {"total_tokens": 50},
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(openai_handler)) as client:
+        req = LLMRequest(
+            [Message("user", "check")],
+            tools=[ToolSpec("lookup", "lookup", {"type": "object", "properties": {"id": {"type": "string"}}})],
+            provider="openai",
+            model="gpt-6.2-sol",
+        )
+        res = await openai_compat.complete(client, req, 5.0)
+        assert res.raw_finish_reason == "length" and len(res.tool_calls) == 1
+
+    # 2. Google Gemini: uppercase MAX_TOKENS normalizes to lowercase "max_tokens".
+    def gemini_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "modelVersion": "gemini-4-neon",
+                "candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": "Partial prose"}]}}],
+                "usageMetadata": {"totalTokenCount": 42},
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(gemini_handler)) as client:
+        req = LLMRequest([Message("user", "check")], provider="gemini", model="gemini-4-neon")
+        res = await google_provider.complete(client, req, 5.0)
+        assert res.raw_finish_reason == "max_tokens" and res.text == "Partial prose"
+
+    # 3. AgentRunner degrades both non-empty truncated prose and truncated tool calls with zero tool executions.
+    executed = []
+    registry = ToolRegistry()
+
+    async def tool_fn(args):
+        executed.append(args)
+        return {"ok": True}
+
+    registry.register(ToolSpec("lookup", "lookup", {"type": "object", "properties": {"id": {"type": "string"}}}), tool_fn)
+
+    class TruncatingRouter:
+        def __init__(self, reply):
+            self._reply = reply
+
+        async def complete(self, req):
+            return self._reply
+
+    for reply in (
+        LLMResponse("Cut-off clinical sentence", [], "gemini", "gemini-4-neon", 50, {}, raw_finish_reason="MAX_TOKENS"),
+        LLMResponse("", [ToolCall("c1", "lookup", {"id": "1"})], "openai", "gpt-6.2-sol", 50, {}, raw_finish_reason="length"),
+    ):
+        runner = AgentRunner(TruncatingRouter(reply), registry, AgentTraceRecorder(None))
+        ctx = AgentTurnContext(str(uuid4()), str(uuid4()), "radiologist", "rad-1", "sys", "usr")
+        draft = await runner.run_turn(ctx)
+        assert draft.fallback is True
+        assert draft.fallback_reason == "TRUNCATED_REPLY"
+    assert executed == []
+
+    # 4. Direct router.complete() clinical consumers (e.g., provider followup.generate) also reject truncated prose.
+    from types import SimpleNamespace
+    from hilum.agents.provider import followup
+    from hilum.agents.provider.settings import ProviderError
+
+    class TruncatingLiveRouter(TruncatingRouter):
+        mode = "live"
+        provider = "openai"
+
+    async def _not_offline():
+        return False
+
+    fake_turn = SimpleNamespace(
+        service=SimpleNamespace(
+            traces=SimpleNamespace(is_chaos_offline=_not_offline),
+            router=TruncatingLiveRouter(
+                LLMResponse("Cut-off follow-up recommendation", [], "openai", "gpt-6.2-sol", 25, {}, raw_finish_reason="length")
+            ),
+        )
+    )
+    with pytest.raises(ProviderError) as exc_info:
+        await followup.generate(fake_turn, "test_trunc", "system", "facts")
+    assert exc_info.value.status == 503 and exc_info.value.code == "LLM_UNAVAILABLE"
+
+
+@pytest.mark.parametrize("change", [{}, {"manifest_revision": 2}, {"withdrawn_at": "2026-12-01T00:01:00Z"}],
+                         ids=["stable", "revision-advanced", "withdrawn"])
+async def test_verbatim_destination_rechecked_after_fhir_read(change):
+    from hilum_core.grounding import V1V9Context
+    from hilum_core.jcs import subject_hash
+
+    tid = str(uuid4())
+    subject = {"board_ref_hash": "a" * 64, "appearance_ref_hash": "b" * 64}
+    live = {"thread_id": tid, "thread_kind": "tb_case_appearance", "subject": subject, "manifest_revision": 1}
+    pinned = {**subject, "manifest_revision": 1}
+    ref = "Observation/synthetic"
+    reads = []
+
+    async def thread_reader(thread_id):
+        reads.append(thread_id)
+        return live.copy()
+
+    async def fhir_reader(requested):
+        reads.append(requested)
+        await asyncio.sleep(0)
+        live.update(change)
+        return {"resourceType": "Observation", "id": "synthetic", "status": "final", "meta": {"versionId": "1"}}
+
+    pair = Ed25519KeyPair.generate("destination-race")
+    gate = ClinicalGroundingGate(
+        pair.private_jwk(), pair.kid, verbatim_mode=True, contract_version="1.2.0",
+        trace_recorder=AgentTraceRecorder(None), chaos_check=lambda: False,
+        fhir_verifier=fhir_reader, thread_reader=thread_reader,
+    )
+    text = "Synthetic observation."
+    schema = {
+        "type": "object", "additionalProperties": False, "required": ["answered_by", "text", "context_items"],
+        "properties": {
+            "answered_by": {"const": "agent_proposed"}, "text": {"type": "string"},
+            "context_items": {"type": "array", "items": {
+                "type": "object", "additionalProperties": False, "required": ["fhir_refs"],
+                "properties": {"fhir_refs": {"type": "array", "items": {"type": "string"}}},
+            }},
+        },
+    }
+    context = V1V9Context("confirmed", "confirmed", pinned, subject_hash(pinned), schema=schema, verified_text=text)
+    body = {"answered_by": "agent_proposed", "text": text, "context_items": [{"fhir_refs": [ref]}]}
+    draft = UnsignedTurnDraft("answer", body, {"scope": "clinical_only"}, [ref], [], [], None, [],
+                              str(uuid4()), "synthetic", "synthetic", "native")
+    result = await gate.verify_and_sign(
+        draft, thread_id=tid, v1_v9_context=context, sequence=1, nonce=generate_nonce(),
+        sender={"participant_id": "radiologist-agent", "actor_type": "agent", "role": "radiologist"},
+        authn={"issuer": "hilum-relay", "subject_sha256": "0" * 64,
+               "auth_time": "2026-12-01T00:00:00Z", "method": "dev_jwt"},
+    )
+    receipt, = await gate.traces.list_for_thread(tid)
+    if change:
+        assert reads == [tid, ref, tid]
+        assert not result.unlocked and result.signed_envelope is None
+        assert receipt.status == "REFUSED" and receipt.message_id is None
+    else:
+        assert reads == [tid, ref, tid, tid]
+        assert result.unlocked and result.signed_envelope["body"] == body
+        assert receipt.status == "UNLOCKED"
+        assert receipt.manifest_revision == 1
+
+
+async def test_chart_selector_propagates_live_budget_exceeded_instead_of_false_negative():
+    from hilum.agents.radiologist.turns import ChartSelector
+
+    class ExhaustedRouter:
+        mode = "live"
+
+        async def complete(self, req):
+            raise LiveBudgetExceeded("synthetic budget exhausted")
+
+    selector = ChartSelector(ExhaustedRouter(), "AllergyIntolerance/syn-allergy-penicillin")
+    with pytest.raises(LiveBudgetExceeded):
+        await selector.complete(LLMRequest([Message("user", "Penicillin allergy?")]))
+
+
+async def test_grounding_gate_catches_tb_revision_change_during_final_chaos_check():
+    from hilum_core.grounding import V1V9Context
+    from hilum_core.jcs import subject_hash
+    from hilum.sdk.py.crypto import Ed25519KeyPair, generate_nonce
+
+    tid = str(uuid4())
+    ref = "Observation/syn-obs-race2"
+    board = "a" * 64
+    appearance = "b" * 64
+    pinned = {"board_ref_hash": board, "appearance_ref_hash": appearance, "manifest_revision": 1}
+    live = {"thread_id": tid, "thread_kind": "tb_case_appearance",
+            "subject": {"board_ref_hash": board, "appearance_ref_hash": appearance}, "manifest_revision": 1}
+    chaos_calls = 0
+
+    def chaos_check():
+        nonlocal chaos_calls
+        chaos_calls += 1
+        if chaos_calls == 3:
+            # Advance manifest revision during the final pre-sign chaos check inside signing_transaction.
+            live["manifest_revision"] = 2
+        return False
+
+    async def fhir_reader(requested):
+        return {"resourceType": "Observation", "id": "syn-obs-race2", "status": "final", "meta": {"versionId": "1"}}
+
+    pair = Ed25519KeyPair.generate("final-chaos-race")
+    gate = ClinicalGroundingGate(
+        pair.private_jwk(), pair.kid, verbatim_mode=True, contract_version="1.2.0",
+        trace_recorder=AgentTraceRecorder(None), chaos_check=chaos_check,
+        fhir_verifier=fhir_reader, thread_reader=lambda _tid: dict(live),
+    )
+    text = "Synthetic observation."
+    schema = {
+        "type": "object", "additionalProperties": False, "required": ["answered_by", "text", "context_items"],
+        "properties": {
+            "answered_by": {"const": "agent_proposed"}, "text": {"type": "string"},
+            "context_items": {"type": "array", "items": {
+                "type": "object", "additionalProperties": False, "required": ["fhir_refs"],
+                "properties": {"fhir_refs": {"type": "array", "items": {"type": "string"}}},
+            }},
+        },
+    }
+    context = V1V9Context("confirmed", "confirmed", pinned, subject_hash(pinned), schema=schema, verified_text=text)
+    body = {"answered_by": "agent_proposed", "text": text, "context_items": [{"fhir_refs": [ref]}]}
+    draft = UnsignedTurnDraft("answer", body, {"scope": "clinical_only"}, [ref], [], [], None, [],
+                              str(uuid4()), "synthetic", "synthetic", "native")
+    result = await gate.verify_and_sign(
+        draft, thread_id=tid, v1_v9_context=context, sequence=1, nonce=generate_nonce(),
+        sender={"participant_id": "radiologist-agent", "actor_type": "agent", "role": "radiologist"},
+        authn={"issuer": "hilum-relay", "subject_sha256": "0" * 64,
+               "auth_time": "2026-12-01T00:00:00Z", "method": "dev_jwt"},
+    )
+    assert not result.unlocked and result.signed_envelope is None

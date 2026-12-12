@@ -15,6 +15,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
+from hilum.llm.spend import LiveBudgetExceeded
 from hilum.relay.crypto import session_claims
 from hilum.relay.errors import RelayError
 from .advocate import SCAN_COMPLETE, analyze
@@ -81,6 +82,7 @@ def queue_item(thread, backlog):
                 handoff_accepted = True
             else:
                 state = "handoff_requested"
+                handoff_accepted = False
         elif msg["type"] == "proposal" and msg["sender"] == SENDER:
             barriers = body.get("barriers", [])
             if isinstance(body.get("details"), dict):
@@ -138,9 +140,12 @@ def create_app(*, service=None, technologist=None, authorizer=None):
     @asynccontextmanager
     async def lifespan(app):
         tasks = [asyncio.create_task(persona.listen()) for persona in personas if persona.url]
+        app.state.listener_tasks = tasks
+        app.state.shutting_down = False
         try:
             yield
         finally:
+            app.state.shutting_down = True
             for task in tasks:
                 task.cancel()
             for task in tasks:
@@ -150,6 +155,10 @@ def create_app(*, service=None, technologist=None, authorizer=None):
     app = FastAPI(title="Care Navigator", version="1.1.0", lifespan=lifespan)
     app.state.navigator = service
     app.state.technologist = technologist
+
+    @app.exception_handler(LiveBudgetExceeded)
+    async def budget_exceeded(request, exc):
+        return JSONResponse({"detail": "Clinical model unavailable"}, status_code=503)
 
     @app.exception_handler(httpx.HTTPError)
     async def upstream_error(request, exc):
@@ -208,7 +217,7 @@ def create_app(*, service=None, technologist=None, authorizer=None):
 
     @app.get("/healthz")
     async def health():
-        return dict(
+        payload = dict(
             ok=True,
             service="navigator-agent",
             contract_version="1.1.0",
@@ -222,6 +231,11 @@ def create_app(*, service=None, technologist=None, authorizer=None):
             personas=[persona.sender["participant_id"] for persona in personas],
             registered={persona.sender["participant_id"]: persona.registered for persona in personas},
         )
+        if not getattr(app.state, "shutting_down", False) and any(
+            t.done() for t in getattr(app.state, "listener_tasks", ())
+        ):
+            return JSONResponse({**payload, "ok": False}, status_code=503)
+        return payload
 
     @app.get("/nav/v1/arsenal/roles")
     async def roles():

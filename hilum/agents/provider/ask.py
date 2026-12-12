@@ -13,6 +13,7 @@ from hilum.llm import (AgentTurnContext, ChaosOfflineError, EgressDeniedError, L
                        LLMRequest, LLMTimeoutError, Message, ReplayMissError, ToolCall, ToolSpec)
 from hilum.llm.evidence import FHIR_REF, citation_lists, require, validator
 from hilum.llm.jcs import sha256_jcs
+from hilum.llm.spend import LiveBudgetExceeded
 from hilum.sdk.py import generate_nonce, verify_envelope_or_raise
 
 from .chart import Chart, MED_REFS, TKA, _iso_date, patient_first_name, study_accessions
@@ -750,6 +751,7 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
                 candidate = _clean_prose(reply.text or "")
                 if (
                     candidate
+                    and not reply.is_truncated
                     and candidate != DETERMINISTIC_FALLBACK
                     and "{" not in candidate
                     and not (kind == "general" and FHIR_REF.search(candidate))
@@ -762,8 +764,10 @@ async def a2a_chart_qa(service, *, question_envelope: dict, patient_ref: str, ac
                     from_replay = bool(getattr(reply, "from_replay", False))
             except ChaosOfflineError:
                 offline = True
-            except (EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError) as exc:
+            except (LiveBudgetExceeded, EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError) as exc:
                 if coordination:
+                    if isinstance(exc, LiveBudgetExceeded):
+                        raise ProviderError(503, "LLM_BUDGET_EXCEEDED", "Live model call budget exceeded") from exc
                     raise ProviderError(503, "LLM_UNAVAILABLE", "Chart consultation unavailable") from exc
                 llm_prose = None
 

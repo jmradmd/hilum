@@ -9,9 +9,10 @@ from datetime import UTC, datetime
 import yaml
 
 from hilum.agents.runner import AgentRunner, ToolRegistry
-from hilum.llm import AgentTurnContext, LLMRequest, LLMRouter, Message, ToolSpec
+from hilum.llm import AgentTurnContext, LLMProviderError, LLMRequest, LLMRouter, Message, ToolSpec
 from hilum.llm.evidence import require, sanitize_agent_prose
 from hilum.llm.jcs import sha256_jcs
+from hilum.llm.spend import LiveBudgetExceeded
 from .arsenal import ROOT
 
 INSTITUTION = yaml.safe_load((ROOT / "config/institution.yaml").read_bytes())
@@ -290,28 +291,30 @@ async def clinical_draft(service, traces, chart, thread, source, backlog, action
             candidate = text
             last_err = first_err
             for attempt in range(2):
-                repair = await service.router.complete(
-                    LLMRequest(
-                        [
-                            Message("system", repair_system),
-                            Message("user", ctx.user_prompt),
-                            Message("assistant", candidate),
-                            Message(
-                                "user",
-                                f"Rewrite in one short sentence using only {subject} and the exact "
-                                f"words from these verified facts: {json.dumps(facts)}. {status_hint}"
-                                f"Fix this issue: {last_err}. "
-                                "Do not add extra nouns, modalities, scanner/table words, or unverified claims.",
-                            ),
-                        ],
-                        tools=[],
-                        max_tokens=160,
-                        cassette_name=f"{role}.{action}.repair",
-                    )
+                repair_request = LLMRequest(
+                    [
+                        Message("system", repair_system),
+                        Message("user", ctx.user_prompt),
+                        Message("assistant", candidate),
+                        Message(
+                            "user",
+                            f"Rewrite in one short sentence using only {subject} and the exact "
+                            f"words from these verified facts: {json.dumps(facts)}. {status_hint}"
+                            f"Fix this issue: {last_err}. "
+                            "Do not add extra nouns, modalities, scanner/table words, or unverified claims.",
+                        ),
+                    ],
+                    tools=[],
+                    max_tokens=160,
+                    cassette_name=f"{role}.{action}.repair",
                 )
+                try:
+                    repair = await service.router.complete(repair_request)
+                except LiveBudgetExceeded as exc:
+                    raise LLMProviderError("Live model call budget exceeded") from exc
                 candidate = sanitize_agent_prose(repair.text).strip()
                 try:
-                    require(candidate, "Empty coordination reply")
+                    require(not repair.is_truncated and candidate, "Empty or truncated coordination reply")
                     check_location_reply(candidate, facts, first_name)
                 except ValueError as err:
                     last_err = err

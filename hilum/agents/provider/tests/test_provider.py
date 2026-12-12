@@ -1,16 +1,20 @@
 import asyncio
 import json
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
 import pytest
 
+from hilum.agents.provider import app as provider_app, followup
 from hilum.agents.provider.ask import registry
 from hilum.agents.provider.chart import ACTIVE, MED, MED_REFS, Chart
-from hilum.agents.provider.settings import COPY, ER, RX
+from hilum.agents.provider.settings import COPY, ER, RX, ProviderError
 from hilum.agents.runner import DETERMINISTIC_FALLBACK
 from hilum.llm import LLMRouter, ToolCall
 from hilum.llm.jcs import sha256_jcs
+from hilum.llm.spend import LiveBudgetExceeded
+from hilum.sdk.py import HilumClient
 
 
 async def ask(w, question, request_id=None):
@@ -579,3 +583,104 @@ async def test_peer_delegation_in_replay_with_recorded_turn1_cassette(world):
     miss = await ask(world, "Uncassetted custom question without peer turn")
     assert miss.status_code == 503
 
+
+
+async def test_report_budget_exhaustion_does_not_block_order_approval(world, monkeypatch):
+    from hilum.agents.provider.tests.test_followup import accepted
+
+    staged = await world.client.post(world.path + "/draft-orders", json={"orderset": "pe"})
+    assert staged.status_code == 201
+    draft = staged.json()["order_drafts"][0]
+    report = accepted(world, "status", {"code": "report_signed"},
+                      sender={"role": "radiologist", "actor_type": "human", "participant_id": "dr-rad"})
+    react = AsyncMock(side_effect=LiveBudgetExceeded("synthetic budget exhausted"))
+    monkeypatch.setattr(provider_app, "react", react)
+    processed = asyncio.Event()
+
+    async def subscribe(_client):
+        yield {"type": "authenticated"}
+        react.assert_awaited_once()
+        assert react.await_args.args[1] == report
+        world.approval("cta_pe", sha256_jcs(draft))
+        yield {"type": "message_accepted", "thread_id": world.thread["thread_id"], "envelope": world.posts[-1]}
+        processed.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(HilumClient, "subscribe_role", subscribe)
+    async with world.app.router.lifespan_context(world.app):
+        listener, = world.app.state.listener_tasks
+        await asyncio.wait_for(processed.wait(), timeout=3)
+        assert not listener.done()
+        assert (await world.client.get("/healthz")).status_code == 200
+        active, = [r for r in world.writes if r["status"] == "active"]
+        assert active["intent"] == "order" and active["basedOn"] == [{"reference": draft["fhir_draft_ref"]}]
+        assert world.service.router.calls == 0
+
+
+async def test_dead_listener_fails_provider_health(world, monkeypatch):
+    healthy = (await world.client.get("/healthz")).json()
+    monkeypatch.setattr(provider_app, "listen", AsyncMock(side_effect=RuntimeError("listener stopped")))
+    async with world.app.router.lifespan_context(world.app):
+        task, = world.app.state.listener_tasks
+        with pytest.raises(RuntimeError, match="listener stopped"):
+            await task
+        response = await world.client.get("/healthz")
+        assert response.status_code == 503 and response.json() == {**healthy, "ok": False}
+
+
+async def test_provider_budget_blocks_followup_and_falls_back_to_verified_chart(world, monkeypatch):
+    from hilum.agents.provider.tests.test_multi_patient_and_a2a import _chart_qa
+
+    complete = AsyncMock(side_effect=LiveBudgetExceeded("synthetic budget exhausted"))
+    monkeypatch.setattr(world.service.router, "complete", complete)
+    with pytest.raises(ProviderError) as error:
+        await followup.generate(world.service.turn(None, world.thread), "test", "system", "facts")
+    assert (error.value.status, error.value.code, str(error.value)) == (
+        503, "LLM_BUDGET_EXCEEDED", "Live model call budget exceeded"
+    )
+    complete.assert_awaited_once()
+    response = await _chart_qa(world, "What's the clinical history?")
+    assert response.status_code == 200 and response.json()["grounding_gate"] == "UNLOCKED"
+    assert "68F" in response.json()["answer"] and complete.await_count == 2
+
+
+async def test_provider_backoff_resets_only_after_successful_catchup(world, monkeypatch):
+    delays = []
+
+    async def subscribe(_client):
+        yield {"type": "authenticated"}
+
+    async def reconnect(delay):
+        delays.append(delay)
+        if len(delays) == 4:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(HilumClient, "subscribe_role", subscribe)
+    monkeypatch.setattr(HilumClient, "list_messages", AsyncMock(side_effect=[
+        OSError(), OSError(), OSError(), {"messages": []}
+    ]))
+    monkeypatch.setattr(provider_app.random, "uniform", lambda low, high: 1.0)
+    monkeypatch.setattr(provider_app.asyncio, "sleep", reconnect)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(provider_app.listen(world.service), timeout=3)
+    assert delays == [0.5, 1, 2, 0.5]
+
+
+async def test_coordination_budget_returns_typed_error_without_retry(world, monkeypatch):
+    from hilum.agents.provider.tests.test_followup import case
+    from hilum.agents.provider.tests.test_multi_patient_and_a2a import _sign_rad_question
+
+    case(world, "d")
+    world.thread["scenario_variant"] = "3A"
+    question = "What's the clinical history?"
+    envelope = await _sign_rad_question(world.rad, question, thread_id=world.thread["thread_id"])
+    complete = AsyncMock(side_effect=LiveBudgetExceeded("synthetic budget exhausted"))
+    monkeypatch.setattr(world.service.router, "complete", complete)
+    response = await world.client.post("/pr/v1/a2a/chart-qa", json={
+        "question_envelope": envelope, "question": question,
+        "patient_ref": world.thread["patient_ref"], "accession": world.thread["accession"],
+    })
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "LLM_BUDGET_EXCEEDED"
+    complete.assert_awaited_once()
+    assert not world.posts

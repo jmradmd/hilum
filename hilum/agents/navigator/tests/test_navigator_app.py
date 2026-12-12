@@ -4,6 +4,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -13,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from hilum.agents.navigator import advocate, app as nav_app_mod, coordination as nav_coord, relay as nav_relay
 from hilum.agents.patient import gateway
 from hilum.agents.traces import derive_trace_idempotency_key
+from hilum.llm.spend import LiveBudgetExceeded
 from hilum.sdk.py import verify_envelope_or_raise
 
 
@@ -36,6 +38,47 @@ def nav_app(monkeypatch):
     monkeypatch.setenv("APP_PROFILE", "test")
     service = nav_relay.Service()
     return nav_app_mod.create_app(service=service, authorizer=_authorizer())
+
+
+def test_new_handoff_clears_prior_acceptance():
+    thread = {"thread_id": str(uuid4()), "accession": "SYN-ACC-A001"}
+    backlog = []
+    for status in ("requested", "accepted", "requested"):
+        backlog.append({"type": "handoff", "body": {"to_role": "care_navigator", "status": status}})
+        item = nav_app_mod.queue_item(thread, backlog)
+        assert item["status"] == "handoff_" + status
+        assert item["handoff_accepted"] is (status == "accepted")
+
+
+async def test_navigator_dispatch_isolates_budget_exhaustion(nav_app, monkeypatch):
+    service = nav_app.state.navigator
+    handle = AsyncMock(side_effect=[LiveBudgetExceeded("synthetic budget exhausted"), None])
+    monkeypatch.setattr(service, "handle", handle)
+    await service.dispatch(None, {"thread_id": "first"}, {})
+    await service.dispatch(None, {"thread_id": "second"}, {})
+    assert [call.args[1]["thread_id"] for call in handle.await_args_list] == ["first", "second"]
+
+
+async def test_navigator_health_detects_either_listener_exiting(nav_app, monkeypatch):
+    stop = asyncio.Event()
+    for persona in (nav_app.state.navigator, nav_app.state.technologist):
+        monkeypatch.setattr(persona, "url", "http://test")
+    monkeypatch.setattr(nav_app.state.navigator, "listen", asyncio.Event().wait)
+    monkeypatch.setattr(nav_app.state.technologist, "listen", stop.wait)
+    async with nav_app.router.lifespan_context(nav_app):
+        nav, tech = nav_app.state.listener_tasks
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=nav_app), base_url="http://test") as http:
+            healthy = (await http.get("/healthz")).json()
+            assert healthy["ok"] is True
+            nav.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await nav
+            cancelled_resp = await http.get("/healthz")
+            assert cancelled_resp.status_code == 503 and cancelled_resp.json() == {**healthy, "ok": False}
+            stop.set()
+            await tech
+            response = await http.get("/healthz")
+            assert response.status_code == 503 and response.json() == {**healthy, "ok": False}
 
 
 async def test_healthz_reports_non_acknowledging_care_navigator(nav_app):

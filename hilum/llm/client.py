@@ -195,13 +195,11 @@ class LLMRouter:
         return response
 
     async def _call_provider(self, req, remaining):
-        charged = False
-
+        # Every authorized outbound POST is charged, including an adapter's in-call 400 retry.
+        # post_checked calls this only after destination authorization, so replay, chaos-offline
+        # and denied egress never reach it.
         def charge_attempt():
-            nonlocal charged
-            if not charged:
-                spend.record(req.provider, req.model or "", caller="llm_router")
-                charged = True
+            spend.record(req.provider, req.model or "", caller="llm_router")
 
         async def dispatch(client, provider, url, **kwargs):
             return await post_checked(

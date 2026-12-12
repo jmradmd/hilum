@@ -159,7 +159,8 @@ async def _complete_responses(client, base, headers, request, deadline, post):
     incomplete = (data.get("incomplete_details") or {}).get("reason")
     if incomplete == "max_output_tokens" and not text and not calls:
         raise ValueError("incomplete empty response")
-    finish = "tool_calls" if calls else ("length" if incomplete == "max_output_tokens" else "stop")
+    # A token-capped reply is truncated even when it carries tool calls; never report it as complete.
+    finish = "length" if incomplete == "max_output_tokens" else ("tool_calls" if calls else "stop")
     return LLMResponse(text, calls, "openai", data.get("model") or request.model, 0, usage, finish)
 
 

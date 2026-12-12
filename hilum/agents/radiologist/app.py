@@ -22,6 +22,7 @@ from hilum.agents.traces import AgentTraceRecorder
 from hilum.agents.runner import DETERMINISTIC_FALLBACK
 from hilum.llm import EgressDeniedError, LLMProviderError, LLMRouter, LLMTimeoutError, ReplayMissError
 from hilum.llm.evidence import validator
+from hilum.llm.spend import LiveBudgetExceeded
 
 from . import consult
 from .delivery import DeliveryTraces, VariantStore
@@ -180,9 +181,12 @@ def create_app(
             state.variants = variant_store or VariantStore(variant_db_url)
             state.worker = RoleWorker(turns, state.variants)
             listener = asyncio.create_task(relay.listen(state.worker)) if listen else None
+            app.state.listener_tasks = [listener] if listener else []
+            app.state.shutting_down = False
             try:
                 yield
             finally:
+                app.state.shutting_down = True
                 if listener:
                     listener.cancel()
                     with suppress(asyncio.CancelledError):
@@ -209,6 +213,7 @@ def create_app(
     async def upstream(_request, _exc):
         return JSONResponse({"detail": "Evidence source unavailable"}, 502)
 
+    @app.exception_handler(LiveBudgetExceeded)
     @app.exception_handler(LLMProviderError)
     @app.exception_handler(EgressDeniedError)
     @app.exception_handler(LLMTimeoutError)
@@ -219,7 +224,7 @@ def create_app(
     @app.get("/healthz")
     async def health():
         mode = getattr(state.models, "mode", None)
-        return {
+        payload = {
             "ok": True,
             "service": "radiologist-agent",
             "contract_version": "1.1.0",
@@ -229,6 +234,11 @@ def create_app(
             "agent_id": state.turns.sender["participant_id"],
             "kid": state.turns.public["kid"],
         }
+        if not getattr(app.state, "shutting_down", False) and any(
+            t.done() for t in getattr(app.state, "listener_tasks", ())
+        ):
+            return JSONResponse({**payload, "ok": False}, status_code=503)
+        return payload
 
     async def resolve_variant(tid, accession, requested):
         if requested and not demo:

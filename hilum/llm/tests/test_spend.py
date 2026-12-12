@@ -106,3 +106,50 @@ async def test_replay_chaos_and_egress_denied_do_not_consume_budget(tmp_path, mo
         with pytest.raises(EgressDeniedError):
             await live_router.complete(replace(req, provider="ollama", model="qwen"))
         assert spend.current_count() == 0
+
+
+async def test_intra_adapter_400_retry_counts_every_physical_post(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENPACS_PHI_EGRESS_ALLOW", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-synthetic-retry-budget")
+    monkeypatch.setenv("LIVE_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("LIVE_LLM_MODEL", "gpt-6.2-sol")
+    monkeypatch.setenv("LLM_SERVICE_TIER", "priority")
+    monkeypatch.setenv("LIVE_CALL_BUDGET", "2")
+    monkeypatch.setenv("LLM_SPEND_LOG", str(tmp_path / "retry-spend.jsonl"))
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        body = json.loads(request.content)
+        if calls == 1:
+            assert body["service_tier"] == "priority"
+            return httpx.Response(400, json={"error": {"message": "service_tier priority unsupported"}})
+        assert body["service_tier"] == "default"
+        return httpx.Response(
+            200,
+            json={
+                "model": body["model"],
+                "choices": [{"message": {"content": "retried"}, "finish_reason": "stop"}],
+                "usage": {"total_tokens": 5},
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        router = LLMRouter(mode="live", http_client=client)
+        reply = await router.complete(LLMRequest([Message("user", "ping")], timeout_s=8.0))
+        assert reply.text == "retried"
+        assert calls == 2
+        assert spend.current_count() == 2
+
+    # With budget=1, the second physical POST after 400 fails closed without hitting transport again.
+    spend.reset_for_tests()
+    calls = 0
+    monkeypatch.setenv("LIVE_CALL_BUDGET", "1")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        router = LLMRouter(mode="live", http_client=client)
+        with pytest.raises(LiveBudgetExceeded):
+            await router.complete(LLMRequest([Message("user", "ping")], timeout_s=8.0))
+        assert calls == 1
+        assert spend.current_count() == 1

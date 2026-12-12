@@ -27,6 +27,7 @@ from hilum.llm import (
     ToolSpec,
 )
 from hilum.llm.evidence import citation_lists, sanitize_agent_prose, validator, verify_resource
+from hilum.llm.spend import LiveBudgetExceeded
 from hilum.sdk.py import generate_nonce, subject_hash, verify_envelope_or_raise
 
 from .sources import GUIDELINES, ROOT, finding_image, guideline, identifiers, laterality, patient_of, ref_of
@@ -228,10 +229,10 @@ class ChartSelector:
     async def complete(self, request):
         try:
             reply = await self.router.complete(replace(request, tools=[]))
-            if reply.tool_calls:
-                raise LLMProviderError("Expected a record selection")
+            if reply.tool_calls or reply.is_truncated:
+                raise LLMProviderError("Expected a complete record selection")
             return reply
-        except (EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError):
+        except (LiveBudgetExceeded, EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError):
             if getattr(self.router, "mode", None) != "replay":
                 raise
             return LLMResponse(self.best, [], "deterministic", "record-match", 0, {})
@@ -261,8 +262,11 @@ class ClipLookup:
             fallback_text += " from the synthetic study metadata"
         if getattr(self.router, "mode", None) == "replay":
             return LLMResponse(fallback_text, [], "deterministic", "metadata-lookup", 0, {}, from_replay=True)
-        reply = await self.router.complete(replace(request, tools=[], max_tokens=160, temperature=0.4))
-        if not reply.text.strip() or reply.tool_calls or not self._grounded_prose(reply.text, row):
+        try:
+            reply = await self.router.complete(replace(request, tools=[], max_tokens=160, temperature=0.4))
+        except LiveBudgetExceeded:
+            return LLMResponse(fallback_text, [], "deterministic", "metadata-lookup", 0, {})
+        if not reply.text.strip() or reply.tool_calls or reply.is_truncated or not self._grounded_prose(reply.text, row):
             return LLMResponse(fallback_text, [], "deterministic", "metadata-lookup", reply.latency_ms, {})
         return reply
 
@@ -633,7 +637,7 @@ class Turns:
             grounding_gate=None,
         )
         if not selected:
-            if not offline and getattr(self.router, "mode", None) in {"live", "local"}:
+            if not offline and draft.model != "record-match" and getattr(self.router, "mode", None) in {"live", "local"}:
                 try:
                     ref_reply = await self.router.complete(
                         LLMRequest(
@@ -652,13 +656,14 @@ class Turns:
                     prose = re.sub(r"\s*\u2014\s*", ", ", (ref_reply.text or "").strip())
                     if (
                         prose
+                        and not ref_reply.is_truncated
                         and prose.upper() != "NONE"
                         and ref_reply.model not in {"", "unit", "test", "record-match", "deterministic"}
                         and ref_reply.provider not in {"", "unit", "test", "deterministic"}
                     ):
                         response["answer"] = prose
-                except (EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError):
-                    pass  # DETERMINISTIC_FALLBACK: keep No matching record found when live LLM is unavailable
+                except (LiveBudgetExceeded, EgressDeniedError, ReplayMissError, LLMTimeoutError, LLMProviderError):
+                    return response
             return response
         evidence = {}
         for ref in selected:

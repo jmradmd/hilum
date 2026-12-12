@@ -29,6 +29,7 @@ from hilum.llm import (
     Message,
     ReplayMissError,
 )
+from hilum.llm.spend import LiveBudgetExceeded
 
 from .sources import UID
 
@@ -237,6 +238,8 @@ class Hanging:
                     cassette_name="radiologist.hanging",
                 )
             )
+            if reply.is_truncated:
+                return None
             fenced = re.fullmatch(r"\s*```(?:json)?\s*(.*?)\s*```\s*", reply.text, re.I | re.S)
             value = json.loads(fenced[1] if fenced else reply.text)
             if not isinstance(value, dict):
@@ -268,6 +271,7 @@ class Hanging:
             LLMProviderError,
             LLMTimeoutError,
             ChaosOfflineError,
+            LiveBudgetExceeded,
             ReplayMissError,
         ):
             return None
