@@ -60,10 +60,11 @@ jobs:
             --branch "$BRANCH" --base "$base" --head HEAD --actor "$PR_AUTHOR" "${issue_args[@]}"
       - name: Install project and verify clinical strings
         run: |
+          python3 -m pip install ./packages/hilum-core
           python3 -m pip install . av numpy python-multipart
           python3 config/generate_clinical_strings.py --check
       - name: Check anti-stub and OpenAPI contracts across repository
-        run: python3 scripts/check_anti_stub.py --paths hilum openpacs apps integrations scripts config tests --check-skips --check-openapi
+        run: python3 scripts/check_anti_stub.py --paths hilum openpacs apps integrations scripts config tests packages --check-skips --check-openapi
       - name: Check worktree branch implementations
         if: startsWith(github.head_ref, 'wt/')
         env:
@@ -102,4 +103,12 @@ jobs:
           export PATH="$tmp:$PATH"
           gitleaks git --config scripts/gitleaks.toml --redact --no-banner
           gitleaks dir . --config scripts/gitleaks.toml --redact --no-banner
+      - name: Ensure PostgreSQL binaries for relay test fixture
+        run: |
+          if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1 || ! ls /usr/lib/postgresql/*/bin/pg_ctl >/dev/null 2>&1; then
+            if ! command -v initdb >/dev/null 2>&1 || ! command -v pg_ctl >/dev/null 2>&1; then
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends postgresql
+            fi
+          fi
       - run: python3 -m pytest -q -rs -m "not live and not postgres"

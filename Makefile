@@ -97,7 +97,7 @@ check-clinical-strings:
 	$(PY) config/generate_clinical_strings.py --check
 
 check-anti-stub:
-	$(PY) scripts/check_anti_stub.py --paths hilum openpacs apps integrations scripts config tests --check-skips --check-openapi
+	$(PY) scripts/check_anti_stub.py --paths hilum openpacs apps integrations scripts config tests packages --check-skips --check-openapi
 
 check-dist:
 	@if node -e 'const p=require("./openpacs/extension/package.json"); process.exit(p.scripts && p.scripts["check:dist"] ? 0 : 1)'; then \
