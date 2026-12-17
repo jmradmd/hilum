@@ -8,7 +8,7 @@
 
 > **Apps host the agents, the hospital owns the rules, and the Hilum wire enforces them.**
 
-**[Watch the Live RSNA 2026 Demo Video (YouTube)](https://youtu.be/AM0qH3uA-sE)** · **[RSNA Chicago Build Diff (`v0.1.0...v0.3.1`)](https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.1)** · **[Latest Release (`v0.3.1`)](https://github.com/jmradmd/hilum/releases/tag/v0.3.1)**
+**[Hilum Protocol Specification & Documentation (hilum.net)](https://hilum.net)** · **[Watch the Live RSNA 2026 Demo Video (YouTube)](https://youtu.be/AM0qH3uA-sE)** · **[RSNA Chicago Build Diff (`v0.1.0...v0.3.1`)](https://github.com/jmradmd/hilum/compare/v0.1.0...v0.3.1)** · **[Latest Release (`v0.3.1`)](https://github.com/jmradmd/hilum/releases/tag/v0.3.1)**
 
 [![OpenPACS + Hilum RSNA V3 Live Stage Cockpit](docs/pitch/deck/v3/stage-live-v3.png)](https://youtu.be/AM0qH3uA-sE)
 
